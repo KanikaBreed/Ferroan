@@ -68,10 +68,11 @@
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
 //! host and records the script's last returned value (P4.28a1).
-//! `ConformanceRun::matches` answers whether that record passes the
+//! The record is private: `ConformanceRun::passes` is the verdict, the
 //! comparison the pinned suite makes, which reads the value up to its first
-//! NUL byte. The default library carries neither the command nor the native
-//! entry, and neither does that method.
+//! NUL byte, and `ConformanceRun::value` hands out the whole record for a
+//! probe. The default library carries neither the command nor the native
+//! entry, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! The memory account runs on that thread. Ordinary evaluation installs the

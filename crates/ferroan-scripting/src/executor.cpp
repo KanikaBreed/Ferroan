@@ -2102,7 +2102,7 @@ int give_quaternion(lua_State *L) {
 // the cap bounds that full length. The compare at 344 builds its std::string
 // from the const char* lua_tolstring hands back and so stops at the first
 // NUL; that read belongs to the verdict, which the caller makes on the record
-// (ConformanceRun::matches), not to what this records.
+// (ConformanceRun::passes), not to what this records.
 int conformance_main(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;

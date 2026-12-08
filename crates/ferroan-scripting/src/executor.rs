@@ -1127,24 +1127,52 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// The value `tests/SLConformance.test.cpp` at the pin requires every case
+/// to return (344).
+#[cfg(feature = "conformance")]
+const CONFORMANCE_EXPECTED: &[u8] = b"OK";
+
 /// One conformance script's run (P4.28a1).
+///
+/// The record is private on purpose. The pinned verdict is not a compare of
+/// the whole record: the suite reads the last value as a C string, so the
+/// only verdict this type offers is [`ConformanceRun::passes`] (and
+/// [`ConformanceRun::matches`] for a probe's own expected text), both of
+/// which read the value the way line 344 reads it. [`ConformanceRun::value`]
+/// hands out the whole record for a probe that needs the bytes themselves.
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConformanceRun {
     /// The bytes the chunk's last returned value held, every one of them.
-    /// Empty when that value was no string or number; the bare VM's
-    /// `REQUIRE(lua_isstring)` fails that case, and so does a compare against
-    /// the expected result. The value keeps bytes past an embedded NUL, and
-    /// `script.conformance-result` bounds this full length; the verdict is
-    /// [`ConformanceRun::matches`], which reads the value the way the pinned
-    /// suite reads it.
-    pub result: Vec<u8>,
+    /// Empty when the chunk returned nothing or its last value was no string
+    /// or number; the bare VM's `REQUIRE(lua_gettop(L))` and
+    /// `REQUIRE(lua_isstring(L, -1))` (342-343) fail those cases, and so does
+    /// [`ConformanceRun::passes`], because an empty value never reads as
+    /// `OK`. The value keeps bytes past an embedded NUL, and
+    /// `script.conformance-result` bounds this full length.
+    result: Vec<u8>,
 }
 
 #[cfg(feature = "conformance")]
 impl ConformanceRun {
-    /// Whether the recorded value passes the pinned comparison against
-    /// `expected`.
+    /// The whole recorded value, bytes past an embedded NUL included. This
+    /// is the record, not the verdict: a case passes on
+    /// [`ConformanceRun::passes`].
+    pub fn value(&self) -> &[u8] {
+        &self.result
+    }
+
+    /// The pinned verdict: whether the recorded value passes
+    /// `CHECK_EQ(std::string(lua_tostring(L, -1)), std::string("OK"))`
+    /// (`tests/SLConformance.test.cpp` 344). A script that faulted or did not
+    /// finish never reaches a `ConformanceRun`, as the bare VM's
+    /// `checkStatus` fails it first.
+    pub fn passes(&self) -> bool {
+        self.matches(CONFORMANCE_EXPECTED)
+    }
+
+    /// Whether the recorded value reads as `expected` under the pinned
+    /// comparison.
     ///
     /// `tests/SLConformance.test.cpp` at the pin compares
     /// `std::string(lua_tostring(L, -1))` with `std::string("OK")` (344).
@@ -1156,9 +1184,9 @@ impl ConformanceRun {
     /// verdict: `"OK" .. string.char(0) .. "NO"` reads as `"OK"` and passes,
     /// while `"NO" .. string.char(0) .. "OK"` reads as `"NO"` and fails.
     ///
-    /// This is the comparison, not the record. `result` keeps every byte and
-    /// the cap still bounds the full length, so a value whose prefix is short
-    /// and whose whole length is past the cap is still refused.
+    /// This is the comparison, not the record. The record keeps every byte
+    /// and the cap still bounds the full length, so a value whose prefix is
+    /// short and whose whole length is past the cap is still refused.
     pub fn matches(&self, expected: &[u8]) -> bool {
         let end = self
             .result
