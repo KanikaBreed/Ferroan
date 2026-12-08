@@ -34,6 +34,43 @@ extern "C" {
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
 
+/* The ran-event array one drive copies out: a drive runs at most one slice
+ * per event, so the list never passes the slice cap. Keep this equal to
+ * FERROAN_EXECUTOR_REGION_START_SLICES. */
+#define FERROAN_EXECUTOR_RAN_EVENTS 8
+
+/* Caps on a posted listen event's name and message bytes, the pin's chat
+ * caps (SendChatMessage's 255-byte name destination, CapChatBytes' 1,024-byte
+ * message). The Rust side refuses a longer event before the call and reports
+ * it under script.chat-name / script.chat-bytes; the call refuses these caps
+ * too as the boundary's own bound. Keep these equal to POST_NAME_BYTES and
+ * POST_MESSAGE_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_NAME_BYTES 255
+#define FERROAN_EXECUTOR_POST_MESSAGE_BYTES 1024
+
+/* The posted event kinds a drive is handed (the head of the session's
+ * posted queue, P4.6). */
+#define FERROAN_HEAD_NONE 0
+#define FERROAN_HEAD_TIMER 1
+#define FERROAN_HEAD_LISTEN 2
+
+/* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
+ * delivered to its handler, 2 the current state has no handler for it and it
+ * is dropped, 3 a timer request recorded during this drive removed it
+ * (RemovePendingTimerEvent) before it could run. */
+#define FERROAN_HEAD_STAYS 0
+#define FERROAN_HEAD_DELIVERED 1
+#define FERROAN_HEAD_DROPPED 2
+#define FERROAN_HEAD_REPLACED 3
+
+/* The ran-event codes, the Phlox event names the recording's trace spells:
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN. */
+#define FERROAN_RAN_STATE_ENTRY 1
+#define FERROAN_RAN_STATE_EXIT 2
+#define FERROAN_RAN_CHANGED 3
+#define FERROAN_RAN_TIMER 4
+#define FERROAN_RAN_LISTEN 5
+
 typedef struct FerroanExecutor FerroanExecutor;
 
 /* One environment. Null if the engine did not start. */
@@ -86,7 +123,13 @@ typedef struct FerroanRegion FerroanRegion;
  * of this drive did not fit and the outbox stopped, *trunc_says or
  * *trunc_bytes names the cap, and *trunc_observed is the observed quantity
  * in that cap's unit. sim_fps and time_dilation are what
- * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
+ * GetRegionFPS and GetRegionTimeDilation return inside the run.
+ * *timer_requested is 1 when the drive recorded an llSetTimerEvent request;
+ * *timer_seconds is its raw LSL seconds (the last request of the drive, the
+ * host applies it after the drive). *ran_count is how many of the drive's
+ * completed events were written into *ran_kinds, at most
+ * FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event codes above), in order.
+ * Null on a
  * compile error or a fault (text in err); *killed is 1 when the fault is
  * the script being killed by an unhandled error, as the pin's
  * TerminateWithError kills it, and err then carries the engine's message
@@ -100,24 +143,39 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            int *killed, char *err, size_t err_cap);
+                                            int *killed, int *timer_requested,
+                                            double *timer_seconds, int *ran_count,
+                                            int *ran_kinds, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
- * served, resumes any handler in flight, commits a pending state change and
- * runs the pending state bits and the posted changed. The outputs have the
- * shape of ferroan_executor_region_open's, and the says are this drive's. Returns 0 when the drive ran,
+ * served, resumes any handler in flight, commits a pending state change, runs
+ * the pending state bits and the posted changed, and delivers the posted head
+ * event when the session reaches its delivery point. The head is the front of
+ * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER or
+ * _LISTEN; a listen head carries its four arguments (head_channel, the name
+ * bytes, the 16-byte key, the message bytes), each pointer valid for the call
+ * and its length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
+ * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. *head_outcome reports what the drive
+ * did with the head (the codes above). The other outputs have the shape of
+ * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
  * (Q336); err then carries the engine's message.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
+                                     int head_kind, int32_t head_channel,
+                                     const uint8_t *head_name, size_t head_name_len,
+                                     const uint8_t *head_key, const uint8_t *head_message,
+                                     size_t head_message_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
                                      int *queued_changed, int *ran_state_entry,
                                      int *ran_changed, float *sleep, int *finished,
-                                     char *err, size_t err_cap);
+                                     int *head_outcome, int *timer_requested,
+                                     double *timer_seconds, int *ran_count,
+                                     int *ran_kinds, char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);

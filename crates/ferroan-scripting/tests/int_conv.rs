@@ -407,6 +407,9 @@ fn a_region_start_sees_the_phlox_int_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
+    // The ran-event trace (P4.6) rides the sink beside the says: this test
+    // carries the says, and the start's completed events are the trace.
+    if let Ok(RegionNote::Ran(_)) = rx.recv_timeout(SETTLE) {}
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived inside the settle window: {note:?}");
     }

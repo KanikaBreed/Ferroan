@@ -296,6 +296,9 @@ mod tests {
             sleep: 0.0,
             finished: false,
             paused: true,
+            ran: Vec::new(),
+            head_outcome: ferroan_scripting::HeadOutcome::Stays,
+            timer_request: None,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),

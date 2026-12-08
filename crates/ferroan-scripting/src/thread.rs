@@ -82,6 +82,16 @@
 //! next with the `script.region-held` readout. A finished script stays held,
 //! as the pin's interpreter stays registered while its script waits.
 //!
+//! The timers of P4.6 ride that loop: a session keeps one posted
+//! queue, and a fired timer wake posts its `timer` event and makes the
+//! session runnable, as `CheckSleepingScripts` posts; a drive delivers the
+//! posted head at its delivery point and the `llSetTimerEvent` request the
+//! drive recorded applies after it, as the pin's `SetTimer` runs inside the
+//! script's call and `CheckAndResetTimer` re-arms at the delivery. The
+//! clock is frozen for verification with [`ScriptThread::set_region_clock`],
+//! the pin's testing clock source, and a frozen drain reports the
+//! `script.region-pump-passes` cap when sessions stay runnable.
+//!
 //! The script stats account lives on this thread too (P4.17). Every default
 //! script run is one dispatched event, `AddScriptEvents(1)` after YEngine's
 //! `FINISHED` (`XMREngine.cs` 1839), and its elapsed time is measured here
@@ -107,16 +117,20 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
+    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_PASSES,
     SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
     SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
+use crate::events::{
+    ListenPost, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, SessionPost,
+};
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
-    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, MemoryFault, MemoryGrow,
+    MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RanEvent, RegionSession,
+    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -125,8 +139,12 @@ pub const THREAD_NAME: &str = "ferroan-script";
 
 /// Pending wakes the script thread will hold.
 ///
-/// Phlox's sleep heap has no cap. This is one wake for each of 64 scripts,
-/// the same count as Phlox `MAX_EVENT_QUEUE_DEPTH`.
+/// Phlox's sleep heap has no cap. This bounds the heap to the 64 scripts it
+/// serves, the same count as Phlox `MAX_EVENT_QUEUE_DEPTH`: a script joins
+/// the heap at most [`SLEEP_HEAP`] times deep, and each script may then
+/// hold one wake per kind — a plain sleep beside its timer, touch or
+/// minimum-delay wake, as the pin's heap does (P4.6). The non-plain wakes
+/// also reserve a waiting slot at admission, which the same cap bounds.
 pub const SLEEP_HEAP: usize = 64;
 
 /// Scripts waiting to run. Phlox does not cap this queue. Ferroan refuses
@@ -158,6 +176,10 @@ pub enum RegionNote {
     /// over once. The pin's kill shout rides here too, as the say it is:
     /// one chat message on [`DEBUG_CHANNEL`], not on channel 0.
     Says(Vec<HostSay>),
+    /// The events the drive ran to completion, in order (P4.6): the
+    /// recording's event trace, the pin's completion list. The region's
+    /// delivery ignores these; a verification harness collects them.
+    Ran(Vec<RanEvent>),
     /// A drive the scheduler ran faulted or the engine refused it. The
     /// session closed with it and is no longer held.
     Fault(String),
@@ -204,14 +226,18 @@ const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
 
 /// Why a script was parked.
 ///
-/// Phlox `WakeEvent`. Only [`Self::None`] returns to the run queue. Timer,
-/// touch and the minimum-delay wake leave the heap and are delivered by
-/// later rows.
+/// Phlox `WakeEvent`. Only [`Self::None`] returns to the run queue on its
+/// own. A region session's timer wake posts the session's `timer` event
+/// when the scheduler fires it and makes the session runnable (P4.6); on
+/// the injected-clock lists a timer, touch or minimum-delay wake leaves the
+/// heap and stays ineligible until an event is queued or a plain wake is
+/// due, as those lists have no sessions to post.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wake {
     /// A plain sleep. The script returns to the run queue.
     None,
-    /// A timer wake. This row does not post `timer`.
+    /// A timer wake. The region sessions post the fired script's `timer`
+    /// event when the scheduler fires the wake (P4.6).
     Timer,
     /// A touch repeat. This row does not post `touch`.
     Touch,
@@ -240,6 +266,69 @@ pub struct Schedule {
     pub sleeping: Vec<Sleeping>,
 }
 
+/// A held session's run state, as the pin's `RuntimeState.Status` spells it
+/// for the states a held session reads between drives (P4.6's recording
+/// reads `Waiting` and `Sleeping`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    /// The script is idle or queued: not in a handler and not parked in a
+    /// sleep (`RuntimeState.Waiting`). An armed timer wake does not make a
+    /// script sleep.
+    Waiting,
+    /// The script is parked in a sleep it asked for
+    /// (`RuntimeState.Sleeping`).
+    Sleeping,
+}
+
+impl RunState {
+    /// The state's name as the pin spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting",
+            Self::Sleeping => "Sleeping",
+        }
+    }
+}
+
+/// What one held session's timer state reads at an observation point
+/// (P4.6): the recording's engine read-backs — the applied interval, the
+/// timer handle count, the armed-at reading, the scheduler's earliest
+/// sleep-heap wake, the posted queue and the run state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionState {
+    /// The scheduler clock's reading at the observation: the frozen clock
+    /// when the thread's clock is frozen, else the thread's monotonic
+    /// milliseconds since it started.
+    pub now: u64,
+    /// The applied timer interval in milliseconds (`RuntimeState.TimerInterval`),
+    /// raw: a stopped timer holds 0 and a negative request holds its own
+    /// value.
+    pub interval_ms: i64,
+    /// The timer handle count (`m_TimerHandles`): 0 or 1.
+    pub handles: u64,
+    /// The clock reading the timer was last armed at
+    /// (`RuntimeState.TimerLastScheduledOn`), when this session armed one.
+    pub armed_at: Option<u64>,
+    /// The scheduler's earliest sleep-heap wake (the `DoWork` wake reading,
+    /// `PhloxExecutionScheduler.cs` 1372), absolute, when the heap holds one.
+    pub wake: Option<u64>,
+    /// The posted queue's kinds, front first, as the recording's queue
+    /// phrase spells them (`TIMER`, `LISTEN`).
+    pub queue: Vec<&'static str>,
+    /// The script's run state.
+    pub runstate: RunState,
+}
+
+/// The report of one frozen-clock drain (P4.6's verification seam).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegionPump {
+    /// The scheduler passes the drain ran.
+    pub passes: u64,
+    /// The drain stopped at [`REGION_PUMP_PASSES`] with sessions still
+    /// runnable; the `script.region-pump-passes` readout names the cap.
+    pub capped: bool,
+}
+
 /// The script thread did not start, or it did not finish.
 #[derive(Debug)]
 pub enum ThreadError {
@@ -262,6 +351,10 @@ impl fmt::Display for ThreadError {
 }
 
 impl Error for ThreadError {}
+
+/// One posted listen event's body: the channel, the speaker's name bytes,
+/// the sender key and the message bytes (`Command::PostListen`).
+type ListenBody = (i32, Vec<u8>, [u8; 16], Vec<u8>);
 
 enum Command {
     Eval {
@@ -291,6 +384,29 @@ enum Command {
     RegionState {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
+    },
+    /// Post one listen event to the held region-start session `item`
+    /// (P4.6's stimulus seam: the region's chat delivery posts the events
+    /// its listens match, once the wiring rows land). The body is the
+    /// channel, the listener's name, the sender key and the message.
+    PostListen {
+        item: Uuid,
+        body: Receiver<ListenBody>,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// The timer state of the held region-start session `item`, if it is
+    /// held (P4.6's observation seam: the recording's engine read-backs).
+    SessionState {
+        item: Uuid,
+        reply: Sender<Option<SessionState>>,
+    },
+    /// Freeze the region sessions' clock at `now`, or lift the freeze with
+    /// `None`, and drain the scheduler at the reading (P4.6's verification
+    /// seam, the pin's `Clock.SetSourceForTesting` with the harness's pump).
+    /// The reply is the drain's report.
+    SetRegionClock {
+        now: Option<u64>,
+        reply: Sender<Result<RegionPump, ScheduleError>>,
     },
     Grow {
         source: Receiver<Vec<u8>>,
@@ -489,38 +605,71 @@ struct Host {
 
 impl Host {
     fn enqueue(&mut self, id: u64) -> Result<(), ScheduleError> {
-        if let Some(entry) = self.sleeping.iter_mut().find(|entry| entry.id == id) {
-            entry.pending_event = true;
+        // The pin's ProcessEventQueue delivers to a Waiting script at once
+        // and holds the event on a script whose sleep or minimum-delay
+        // window parks it, to run when that wake expires
+        // (PhloxExecutionScheduler.cs 1846-1866). A timer or touch wake
+        // does not park the script: its run state is Waiting beside the
+        // armed handle, so a queued event runs at once and an armed timer
+        // never delays a listen event (P4.6).
+        let holds = self.sleeping.iter().any(|entry| {
+            entry.id == id && (entry.wake == Wake::None || entry.wake == Wake::MinDelay)
+        });
+        if !holds {
+            if self.running.contains(&id) {
+                return Ok(());
+            }
+            if self.running.len() >= RUN_QUEUE {
+                refuse(
+                    SCRIPT_RUN_QUEUE,
+                    Kind::Hard,
+                    count(RUN_QUEUE),
+                    count(self.running.len()).saturating_add(1),
+                    "script run",
+                );
+                return Err(ScheduleError::Run);
+            }
+            // A queued event is what makes an expired timer, touch or minimum
+            // delay runnable. Pin9 delivers the next event only when one is queued.
+            self.waiting.retain(|waiting| *waiting != id);
+            self.running.push(id);
             return Ok(());
         }
-        if self.running.contains(&id) {
-            return Ok(());
+        // A holding wake: the pending mark rides the wake that expires —
+        // the plain sleep first, so a timer fire left pending cannot make
+        // the script runnable while the sleep is still due (P4.6).
+        let marked = self
+            .sleeping
+            .iter()
+            .position(|entry| entry.id == id && entry.wake == Wake::None)
+            .or_else(|| {
+                self.sleeping
+                    .iter()
+                    .position(|entry| entry.id == id && entry.wake == Wake::MinDelay)
+            });
+        if let Some(at) = marked {
+            self.sleeping[at].pending_event = true;
         }
-        if self.running.len() >= RUN_QUEUE {
-            refuse(
-                SCRIPT_RUN_QUEUE,
-                Kind::Hard,
-                count(RUN_QUEUE),
-                count(self.running.len()).saturating_add(1),
-                "script run",
-            );
-            return Err(ScheduleError::Run);
-        }
-        // A queued event is what makes an expired timer, touch or minimum
-        // delay runnable. Pin9 delivers the next event only when one is queued.
-        self.waiting.retain(|waiting| *waiting != id);
-        self.running.push(id);
         Ok(())
     }
 
     fn sleep(&mut self, id: u64, ready_on: u64, wake: Wake) -> Result<(), ScheduleError> {
         if wake != Wake::None {
-            // Count other reservations, since replacing a wake reuses its slot.
+            // Count other reservations, since replacing a wake reuses its
+            // slot. A script holds at most one entry per kind (P4.6), so a
+            // plain sleep and an armed timer can sit on the heap together.
+            let replacing = self
+                .sleeping
+                .iter()
+                .any(|entry| entry.id == id && entry.wake == wake);
             let reserved = self.waiting.iter().filter(|&&other| other != id).count()
                 + self
                     .sleeping
                     .iter()
-                    .filter(|e| e.id != id && e.wake != Wake::None)
+                    .filter(|entry| {
+                        entry.wake != Wake::None
+                            && !(entry.id == id && entry.wake == wake && replacing)
+                    })
                     .count();
             if reserved >= SLEEP_HEAP {
                 refuse(
@@ -533,14 +682,20 @@ impl Host {
                 return Err(ScheduleError::Heap);
             }
         }
-        if let Some(entry) = self.sleeping.iter_mut().find(|entry| entry.id == id) {
+        if let Some(entry) = self
+            .sleeping
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.wake == wake)
+        {
             entry.ready_on = ready_on;
-            entry.wake = wake;
             self.running.retain(|running| *running != id);
             self.waiting.retain(|waiting| *waiting != id);
             return Ok(());
         }
-        if self.sleeping.len() >= SLEEP_HEAP {
+        // A second wake kind for a script already on the heap joins its own
+        // entries; a new script's wake grows the heap and stays under the
+        // cap (P4.6).
+        if self.sleeping.len() >= SLEEP_HEAP && !self.sleeping.iter().any(|entry| entry.id == id) {
             refuse(
                 SCRIPT_SLEEP_HEAP,
                 Kind::Hard,
@@ -561,12 +716,23 @@ impl Host {
         Ok(())
     }
 
-    fn tick(&mut self, now: u64) -> Result<Schedule, ScheduleError> {
+    /// Wake every sleep whose ready time is at or before `now`, and report
+    /// the timer wakes that fired: their ids, in the order the heap gave
+    /// them up. A fired entry is consumed whatever the run queue did with
+    /// the script — the handle is gone with it, as
+    /// `CheckSleepingScripts` removes it when the wake falls due
+    /// (`PhloxExecutionScheduler.cs` 1577) — except the entry the run
+    /// queue's cap pushed back, which fires again next tick.
+    fn tick(&mut self, now: u64) -> (Schedule, Vec<u64>, Option<ScheduleError>) {
+        let mut fired = Vec::new();
         while let Some(index) = earliest(&self.sleeping) {
             if now < self.sleeping[index].ready_on {
                 break;
             }
             let entry = self.sleeping.remove(index);
+            if entry.wake == Wake::Timer {
+                fired.push(entry.id);
+            }
             if entry.wake != Wake::None && !entry.pending_event {
                 self.waiting.push(entry.id);
                 continue;
@@ -576,7 +742,13 @@ impl Host {
                 continue;
             }
             if self.running.len() >= RUN_QUEUE {
+                let was_timer = entry.wake == Wake::Timer;
                 self.sleeping.push(entry);
+                if was_timer {
+                    // The entry went back on the heap; its fire is not
+                    // consumed either.
+                    fired.pop();
+                }
                 refuse(
                     SCRIPT_RUN_QUEUE,
                     Kind::Hard,
@@ -584,15 +756,25 @@ impl Host {
                     count(self.running.len()).saturating_add(1),
                     "script run",
                 );
-                return Err(ScheduleError::Run);
+                return (self.snapshot(), fired, Some(ScheduleError::Run));
             }
             self.running.push(entry.id);
         }
-        Ok(self.snapshot())
+        (self.snapshot(), fired, None)
     }
 
     fn asleep(&self, id: u64) -> bool {
         self.sleeping.iter().any(|entry| entry.id == id)
+    }
+
+    /// Whether a plain sleep parks the script: the pin's
+    /// `RuntimeState.Sleeping` is the sleep the script asked for, not the
+    /// heap's other wakes — a script with an armed timer and no sleep reads
+    /// `Waiting` (P4.6's recording ends that way with a wake armed).
+    fn plain_sleep(&self, id: u64) -> bool {
+        self.sleeping
+            .iter()
+            .any(|entry| entry.id == id && entry.wake == Wake::None)
     }
 
     /// The earliest wake on the sleep heap.
@@ -604,11 +786,35 @@ impl Host {
         self.waiting.contains(&id)
     }
 
+    /// Take a script's timer wake off the heap, if one is armed
+    /// (`SetTimer`'s handle removal, `PhloxExecutionScheduler.cs`
+    /// 1243-1247). True when one was removed.
+    fn remove_timer(&mut self, id: u64) -> bool {
+        let before = self.sleeping.len();
+        self.sleeping
+            .retain(|entry| !(entry.id == id && entry.wake == Wake::Timer));
+        self.sleeping.len() != before
+    }
+
     /// Drop a finished or failed script from the scheduler lists.
     fn forget(&mut self, id: u64) {
         self.running.retain(|running| *running != id);
         self.sleeping.retain(|entry| entry.id != id);
         self.waiting.retain(|waiting| *waiting != id);
+    }
+
+    /// Drop a *settled* script from the scheduler lists: a start that
+    /// finished leaves the run queue, the waiting list and any plain sleep,
+    /// but keeps its non-plain wakes — an armed timer fires and posts, and
+    /// the pin's heap keeps the entry for a script whose start is done
+    /// (`PhloxExecutionScheduler.cs` `TrackTimer`, 3437-3450). A failed
+    /// script leaves everything ([`Self::forget`]), as the pin's kill takes
+    /// the interpreter with it.
+    fn settle(&mut self, id: u64) {
+        self.running.retain(|running| *running != id);
+        self.waiting.retain(|waiting| *waiting != id);
+        self.sleeping
+            .retain(|entry| entry.id != id || entry.wake != Wake::None);
     }
 
     fn snapshot(&self) -> Schedule {
@@ -632,7 +838,9 @@ impl Host {
 /// One loaded prim script the thread keeps from a fresh region start.
 /// `held_id` is its key on the region sessions' run queue and sleep heap;
 /// `paused` is the parcel's pause, kept for the session's whole lifetime;
-/// `state` is the record the last drive reported.
+/// `state` is the record the last drive reported; `posted` is the session's
+/// queued events (P4.6), whose front each drive is handed to deliver;
+/// `timer` is the session's timer state.
 struct RegionHeld {
     session: RegionSession,
     held_id: u64,
@@ -642,6 +850,147 @@ struct RegionHeld {
     asset: Uuid,
     sink: RegionSink,
     state: RegionStart,
+    posted: PostedQueue,
+    timer: TimerState,
+}
+
+/// One held session's timer state (P4.6), as the pin carries it: the
+/// applied interval in milliseconds (`RuntimeState.TimerInterval`,
+/// `RuntimeState.cs`), whether the timer handle is armed
+/// (`m_TimerHandles`, `PhloxExecutionScheduler.cs`), and the clock reading
+/// the last arm was made at (`RuntimeState.TimerLastScheduledOn`,
+/// `PhloxExecutionScheduler.cs` 3448).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TimerState {
+    interval_ms: i64,
+    armed: bool,
+    armed_at: Option<u64>,
+}
+
+/// The engine's timer floor in seconds: Phlox `DefaultMinTimerInterval`
+/// (`PhloxEngine.cs` 147), the code default the shipped region runs — the
+/// `[InWorldz.Phlox] MinTimerInterval` key is commented in
+/// `RegionServerDefaults.ini` 2535, so the property reads the default
+/// (`PhloxEngine.cs` 162, 276). The clamp is the API entry's
+/// (`LSLSystemAPI.cs` 2802-2812): a positive request below the floor
+/// becomes the floor; zero and negative are left exactly as they are and
+/// stop the timer.
+pub const MIN_TIMER_INTERVAL_SECONDS: f32 = 0.1;
+
+/// The applied interval in milliseconds: the API entry's floor clamp first
+/// (`LSLSystemAPI.cs` 2802-2812, the comparison in the pin's own f32),
+/// then `SetTimer`'s `(int)(sec * 1000)` store
+/// (`PhloxExecutionScheduler.cs` 1235), the multiply in f32 as the pin
+/// multiplies. The pin stores int32 milliseconds and its unchecked cast
+/// takes .NET's indefinite value past that range; Ferroan stores i64 and
+/// the f32-to-i64 cast saturates instead (docs/found/Q240.md).
+fn timer_interval_ms(raw_seconds: f64) -> i64 {
+    let mut sec = raw_seconds as f32;
+    if sec > 0.0 && MIN_TIMER_INTERVAL_SECONDS > 0.0 && sec < MIN_TIMER_INTERVAL_SECONDS {
+        sec = MIN_TIMER_INTERVAL_SECONDS;
+    }
+    (sec * 1000.0f32) as i64
+}
+
+/// The passes one frozen-clock drain runs before it stops and reports
+/// (`script.region-pump-passes`). The pin's master loop has no cap; the
+/// drain stops so a session that never finishes cannot spin the script
+/// thread inside one command, and the readout says so.
+pub const REGION_PUMP_PASSES: u64 = 256;
+
+/// The `script.region-pump-passes` readout: a frozen drain used every pass
+/// it had and sessions are still runnable. The observed value is the pass
+/// the drain would have needed next.
+fn report_pump_cap(passes: u64) {
+    hit(&Hit {
+        id: SCRIPT_REGION_PUMP_PASSES,
+        kind: Kind::Hard,
+        configured: REGION_PUMP_PASSES,
+        observed: passes.saturating_add(1),
+        action: Action::Delay,
+        route: "script region pump",
+        agent_id: None,
+    });
+}
+
+/// The scheduler clock's reading now: the frozen clock when
+/// [`ScriptThread::set_region_clock`] froze one, else the thread's
+/// monotonic milliseconds since its epoch.
+fn current_clock(clock_override: Option<u64>, epoch: Instant) -> u64 {
+    clock_override.unwrap_or_else(|| region_clock(epoch))
+}
+
+/// Hand a drive's ran events to the session's sink, once. A drive with no
+/// completed event hands nothing.
+fn hand_ran(sink: &mut RegionSink, state: &RegionStart) {
+    if !state.ran.is_empty() {
+        sink(RegionNote::Ran(state.ran.clone()));
+    }
+}
+
+/// Arm the session's timer wake at `now`, as `TrackTimer` does
+/// (`PhloxExecutionScheduler.cs` 3437-3450): the sleep-heap entry, the
+/// handle, the armed-at reading, and the removal of any queued timer
+/// event. An interval at or below zero does not arm, as `TrackTimer` is
+/// only reached with one. A refused arm leaves the timer unarmed and is
+/// reported by the heap's own bound.
+fn arm_timer(
+    timer: &mut TimerState,
+    host: &mut Host,
+    held_id: u64,
+    posted: &mut PostedQueue,
+    now: u64,
+) {
+    if timer.interval_ms <= 0 {
+        return;
+    }
+    let interval = u64::try_from(timer.interval_ms).unwrap_or(u64::MAX);
+    let ready_on = now.saturating_add(interval);
+    if host.sleep(held_id, ready_on, Wake::Timer).is_err() {
+        return;
+    }
+    timer.armed = true;
+    timer.armed_at = Some(now);
+    posted.remove_timer();
+}
+
+/// Apply what a drive left for the timer (P4.6), in the pin's order.
+///
+/// `head_timer_delivered` says the drive delivered the session's queued
+/// timer event: `CheckAndResetTimer` runs at that delivery and re-arms at
+/// the delivery's clock reading
+/// (`PhloxExecutionScheduler.cs` 3188-3198) — `DoEvent` only sets up the
+/// stack frame (`RuntimeState.cs` 454-470), so the arm happens when the
+/// handler starts, not when it finishes. The `llSetTimerEvent` request the
+/// drive recorded applies after, as `SetTimer` runs inside the script's
+/// call (`PhloxExecutionScheduler.cs` 1231-1256): the interval is stored
+/// as the applied clamp, the handle and any queued timer event are removed,
+/// and only an interval above zero arms. The last request of a drive is
+/// the one that applies, as each `SetTimer` is a full reset of the timer
+/// state.
+fn apply_timer_request(
+    timer: &mut TimerState,
+    host: &mut Host,
+    held_id: u64,
+    posted: &mut PostedQueue,
+    request: Option<f64>,
+    head_timer_delivered: bool,
+    now: u64,
+) {
+    // CheckAndResetTimer at the delivery: a timer handler that started
+    // re-arms when the interval is above zero and no handle is armed.
+    if head_timer_delivered && timer.interval_ms > 0 && !timer.armed {
+        arm_timer(timer, host, held_id, posted, now);
+    }
+    if let Some(raw) = request {
+        timer.interval_ms = timer_interval_ms(raw);
+        host.remove_timer(held_id);
+        posted.remove_timer();
+        timer.armed = false;
+        if timer.interval_ms > 0 {
+            arm_timer(timer, host, held_id, posted, now);
+        }
+    }
 }
 
 /// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
@@ -669,14 +1018,24 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 }
 
 /// Put a held session where its last drive left it: on the sleep heap for
-/// a sleep, back on the run queue for work its slices did not finish, or
-/// off both lists once its start finished. A paused session is never put on
-/// either. The region sessions' lists hold at most [`REGION_HELD`] entries,
-/// which fits both caps, so a refusal here is not reachable; it is reported
-/// by the list itself, and the session then waits on the run queue. A drive
-/// that left work without sleeping stopped at [`REGION_START_SLICES`]; that
-/// delay is reported once per drive as `script.region-start-slices`.
-fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStart, now: u64) {
+/// a sleep, back on the run queue for work its slices did not finish or a
+/// posted event still waiting (P4.6), or off both lists once its start
+/// finished with nothing posted — a settled session keeps its armed timer
+/// wake, as the pin's heap keeps it (`Host::settle`). A paused session is
+/// never put on either. The region sessions' lists hold at most
+/// [`REGION_HELD`] entries, which fits both caps, so a refusal here is not
+/// reachable; it is reported by the list itself, and the session then waits
+/// on the run queue. A drive that left work without sleeping stopped at
+/// [`REGION_START_SLICES`]; that delay is reported once per drive as
+/// `script.region-start-slices`.
+fn schedule_held(
+    host: &mut Host,
+    held_id: u64,
+    paused: bool,
+    state: &RegionStart,
+    now: u64,
+    posted_pending: bool,
+) {
     if paused {
         host.forget(held_id);
     } else if state.sleep > 0.0 {
@@ -684,10 +1043,12 @@ fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStar
         if host.sleep(held_id, ready, Wake::None).is_err() {
             let _ = host.enqueue(held_id);
         }
-    } else if state.finished {
-        host.forget(held_id);
+    } else if state.finished && !posted_pending {
+        host.settle(held_id);
     } else {
-        report_slice_cap();
+        if !state.finished {
+            report_slice_cap();
+        }
         let _ = host.enqueue(held_id);
     }
 }
@@ -727,24 +1088,29 @@ fn kill_shout(asset: Uuid, message: &str) -> HostSay {
 }
 
 /// One drive of the held session `held_id`, the scheduler's timeslice. A
-/// paused session is not driven. The drive's says go to the sink once, and
-/// the session goes where the drive left it. A sleep's deadline is taken
-/// from the thread's clock when this drive returns, not from the pass's
-/// start: the pin sets `NextWakeup` from `Clock.Now` at the sleep itself
-/// (`LSLSystemAPI.cs` 248, `PhloxExecutionScheduler.cs` 3076), and the
-/// drive returns after the sleep call, so the wake is never earlier than
-/// the script asked for however long the drives before it ran. A drive
-/// that faults or that the engine refuses hands the says it made before
-/// the fault to the sink, then the reason, closes the session and leaves
-/// the map, as a faulted start leaves nothing held. A drive whose fault is
-/// the pin's `TerminateWithError` kill hands the pin's shout over as the
-/// say it is, then [`RegionNote::Killed`], in the pin's order (Q336).
+/// paused session is not driven. The drive is handed the front of the
+/// session's posted queue and reports what it did with it (P4.6): the
+/// queue moves on the reported outcome, and the `llSetTimerEvent` request
+/// the drive recorded applies after it. The drive's says and ran events go
+/// to the sink once, and the session goes where the drive left it. A
+/// sleep's deadline is taken from the thread's clock when this drive
+/// returns, not from the pass's start: the pin sets `NextWakeup` from
+/// `Clock.Now` at the sleep itself (`LSLSystemAPI.cs` 248,
+/// `PhloxExecutionScheduler.cs` 3076), and the drive returns after the
+/// sleep call, so the wake is never earlier than the script asked for
+/// however long the drives before it ran. A drive that faults or that the
+/// engine refuses hands the says it made before the fault to the sink,
+/// then the reason, closes the session and leaves the map, as a faulted
+/// start leaves nothing held. A drive whose fault is the pin's
+/// `TerminateWithError` kill hands the pin's shout over as the say it is,
+/// then [`RegionNote::Killed`], in the pin's order (Q336).
 fn drive_held(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
     held_id: u64,
     epoch: Instant,
+    clock_override: Option<u64>,
 ) {
     let Some(item) = started
         .iter()
@@ -765,11 +1131,40 @@ fn drive_held(
         sim_fps: account.region_fps(),
         time_dilation: account.region_time_dilation(),
     };
-    match executor::region_continue(&mut held.session, clock) {
+    // The posted head: the front of the session's queue, which the drive
+    // delivers at its delivery point and reports the outcome of.
+    let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
+    match executor::region_continue(&mut held.session, clock, held.posted.front()) {
         Ok(mut state) => {
             state.paused = false;
+            // The queue moves with the outcome the drive reported: a
+            // delivered or dropped event leaves it, and a timer request
+            // recorded during the drive took the queued timer with it, as
+            // SetTimer's RemovePendingTimerEvent does.
+            match state.head_outcome {
+                HeadOutcome::Delivered | HeadOutcome::Dropped => {
+                    held.posted.pop();
+                }
+                HeadOutcome::Replaced => {
+                    held.posted.remove_timer();
+                }
+                HeadOutcome::Stays => {}
+            }
+            // The says went out while the handlers ran and the ran list
+            // fills as events complete, so the says hand over first.
             hand_says(&mut held.sink, &state);
-            schedule_held(host, held_id, false, &state, region_clock(epoch));
+            hand_ran(&mut held.sink, &state);
+            let now = current_clock(clock_override, epoch);
+            apply_timer_request(
+                &mut held.timer,
+                host,
+                held_id,
+                &mut held.posted,
+                state.timer_request,
+                head_timer && state.head_outcome == HeadOutcome::Delivered,
+                now,
+            );
+            schedule_held(host, held_id, false, &state, now, !held.posted.is_empty());
             held.state = state;
         }
         Err(fault) => {
@@ -795,24 +1190,38 @@ fn drive_held(
 }
 
 /// The region sessions' share of the pin's `DoWork`: wake the sleepers due
-/// at `now` (`CheckSleepingScripts`), then give every session that was
-/// runnable one drive, in run-queue order (`DoTimeslices`). A session its
-/// drive left runnable joins the back of the queue for the next pass. The
-/// wake check reads the clock once at the pass's start, as
+/// at `now` (`CheckSleepingScripts`), post the fired timer wakes' events
+/// and make their sessions runnable (P4.6), then give every session that
+/// was runnable one drive, in run-queue order (`DoTimeslices`). A session
+/// its drive left runnable joins the back of the queue for the next pass.
+/// The wake check reads the clock once at the pass's start, as
 /// `CheckSleepingScripts` does; each drive reads it again for its own
-/// sleep's deadline.
+/// sleep's deadline and its timer's arm.
 fn region_work(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
     epoch: Instant,
+    clock_override: Option<u64>,
 ) {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
-    let _ = host.tick(region_clock(epoch));
+    let (_, fired, _) = host.tick(current_clock(clock_override, epoch));
+    // A fired timer wake posts its TIMER event and makes the session
+    // runnable, as CheckSleepingScripts posts when the script is enabled
+    // (PhloxExecutionScheduler.cs 1577-1596); the handle is consumed with
+    // the wake, so the fire does not re-arm — the delivery re-arms, when
+    // the event runs.
+    for fired_id in fired {
+        if let Some(held) = started.values_mut().find(|held| held.held_id == fired_id) {
+            held.timer.armed = false;
+            let _ = held.posted.push(SessionPost::Timer);
+            let _ = host.enqueue(fired_id);
+        }
+    }
     let runnable = std::mem::take(&mut host.running);
     for held_id in runnable {
-        drive_held(started, host, account, held_id, epoch);
+        drive_held(started, host, account, held_id, epoch, clock_override);
     }
 }
 
@@ -1389,6 +1798,88 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Post one listen event to the held region-start session `item`
+    /// (P4.6's stimulus seam): the region's chat delivery posts the events
+    /// its listens match, once the wiring rows land, and the recording's
+    /// drives are posted this way. The name and the message are the pin's
+    /// chat caps — the 255-byte name destination and the 1,024-byte
+    /// `CapChatBytes` message — and a longer one is refused before the copy
+    /// and reported under `script.chat-name` / `script.chat-bytes`. The
+    /// event joins the session's posted queue under the queue's own
+    /// admission, and the session is runnable for its next drive. An item
+    /// the thread does not hold is refused.
+    pub fn post_listen(
+        &self,
+        item: Uuid,
+        channel: i32,
+        name: &[u8],
+        key: [u8; 16],
+        message: &[u8],
+    ) -> Result<(), ScheduleError> {
+        let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+        if name_len > count(POST_NAME_BYTES) {
+            refuse(
+                SCRIPT_CHAT_NAME,
+                Kind::Hard,
+                count(POST_NAME_BYTES),
+                name_len,
+                "listen-post",
+            );
+            return Err(ScheduleError::Engine(
+                "listen name exceeds the cap".to_owned(),
+            ));
+        }
+        let message_len = u64::try_from(message.len()).unwrap_or(u64::MAX);
+        if message_len > count(POST_MESSAGE_BYTES) {
+            refuse(
+                SCRIPT_CHAT_BYTES,
+                Kind::Hard,
+                count(POST_MESSAGE_BYTES),
+                message_len,
+                "listen-post",
+            );
+            return Err(ScheduleError::Engine(
+                "listen message exceeds the cap".to_owned(),
+            ));
+        }
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::PostListen {
+            item,
+            body: body_rx,
+            reply,
+        })?;
+        // The copy runs only after the command queue admitted it.
+        body_tx
+            .send((channel, name.to_vec(), key, message.to_vec()))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The timer state of the held region-start session `item`, or `None`
+    /// when the item is not held (P4.6's observation seam: the recording's
+    /// engine read-backs — the interval, the handle count, the armed-at
+    /// reading, the earliest sleep-heap wake, the posted queue and the run
+    /// state).
+    pub fn session_state(&self, item: Uuid) -> Result<Option<SessionState>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::SessionState { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// Freeze the region sessions' clock at `now`, or lift the freeze with
+    /// `None`, and drain the scheduler at the reading (P4.6's verification
+    /// seam, the pin's `Clock.SetSourceForTesting` with the harness's pump).
+    /// The drain runs the scheduler's passes until nothing is runnable or
+    /// [`REGION_PUMP_PASSES`] stops it, and reports the passes and whether
+    /// the cap stopped it; a capped drain leaves the runnable sessions for
+    /// the thread's own passes, which keep driving them.
+    pub fn set_region_clock(&self, now: Option<u64>) -> Result<RegionPump, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::SetRegionClock { now, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
@@ -1665,13 +2156,23 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
     };
     let epoch = Instant::now();
     let mut account = ScriptAccount::new();
+    // P4.6's verification seam: the frozen clock
+    // [`ScriptThread::set_region_clock`] set, or `None` for the thread's
+    // own monotonic clock.
+    let mut clock_override: Option<u64> = None;
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
         // `WorkLoop`): do the due work, go round again at once while a
         // session is runnable, otherwise wait for a command or the earliest
         // wake. A command is taken between passes, so a busy script does not
         // shut the thread's callers out.
-        region_work(&mut started, &mut region_host, &account, epoch);
+        region_work(
+            &mut started,
+            &mut region_host,
+            &account,
+            epoch,
+            clock_override,
+        );
         let next = if !region_host.running.is_empty() {
             match rx.try_recv() {
                 Ok(command) => Some(command),
@@ -1761,12 +2262,16 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                     next_held = next_held.wrapping_add(1);
                                     state.paused = !run;
                                     hand_says(&mut sink, &state);
+                                    hand_ran(&mut sink, &state);
+                                    // A fresh session's posted queue is
+                                    // empty: nothing waits to deliver.
                                     schedule_held(
                                         &mut region_host,
                                         held_id,
                                         !run,
                                         &state,
-                                        region_clock(epoch),
+                                        current_clock(clock_override, epoch),
+                                        false,
                                     );
                                     started.insert(
                                         item,
@@ -1777,6 +2282,8 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             asset,
                                             sink,
                                             state: state.clone(),
+                                            posted: PostedQueue::new(),
+                                            timer: TimerState::default(),
                                         },
                                     );
                                     Ok(state)
@@ -1809,6 +2316,82 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::PostListen { item, body, reply } => {
+                let result = match body.recv() {
+                    Ok((channel, name, key, message)) => match started.get_mut(&item) {
+                        None => Err(ScheduleError::Engine(
+                            "the item is not held on the script thread".to_owned(),
+                        )),
+                        Some(held) => {
+                            // The pin's admission runs in the queue's own
+                            // rules (the depth, the retain and the overflow
+                            // kinds); a dropped event is reported by the
+                            // queue's bound readout.
+                            let queued = held.posted.push(SessionPost::Listen(ListenPost {
+                                channel,
+                                name,
+                                key,
+                                message,
+                            }));
+                            if queued {
+                                // A queued event is what makes the session
+                                // runnable, as the pin's QueueEvent marks
+                                // the script and the scheduler's next
+                                // DoTimeslices drives it.
+                                let _ = region_host.enqueue(held.held_id);
+                            }
+                            Ok(())
+                        }
+                    },
+                    Err(_) => Err(ScheduleError::Closed),
+                };
+                let _ = reply.send(result);
+            }
+            Command::SessionState { item, reply } => {
+                let state = started.get(&item).map(|held| SessionState {
+                    now: current_clock(clock_override, epoch),
+                    interval_ms: held.timer.interval_ms,
+                    handles: u64::from(held.timer.armed),
+                    armed_at: held.timer.armed_at,
+                    wake: region_host.next_wake(),
+                    queue: held.posted.kind_names().collect(),
+                    runstate: if region_host.plain_sleep(held.held_id) {
+                        RunState::Sleeping
+                    } else {
+                        RunState::Waiting
+                    },
+                });
+                let _ = reply.send(state);
+            }
+            Command::SetRegionClock { now, reply } => {
+                clock_override = now;
+                // The drain: run the scheduler's passes at the reading
+                // until nothing is runnable or the cap stops it, as the
+                // recording's harness pumps the master loop until its
+                // condition holds.
+                let mut passes = 0u64;
+                let mut capped = false;
+                loop {
+                    region_work(
+                        &mut started,
+                        &mut region_host,
+                        &account,
+                        epoch,
+                        clock_override,
+                    );
+                    passes += 1;
+                    if region_host.running.is_empty() {
+                        break;
+                    }
+                    if passes >= REGION_PUMP_PASSES {
+                        capped = true;
+                        report_pump_cap(passes);
+                        break;
+                    }
+                }
+                note(&ran);
+                let _ = reply.send(Ok(RegionPump { passes, capped }));
             }
             Command::Rez {
                 id,
@@ -1927,7 +2510,11 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let _ = reply.send(host.sleep(id, ready_on, wake));
             }
             Command::Tick { now, reply } => {
-                let _ = reply.send(host.tick(now));
+                let (schedule, _fired, error) = host.tick(now);
+                let _ = reply.send(match error {
+                    Some(error) => Err(error),
+                    None => Ok(schedule),
+                });
             }
             Command::Quanta {
                 source,
@@ -2124,12 +2711,14 @@ mod tests {
         }
     }
 
-    /// The first `count` says the sink was handed, in order.
+    /// The first `count` says the sink was handed, in order. A ran-event
+    /// trace (P4.6) may ride in between: these tests carry the says.
     fn collect_says(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
         let mut says = Vec::new();
         while says.len() < count {
             match notes.recv_timeout(NOTE_WAIT) {
                 Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Ran(_)) => {}
                 Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
                 Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
                 Err(error) => panic!("only {} says arrived: {error}", says.len()),
@@ -2138,10 +2727,15 @@ mod tests {
         says
     }
 
-    /// Nothing more reaches the sink: every say was handed over once.
+    /// Nothing more reaches the sink but a ran-event trace (P4.6): every
+    /// say was handed over once.
     fn assert_quiet(notes: &Receiver<RegionNote>) {
-        if let Ok(note) = notes.recv_timeout(Duration::from_millis(100)) {
-            panic!("an extra note reached the sink: {note:?}");
+        loop {
+            match notes.recv_timeout(Duration::from_millis(100)) {
+                Ok(RegionNote::Ran(_)) => {}
+                Ok(note) => panic!("an extra note reached the sink: {note:?}"),
+                Err(_) => break,
+            }
         }
     }
 
@@ -2678,6 +3272,8 @@ mod tests {
                 asset: asset(40),
                 sink: slow_sink,
                 state: slow_state,
+                posted: PostedQueue::new(),
+                timer: TimerState::default(),
             },
         );
         started.insert(
@@ -2689,6 +3285,8 @@ mod tests {
                 asset: asset(41),
                 sink,
                 state,
+                posted: PostedQueue::new(),
+                timer: TimerState::default(),
             },
         );
         // Both sleeps were served: both sessions are runnable, the slow one
@@ -2700,7 +3298,7 @@ mod tests {
         };
         let epoch = Instant::now();
         let pass_start = region_clock(epoch);
-        region_work(&mut started, &mut host, &account, epoch);
+        region_work(&mut started, &mut host, &account, epoch, None);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

@@ -306,6 +306,12 @@ impl StartChat {
             let Some(tx) = tx.as_ref() else {
                 return;
             };
+            // The ran-event trace is the verification harness's (P4.6):
+            // the region's chat delivery carries the says and the faults,
+            // and a trace note would crowd them out of the bounded queue.
+            if matches!(note, RegionNote::Ran(_)) {
+                return;
+            }
             match tx.try_send(ChatMsg::Note(ChatNote {
                 part_id,
                 item_id,
@@ -384,6 +390,11 @@ fn deliver_notes(
                 tracing::warn!(
                     "ferroan-region: region start: item {item_id} was killed and stopped: {message}"
                 );
+            }
+            RegionNote::Ran(_) => {
+                // The event trace (P4.6): the sink filters these before
+                // they queue; a verification harness collects them. The
+                // arm keeps the match total if one ever arrives.
             }
         }
     }

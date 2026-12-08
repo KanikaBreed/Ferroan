@@ -6959,6 +6959,8 @@ mod tests {
         while said.len() < 2 {
             match notes.recv_timeout(Duration::from_secs(20)).unwrap() {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                // The ran-event trace (P4.6): this test carries the says.
+                ferroan_scripting::RegionNote::Ran(_) => {}
                 ferroan_scripting::RegionNote::Fault(fault) => panic!("{fault}"),
                 ferroan_scripting::RegionNote::Killed { message } => {
                     panic!("the script was killed: {message}")
@@ -6978,6 +6980,11 @@ mod tests {
                 },
             ]
         );
+        // The resume drive completed the handler, and its ran-event trace
+        // (P4.6) may follow the says; the says are what this test carries.
+        if let Ok(ferroan_scripting::RegionNote::Ran(_)) =
+            notes.recv_timeout(Duration::from_millis(100))
+        {}
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
