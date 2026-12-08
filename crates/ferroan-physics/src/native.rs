@@ -2197,13 +2197,12 @@ impl RegionScene {
             if let Some(part) = held.weld.as_mut() {
                 part.density = physical;
             }
-        } else if let Some(root) = self.linked_to.get(&local).copied() {
-            if let Some(held) = self.prims.get_mut(&root) {
-                if let Some(child) = held.children.iter_mut().find(|c| c.local == local) {
-                    child.actor.sim_density = clamped;
-                    child.part.density = physical;
-                }
-            }
+        } else if let Some(root) = self.linked_to.get(&local).copied()
+            && let Some(held) = self.prims.get_mut(&root)
+            && let Some(child) = held.children.iter_mut().find(|c| c.local == local)
+        {
+            child.actor.sim_density = clamped;
+            child.part.density = physical;
         }
         if let Some(root) = dirty_root {
             // `MarkLinksetDirty`: the rebuild runs at the top of the next
@@ -2414,13 +2413,12 @@ impl RegionScene {
             .linked_to
             .get(&local)
             .and_then(|root| self.prims.get_mut(root))
+            && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
         {
-            if let Some(child) = held.children.iter_mut().find(|child| child.local == local) {
-                child.actor.friction = friction;
-                child.actor.restitution = restitution;
-                child.part.friction = friction;
-                child.part.restitution = restitution;
-            }
+            child.actor.friction = friction;
+            child.actor.restitution = restitution;
+            child.part.friction = friction;
+            child.part.restitution = restitution;
         }
         // The root's body, and the placed box a non-physical part wakes around.
         let Some(held) = self.prims.get(&root) else {
@@ -2436,11 +2434,11 @@ impl RegionScene {
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
         // Bounds: the id is one this system issued, not an index.
         unsafe {
-            if let Some(law) = self.sink.law() {
-                if !law.set_part_material(id, local, (friction, restitution)) {
-                    JPH_BodyInterface_SetFriction(self.bodies, id, friction);
-                    JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
-                }
+            if let Some(law) = self.sink.law()
+                && !law.set_part_material(id, local, (friction, restitution))
+            {
+                JPH_BodyInterface_SetFriction(self.bodies, id, friction);
+                JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
             }
             // `WakeBody` (1370–1374): the root, when it is physical and not
             // waiting for its first activation.
