@@ -537,6 +537,12 @@ mod tests {
             let Some((origin, length, count)) = case.cast else {
                 continue;
             };
+            // The recorded cast asks the count the production cast will use:
+            // `MakeRootAgent` passes `PhysNumberCollisions` (`ScenePresence.cs`
+            // 1421 and 1556). A mis-set constant would truncate the
+            // eighteen-hit column while every comparison below still ran on
+            // the recording's own count.
+            assert_eq!(count, PHYS_NUMBER_COLLISIONS, "{}: cast count", case.name);
             let got = physics
                 .arrival_ray(origin, length, count)
                 .expect("answered on the thread");
