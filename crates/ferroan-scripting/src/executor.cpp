@@ -3229,17 +3229,21 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         //   the script completes, taking the returned values with it, while
         //   a direct resume leaves them on the handler's stack for the
         //   entry to read.
-        // The slice bound stops a script that keeps breaking from spinning
-        // this call; the breaker sections' breaks plus the completion stay
-        // well inside it. It does not stop a script that loops without
-        // breaking: lua_resume does not return until the chunk completes,
-        // yields, breaks or errors, and the engine's interrupt callback is
-        // inert outside a handler scope (Script::interruptHandler returns
-        // early, Script.cpp 907-915), so the windowed host's quanta cutoff
-        // is not there to fire. The deadline guard bounds the loop's wall
-        // time instead: the hook ends a run that never completes at the next
-        // safepoint, and the entry reports the cutoff through its own limit
-        // id. The memory guard bounds what the loop retains: its allocation
+        // The loop carries no resume cap (P4.28a4 third re-review): it
+        // resumes after every break, exactly as the pinned loop does, so a
+        // finite script's voluntary breaks never exhaust a bound — the
+        // eight-resume cap this entry carried failed the review's own
+        // scenario, seven breaks passing and eight failing with "conformance
+        // script did not finish". What stops a script that keeps breaking or
+        // never completes is the wall-time bound: lua_resume does not return
+        // until the chunk completes, yields, breaks or errors, and the
+        // engine's interrupt callback is inert outside a handler scope
+        // (Script::interruptHandler returns early, Script.cpp 907-915), so
+        // the windowed host's quanta cutoff is not there to fire. The
+        // deadline guard bounds the loop's wall time: the hook ends a run
+        // that never completes at the next safepoint — a break at a
+        // yieldable point or an uncatchable kill deeper than one — and the
+        // entry reports the cutoff through its own limit id. The memory guard bounds what the loop retains: its allocation
         // callback enforces the script's memory limit with the engine's own
         // accounting, and the entry reports a refused growth through its own
         // limit id. The run carries no quanta window, as the bare VM's has
@@ -3258,7 +3262,12 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             // breach reports below with the code the callback's refusals
             // use.
             if (!memory_guard.breached()) {
-                for (int slice = 0; slice < 8; slice += 1) {
+                // The pinned loop: resume, loop while LUA_BREAK, then read
+                // the last value off the completed thread's stack
+                // (SLConformance.test.cpp 331-344). The loop ends only on a
+                // non-break status or the deadline's cut, so every exit
+                // path reports below.
+                for (;;) {
                     status = lua_resume(handler, nullptr, 0);
                     if (guard.cut()) {
                         // The hook cut this run: any LUA_BREAK it left belongs
@@ -3300,10 +3309,10 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             write_cstr(err, err_cap, kConformanceTimeBoundMessage);
             return 3;
         }
-        if (status == LUA_BREAK) {
-            write_cstr(err, err_cap, "conformance script did not finish");
-            return 1;
-        }
+        // A LUA_BREAK status cannot reach this point: the loop above ends
+        // only on a non-break status or the deadline's cut, and the cut
+        // reports ahead of here (P4.28a4 third re-review removed the
+        // resume cap that made "did not finish" reachable).
         if (status == LUA_YIELD) {
             write_cstr(err, err_cap, "thread yielded unexpectedly");
             return 1;

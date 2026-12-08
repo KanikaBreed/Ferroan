@@ -701,6 +701,28 @@ fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
     worker.stop().unwrap();
 }
 
+/// The resume loop resumes after every break, as the pinned loop does
+/// (`tests/SLConformance.test.cpp` 331-338): the third re-review's scenario —
+/// voluntary `breaker()` calls past the eight-resume cap this entry used to
+/// carry — completes instead of failing with "conformance script did not
+/// finish". Seven breaks passed under the cap and eight failed it; twelve
+/// breaks here stay far inside the wall-time bound, which is the only stop
+/// for a script that keeps breaking.
+#[test]
+fn voluntary_breaks_beyond_the_old_cap_still_complete() {
+    let mut worker = ScriptThread::start().unwrap();
+    let mut source = String::new();
+    for _ in 0..12 {
+        source.push_str("breaker()\n");
+    }
+    source.push_str("return \"OK\"\n");
+    let run = worker
+        .run_conformance(source.as_bytes(), "breaks.lua", ConformanceCase::LLEvents)
+        .expect("twelve voluntary breaks must complete");
+    assert_eq!(run.result, b"OK");
+    worker.stop().unwrap();
+}
+
 /// The integer helper refuses what the pin's straight `int64` cast leaves
 /// undefined, and keeps the pinned result for representable inputs. Each
 /// probe runs on its own, so a failure names the expression.
