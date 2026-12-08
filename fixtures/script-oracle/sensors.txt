@@ -1,0 +1,50 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 637e8439772f404f76aa063061b3e0a2e7e67ece630487a3b41d15f9fbbecdee
+prim Prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 at 12.5 40 23
+viewer near 00000000-0000-0000-0000-000000003333 at 12.5 50 23
+viewer far 00000000-0000-0000-0000-000000004444 at 100 200 23
+section repeater
+repeaters after arm 1
+held after arm 1
+saved type 1 range 20 arc 3.1415927 rate 3600
+repeaters after rearm 1
+held after rearm 1
+saved type 1 range 30 arc 3.1415927 rate 3600
+repeaters after rate0 0
+held after rate0 0
+saved type 1 range 20 arc 3.1415927 rate 0
+section sensor
+repeaters after hit-armed 1
+sweeps 1
+detects 1
+detect 0 key 00000000-0000-0000-0000-000000003333 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23
+repeaters after removal 0
+section no-sensor
+repeaters after miss-armed 1
+sweeps 1
+detects 0
+repeaters after removal 0
+event STATE_ENTRY ran
+event LISTEN ran
+event LISTEN ran
+event LISTEN ran
+event SENSOR ran
+event LISTEN ran
+event NO_SENSOR ran
+said 0 61726d6564
+said 7 643a726561726d
+said 0 726561726d6564
+said 7 643a7261746530
+said 0 7261746530
+said 7 643a686974
+said 0 6869742d61726d6564
+said 0 73656e736f722031
+said 0 64657465637420302030303030303030302d303030302d303030302d303030302d303030303030303033333333207465737466697273746e616d6520746573746c6173746e616d652031
+said 0 72656d6f766564
+said 7 643a6d697373
+said 0 6d6973732d61726d6564
+said 0 6e6f5f73656e736f72
+said 0 72656d6f766564
+queue 0
+repeaters after end 0

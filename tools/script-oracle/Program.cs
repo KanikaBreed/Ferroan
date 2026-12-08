@@ -26,9 +26,18 @@
 //                    then the owner answers the pin's llRequestPermissions
 //                    question with the bit asked for and the call proceeds,
 //                    leaving the Control record the take writes.
+//   sensors.txt      P4.19d's sensors: llSensorRepeat holds one repeater in the
+//                    plugin and a re-arm replaces it, a rate of 0 removes it,
+//                    and the repeat's own sweep posts sensor with one detect
+//                    record per hit (the near viewer, the far viewer out of
+//                    range) and no_sensor with none when the range finds
+//                    nothing. The sweep runs on the pin's process-wide
+//                    PhloxAsyncCmdHandlerThread, the real pump; the handler's
+//                    llSensorRemove ends it, and a window after the removal
+//                    proves no second sweep.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt and permissions.txt
-// joined in that order.
+// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt
+// and sensors.txt joined in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -46,6 +55,7 @@ using InWorldz.Phlox.VM;
 using Nini.Config;
 using OpenMetaverse;
 using Phlox.ScriptEngine;
+using Phlox.ScriptEngine.AsyncCommand.Plugins;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Chat;
@@ -87,6 +97,47 @@ internal static class Program
         + "    run_time_permissions(integer mask)\n    {\n"
         + "        llSay(0, \"grant \" + (string)mask);\n"
         + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
+        + "    }\n}\n";
+
+    // P4.19d: the repeater facts and the two sweeps. state_entry arms a repeat a
+    // clock hour out, so no sweep of its own can come while the recorder reads the
+    // plugin; the driving lines re-arm it (a replacement), remove it with a rate of
+    // 0, then arm the hit repeat (2 s, range 20: the near viewer at 10 m is the one
+    // hit) and the miss repeat (2 s, range 2: nothing is that close). Each sweep's
+    // handler reports what the event carried and ends the repeat with
+    // llSensorRemove, so exactly one sweep posts per phase.
+    private const string SensorsScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llListen(7, \"\", NULL_KEY, \"\");\n"
+        + "        llSensorRepeat(\"\", NULL_KEY, AGENT, 20.0, PI, 3600.0);\n"
+        + "        llSay(0, \"armed\");\n"
+        + "    }\n"
+        + "    listen(integer channel, string name, key id, string message)\n    {\n"
+        + "        if (message == \"d:rearm\")\n        {\n"
+        + "            llSensorRepeat(\"\", NULL_KEY, AGENT, 30.0, PI, 3600.0);\n"
+        + "            llSay(0, \"rearmed\");\n        }\n"
+        + "        else if (message == \"d:rate0\")\n        {\n"
+        + "            llSensorRepeat(\"\", NULL_KEY, AGENT, 20.0, PI, 0.0);\n"
+        + "            llSay(0, \"rate0\");\n        }\n"
+        + "        else if (message == \"d:hit\")\n        {\n"
+        + "            llSensorRepeat(\"\", NULL_KEY, AGENT, 20.0, PI, 2.0);\n"
+        + "            llSay(0, \"hit-armed\");\n        }\n"
+        + "        else if (message == \"d:miss\")\n        {\n"
+        + "            llSensorRepeat(\"\", NULL_KEY, AGENT, 2.0, PI, 2.0);\n"
+        + "            llSay(0, \"miss-armed\");\n        }\n"
+        + "    }\n"
+        + "    sensor(integer number)\n    {\n"
+        + "        llSay(0, \"sensor \" + (string)number);\n"
+        + "        integer i;\n"
+        + "        for (i = 0; i < number; i++)\n"
+        + "            llSay(0, \"detect \" + (string)i + \" \" + llDetectedKey(i) + \" \" + llDetectedName(i) + \" \" + (string)llDetectedType(i));\n"
+        + "        llSensorRemove();\n"
+        + "        llSay(0, \"removed\");\n"
+        + "    }\n"
+        + "    no_sensor()\n    {\n"
+        + "        llSay(0, \"no_sensor\");\n"
+        + "        llSensorRemove();\n"
+        + "        llSay(0, \"removed\");\n"
         + "    }\n}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
@@ -218,12 +269,14 @@ internal static class Program
         string flood;
         string reset;
         string permissions;
+        string sensors;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             reset = RunReset(revision, yengine);
             permissions = RunPermissions(revision, yengine);
+            sensors = RunSensors(revision, yengine);
         }
         catch (Exception e)
         {
@@ -236,7 +289,8 @@ internal static class Program
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] resetBytes = utf8.GetBytes(reset);
         byte[] permissionsBytes = utf8.GetBytes(permissions);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).ToArray())) + "\n";
+        byte[] sensorsBytes = utf8.GetBytes(sensors);
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(sensorsBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -246,6 +300,8 @@ internal static class Program
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("permissions.txt", permissionsBytes),
             ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
+            ("sensors.txt", sensorsBytes),
+            ("sensors.lsl", utf8.GetBytes(SensorsScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -572,7 +628,7 @@ internal static class Program
     /// </summary>
     private static Section RunStateChange(bool yengine, ref ulong now)
     {
-        using var h = ResetHarness(yengine);
+        using var h = DriveHarness(yengine);
         UUID item = h.RezScript(ResetScripts[0].Source);
         var tap = new EventTap(h, item);
         var exe = ExeScheduler(h);
@@ -627,7 +683,7 @@ internal static class Program
     /// </summary>
     private static Section RunTimer(bool yengine, ref ulong now)
     {
-        using var h = ResetHarness(yengine);
+        using var h = DriveHarness(yengine);
         UUID item = h.RezScript(ResetScripts[1].Source);
         var tap = new EventTap(h, item);
         var exe = ExeScheduler(h);
@@ -706,7 +762,7 @@ internal static class Program
     /// </summary>
     private static Section RunGlobalsReset(bool yengine, ref ulong now)
     {
-        using var h = ResetHarness(yengine);
+        using var h = DriveHarness(yengine);
         UUID item = h.RezScript(ResetScripts[2].Source);
         var tap = new EventTap(h, item);
         var exe = ExeScheduler(h);
@@ -769,7 +825,7 @@ internal static class Program
     /// </summary>
     private static Section RunResetStorm(bool yengine, ref ulong now)
     {
-        using var h = ResetHarness(yengine);
+        using var h = DriveHarness(yengine);
         UUID item = h.RezScript(ResetScripts[3].Source);
         var tap = new EventTap(h, item);
         if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
@@ -922,14 +978,292 @@ internal static class Program
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
     }
 
+    // ── The sensors (P4.19d) ──────────────────────────────────────────────────
+
+    /// <summary>
+    /// P4.19d: the repeater the plugin holds and the two sweeps it posts. The
+    /// arm, the re-arm and the rate-0 call are read from the plugin itself
+    /// (<c>SensorRepeat.RepeatersFor</c> and <c>RepeaterCount</c>, the pin's own
+    /// "tests and the leak check" accessors) and from the SensorRepeat record
+    /// <c>llSensorRepeat</c> writes into the script's state
+    /// (<c>LSLSystemAPI.llSensorRepeat</c>, <c>RuntimeState.MiscAttr.SensorRepeat</c>),
+    /// so the recording carries what the engine holds, not the recorder's
+    /// constants. The two sweeps are the repeat's own: the process-wide
+    /// PhloxAsyncCmdHandlerThread polls <c>CheckSenseRepeaterEvents</c> every
+    /// 100 ms and the sweep is a scene query (<c>SensorRepeat.SensorSweep</c>,
+    /// <c>doAgentSensor</c>), not a physics cast. The hit repeat (range 20)
+    /// finds the near viewer at 10 m and not the far viewer, so the posted
+    /// <c>sensor</c> event carries exactly one detect record; the miss repeat
+    /// (range 2) finds nothing and posts <c>no_sensor</c> with none. Each
+    /// handler ends the repeat with <c>llSensorRemove</c>, and a window longer
+    /// than the rate after the removal proves no second sweep posted. Each
+    /// sweep is posted from the pin's pump thread, so the recorder stops
+    /// pumping for the rate second before each wait: the post waits in the
+    /// pending list and the tap wraps it before the first pass delivers it.
+    /// Each wait ends at the handler's own "removed" and the tap's completion
+    /// record — the scheduler writes the record in the passes after the
+    /// handler's last say — and the detect records are the posted event's own
+    /// <c>DetectVars</c>, snapshotted by the tap when it first saw the event.
+    /// </summary>
+    private static string RunSensors(string revision, bool yengine)
+    {
+        using var h = DriveHarness(yengine);
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        // The near viewer stands 10 m from the prim, the far viewer away: the
+        // range-20 sweep hits the near one and only it, the range-2 sweep nothing.
+        Viewer(h, NearId, NearAt);
+        Viewer(h, FarId, FarAt);
+
+        UUID item = h.RezScriptInto(part, SensorsScript);
+        var tap = new EventTap(h, item);
+        SensorRepeat plugin = h.Engine.AsyncCommands.SensorRepeatPlugin;
+
+        // The repeater facts: the arm holds one, the re-arm replaces it, and a
+        // rate of 0 removes it. The armed repeat is a clock hour out, so no
+        // sweep of its own comes while the recorder reads the plugin.
+        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && CountSaid(h, "armed") == 1, Cap))
+            throw new InvalidOperationException("the sensor script did not finish state_entry: " + h.Diagnose(item));
+        int afterArm = plugin.RepeatersFor(item);
+        int heldArm = plugin.RepeaterCount;
+        Require(afterArm == 1 && heldArm == 1,
+            "the arm holds " + afterArm + " repeaters for the item and " + heldArm + " in all");
+        string savedArm = SavedSensorRecord(h, item);
+
+        Drive(h, "d:rearm");
+        if (!tap.PumpUntil(() => CountSaid(h, "rearmed") == 1, Cap))
+            throw new InvalidOperationException("the re-arm never ran: " + h.Diagnose(item));
+        int afterRearm = plugin.RepeatersFor(item);
+        int heldRearm = plugin.RepeaterCount;
+        Require(afterRearm == 1 && heldRearm == 1,
+            "the re-arm left " + afterRearm + " repeaters for the item and " + heldRearm + " in all");
+        string savedRearm = SavedSensorRecord(h, item);
+
+        Drive(h, "d:rate0");
+        if (!tap.PumpUntil(() => CountSaid(h, "rate0") == 1, Cap))
+            throw new InvalidOperationException("the rate-0 call never ran: " + h.Diagnose(item));
+        int afterRate0 = plugin.RepeatersFor(item);
+        int heldRate0 = plugin.RepeaterCount;
+        Require(afterRate0 == 0 && heldRate0 == 0,
+            "the rate-0 call left " + afterRate0 + " repeaters for the item and " + heldRate0 + " in all");
+        string savedRate0 = SavedSensorRecord(h, item);
+
+        // The hit: the repeat's own sweep, about a rate second after the arm,
+        // posts sensor with the one detect record of the near viewer. The sweep
+        // is posted from the pin's pump thread, the one thread that is not this
+        // tool's, and a post delivered between two of the tool's passes would
+        // run its handler before the tap could wrap it — so the tool stops
+        // pumping for the rate second: the post waits in the pending list, and
+        // the first pass after the sleep scans the list (the tap wraps every
+        // event it finds there) before it delivers anything.
+        Drive(h, "d:hit");
+        if (!tap.PumpUntil(() => CountSaid(h, "hit-armed") == 1, Cap))
+            throw new InvalidOperationException("the hit repeat was never armed: " + h.Diagnose(item));
+        int hitArmed = plugin.RepeatersFor(item);
+        Require(hitArmed == 1, "the hit repeat holds " + hitArmed + " repeaters");
+        // Three seconds: the rate is 2 s and the pump polls every 100 ms, so
+        // the sweep posts well inside the sleep and never while the tool pumps.
+        Thread.Sleep(3000);
+        // The wait is the handler's own "removed" and the tap's completion
+        // record: the scheduler completes an event — it calls the wrapped
+        // Completed the tap records — in the passes after the handler's last
+        // say, so a trace read the moment the say appears is read before the
+        // engine is done with the event. A miss is a fast, named failure
+        // carrying the scene state, never a silent one.
+        if (!tap.PumpUntil(() => CountSaid(h, "removed") == 1
+                && tap.Finished(SupportedEventList.Events.SENSOR), Cap))
+            throw new InvalidOperationException("the hit sweep never posted a recorded sensor event: " + SensorDiagnose(h, tap, item));
+        IReadOnlyList<DetectVariables[]> hitSweeps = tap.DetectsOf(SupportedEventList.Events.SENSOR);
+        Require(hitSweeps.Count == 1, hitSweeps.Count == 0
+            ? "the handler ran but no sensor event was recorded: " + SensorDiagnose(h, tap, item)
+            : "the sensor trace holds " + hitSweeps.Count + " events, not one");
+        if (hitSweeps[0].Length != 1)
+            throw new InvalidOperationException(
+                "the sensor event carries " + hitSweeps[0].Length + " detect records, not one per hit");
+        DetectVariables detect = hitSweeps[0][0];
+        Require(detect.Key == NearId.ToString(), "the detect names " + detect.Key + ", not the near viewer");
+        Require(detect.Name == "testfirstname testlastname", "the detect names " + detect.Name);
+        Require(detect.Type == 1, "the detect type is " + detect.Type + ", not the agent's 1");
+        Require(Vector3.Distance(detect.Pos, NearAt) <= 0.01f,
+            "the detect position " + V(detect.Pos) + " is not the near viewer's " + V(NearAt));
+        // A window longer than the rate: had the removal failed, the next sweep
+        // would have posted here, and the handler would have run again.
+        tap.PumpFor(TimeSpan.FromMilliseconds(2500));
+        Require(CountSaid(h, "removed") == 1, "the sensor handler ran again after the removal");
+        Require(tap.DetectsOf(SupportedEventList.Events.SENSOR).Count == 1,
+            "a second sensor event posted after the removal");
+        int sensorSweeps = tap.DetectsOf(SupportedEventList.Events.SENSOR).Count;
+        Require(plugin.RepeatersFor(item) == 0, "the repeater survived the handler's llSensorRemove");
+
+        // The miss: the same repeat path with a range nothing is within, so the
+        // sweep posts no_sensor with no detect records. The sleep and the wait
+        // are the hit's: the handler's own say and the tap's completion record.
+        Drive(h, "d:miss");
+        if (!tap.PumpUntil(() => CountSaid(h, "miss-armed") == 1, Cap))
+            throw new InvalidOperationException("the miss repeat was never armed: " + h.Diagnose(item));
+        int missArmed = plugin.RepeatersFor(item);
+        Require(missArmed == 1, "the miss repeat holds " + missArmed + " repeaters");
+        Thread.Sleep(3000);
+        if (!tap.PumpUntil(() => CountSaid(h, "removed") == 2
+                && tap.Finished(SupportedEventList.Events.NO_SENSOR), Cap))
+            throw new InvalidOperationException("the miss sweep never posted a recorded no_sensor event: " + SensorDiagnose(h, tap, item));
+        IReadOnlyList<DetectVariables[]> missSweeps = tap.DetectsOf(SupportedEventList.Events.NO_SENSOR);
+        Require(missSweeps.Count == 1, missSweeps.Count == 0
+            ? "the handler ran but no no_sensor event was recorded: " + SensorDiagnose(h, tap, item)
+            : "the no_sensor trace holds " + missSweeps.Count + " events, not one");
+        Require(missSweeps[0].Length == 0,
+            "the no_sensor event carries " + missSweeps[0].Length + " detect records, not none");
+        tap.PumpFor(TimeSpan.FromMilliseconds(2500));
+        Require(CountSaid(h, "removed") == 2, "the no_sensor handler ran again after the removal");
+        Require(tap.DetectsOf(SupportedEventList.Events.NO_SENSOR).Count == 1,
+            "a second no_sensor event posted after the removal");
+        int missSensorSweeps = tap.DetectsOf(SupportedEventList.Events.NO_SENSOR).Count;
+        Require(plugin.RepeatersFor(item) == 0, "the repeater survived the handler's llSensorRemove");
+
+        Require(h.RunStateOf(item) == "Waiting", "the sensor script is " + h.RunStateOf(item));
+        int heldEnd = plugin.RepeaterCount;
+        Require(heldEnd == 0, "the run left " + heldEnd + " repeaters held");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(SensorsScript))));
+        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
+        Line(sb, "viewer near " + NearId + " at " + V(NearAt));
+        Line(sb, "viewer far " + FarId + " at " + V(FarAt));
+        Line(sb, "section repeater");
+        Line(sb, "repeaters after arm " + afterArm);
+        Line(sb, "held after arm " + heldArm);
+        Line(sb, "saved " + savedArm);
+        Line(sb, "repeaters after rearm " + afterRearm);
+        Line(sb, "held after rearm " + heldRearm);
+        Line(sb, "saved " + savedRearm);
+        Line(sb, "repeaters after rate0 " + afterRate0);
+        Line(sb, "held after rate0 " + heldRate0);
+        Line(sb, "saved " + savedRate0);
+        Line(sb, "section sensor");
+        Line(sb, "repeaters after hit-armed " + hitArmed);
+        Line(sb, "sweeps " + sensorSweeps);
+        Line(sb, "detects " + hitSweeps[0].Length);
+        for (int d = 0; d < hitSweeps[0].Length; d++)
+            Line(sb, "detect " + d + " key " + hitSweeps[0][d].Key
+                 + " name " + Hex(Encoding.UTF8.GetBytes(hitSweeps[0][d].Name ?? string.Empty))
+                 + " type " + hitSweeps[0][d].Type + " pos " + V(hitSweeps[0][d].Pos));
+        Line(sb, "repeaters after removal " + plugin.RepeatersFor(item));
+        Line(sb, "section no-sensor");
+        Line(sb, "repeaters after miss-armed " + missArmed);
+        Line(sb, "sweeps " + missSensorSweeps);
+        Line(sb, "detects " + missSweeps[0].Length);
+        Line(sb, "repeaters after removal " + plugin.RepeatersFor(item));
+        foreach (string e in tap.Log) Line(sb, "event " + e);
+        foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "queue " + tap.Queue().Count);
+        Line(sb, "repeaters after end " + heldEnd);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The SensorRepeat record the arm writes into the script's state
+    /// (<c>LSLSystemAPI.llSensorRepeat</c> stores the call's own arguments: name,
+    /// id, type, range, arc, rate), as "type T range R arc A rate RT". The name
+    /// and the id are required to be the empty name and NULL_KEY the script
+    /// passed, so the line carries only the fields the phases change.
+    /// </summary>
+    private static string SavedSensorRecord(SchedulerHarness h, UUID item)
+    {
+        object state = h.StateOf(item) ?? throw new InvalidOperationException("the script has no state");
+        var misc = (IDictionary)state.GetType().GetField("MiscAttributes")!.GetValue(state)!;
+        int attr = (int)RuntimeState.MiscAttr.SensorRepeat;
+        if (!misc.Contains(attr))
+            throw new InvalidOperationException("the arm left no SensorRepeat record");
+        object[] record = (object[])misc[attr]!;
+        if (record.Length != 6)
+            throw new InvalidOperationException("the SensorRepeat record holds " + record.Length + " values, not six");
+        Require((string)record[0] == string.Empty, "the saved name is not the empty name");
+        Require((string)record[1] == UUID.Zero.ToString(), "the saved id is not NULL_KEY");
+        int type = (int)record[2];
+        float range = (float)record[3];
+        float arc = (float)record[4];
+        float rate = (float)record[5];
+        return "type " + type + " range " + F(range) + " arc " + F(arc) + " rate " + F(rate);
+    }
+
+    /// <summary>
+    /// Everything a failed sensor sweep can be judged by: the whole chat, the
+    /// tap's completion log and the hook's call count, and the scene as the
+    /// sweep saw it — every presence's id, name, the child, transit, deleted
+    /// and god flags <c>doAgentSensor</c> filters on, and its position, beside
+    /// the prim's and the plugin's count for the item.
+    /// </summary>
+    private static string SensorDiagnose(SchedulerHarness h, EventTap tap, UUID item)
+    {
+        var sb = new StringBuilder();
+        sb.Append("said [");
+        bool first = true;
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            sb.Append(first ? string.Empty : ", ");
+            first = false;
+            sb.Append(channel).Append(':').Append(message);
+        }
+        sb.Append("] hookCalls ").Append(tap.HookCalls);
+        sb.Append(" tapEvents [").Append(string.Join(", ", tap.Log)).Append(']');
+        sb.Append(" saw [").Append(string.Join(", ", tap.Saw)).Append(']');
+        sb.Append(" pending:").Append(tap.PendingDump());
+        sb.Append(' ').Append(MasterState(h));
+        sb.Append(" runState ").Append(h.RunStateOf(item));
+        var prim = h.Scene.GetSceneObjectPart(Source);
+        sb.Append(" prim ").Append(prim is null ? "MISSING" : V(prim.AbsolutePosition));
+        sb.Append(" repeaters ").Append(h.Engine.AsyncCommands.SensorRepeatPlugin.RepeatersFor(item));
+        foreach (var p in h.Scene.GetScenePresences())
+            sb.Append(" presence ").Append(p.UUID)
+              .Append(" name ").Append(p.Name)
+              .Append(" child ").Append(p.IsChildAgent)
+              .Append(" transit ").Append(p.IsInTransit)
+              .Append(" deleted ").Append(p.IsDeleted)
+              .Append(" god ").Append(p.IsGod)
+              .Append(" at ").Append(V(p.AbsolutePosition));
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The master scheduler's thread state. It is the one engine thread that pumps both
+    /// schedulers besides the recorder, and the harness stops it (the pin's
+    /// SchedulerHarness keeps it only for a test that asks); a failure quotes it, because a
+    /// live master thread would deliver and complete a posted event between the recorder's
+    /// passes, on a thread the tap's scans never run on.
+    /// </summary>
+    private static string MasterState(SchedulerHarness h)
+    {
+        object ms = h.Engine.GetType()
+            .GetField("m_MasterScheduler", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?.GetValue(h.Engine);
+        if (ms == null) return "master none";
+        Type t = ms.GetType();
+        object stop = t.GetField("m_Stop", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(ms);
+        Thread thread = t.GetField("m_Thread", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(ms) as Thread;
+        bool alive = thread != null && thread.IsAlive;
+        return "master stop=" + stop + " alive=" + alive
+               + (alive ? " " + (thread!.Name ?? "tid" + thread.ManagedThreadId) : string.Empty);
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// A harness for the reset run: the chat throttle off, so that only the reset throttle can put a
-    /// script to sleep, and no per-script listen-event cap, so the few driving lines are never refused
-    /// whatever the frozen clock does to a rate window.
+    /// A harness for the runs driven by lines of chat (P4.19g's reset and P4.19d's
+    /// sensors): the chat throttle off, so that only a throttle of the run's own can
+    /// put a script to sleep, and no per-script listen-event cap, so the driving
+    /// lines are never refused whatever the clock or a rate window does.
     /// </summary>
-    private static SchedulerHarness ResetHarness(bool yengine)
+    private static SchedulerHarness DriveHarness(bool yengine)
     {
         var h = new SchedulerHarness(
             cfg => cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false"), withYEngine: yengine);
@@ -965,7 +1299,7 @@ internal static class Program
 
     private static void Require(bool ok, string problem)
     {
-        if (!ok) throw new InvalidOperationException("script oracle reset run: " + problem);
+        if (!ok) throw new InvalidOperationException("script oracle run: " + problem);
     }
 
     private static void RequireEngines(SchedulerHarness h, bool yengine)
@@ -1011,7 +1345,9 @@ internal sealed class EventTap
     private readonly MethodInfo m_exeWork;
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
-    private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
+    private readonly List<(SupportedEventList.Events Type, bool Ran, DetectVariables[] Detects)> m_done = new();
+    private readonly List<string> m_sawLog = new();
+    private int m_hookCalls;
 
     public EventTap(SchedulerHarness h, UUID item)
     {
@@ -1039,16 +1375,60 @@ internal sealed class EventTap
         WorkArrivedDelegate original = (WorkArrivedDelegate)field.GetValue(m_exe) ?? (() => { });
         WorkArrivedDelegate hooked = () =>
         {
+            Interlocked.Increment(ref m_hookCalls);
             original();
             Tap();
         };
         field.SetValue(m_exe, hooked);
     }
 
+    /// <summary>How many times the scheduler called the hooked work-arrived callback: a post the
+    /// hook never saw did not go through it, and a sensor failure quotes this number.</summary>
+    public int HookCalls => Volatile.Read(ref m_hookCalls);
+
+    /// <summary>Every event the tap first saw in the pending list, in order, with the thread that saw it.</summary>
+    public IReadOnlyList<string> Saw
+    {
+        get { lock (m_sawLog) return m_sawLog.ToArray(); }
+    }
+
+    /// <summary>The pending list as it stands: each post's item, event type, whether its Completed is
+    /// set, and whether the tap has seen it. A sweep's event missing from here and from the done log
+    /// left the list without ever being scanned.</summary>
+    public string PendingDump()
+    {
+        object queue = m_pending.GetValue(m_exe)!;
+        lock (queue)
+        {
+            var sb = new StringBuilder();
+            foreach (object pe in (IEnumerable)queue)
+            {
+                var itemId = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
+                var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
+                sb.Append(" pe ").Append(itemId == m_item ? "item" : itemId.ToString())
+                  .Append(' ').Append(evt.EventType)
+                  .Append(evt.Completed == null ? " unwrapped" : " wrapped")
+                  .Append(m_seen.Contains(evt) ? " seen" : " unseen");
+            }
+            return sb.Length == 0 ? " pe none" : sb.ToString();
+        }
+    }
+
     /// <summary>Completed events in order: the type, and "ran" or "dropped".</summary>
     public IEnumerable<string> Log
     {
         get { lock (m_done) return m_done.Select(d => d.Type + (d.Ran ? " ran" : " dropped")).ToArray(); }
+    }
+
+    /// <summary>
+    /// The detect records the completed events of one type carried, in completion
+    /// order. The snapshot is the posted event's own <c>DetectVars</c>, taken when
+    /// the tap first saw the event in the pending list: the scheduler does not
+    /// change them, and a sweep's records are what the sensor run records.
+    /// </summary>
+    public IReadOnlyList<DetectVariables[]> DetectsOf(SupportedEventList.Events type)
+    {
+        lock (m_done) return m_done.Where(d => d.Type == type).Select(d => d.Detects ?? Array.Empty<DetectVariables>()).ToArray();
     }
 
     public bool Finished(SupportedEventList.Events type)
@@ -1100,16 +1480,21 @@ internal sealed class EventTap
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
                 if (item != m_item || !m_seen.Add(evt)) continue;
+                lock (m_sawLog) m_sawLog.Add(evt.EventType + " @ " + ThreadName());
+                DetectVariables[] detects = evt.DetectVars;
                 Action earlier = evt.Completed;
                 evt.Completed = () =>
                 {
                     bool ran = ReferenceEquals(RunningEvent(), evt);
-                    lock (m_done) m_done.Add((evt.EventType, ran));
+                    lock (m_done) m_done.Add((evt.EventType, ran, detects));
                     earlier?.Invoke();
                 };
             }
         }
     }
+
+    private static string ThreadName()
+        => Thread.CurrentThread.Name ?? ("tid" + Thread.CurrentThread.ManagedThreadId);
 
     private void CheckRunning()
     {

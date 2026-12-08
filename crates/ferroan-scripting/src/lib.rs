@@ -86,6 +86,7 @@ mod executor;
 mod number;
 mod object;
 mod permissions;
+mod sensors;
 mod slots;
 mod stats;
 mod thread;
