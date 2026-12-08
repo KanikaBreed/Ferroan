@@ -2169,7 +2169,9 @@ seen = 1
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{base64}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{base64}").as_bytes()
+            ),
             digest.trim()
         );
 
@@ -2328,7 +2330,10 @@ seen = 1
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/base64.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
 

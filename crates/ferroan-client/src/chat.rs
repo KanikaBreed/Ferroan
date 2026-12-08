@@ -895,7 +895,9 @@ mod tests {
         let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
-            sha256_hex(format!("{text}{flood}{strings}{overflow}{reset}{permissions}{base64}").as_bytes()),
+            sha256_hex(
+                format!("{text}{flood}{strings}{overflow}{reset}{permissions}{base64}").as_bytes()
+            ),
             digest.trim()
         );
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
