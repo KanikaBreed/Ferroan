@@ -114,6 +114,17 @@ mod tests {
                     )
                 })
         }
+
+        /// The section's step lines as their (name, elapsed) sequence in the
+        /// recorded order, so a test can pin the sequence exactly: an added,
+        /// dropped, duplicated or reordered step line fails the pin instead of
+        /// passing unseen behind a key lookup.
+        fn step_keys(&self) -> Vec<(&str, u64)> {
+            self.steps
+                .iter()
+                .map(|step| (step.name.as_str(), step.elapsed))
+                .collect()
+        }
     }
 
     /// The recorded wake phrase: `none` when the engine arms nothing, else the
@@ -316,6 +327,11 @@ mod tests {
         // 200).
         let floor = &parts[0];
         assert_eq!(
+            floor.step_keys(),
+            [("step", 90u64), ("step", 100u64)],
+            "the floor section's step lines are not exactly its two steps, in order"
+        );
+        assert_eq!(
             floor.floor.as_deref(),
             Some("0.1"),
             "the engine's timer floor is not 0.1 s"
@@ -361,6 +377,11 @@ mod tests {
         // two stops the timer is armed again, so the second stop stops a live
         // timer.
         let stop = &parts[1];
+        assert_eq!(
+            stop.step_keys(),
+            [("step", 1000u64), ("step", 2000u64)],
+            "the stop section's step lines are not exactly its two steps, in order"
+        );
         assert_eq!(
             stop.armed,
             [(500, 1, Some(500)), (500, 1, Some(1500))],
@@ -415,6 +436,17 @@ mod tests {
         // nothing, and the step at 5100 ticks again; that tick's delivery
         // re-arms at 5100 for the wake at 5200.
         let queued = &parts[2];
+        assert_eq!(
+            queued.step_keys(),
+            [
+                ("step", 100u64),
+                ("step", 200u64),
+                ("deliver", 5000u64),
+                ("step", 5099u64),
+                ("step", 5100u64),
+            ],
+            "the queued section's step lines are not exactly its five lines, in order"
+        );
         assert_eq!(
             queued.armed,
             [(100, 1, Some(100))],
@@ -482,6 +514,16 @@ mod tests {
         // new timer ticks at 5500 - not at the replaced one's schedule - and a
         // step at 5499 ticks nothing.
         let replace = &parts[3];
+        assert_eq!(
+            replace.step_keys(),
+            [
+                ("step", 100u64),
+                ("rearm", 5000u64),
+                ("step", 5499u64),
+                ("step", 5500u64),
+            ],
+            "the replace section's step lines are not exactly its four lines, in order"
+        );
         assert_eq!(
             replace.armed,
             [(100, 1, Some(100))],
