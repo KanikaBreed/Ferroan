@@ -11,7 +11,8 @@
 //!
 //! The comparison reads a fixture or received file up to
 //! `yengine.values-file-bytes` (64 MiB) before it parses it; a longer file
-//! fails the run.
+//! fails the run, and the bound reports through `ferroan_diag` under that id
+//! like the other limits this change carries.
 
 use std::fs;
 use std::io::Read;
@@ -198,6 +199,16 @@ fn read_json(path: &Path) -> Result<serde_json::Value, String> {
         .read_to_end(&mut bytes)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     if bytes.len() as u64 > FILE_BYTES {
+        // The bound reports through ferroan-diag like every other limit this
+        // change carries, the way the other xtask-side refusals do; the error
+        // still names the file and fails the run.
+        ferroan_diag::refuse(
+            ferroan_diag::YENGINE_VALUES_FILE_BYTES,
+            ferroan_diag::Kind::Hard,
+            FILE_BYTES,
+            bytes.len() as u64,
+            "values file",
+        );
         return Err(format!(
             "{} exceeds {} ({FILE_BYTES} bytes)",
             path.display(),
