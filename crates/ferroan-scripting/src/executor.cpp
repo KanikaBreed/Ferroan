@@ -824,7 +824,12 @@ int copy_region_record(RegionSession &session, uint8_t *says, size_t says_cap, s
             write_cstr(err, err_cap, "say record exceeds the buffer");
             return 2;
         }
-        std::memcpy(says, record.packed.data(), record.packed.size());
+        // An empty outbox (a fault before the first say) has no storage, and
+        // memcpy needs valid pointers even for zero bytes; the length and
+        // flags above still go out.
+        if (!record.packed.empty()) {
+            std::memcpy(says, record.packed.data(), record.packed.size());
+        }
     }
     return 0;
 }
