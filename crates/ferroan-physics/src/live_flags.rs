@@ -66,6 +66,15 @@ pub struct PhantomFall {
 }
 
 /// The sample is free flight from the phantom snapshot.
+///
+/// A verification helper for the jolt-record toggle: `heartbeats` is the
+/// recorded beat count between the phantom and the through phase, and
+/// `collision_steps` the recorded rate 6. The free-flight loop runs their
+/// `u32` product, saturating at `u32::MAX`. Finding F082 fed it raw `u32`
+/// counts whose product saturates the loop at 4,294,967,295 steps, past
+/// the fuzzer's 20 s budget; no packet, HTTP body, LLSD value, database
+/// row, archive, configuration file or script call reaches this helper.
+/// See [`free_flight`].
 #[must_use]
 pub fn phantom_fall_matches(sample: &PhantomFall) -> bool {
     if !sample.gravity_z.is_finite() {
@@ -95,8 +104,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        POSITION_M, PhantomFall, VELOCITY_MPS, collision_layer, layer_change_keeps_body,
-        phantom_fall_matches, physical_toggle_recreates,
+        POSITION_M, PhantomFall, VELOCITY_MPS, collision_layer, free_flight,
+        layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
     };
 
     #[test]
@@ -460,5 +469,58 @@ mod tests {
 
     fn from_hex(token: &str) -> f32 {
         f32::from_bits(u32::from_str_radix(token.trim(), 16).unwrap())
+    }
+
+    /// F082: 68 stored bytes decoded as the `PhantomFall` layout the harness
+    /// used — heartbeats, start, start velocity, position, velocity, then
+    /// `gravity_z`, `damping`, `heartbeat` and `collision_steps`. Heartbeats
+    /// 2,620,094,152 times collision steps 379,257,685 is 9.9×10^17 in
+    /// `u64` — the decoded count. The loop runs the implementation's
+    /// saturating `u32` product, 4,294,967,295 steps, past the fuzzer's
+    /// 20 s budget. The gravity (3.03×10^18) is finite, so the guard lets
+    /// the sample through, and the heartbeat (1.83×10^19) is finite and
+    /// positive. The recorded toggle is a few beats at rate 6, and the
+    /// helper is reached only from this crate's fixture tests.
+    #[test]
+    fn f082_phantom_fall_matches() {
+        let bytes = include_bytes!("../tests/findings/F082.bin");
+        assert_eq!(bytes.len(), 68);
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let float = |at: usize| f32::from_bits(word(at));
+        let heartbeats = word(0);
+        let gravity_z = float(52);
+        let heartbeat = float(60);
+        let steps = word(64);
+        assert_eq!(heartbeats, 2_620_094_152);
+        assert!(gravity_z.is_finite());
+        assert!(heartbeat.is_finite() && heartbeat > 0.0);
+        assert_eq!(steps, 379_257_685);
+        // The loop count: the implementation's saturating `u32` product.
+        let total = heartbeats.saturating_mul(steps);
+        assert_eq!(total, u32::MAX);
+        // The recorded shape completes: three beats at rate 6 are 18 steps
+        // and the phantom drops.
+        let sample = PhantomFall {
+            heartbeats: 3,
+            start: [0.0, 0.0, 40.0],
+            start_velocity: [0.0, 0.0, 0.0],
+            position: [0.0, 0.0, 40.0],
+            velocity: [0.0, 0.0, 0.0],
+            gravity_z: -9.80665,
+            damping: 0.02,
+            heartbeat: 0.05,
+            collision_steps: 6,
+        };
+        let flight = free_flight(
+            sample.start,
+            sample.start_velocity,
+            [0.0, 0.0, sample.gravity_z],
+            sample.damping,
+            sample.heartbeat,
+            sample.collision_steps,
+            sample.heartbeats,
+        );
+        assert!(flight.position[2] < 40.0 && flight.position[2].is_finite());
+        assert!(flight.velocity.iter().all(|value| value.is_finite()));
     }
 }

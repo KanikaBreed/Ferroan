@@ -30,13 +30,15 @@ P3.10a samples a sculpt map at LOD 32: an asymmetric plane, a 64×64 sphere, a r
 
 P3.11b selects a hull list, one hull or a triangle mesh from the asset and records the backend calls. A prim cooked as cells is volume-selected and waits on the matched build. P3.11b validates the extracted triangle mesh before cooking any asset hulls. A refused child is skipped, and compound completion releases the intermediate handles.
 
+The mesher reads the protocol domain and no wider: `profile_sides` and `hollow_sides_for` pick 3, 4, 6, 12 or 24 sides at any LOD, `profile_range` keeps the cut within 0..=2π, the `i8` twist bytes keep each `add_twist_steps` arm at 29 steps so a straight path walks at most 60 nodes, and the circular arm stops at 256 layers. Vertices and faces stop at `physics.prim-points` before the buffers grow. The sculpt sampler takes a source whose length is `width * height * 3` and halves it until the destination fits, so a destination never passes its source. The Q402 findings fed the private ring builders and the sampler values outside that domain; the saved inputs, the domain walk and the bounded observations of the four allocation and copy findings are in [docs/found/Q402.md](../../docs/found/Q402.md).
+
 ## Bodies
 
 P3.5 creates a body asleep. A physical body wakes on the next simulate unless it is selected, and a selected body stays kinematic. Volume detect is the sensor layer. A phantom touches terrain only. The step reads pose, activation and raw contact from the backend. Zero elapsed steps drain pending activation and leave the body where it is. Each elapsed step calls the backend once. The live set stops at `physics.max-bodies`: a full table is refused and a removal frees the slot. In the recorded scene a solid stops above the slab, a phantom crosses, a sensor scores each distinct overlap across that heartbeat, without a script subscription, and the same pair in a later step is one score. A selected body stays put.
 
 P3.65 records three boxes falling under the gravity law before contact. Buoyancy 0, 0.5 and 0.977 store 0, 0.5 and 1.
 
-The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight.
+The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight. The free-flight checks run the recorded beat counts at the recorded rate; the Q402 findings fed them raw `u32` counts whose product saturates the loop at `u32::MAX` steps, and no packet, asset, row or script call reaches them.
 
 P3.40 runs that toggle on one body. Physical off and on allocate a new id at the same index. Phantom and volume detect keep the id and change the layer. The same body reads the backend sensor bit: clear, then set, then clear again when volume detect is turned off. A recreate copies that body's orientation and its angular velocity. Turning physical on again puts that spin on the new dynamic body. The phantom steps through the slab. Handles, layers and stepped positions match the recording. The sample below the slab stays inside 1 mm and 0.01 m/s of free flight from the phantom snapshot.
 
