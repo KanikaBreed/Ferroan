@@ -25,6 +25,7 @@ pub mod names;
 pub mod objects;
 mod ordinal_case;
 pub mod owners;
+pub mod region_scripts;
 pub mod remote_asset;
 pub mod script_http;
 pub mod settings;

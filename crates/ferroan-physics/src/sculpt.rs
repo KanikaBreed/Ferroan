@@ -232,7 +232,21 @@ fn sample_rows(image: &SculptImage, lod: i32, mirror: bool) -> Option<Vec<Vec<[f
 /// Skia samples a destination pixel at its centre and floors that source
 /// coordinate. An exact integer is the boundary between two pixels, and
 /// nearest selects the pixel to the left (`roundDownAtInteger`).
+///
+/// The caller [`sample_rows`] checks `src.len()` against `src_w * src_h * 3`
+/// before it calls, and halves the source until the destination fits, so the
+/// destination never passes the source and every index below stays inside
+/// `src`. A direct caller breaks both: finding F078 passed a 1024-byte slice
+/// with a 64×64 claim and panicked on the first row past the slice; finding
+/// F087 passed a destination height of 8,388,672 and its 536,875,008-iteration
+/// copy ran past 20 s. Neither is reachable: `sample_rows` is the only caller
+/// and no packet, asset or script path reaches `sculpt_mesh` yet.
 fn nearest(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+    let claimed = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|pixels| pixels.checked_mul(3));
+    debug_assert_eq!(Some(src.len()), claimed);
+    debug_assert!(dst_w <= src_w && dst_h <= src_h);
     if dst_w == 0 || dst_h == 0 {
         return None;
     }
@@ -379,7 +393,7 @@ fn build_mesh(
 #[cfg(test)]
 mod tests {
     use super::{
-        SCULPT_LOD, SculptImage, SculptKind, missing_sculpt_box, nearest_index,
+        SCULPT_LOD, SculptImage, SculptKind, missing_sculpt_box, nearest, nearest_index,
         sculpt_from_type_byte, sculpt_mesh,
     };
 
@@ -562,5 +576,163 @@ mod tests {
             }
         }
         format!("{:X}", hasher.finalize())
+    }
+
+    /// F078: 1024 stored zero bytes. The harness called the private
+    /// `nearest` with them as the source and a 64×64 claim: the slice needs
+    /// 64·64·3 = 12,288 bytes, and the first read past it is row 3 at index
+    /// 1152, the panic the finding reported. In a debug build the length
+    /// `debug_assert` fires first; in release the slice panic stays for a
+    /// caller that skips the check. `sample_rows` checks the length before
+    /// it calls, and no asset path reaches `sculpt_mesh` yet.
+    #[test]
+    fn f078_nearest() {
+        let bytes = include_bytes!("../tests/findings/F078.bin");
+        assert_eq!(bytes.len(), 1024);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        assert!(
+            std::panic::catch_unwind(|| nearest(bytes, 64, 64, 32, 32)).is_err(),
+            "the inconsistent call must not return"
+        );
+        // The production path refuses the same image before sampling: the
+        // stored bytes are not `width * height * 3`.
+        let image = SculptImage {
+            width: 64,
+            height: 64,
+            rgb: bytes.to_vec(),
+        };
+        assert!(
+            sculpt_mesh(
+                &image,
+                SculptKind::Plane,
+                SCULPT_LOD,
+                false,
+                false,
+                [1.0, 1.0, 1.0]
+            )
+            .is_none()
+        );
+        // The full 12,288-byte image samples: at LOD 32 the 64×64 source
+        // halves to a 32×32 destination, never past the source.
+        let full = SculptImage {
+            width: 64,
+            height: 64,
+            rgb: vec![0; 64 * 64 * 3],
+        };
+        let scaled = nearest(&full.rgb, 64, 64, 32, 32).expect("scaled");
+        assert_eq!(scaled.len(), 32 * 32 * 3);
+        let mesh = sculpt_mesh(
+            &full,
+            SculptKind::Plane,
+            SCULPT_LOD,
+            false,
+            false,
+            [1.0, 1.0, 1.0],
+        )
+        .expect("mesh");
+        assert_eq!(mesh.coords.len(), 33 * 33);
+    }
+
+    /// F087: 2062 stored bytes. The harness read the source (22×20) and the
+    /// destination (64×8,388,672) from the tail and called the private
+    /// `nearest`: 536,875,008 pixel pairs and a 1,610,625,024-byte reserve,
+    /// the copy that ran past 20 s. `sample_rows` halves the source until
+    /// the destination fits, so the destination never passes the source and
+    /// the source stays inside `physics.prim-points`' sculpt pixel cap
+    /// (262,144). No asset path reaches `sculpt_mesh` yet.
+    #[test]
+    fn f087_nearest() {
+        let bytes = include_bytes!("../tests/findings/F087.bin");
+        assert_eq!(bytes.len(), 2062);
+        let n = bytes.len();
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let src_w = word(n - 16);
+        let src_h = word(n - 12);
+        let dst_w = word(n - 8);
+        let dst_h = word(n - 4);
+        assert_eq!((src_w, src_h), (22, 20));
+        assert_eq!((dst_w, dst_h), (64, 8_388_672));
+        // The loop count and the reserve of the hang. The bounded
+        // observation of the original operation is
+        // `f087_bounded_observation` below; the counts are the reproduction.
+        let pairs = u64::from(dst_w) * u64::from(dst_h);
+        assert_eq!(pairs, 536_875_008);
+        assert_eq!(pairs * 3, 1_610_625_024);
+        // The production shape: the same 22×20 source with a destination
+        // that halves inside it completes.
+        let src = &bytes[..22 * 20 * 3];
+        let scaled = nearest(src, 22, 20, 11, 10).expect("scaled");
+        assert_eq!(scaled.len(), 11 * 10 * 3);
+    }
+
+    /// F087's bounded observation: the original `nearest` call with the
+    /// stored source and destination, in a child capped at 1 GiB of
+    /// address space. The call's reserve — 536,875,008 pixel pairs at three
+    /// bytes, 1,610,625,024 bytes in total — does not fit under the cap,
+    /// `try_reserve` refuses it, and the call returns `None` without
+    /// copying; the child reports that on stderr. The reserve is the first
+    /// step the budget stops. The pair count is inferred from the decoded
+    /// dimensions, and the copy's own runtime is a separate measurement:
+    /// the release copy finishes in seconds on this machine, and the
+    /// fuzzer's build ran it past 20 s. `docs/found/Q402.md` keeps the
+    /// observations apart from the totals. The debug build's destination
+    /// guard fires before the reserve, so the observation is ignored in a
+    /// debug build — `cargo test` reports it as ignored rather than letting
+    /// it pass on a printed message — and runs with `--release`.
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "release-only: the debug build's destination guard fires before the reserve; run with --release"
+    )]
+    #[test]
+    fn f087_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F087.bin");
+        assert_eq!(bytes.len(), 2062);
+        let n = bytes.len();
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let src_w = word(n - 16);
+        let src_h = word(n - 12);
+        let dst_w = word(n - 8);
+        let dst_h = word(n - 4);
+        assert_eq!((src_w, src_h), (22, 20));
+        assert_eq!((dst_w, dst_h), (64, 8_388_672));
+        if cfg!(debug_assertions) {
+            // Only reachable through an explicit `--ignored` run in a debug
+            // build: the destination guard fires before the reserve there,
+            // so the observation cannot run in this profile.
+            panic!("f087's bounded observation is release-only; run it with --release");
+        }
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
+            1024 * 1024 * 1024,
+            "sculpt::tests::f087_bounded_observation",
+            || {
+                let scaled = nearest(&bytes[..22 * 20 * 3], 22, 20, 64, 8_388_672);
+                eprintln!(
+                    "f087 child: nearest returned {}",
+                    if scaled.is_some() { "Some" } else { "None" }
+                );
+                std::hint::black_box(&scaled);
+            },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
+        );
+        assert!(
+            observation.completed_inside_budget(),
+            "the call must return under the cap, not hang or abort: {observation:?}"
+        );
+        assert!(
+            observation.stderr.contains("nearest returned None"),
+            "the 1,610,625,024-byte reserve must be refused under the 1 GiB cap: {observation:?}"
+        );
+        println!(
+            "f087 observed: the original call's reserve was refused under the 1 GiB cap and it returned None in {:.1} s",
+            observation.elapsed.as_secs_f64()
+        );
     }
 }

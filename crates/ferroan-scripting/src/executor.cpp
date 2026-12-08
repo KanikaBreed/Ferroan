@@ -42,6 +42,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -399,7 +400,9 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     // The staged main is resumed first. LSL's main only registers handlers, so
     // an Ok return still leaves state_entry pending. The harness in
     // CLI/src/Harness.cpp drives that the same way: finish the handler in
-    // flight, then call state_entry.
+    // flight, then call state_entry. The eight-slice cap below and the
+    // refusal text are Ferroan's own bound, not the engine's: the harness's
+    // resume loop is open-ended (for (;;) at CLI/src/Harness.cpp:98).
     RunResult result;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;
@@ -462,6 +465,616 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
         std::memcpy(message, record.message.data(), record.message.size());
     }
     return 0;
+}
+
+namespace {
+
+// The says one drive of a region-start session produced: the drive's
+// outbox. The caller takes it after every drive and routes each say once,
+// so the outbox is emptied at the start of the next drive. It stops at the
+// caps; the run itself is not refused, and `truncated` tells the caller the
+// outbox is not the drive's whole set. `trunc_says` and `trunc_bytes` name
+// the cap that stopped it, and `trunc_observed` is the observed quantity in
+// that cap's unit: the say count that did not fit, or the message bytes
+// that did not. The packed form is [int32 channel][uint32 length][bytes],
+// little endian, one record per say.
+struct StartRecord {
+    bool bad = false;
+    bool off_thread = false;
+    bool truncated = false;
+    bool trunc_says = false;
+    bool trunc_bytes = false;
+    size_t trunc_observed = 0;
+    std::thread::id owner;
+    // `World.StatsReporter.LastReportedSimFPS` and `World.TimeDilation` as
+    // the script thread last stored them, the same pair the default-script
+    // run installs.
+    float sim_fps = 0.0f;
+    float time_dilation = 0.0f;
+    int count = 0;
+    size_t bytes = 0;
+    std::vector<uint8_t> packed;
+
+    // Empty the outbox for the next drive. The caller took the last one.
+    void begin_drive() {
+        truncated = false;
+        trunc_says = false;
+        trunc_bytes = false;
+        trunc_observed = 0;
+        count = 0;
+        bytes = 0;
+        packed.clear();
+    }
+};
+
+void put_i32(uint8_t *out, int32_t value) {
+    uint32_t wide = static_cast<uint32_t>(value);
+    out[0] = static_cast<uint8_t>(wide & 0xff);
+    out[1] = static_cast<uint8_t>((wide >> 8) & 0xff);
+    out[2] = static_cast<uint8_t>((wide >> 16) & 0xff);
+    out[3] = static_cast<uint8_t>((wide >> 24) & 0xff);
+}
+
+void put_u32(uint8_t *out, uint32_t value) { put_i32(out, static_cast<int32_t>(value)); }
+
+int ll_start_say(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad || record->truncated) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return 0;
+    }
+    int is_integer = 0;
+    int channel = lua_tointegerx(L, 1, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr || text_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        record->bad = true;
+        return 0;
+    }
+    // The cap that stops the outbox is reported in its own unit: the say
+    // count for the says cap, the message bytes for the bytes cap.
+    if (record->count >= FERROAN_EXECUTOR_START_SAYS) {
+        record->truncated = true;
+        record->trunc_says = true;
+        record->trunc_observed = static_cast<size_t>(record->count) + 1;
+        return 0;
+    }
+    if (record->bytes + text_len > FERROAN_EXECUTOR_START_SAY_BYTES) {
+        record->truncated = true;
+        record->trunc_bytes = true;
+        record->trunc_observed = record->bytes + text_len;
+        return 0;
+    }
+    size_t at = record->packed.size();
+    record->packed.resize(at + 8 + text_len);
+    put_i32(record->packed.data() + at, channel);
+    put_u32(record->packed.data() + at + 4, static_cast<uint32_t>(text_len));
+    memcpy(record->packed.data() + at + 8, text, text_len);
+    record->count += 1;
+    record->bytes += text_len;
+    return 0;
+}
+
+// The region-start pair reads this run's record, not the default-script one.
+float start_region_value(lua_State *L, bool fps) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0.0f;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || std::this_thread::get_id() != record->owner) {
+        return 0.0f;
+    }
+    return fps ? record->sim_fps : record->time_dilation;
+}
+
+int ll_start_region_fps(lua_State *L) {
+    luaSL_pushfloat(L, start_region_value(L, true));
+    return 1;
+}
+
+int ll_start_region_time_dilation(lua_State *L) {
+    luaSL_pushfloat(L, start_region_value(L, false));
+    return 1;
+}
+
+// llSleep: the engine hands the sleep to the host (Script.h getSleep: the
+// host zeroes it once the sleep is served), and the engine's own harness
+// installs the binding this follows (CLI/src/Harness.cpp harness_sleep).
+// The pin's scheduler parks the sleeping script on its sleep heap
+// (PhloxExecutionScheduler.cs CheckSleepingScripts, 1564); the driver in
+// this file parks the session instead of resuming it. A duration the LSL
+// type system did not hand over reads as 0.0 and does not park, so the
+// binding never faults a script over its argument.
+int ll_start_sleep(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    double duration = lua_tonumberx(L, 1, nullptr);
+    if (duration > 0.0) {
+        script->setSleep(script->getSleep() + static_cast<float>(duration));
+    }
+    return 0;
+}
+
+void register_start_say(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_say, "Say");
+        lua_rawsetfield(L, -2, "Say");
+        lua_pushcfunction(L, ll_start_region_fps, "GetRegionFPS");
+        lua_rawsetfield(L, -2, "GetRegionFPS");
+        lua_pushcfunction(L, ll_start_region_time_dilation, "GetRegionTimeDilation");
+        lua_rawsetfield(L, -2, "GetRegionTimeDilation");
+        lua_pushcfunction(L, ll_start_sleep, "Sleep");
+        lua_rawsetfield(L, -2, "Sleep");
+    }
+    lua_pop(L, 1);
+}
+
+// A region-start script sees the say pair, the sleep binding, the memory
+// functions and the region clock pair, the same bindings the default-script
+// run installs beside the sleep.
+void populate_start(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
+    register_start_say(L, "ll");
+    register_start_say(L, "llcompat");
+}
+
+// `changed(integer)` takes an LSL integer, the same push the memory
+// functions use (llsl.cpp 1374-1385).
+void push_start_change(lua_State *handler, void *ctx) {
+    luaSL_pushnativeinteger(handler, *static_cast<const int32_t *>(ctx));
+}
+
+// One held region start. `record` is declared first so it outlives `script`,
+// which holds its address through `hostContext` (the same order as
+// QuantaSession). The handle keeps the instance the fresh start made, as
+// PhloxExecutionScheduler keeps the interpreter in `m_AllScripts` by item id
+// (PhloxExecutionScheduler.cs 372): a later event has an instance to reach,
+// and a parked or paused script keeps its pending work.
+struct RegionSession {
+    StartRecord record;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+    // The `changed()` argument the start posted.
+    int32_t change = 0;
+    // The default state handles `changed()`: the start posted it.
+    bool has_changed = false;
+    // The posted `changed` has not run and no state change dropped it.
+    // `OnStateChange` clears the pending queue (PhloxExecutionScheduler.cs
+    // 3082-3113), so a state change takes the post with it.
+    bool changed_owed = false;
+    bool ran_state_entry = false;
+    bool ran_changed = false;
+    // The start sequence ran to its end.
+    bool finished = false;
+    // The slice cap stopped a drive with work left.
+    bool more = false;
+    // The event the handler in flight was called for, so a resume's
+    // completion is attributed to it.
+    // A resume (no new event) keeps it: the handler in flight is still the
+    // one the event started, so its completion is still that event's, and
+    // a posted `changed` that slept is consumed exactly once.
+    int last_event = Luau::LSLEvent::None;
+};
+
+// Why a drive stopped.
+struct DriveOutcome {
+    // The start sequence ran to its end: no pending event, no active
+    // handler and no sleep.
+    bool finished = false;
+    // The seconds the engine holds the script for, when it slept. The host
+    // must serve the sleep before the next drive (the pin's sleep heap).
+    float sleep = 0.0f;
+    // Work is left and the slice cap stopped the drive.
+    bool more = false;
+};
+
+// The slices one drive runs. A drive is one scheduler pass's work for this
+// script; the run queue and the sleep heap own what is left. The script
+// thread reports a drive that stops here as the script.region-start-slices
+// delay (docs/LIMITS.md).
+constexpr int kRegionStartSlices = FERROAN_EXECUTOR_REGION_START_SLICES;
+
+// One slice's window, in the engine's quanta clock seconds. The pin's
+// scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
+// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's
+// windows are timed instead, so one drive is at most about 20 ms of script
+// time and a long start goes back to the run queue rather than holding the
+// script thread. The engine adds a punishment sleep to a window that
+// overruns three times its quanta (Script.cpp tryYield); 2.5 ms keeps a
+// short host stall from reading as an overrun.
+constexpr double kRegionStartQuanta = 0.0025;
+
+// Drives the start sequence as far as it goes, following the engine's own
+// harness (CLI/src/Harness.cpp run_to_completion) and the pin's scheduler:
+// finish whatever is in flight, run a pending state_exit, commit the state
+// change with nextState(), run the new state's state_entry, and run the
+// posted changed while no state change dropped it. A state without the
+// handler drops the event, as the pin's delivery does. A sleep the host has
+// not served parks the script instead of being resumed: the pin schedules
+// sleeping scripts on its sleep heap (PhloxExecutionScheduler.cs
+// CheckSleepingScripts, 1564). Returns 0 when the drive ran, 1 on a fault
+// or an engine refusal (text in err).
+int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, size_t err_cap) {
+    Script *script = session.script.get();
+    out.finished = false;
+    out.sleep = 0.0f;
+    out.more = false;
+    for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
+        // A sleep the host has not served parks the script: beginRunWindow
+        // requires the sleep to have been served, so resuming here would be
+        // the host's bug, not the script's.
+        if (script->getSleep() > 0.0f) {
+            out.sleep = script->getSleep();
+            return 0;
+        }
+        int event = Luau::LSLEvent::None;
+        if (!script->isHandlerActive()) {
+            // The engine only pends state_exit when the departing state
+            // handles it. The commit runs the change into the new state's
+            // handlers, with state_entry as the only pending event when the
+            // state handles it (Script.h nextState).
+            if (script->isStateChangePending() &&
+                (script->getCurrentEvents() & Luau::LSLEventBit::StateExit) == 0) {
+                script->nextState();
+            }
+            const uint64_t current = script->getCurrentEvents();
+            if ((current & Luau::LSLEventBit::StateExit) != 0) {
+                event = Luau::LSLEvent::StateExit;
+            } else if ((current & Luau::LSLEventBit::StateEntry) != 0) {
+                event = Luau::LSLEvent::StateEntry;
+            } else if (session.changed_owed && session.has_changed) {
+                event = Luau::LSLEvent::Changed;
+            } else {
+                out.finished = true;
+                return 0;
+            }
+            if (event != Luau::LSLEvent::Changed) {
+                const uint64_t bit = Luau::lslEventBit(event);
+                if ((script->getEventHandlers() & bit) == 0) {
+                    script->setCurrentEvents(current & ~bit);
+                    continue;
+                }
+            }
+        }
+        if (event != Luau::LSLEvent::None) {
+            session.last_event = event;
+        }
+        RunWindow window(*script, kRegionStartQuanta);
+        RunResult result;
+        if (event == Luau::LSLEvent::Changed) {
+            result = script->callEventHandler(event, push_start_change, &session.change);
+        } else if (event != Luau::LSLEvent::None) {
+            result = script->callEventHandler(event, nullptr);
+        } else {
+            result = script->resumeEventHandler();
+        }
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script->getFaultString().c_str();
+            write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
+            return 1;
+        }
+        if (result.status == HandlerRunStatus::StateChange) {
+            // The handler ran to completion and requested the change. The
+            // pin's OnStateChange already cleared the queue the start's
+            // events were posted to, so the posted changed is gone with it.
+            session.changed_owed = false;
+        }
+        if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
+            if (session.last_event == Luau::LSLEvent::StateEntry) {
+                session.ran_state_entry = true;
+            } else if (session.last_event == Luau::LSLEvent::Changed) {
+                session.ran_changed = true;
+                session.changed_owed = false;
+            }
+            session.last_event = Luau::LSLEvent::None;
+        }
+        if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok &&
+            result.status != HandlerRunStatus::StateChange) {
+            write_cstr(err, err_cap, "region start was refused by the engine");
+            return 1;
+        }
+    }
+    // The cap stopped the drive. Say whether work is left, and report a
+    // sleep the last slice set: the sleep check at the top of each slice
+    // would have parked it, but the cap ended the loop first.
+    out.sleep = script->getSleep();
+    out.more = script->isHandlerActive() || script->isStateChangePending() ||
+               (script->getCurrentEvents() &
+                   (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) != 0 ||
+               (session.changed_owed && session.has_changed);
+    out.finished = !out.more;
+    return 0;
+}
+
+// Copies the drive's outbox out. The next drive empties it, so every say
+// leaves the shim once. Returns 0, or 2 when the packed outbox does not fit
+// says_cap (the caps make this unreachable; the check bounds the copy).
+int copy_region_record(RegionSession &session, uint8_t *says, size_t says_cap, size_t *says_len,
+                       int *truncated, int *trunc_says, int *trunc_bytes, size_t *trunc_observed,
+                       char *err, size_t err_cap) {
+    StartRecord &record = session.record;
+    *says_len = record.packed.size();
+    *truncated = record.truncated ? 1 : 0;
+    *trunc_says = record.trunc_says ? 1 : 0;
+    *trunc_bytes = (record.truncated && !record.trunc_says && record.trunc_bytes) ? 1 : 0;
+    *trunc_observed = record.truncated ? record.trunc_observed : 0;
+    if (says != nullptr) {
+        if (record.packed.size() > says_cap) {
+            write_cstr(err, err_cap, "say record exceeds the buffer");
+            return 2;
+        }
+        // An empty outbox (a fault before the first say) has no storage, and
+        // memcpy needs valid pointers even for zero bytes; the length and
+        // flags above still go out.
+        if (!record.packed.empty()) {
+            std::memcpy(says, record.packed.data(), record.packed.size());
+        }
+    }
+    return 0;
+}
+
+// Copies a faulted drive's outbox out beside the fault, so the says the
+// script made before it are delivered once, in order, and then the fault.
+// A record the say callback flagged (off the thread, or not valid) is not
+// copied; neither is one that does not fit (unreachable under the caps).
+// The fault text in err is left as the drive wrote it.
+void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap, size_t *says_len,
+                         int *truncated, int *trunc_says, int *trunc_bytes, size_t *trunc_observed) {
+    if (session.record.off_thread || session.record.bad) {
+        return;
+    }
+    char ignored[1];
+    if (copy_region_record(session, says, says_cap, says_len, truncated, trunc_says, trunc_bytes,
+                           trunc_observed, ignored, sizeof ignored) != 0) {
+        *says_len = 0;
+        *truncated = 0;
+        *trunc_says = 0;
+        *trunc_bytes = 0;
+        *trunc_observed = 0;
+    }
+}
+
+} // namespace
+
+extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
+                                                       int run, float sim_fps, float time_dilation,
+                                                       uint8_t *says, size_t says_cap, size_t *says_len,
+                                                       int *truncated, int *trunc_says, int *trunc_bytes,
+                                                       size_t *trunc_observed, int *queued_state_entry,
+                                                       int *queued_changed, int *ran_state_entry,
+                                                       int *ran_changed, float *sleep, int *finished,
+                                                       char *err, size_t err_cap) {
+    if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
+        trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
+        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr) {
+        write_cstr(err, err_cap, "missing start record");
+        return nullptr;
+    }
+    *says_len = 0;
+    *truncated = 0;
+    *trunc_says = 0;
+    *trunc_bytes = 0;
+    *trunc_observed = 0;
+    *queued_state_entry = 0;
+    *queued_changed = 0;
+    *ran_state_entry = 0;
+    *ran_changed = 0;
+    *sleep = 0.0f;
+    *finished = 0;
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (run != 0 && run != 1) {
+        write_cstr(err, err_cap, "unknown run flag");
+        return nullptr;
+    }
+    auto *session = new RegionSession();
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            delete session;
+            return nullptr;
+        }
+        session->record.owner = std::this_thread::get_id();
+        session->record.sim_fps = sim_fps;
+        session->record.time_dilation = time_dilation;
+        session->change = change;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_start;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(true, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "region-start";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script || !session->script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            delete session;
+            return nullptr;
+        }
+        // The default state's handler set is known here: LSL takes it off
+        // the asset header (Script.cpp loadDefaultState). The start posts
+        // state_entry always, and changed only when the state handles it,
+        // as the pin's scheduler posts them.
+        session->has_changed =
+            (session->script->getEventHandlers() & Luau::LSLEventBit::Changed) != 0;
+        session->changed_owed = session->has_changed;
+        *queued_state_entry = 1;
+        *queued_changed = session->has_changed ? 1 : 0;
+        if (run != 0) {
+            DriveOutcome out;
+            session->record.begin_drive();
+            if (drive_region_start(*session, out, err, err_cap) != 0) {
+                // The says the drive made before the fault leave the shim
+                // with it, as the pin's llSay has already published them
+                // (LSLSystemAPI.cs 1542). The fault text stays in err.
+                copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                    trunc_bytes, trunc_observed);
+                delete session;
+                return nullptr;
+            }
+            session->finished = out.finished;
+            session->more = out.more;
+            if (session->record.off_thread) {
+                write_cstr(err, err_cap, "say ran off the calling thread");
+                delete session;
+                return nullptr;
+            }
+            if (session->record.bad) {
+                write_cstr(err, err_cap, "say record is not valid");
+                delete session;
+                return nullptr;
+            }
+            *sleep = out.sleep;
+            *finished = out.finished ? 1 : 0;
+        }
+        *ran_state_entry = session->ran_state_entry ? 1 : 0;
+        *ran_changed = session->ran_changed ? 1 : 0;
+        if (copy_region_record(*session, says, says_cap, says_len, truncated, trunc_says, trunc_bytes,
+                               trunc_observed, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        return reinterpret_cast<FerroanRegion *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "region start failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim_fps, float time_dilation,
+                                                uint8_t *says, size_t says_cap, size_t *says_len,
+                                                int *truncated, int *trunc_says, int *trunc_bytes,
+                                                size_t *trunc_observed, int *queued_state_entry,
+                                                int *queued_changed, int *ran_state_entry,
+                                                int *ran_changed, float *sleep, int *finished,
+                                                char *err, size_t err_cap) {
+    if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
+        trunc_bytes == nullptr || trunc_observed == nullptr || queued_state_entry == nullptr ||
+        queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
+        sleep == nullptr || finished == nullptr) {
+        write_cstr(err, err_cap, "missing start record");
+        return 1;
+    }
+    *says_len = 0;
+    *truncated = 0;
+    *trunc_says = 0;
+    *trunc_bytes = 0;
+    *trunc_observed = 0;
+    *queued_state_entry = 0;
+    *queued_changed = 0;
+    *ran_state_entry = 0;
+    *ran_changed = 0;
+    *sleep = 0.0f;
+    *finished = 0;
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    try {
+        // The scheduler served the sleep: clear it before the window, the
+        // same shape as the pin's resume (Script.h getSleep: the host
+        // zeroes it once the sleep is served). A finished script's drive is
+        // a no-op that reports finished.
+        session->script->setSleep(0.0f);
+        session->record.sim_fps = sim_fps;
+        session->record.time_dilation = time_dilation;
+        session->record.begin_drive();
+        DriveOutcome out;
+        int code = drive_region_start(*session, out, err, err_cap);
+        session->finished = out.finished;
+        session->more = out.more;
+        if (code != 0) {
+            // The says the drive made before the fault leave the shim with
+            // it, as the pin's llSay has already published them
+            // (LSLSystemAPI.cs 1542). The fault text stays in err.
+            copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                trunc_bytes, trunc_observed);
+            return code;
+        }
+        if (session->record.off_thread) {
+            write_cstr(err, err_cap, "say ran off the calling thread");
+            return 1;
+        }
+        if (session->record.bad) {
+            write_cstr(err, err_cap, "say record is not valid");
+            return 1;
+        }
+        *queued_state_entry = 1;
+        *queued_changed = session->has_changed ? 1 : 0;
+        *ran_state_entry = session->ran_state_entry ? 1 : 0;
+        *ran_changed = session->ran_changed ? 1 : 0;
+        *sleep = out.sleep;
+        *finished = out.finished ? 1 : 0;
+        return copy_region_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                  trunc_bytes, trunc_observed, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "region start failed");
+        return 1;
+    }
+}
+
+extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    delete reinterpret_cast<RegionSession *>(handle);
 }
 
 double still_clock() { return 0.0; }

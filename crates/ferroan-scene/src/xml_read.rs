@@ -983,6 +983,7 @@ pub(crate) fn blank_item(now: u32) -> InventoryItem {
         group_permissions: ITEM_PERM,
         flags: 0,
         experience_id: Uuid::nil(),
+        running: true,
     }
 }
 

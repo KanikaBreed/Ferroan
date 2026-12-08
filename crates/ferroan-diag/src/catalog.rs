@@ -94,6 +94,7 @@ pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
 pub const PHYSICS_PRIM_POINTS: &str = "physics.prim-points";
 pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
+pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
@@ -227,6 +228,7 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";
+pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
@@ -234,6 +236,9 @@ pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
+pub const SCRIPT_START_SAYS: &str = "script.start-says";
+pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
+pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

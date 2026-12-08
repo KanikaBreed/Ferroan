@@ -1,0 +1,67 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script state-change 2364e00eb3a4352ad5dcdd8a2dd95b82939e148b44e920d681a32c68e7d30887
+script timer 3b10d175c5020116a7b1c57329ef33cdd675b4bb7ac2fc03fd299794d0deb80b
+script globals-reset dd1974e2c1b5782918dd86afadaf66ec8bdcf0a0b82215cb62cd2abdc940bfca
+script reset-storm bf804f60c0ed3df5e445d8fccf620f311727a00fc8cb5caa8d2fa5aa53bcabe6
+section state-change
+listens armed 1
+queued 3
+queue 1 TOUCH_START
+queue 2 TOUCH_START
+queue 3 TOUCH_START
+event STATE_ENTRY ran
+event TOUCH_START dropped
+event TOUCH_START dropped
+event TOUCH_START ran
+event STATE_EXIT ran
+event STATE_ENTRY ran
+said entry
+said touched
+said exit
+said quiet
+listens after 0
+queue after 0
+section timer
+timers armed 1
+ticks after arm 1
+timers kept 1
+ticks after keep 2
+timers dropped 0
+ticks after drop 2
+event STATE_ENTRY ran
+event TIMER ran
+event LISTEN ran
+event STATE_EXIT dropped
+event STATE_ENTRY ran
+event TIMER ran
+event LISTEN ran
+event STATE_EXIT dropped
+event STATE_ENTRY ran
+section globals-reset
+said entry g 0
+said set 42
+said busy
+queued 2
+queue 1 TOUCH_START
+queue 2 TOUCH_START
+cleared 2
+said entry g 0
+touched 0
+reset-sleeps 0
+event STATE_ENTRY ran
+event LISTEN ran
+event TOUCH_START dropped
+event TOUCH_START dropped
+event STATE_ENTRY ran
+section reset-storm
+reset-sleeps before 0
+resets 6
+throttled-at 6
+reset-sleeps 1
+runstate Sleeping
+wake 5000
+warned yes
+warned-count 1
+entries 6
+entries after wake 7

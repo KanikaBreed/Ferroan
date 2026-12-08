@@ -82,6 +82,8 @@
 
 mod analytic;
 mod body_flags;
+#[cfg(all(test, target_os = "linux"))]
+mod bounded_observation;
 mod camera_ray;
 mod character;
 mod collision;

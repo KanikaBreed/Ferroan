@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AnalysisLevel>none</AnalysisLevel>
+    <AssemblyName>RegionTraceOracle</AssemblyName>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- The fixture lands beside the other region-start fixtures, under the
+         repository's .scratch build tree like every other oracle. -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.scratch/region-trace-oracle/</BaseOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- The pin checkout: the environment variable first, then the clean
+         reference checkouts, as the other pin-building oracles take it. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/InWorldz.Phlox.Tests/InWorldz.Phlox.Tests.csproj')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone of the pin. Missing InWorldz.Phlox.Tests." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). The trace runs the pin's
+         own scheduler harness, so the oracle builds against its test project. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/InWorldz.Phlox.Tests/InWorldz.Phlox.Tests.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+</Project>

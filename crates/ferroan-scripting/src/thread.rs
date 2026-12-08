@@ -28,8 +28,13 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+//   Source/Phlox.ScriptEngine/PhloxMasterScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
-// The wake rule follows CheckSleepingScripts. The C# source is not copied.
+//   (both files identical at OpenSim-NGC/OpenSim-Tranquillity @
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a)
+// The wake rule follows CheckSleepingScripts, and the region-start sessions'
+// loop follows DoWork, DoTimeslices and the master scheduler's WorkLoop. The
+// C# sources are not copied.
 // The script stats calls follow Scene.AddScriptExecutionTime,
 // GetAndResetScriptExecutionTime and AddScriptEvents (Scene.cs), XMREngine's
 // AddScriptEvents(1) (XMREngine.cs) and SceneGraph.AddActiveScripts
@@ -58,6 +63,25 @@
 //! command queue, and each source is copied only after that queue accepts it.
 //! `run_quanta` still runs one source to completion on this thread.
 //!
+//! The thread also keeps fresh region-start sessions for loaded prim items
+//! ([`ScriptThread::region_start`]): the instance stays held by item id, as
+//! the pin registers its interpreter by item id
+//! (`PhloxExecutionScheduler.cs:372` `m_AllScripts`). The thread drives
+//! those sessions itself, as the pin's master scheduler loop drives its
+//! `DoWork` on its own thread (`PhloxMasterScheduler.cs` `WorkLoop`): it
+//! wakes the sleepers whose time has come (`CheckSleepingScripts`), gives
+//! every runnable session one drive, and goes round again while work is
+//! pending; with none it waits for the next command or the earliest wake. A
+//! start that sleeps parks on that loop's own sleep heap, and one that
+//! leaves work after its slices goes back on its own run queue. The clock is
+//! the thread's monotonic clock, apart from the injected clock
+//! [`ScriptThread::tick`] serves. A parcel-paused session is never driven.
+//! Every drive's says go to the session's [`RegionSink`] once, on this
+//! thread. [`ScriptThread::region_state`] reads the record of the last
+//! drive. The thread holds at most [`REGION_HELD`] sessions and refuses the
+//! next with the `script.region-held` readout. A finished script stays held,
+//! as the pin's interpreter stays registered while its script waits.
+//!
 //! The script stats account lives on this thread too (P4.17). Every default
 //! script run is one dispatched event, `AddScriptEvents(1)` after YEngine's
 //! `FINISHED` (`XMREngine.cs` 1839), and its elapsed time is measured here
@@ -75,20 +99,24 @@
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{
+    self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError,
+};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, ThreadId};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_THREAD_MAILBOX, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
+use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, admit_source_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script,
+    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
+    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -109,6 +137,37 @@ pub const RUN_QUEUE: usize = 64;
 ///
 /// Pin9 has no cap. Ferroan refuses the 65th, the same count as [`RUN_QUEUE`].
 pub const REZZED: usize = 64;
+
+/// Loaded prim scripts the thread keeps as fresh region-start sessions.
+///
+/// Pin9 registers every interpreter by item id with no cap
+/// (`m_AllScripts`). Each held session is one native instance, so Ferroan
+/// refuses the 65th before the engine opens it, the same count as
+/// [`REZZED`]. A held script that finishes stays held, as the pin's
+/// interpreter stays registered; a faulted one leaves. The count is no
+/// larger than [`RUN_QUEUE`] or [`SLEEP_HEAP`], so the region sessions'
+/// own run queue and sleep heap always have room for every held session.
+pub const REGION_HELD: usize = 64;
+
+const _: () = assert!(REGION_HELD <= RUN_QUEUE && REGION_HELD <= SLEEP_HEAP);
+
+/// What one drive of a held region-start session hands its sink.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RegionNote {
+    /// The `llSay` messages the drive made, in order. Each say is handed
+    /// over once.
+    Says(Vec<HostSay>),
+    /// A drive the scheduler ran faulted or the engine refused it. The
+    /// session closed with it and is no longer held.
+    Fault(String),
+}
+
+/// Where a held region-start session's notes go: every drive's says, and a
+/// fault the scheduler met. It runs on the script thread, including inside
+/// [`ScriptThread::region_start`] while the caller waits for the reply, so
+/// it must not wait on the caller or on the region frame: hand the note to
+/// a bounded queue and return.
+pub type RegionSink = Box<dyn FnMut(RegionNote) + Send>;
 
 /// `Stopwatch.Frequency` for the elapsed time measured on this thread. The
 /// worker reads nanoseconds, and the script-stats fixture uses this frequency.
@@ -197,6 +256,22 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
+    },
+    /// One fresh region start of a loaded prim's LSL item, kept by `item`.
+    /// `run` false is the parcel-paused start: compiled and queued, not run.
+    /// `sink` takes every drive's says.
+    RegionStart {
+        item: Uuid,
+        source: Receiver<Vec<u8>>,
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        reply: Sender<Result<RegionStart, ScheduleError>>,
+    },
+    /// The record of the region-start session `item` keeps, if it is held.
+    RegionState {
+        item: Uuid,
+        reply: Sender<Option<RegionStart>>,
     },
     Grow {
         source: Receiver<Vec<u8>>,
@@ -295,6 +370,8 @@ pub enum ScheduleError {
     Heap,
     /// The run queue is at [`RUN_QUEUE`].
     Run,
+    /// The thread already holds [`REGION_HELD`] loaded prim scripts.
+    Held,
     /// The command channel already holds [`COMMAND_QUEUE`] requests.
     Backlog,
     /// The script is still on the sleep heap, or it is waiting after a timer,
@@ -317,6 +394,10 @@ impl fmt::Display for ScheduleError {
             Self::Closed => f.write_str("script thread has stopped"),
             Self::Heap => write!(f, "script sleep heap is at {SLEEP_HEAP}"),
             Self::Run => write!(f, "script run queue is at {RUN_QUEUE}"),
+            Self::Held => write!(
+                f,
+                "script thread already holds {REGION_HELD} loaded scripts"
+            ),
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
             Self::Chunk => f.write_str("script chunk is too long"),
@@ -495,6 +576,11 @@ impl Host {
         self.sleeping.iter().any(|entry| entry.id == id)
     }
 
+    /// The earliest wake on the sleep heap.
+    fn next_wake(&self) -> Option<u64> {
+        self.sleeping.iter().map(|entry| entry.ready_on).min()
+    }
+
     fn waiting(&self, id: u64) -> bool {
         self.waiting.contains(&id)
     }
@@ -521,6 +607,160 @@ impl Host {
             running: self.running.clone(),
             sleeping,
         }
+    }
+}
+
+/// One loaded prim script the thread keeps from a fresh region start.
+/// `held_id` is its key on the region sessions' run queue and sleep heap;
+/// `paused` is the parcel's pause, kept for the session's whole lifetime;
+/// `state` is the record the last drive reported.
+struct RegionHeld {
+    session: RegionSession,
+    held_id: u64,
+    paused: bool,
+    sink: RegionSink,
+    state: RegionStart,
+}
+
+/// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
+fn sleep_ms(sleep: f32) -> u64 {
+    let millis = f64::from(sleep) * 1000.0;
+    if !millis.is_finite() || millis <= 0.0 {
+        return 0;
+    }
+    // The float-to-int cast saturates, so an absurdly large sleep saturates
+    // at `i128::MAX` and `try_from` falls back to `u64::MAX`.
+    u64::try_from(millis.ceil() as i128).unwrap_or(u64::MAX)
+}
+
+/// Milliseconds on the script thread's own monotonic clock since `epoch`.
+fn region_clock(epoch: Instant) -> u64 {
+    u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Hand a drive's says to the session's sink, once. A drive with none says
+/// nothing.
+fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
+    if !state.says.is_empty() {
+        sink(RegionNote::Says(state.says.clone()));
+    }
+}
+
+/// Put a held session where its last drive left it: on the sleep heap for
+/// a sleep, back on the run queue for work its slices did not finish, or
+/// off both lists once its start finished. A paused session is never put on
+/// either. The region sessions' lists hold at most [`REGION_HELD`] entries,
+/// which fits both caps, so a refusal here is not reachable; it is reported
+/// by the list itself, and the session then waits on the run queue. A drive
+/// that left work without sleeping stopped at [`REGION_START_SLICES`]; that
+/// delay is reported once per drive as `script.region-start-slices`.
+fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStart, now: u64) {
+    if paused {
+        host.forget(held_id);
+    } else if state.sleep > 0.0 {
+        let ready = now.saturating_add(sleep_ms(state.sleep));
+        if host.sleep(held_id, ready, Wake::None).is_err() {
+            let _ = host.enqueue(held_id);
+        }
+    } else if state.finished {
+        host.forget(held_id);
+    } else {
+        report_slice_cap();
+        let _ = host.enqueue(held_id);
+    }
+}
+
+/// The `script.region-start-slices` readout: a drive used every slice it
+/// had and the rest of the start waits for the next pass. The observed
+/// value is the slice the drive would have needed next.
+fn report_slice_cap() {
+    let configured = u64::from(REGION_START_SLICES);
+    hit(&Hit {
+        id: SCRIPT_REGION_START_SLICES,
+        kind: Kind::Hard,
+        configured,
+        observed: configured.saturating_add(1),
+        action: Action::Delay,
+        route: "script region start",
+        agent_id: None,
+    });
+}
+
+/// One drive of the held session `held_id`, the scheduler's timeslice. A
+/// paused session is not driven. The drive's says go to the sink once, and
+/// the session goes where the drive left it. A sleep's deadline is taken
+/// from the thread's clock when this drive returns, not from the pass's
+/// start: the pin sets `NextWakeup` from `Clock.Now` at the sleep itself
+/// (`LSLSystemAPI.cs` 248, `PhloxExecutionScheduler.cs` 3076), and the
+/// drive returns after the sleep call, so the wake is never earlier than
+/// the script asked for however long the drives before it ran. A drive
+/// that faults or that the engine refuses hands the says it made before
+/// the fault to the sink, then the reason, closes the session and leaves
+/// the map, as a faulted start leaves nothing held.
+fn drive_held(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    held_id: u64,
+    epoch: Instant,
+) {
+    let Some(item) = started
+        .iter()
+        .find(|(_, held)| held.held_id == held_id)
+        .map(|(item, _)| *item)
+    else {
+        host.forget(held_id);
+        return;
+    };
+    let Some(held) = started.get_mut(&item) else {
+        return;
+    };
+    if held.paused {
+        host.forget(held_id);
+        return;
+    }
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    match executor::region_continue(&mut held.session, clock) {
+        Ok(mut state) => {
+            state.paused = false;
+            hand_says(&mut held.sink, &state);
+            schedule_held(host, held_id, false, &state, region_clock(epoch));
+            held.state = state;
+        }
+        Err(fault) => {
+            host.forget(held_id);
+            if let Some(mut gone) = started.remove(&item) {
+                if !fault.says.is_empty() {
+                    (gone.sink)(RegionNote::Says(fault.says));
+                }
+                (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+            }
+        }
+    }
+}
+
+/// The region sessions' share of the pin's `DoWork`: wake the sleepers due
+/// at `now` (`CheckSleepingScripts`), then give every session that was
+/// runnable one drive, in run-queue order (`DoTimeslices`). A session its
+/// drive left runnable joins the back of the queue for the next pass. The
+/// wake check reads the clock once at the pass's start, as
+/// `CheckSleepingScripts` does; each drive reads it again for its own
+/// sleep's deadline.
+fn region_work(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    epoch: Instant,
+) {
+    // The lists hold at most `REGION_HELD`, so a full run queue is not
+    // reachable; a refusal is reported by the list and retried next pass.
+    let _ = host.tick(region_clock(epoch));
+    let runnable = std::mem::take(&mut host.running);
+    for held_id in runnable {
+        drive_held(started, host, account, held_id, epoch);
     }
 }
 
@@ -621,11 +861,25 @@ impl ScriptThread {
     /// The length is checked before the chunk is copied onto that thread.
     /// The copy waits until the mailbox accepts the request.
     /// A second call uses the same environment and is refused.
+    ///
+    /// The eval path has no run window: the chunk runs to completion on the
+    /// script thread, so a chunk that never yields never returns. Region
+    /// script text does not come through here. It runs through
+    /// [`Self::run_script`], which bounds each state entry to eight
+    /// one-second slices and then refuses with Ferroan's own message
+    /// `state_entry did not finish` — that cap is Ferroan's; the pinned
+    /// harness's resume loop is open-ended — and through
+    /// [`Self::run_quanta`], which bounds the resumes. The only
+    /// caller outside the crate is `tools/script-link`, which links the
+    /// fixed chunk `return 40 + 2`.
     pub fn eval(&self, chunk: &[u8]) -> Result<i32, ExecError> {
         self.drive(chunk).map(|(value, _)| value)
     }
 
     /// Run one chunk and report the thread that executed it.
+    ///
+    /// This is [`Self::eval`] with the running thread reported; the
+    /// no-run-window note there applies.
     pub fn eval_thread(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         self.drive(chunk)
     }
@@ -809,28 +1063,38 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread.
+    /// Run the resize source on this thread. The source is a fixture
+    /// measurement input from `fixtures/script-memory`, not external text;
+    /// see [`Self::submit_source`] for why a source cannot stall the thread.
     pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
         self.submit_source(source, |source, reply| Command::Grow { source, reply })
     }
 
-    /// Run the host-function source on this thread.
+    /// Run the host-function source on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_host(&self, source: &[u8]) -> Result<MemoryHost, ExecError> {
         self.submit_source(source, |source, reply| Command::Host { source, reply })
     }
 
-    /// Run the two-script source on this thread.
+    /// Run the two-script source on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_pair(&self, source: &[u8]) -> Result<MemoryPair, ExecError> {
         self.submit_source(source, |source, reply| Command::Pair { source, reply })
     }
 
-    /// Run an uncaught allocation on this thread.
+    /// Run an uncaught allocation on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
     }
 
     /// Take the mailbox slot, then copy. An overlong source is refused first
     /// and does not take the slot. A full mailbox is refused before the copy.
+    ///
+    /// The memory image's interrupt clock charges the allocation alone, so a
+    /// source that spins without allocating runs to completion before its
+    /// reply is sent. The fixture sources finish on their own, and no caller
+    /// outside the crate submits a source here.
     fn submit_source<T>(
         &self,
         source: &[u8],
@@ -998,6 +1262,72 @@ impl ScriptThread {
         body_tx
             .send(owned_source(source))
             .map_err(|_| ExecError::Open)
+    }
+
+    /// One fresh region start of a loaded prim's LSL item on this thread.
+    ///
+    /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a
+    /// region start). `run` false is the parcel-paused start: the source is
+    /// compiled, the queued events are reported, and nothing runs, then or
+    /// later; the session keeps the pause for its whole lifetime. A running
+    /// start is driven once here; a sleep it leaves parks it on the thread's
+    /// own sleep heap, and work its slices did not finish goes on the
+    /// thread's own run queue, both driven by the thread's scheduler loop
+    /// without a further call. `sink` takes every drive's says once,
+    /// starting with this one's, and a fault a later drive meets; it runs on
+    /// the script thread, so it must not wait on the caller.
+    ///
+    /// The started instance is kept by `item` until the thread stops or the
+    /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
+    /// `ActiveScripts` does not count it. The length is checked before the
+    /// source is copied onto that thread, and the copy waits until the
+    /// command queue accepts the request. The thread already holding `item`,
+    /// or holding [`REGION_HELD`] sessions, is refused before the engine
+    /// opens the source.
+    pub fn region_start(
+        &self,
+        item: Uuid,
+        source: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+    ) -> Result<RegionStart, ScheduleError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ScheduleError::Chunk);
+        }
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::RegionStart {
+            item,
+            source: body_rx,
+            change,
+            run,
+            sink,
+            reply,
+        })?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The record of the last drive of the region-start session `item`
+    /// keeps, or `None` when the item is not held. The lifetime readout: a
+    /// started script stays held after its start finishes, as the pin's
+    /// interpreter stays registered by item id, and a paused one reads
+    /// `paused`.
+    pub fn region_state(&self, item: Uuid) -> Result<Option<RegionStart>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionState { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
     /// Stop counting `id`. False when it was not counted.
@@ -1264,8 +1594,47 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
     };
     let mut sessions = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
+    let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
+    let mut next_held = 1u64;
+    // The region sessions' own run queue and sleep heap, apart from the
+    // injected-clock lists the schedule commands drive, on the thread's own
+    // monotonic clock.
+    let mut region_host = Host {
+        running: Vec::new(),
+        sleeping: Vec::new(),
+        waiting: Vec::new(),
+    };
+    let epoch = Instant::now();
     let mut account = ScriptAccount::new();
-    while let Ok(command) = rx.recv() {
+    loop {
+        // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
+        // `WorkLoop`): do the due work, go round again at once while a
+        // session is runnable, otherwise wait for a command or the earliest
+        // wake. A command is taken between passes, so a busy script does not
+        // shut the thread's callers out.
+        region_work(&mut started, &mut region_host, &account, epoch);
+        let next = if !region_host.running.is_empty() {
+            match rx.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        } else if let Some(wake) = region_host.next_wake() {
+            let wait = Duration::from_millis(wake.saturating_sub(region_clock(epoch)));
+            match rx.recv_timeout(wait) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(command) => Some(command),
+                Err(_) => break,
+            }
+        };
+        let Some(command) = next else {
+            continue;
+        };
         if !matches!(command, Command::Stop) {
             release_slot(&waiting, is_mailbox(&command));
         }
@@ -1297,6 +1666,79 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);
+            }
+            Command::RegionStart {
+                item,
+                source,
+                change,
+                run,
+                mut sink,
+                reply,
+            } => {
+                let result = match source.recv() {
+                    Ok(source) => {
+                        if started.contains_key(&item) {
+                            Err(ScheduleError::Engine(
+                                "the item is already held on the script thread".to_owned(),
+                            ))
+                        } else if started.len() >= REGION_HELD {
+                            refuse(
+                                SCRIPT_REGION_HELD,
+                                Kind::Hard,
+                                count(REGION_HELD),
+                                count(started.len()).saturating_add(1),
+                                "script region",
+                            );
+                            Err(ScheduleError::Held)
+                        } else {
+                            let clock = RegionClock {
+                                sim_fps: account.region_fps(),
+                                time_dilation: account.region_time_dilation(),
+                            };
+                            match executor::region_open(&source, change, run, clock) {
+                                Ok((session, mut state)) => {
+                                    let held_id = next_held;
+                                    next_held = next_held.wrapping_add(1);
+                                    state.paused = !run;
+                                    hand_says(&mut sink, &state);
+                                    schedule_held(
+                                        &mut region_host,
+                                        held_id,
+                                        !run,
+                                        &state,
+                                        region_clock(epoch),
+                                    );
+                                    started.insert(
+                                        item,
+                                        RegionHeld {
+                                            session,
+                                            held_id,
+                                            paused: !run,
+                                            sink,
+                                            state: state.clone(),
+                                        },
+                                    );
+                                    Ok(state)
+                                }
+                                Err(fault) => {
+                                    // The says the first drive made before
+                                    // the fault are handed on once, then
+                                    // the fault is the start's answer.
+                                    if !fault.says.is_empty() {
+                                        sink(RegionNote::Says(fault.says));
+                                    }
+                                    Err(from_exec(fault.error))
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => Err(ScheduleError::Closed),
+                };
+                note(&ran);
+                let _ = reply.send(result);
+            }
+            Command::RegionState { item, reply } => {
+                let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
             }
             Command::Rez {
                 id,
@@ -1560,6 +2002,701 @@ mod tests {
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = thread.run_quanta(&source, 0.001, 0.005).unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
+    }
+
+    // The region-start sources are test literals. The expected event shape is
+    // the fixture `fixtures/region-start/start.txt`, checked below.
+    const REGION_START_BOTH: &[u8] = b"default {\
+        state_entry() { llSay(0, \"entered\"); }\
+        changed(integer change) { llSay(1, (string)change); }\
+    }";
+    const REGION_START_ENTRY_ONLY: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } }";
+    const REGION_START_WITH_REZ: &[u8] = b"default {\
+        state_entry() { llSay(0, \"entered\"); }\
+        on_rez(integer param) { llSay(2, \"rez\"); }\
+        changed(integer change) { llSay(1, (string)change); }\
+    }";
+
+    /// One region-start test item id. The pin registers the interpreter by
+    /// item id, so every test that holds a session uses its own id.
+    fn item(id: u128) -> Uuid {
+        Uuid::from_u128(id)
+    }
+
+    /// The longest a test waits for the scheduler loop to hand over a note.
+    const NOTE_WAIT: Duration = Duration::from_secs(20);
+
+    /// A sink that drops every note.
+    fn none() -> RegionSink {
+        Box::new(|_| {})
+    }
+
+    /// A sink that hands every note to the test.
+    fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
+        let (tx, rx) = mpsc::channel();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        (sink, rx)
+    }
+
+    fn say(channel: i32, message: &[u8]) -> HostSay {
+        HostSay {
+            channel,
+            message: message.to_vec(),
+        }
+    }
+
+    /// The first `count` says the sink was handed, in order.
+    fn collect_says(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
+        let mut says = Vec::new();
+        while says.len() < count {
+            match notes.recv_timeout(NOTE_WAIT) {
+                Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+                Err(error) => panic!("only {} says arrived: {error}", says.len()),
+            }
+        }
+        says
+    }
+
+    /// Nothing more reaches the sink: every say was handed over once.
+    fn assert_quiet(notes: &Receiver<RegionNote>) {
+        if let Ok(note) = notes.recv_timeout(Duration::from_millis(100)) {
+            panic!("an extra note reached the sink: {note:?}");
+        }
+    }
+
+    /// The held record once the scheduler loop has finished the start.
+    fn wait_finished(thread: &ScriptThread, id: Uuid) -> RegionStart {
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let state = thread
+                .region_state(id)
+                .unwrap()
+                .expect("the session is held");
+            if state.finished {
+                return state;
+            }
+            assert!(Instant::now() < until, "the start never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_region_start_runs_state_entry_then_changed() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(1),
+                REGION_START_BOTH,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(start.queued_changed);
+        assert!(start.ran_state_entry);
+        assert!(start.ran_changed);
+        assert!(!start.says_truncated);
+        assert!(start.finished);
+        assert_eq!(start.sleep, 0.0);
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                },
+                HostSay {
+                    channel: 1,
+                    message: b"1024".to_vec(),
+                },
+            ]
+        );
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_posts_changed_only_when_the_state_has_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(2),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(!start.queued_changed);
+        assert!(start.ran_state_entry);
+        assert!(!start.ran_changed);
+        assert_eq!(start.says.len(), 1);
+        assert_eq!(start.says[0].channel, 0);
+        assert_eq!(start.says[0].message, b"entered");
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_never_runs_on_rez() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(3),
+                REGION_START_WITH_REZ,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert!(start.ran_changed);
+        assert_eq!(start.says.len(), 2);
+        assert!(start.says.iter().all(|say| say.message != b"rez"));
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_paused_region_start_runs_nothing_and_keeps_its_events() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(4),
+                REGION_START_BOTH,
+                executor::CHANGED_REGION_START,
+                false,
+                none(),
+            )
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(start.queued_changed);
+        assert!(!start.ran_state_entry);
+        assert!(!start.ran_changed);
+        assert!(start.says.is_empty());
+        // The paused instance stays held with its queued events, so a
+        // later start has the session to resume.
+        assert!(thread.region_state(item(4)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_refuses_a_source_the_engine_refuses() {
+        let mut thread = ScriptThread::start().unwrap();
+        let error = thread
+            .region_start(
+                item(5),
+                b"this is not LSL",
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        // The refused start left nothing held: the session closed with the
+        // refusal.
+        assert!(thread.region_state(item(5)).unwrap().is_none());
+        let paused = thread
+            .region_start(
+                item(6),
+                b"this is not LSL",
+                executor::CHANGED_REGION_START,
+                false,
+                none(),
+            )
+            .unwrap_err();
+        assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
+        assert!(thread.region_state(item(6)).unwrap().is_none());
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn an_oversize_region_start_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
+        let error = thread
+            .region_start(
+                item(7),
+                &source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Chunk));
+        thread.stop().unwrap();
+    }
+
+    /// The started instance stays held by item id after its start
+    /// finishes, as the pin keeps the interpreter in `m_AllScripts`
+    /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
+    /// item is refused: the pin registers one interpreter per item id.
+    #[test]
+    fn a_region_start_keeps_the_instance_by_item_id() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .region_start(
+                item(8),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        let kept = thread.region_state(item(8)).unwrap();
+        assert!(kept.is_some(), "the started script stays held");
+        assert!(kept.unwrap().finished);
+        let again = thread.region_start(
+            item(8),
+            REGION_START_ENTRY_ONLY,
+            executor::CHANGED_REGION_START,
+            true,
+            none(),
+        );
+        assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
+        // The held session survived the refused second start.
+        assert!(thread.region_state(item(8)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    /// A state change in `state_entry` drops the posted `changed` and runs
+    /// the new state's `state_entry`, as the pin's `OnStateChange` does
+    /// (PhloxExecutionScheduler.cs:3082-3113: drop the pending events,
+    /// post the new state's entry). The engine's `nextState()` resets the
+    /// pending events to the new state's `state_entry` alone
+    /// (slua Script.cpp nextState).
+    #[test]
+    fn a_state_change_drops_the_posted_changed_and_runs_the_new_state() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"first\"); state second; }\
+            changed(integer change) { llSay(1, (string)change); }\
+        }\
+        state second {\
+            state_entry() { llSay(0, \"second-entry\"); }\
+            changed(integer change) { llSay(1, (string)change); }\
+        }";
+        let start = thread
+            .region_start(
+                item(9),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert!(
+            !start.ran_changed,
+            "the state change dropped the posted changed"
+        );
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"first".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"second-entry".to_vec(),
+                },
+            ],
+            "the new state's entry ran and the changed never did"
+        );
+        assert!(start.finished);
+        thread.stop().unwrap();
+    }
+
+    /// A sleep the start leaves parks the session on the thread's own sleep
+    /// heap instead of resuming it, as the pin schedules sleeping scripts
+    /// (PhloxExecutionScheduler.cs:1564 CheckSleepingScripts). The thread's
+    /// scheduler loop drives the parked session to its end with no further
+    /// call, and every say reaches the sink once.
+    #[test]
+    fn a_sleep_parks_the_start_and_the_scheduler_drives_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"a\"); llSleep(0.01); llSay(0, \"b\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(item(10), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        assert_eq!(start.says, vec![say(0, b"a")]);
+        assert!(!start.finished, "the sleep parks the start");
+        assert!(
+            start.sleep > 0.009 && start.sleep <= 0.011,
+            "{}",
+            start.sleep
+        );
+        assert_eq!(collect_says(&notes, 2), vec![say(0, b"a"), say(0, b"b")]);
+        let driven = wait_finished(&thread, item(10));
+        assert_eq!(driven.sleep, 0.0);
+        assert_eq!(driven.says, vec![say(0, b"b")], "the resumed drive's says");
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A `changed` handler that sleeps runs once: the resume finishes the
+    /// handler the posted `changed` started and consumes that post, so the
+    /// pin's order (`entry`, `a`, `b`) is the whole of it.
+    #[test]
+    fn a_sleeping_changed_handler_runs_once() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entry\"); }\
+            changed(integer change) { llSay(0, \"a\"); llSleep(0.01); llSay(0, \"b\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(item(13), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert!(!start.ran_changed, "the changed handler is asleep");
+        assert_eq!(
+            collect_says(&notes, 3),
+            vec![say(0, b"entry"), say(0, b"a"), say(0, b"b")]
+        );
+        let driven = wait_finished(&thread, item(13));
+        assert!(driven.ran_changed);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A start whose first drive ends at the slice cap, with no sleep, goes
+    /// on the thread's own run queue and the scheduler loop drives it to its
+    /// end with no further call.
+    #[test]
+    fn a_long_start_is_driven_to_its_end_by_the_scheduler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { integer i; integer n; for (i = 0; i < 10000000; i++) { n += i; } llSay(0, \"done\"); }\
+            changed(integer change) { llSay(1, (string)change); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(item(14), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        // The slice cap stopped the first drive. A loaded host can also make
+        // a window overrun three times its quanta, and the engine then adds
+        // a punishment sleep (slua Script.cpp tryYield); either way the
+        // start is not finished and the scheduler loop must finish it.
+        assert!(!start.finished, "the first drive did not finish the start");
+        assert!(start.says.is_empty());
+        assert_eq!(
+            collect_says(&notes, 2),
+            vec![say(0, b"done"), say(1, b"1024")]
+        );
+        let driven = wait_finished(&thread, item(14));
+        assert!(driven.ran_state_entry);
+        assert!(driven.ran_changed);
+        assert_quiet(&notes);
+        // A drive that stopped at the slice cap left the delay readout.
+        assert!(
+            ferroan_diag::metrics().contains("script.region-start-slices"),
+            "the slice cap left no readout"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A parcel-paused session stays paused for its lifetime: the scheduler
+    /// never drives it, so nothing it queued runs and nothing reaches the
+    /// sink, as the pin keeps the parcel flag on the script and removes it
+    /// from the run queue (`PhloxExecutionScheduler.cs` 2782).
+    #[test]
+    fn a_paused_start_is_never_driven() {
+        let mut thread = ScriptThread::start().unwrap();
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(15),
+                REGION_START_BOTH,
+                executor::CHANGED_REGION_START,
+                false,
+                sink,
+            )
+            .unwrap();
+        assert!(start.paused);
+        // Another session that runs and sleeps keeps the scheduler loop
+        // going past the paused one.
+        let busy = b"default { state_entry() { llSleep(0.02); llSay(0, \"busy\"); } }";
+        let (busy_sink, busy_notes) = channel_sink();
+        thread
+            .region_start(
+                item(16),
+                busy,
+                executor::CHANGED_REGION_START,
+                true,
+                busy_sink,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&busy_notes, 1), vec![say(0, b"busy")]);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_quiet(&notes);
+        let kept = thread.region_state(item(15)).unwrap().unwrap();
+        assert!(kept.paused);
+        assert!(!kept.ran_state_entry);
+        assert!(!kept.ran_changed);
+        assert!(kept.says.is_empty());
+        thread.stop().unwrap();
+    }
+
+    /// A drive the scheduler runs that faults closes the session and hands
+    /// the reason to the sink once.
+    #[test]
+    fn a_fault_after_a_sleep_reaches_the_sink_and_closes_the_session() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source =
+            b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(item(17), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        let note = notes.recv_timeout(NOTE_WAIT).unwrap();
+        assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
+        assert!(thread.region_state(item(17)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A resumed drive that says and then faults hands the say on first,
+    /// once, then the fault: the pin's `llSay` publishes the message inside
+    /// the call (`LSLSystemAPI.cs` 1542), so the later fault does not take
+    /// it back.
+    #[test]
+    fn a_fault_after_a_resumed_say_delivers_the_say_then_the_fault() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); llSay(0, \"before\"); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(item(18), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        match notes.recv_timeout(NOTE_WAIT).unwrap() {
+            RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
+            other => panic!("the say did not come first: {other:?}"),
+        }
+        let note = notes.recv_timeout(NOTE_WAIT).unwrap();
+        assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
+        assert!(thread.region_state(item(18)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A start whose first drive says and then faults hands the say to the
+    /// sink once before the start answers with the fault.
+    #[test]
+    fn a_fault_after_a_say_in_the_start_delivers_the_say_first() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"recurse() { recurse(); } default { state_entry() { llSay(0, \"before\"); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        let error = thread
+            .region_start(item(19), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        match notes.recv_timeout(NOTE_WAIT).unwrap() {
+            RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
+            other => panic!("the say did not reach the sink: {other:?}"),
+        }
+        assert!(thread.region_state(item(19)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A sleep's deadline is taken when the drive that slept returns, not
+    /// at the start of the scheduler pass: the pin sets `NextWakeup` from
+    /// `Clock.Now` at the sleep (`LSLSystemAPI.cs` 248,
+    /// `PhloxExecutionScheduler.cs` 3076). In this pass the session ahead
+    /// takes 300 ms (its sink is slow) before the second session runs and
+    /// asks for a 200 ms sleep; the wake still lies the whole sleep after
+    /// that drive, not on the next pass.
+    #[test]
+    fn a_sleep_deadline_starts_when_its_drive_returns() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let open = |source: &[u8]| {
+            let (session, state) =
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+            assert!(state.sleep > 0.0, "the first drive did not sleep");
+            (session, state)
+        };
+        let (slow_session, slow_state) =
+            open(b"default { state_entry() { llSleep(0.01); llSay(0, \"slow\"); } }");
+        let (session, state) = open(
+            b"default { state_entry() { llSleep(0.01); llSay(0, \"a\"); llSleep(0.2); llSay(0, \"b\"); } }",
+        );
+        let slow_sink: RegionSink = Box::new(|note| {
+            if matches!(note, RegionNote::Says(_)) {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let (sink, notes) = channel_sink();
+        let mut started = HashMap::new();
+        started.insert(
+            item(40),
+            RegionHeld {
+                session: slow_session,
+                held_id: 1,
+                paused: false,
+                sink: slow_sink,
+                state: slow_state,
+            },
+        );
+        started.insert(
+            item(41),
+            RegionHeld {
+                session,
+                held_id: 2,
+                paused: false,
+                sink,
+                state,
+            },
+        );
+        // Both sleeps were served: both sessions are runnable, the slow one
+        // first.
+        let mut host = Host {
+            running: vec![1, 2],
+            sleeping: Vec::new(),
+            waiting: Vec::new(),
+        };
+        let epoch = Instant::now();
+        let pass_start = region_clock(epoch);
+        region_work(&mut started, &mut host, &account, epoch);
+        let pass_end = region_clock(epoch);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
+        let ready = host.next_wake().expect("the second session slept");
+        assert!(
+            ready >= pass_start + 300 + 200,
+            "the wake at {ready} ms does not leave the sleep after the drive (pass {pass_start}..{pass_end} ms)"
+        );
+        assert!(
+            ready <= pass_end + 201,
+            "the wake at {ready} ms is later than the pass end {pass_end} ms plus the sleep"
+        );
+    }
+
+    /// A start that faults at runtime leaves nothing held: the session
+    /// closes with the fault, as the pin's engine drops a faulted script.
+    #[test]
+    fn a_faulting_start_leaves_nothing_held() {
+        let mut thread = ScriptThread::start().unwrap();
+        // Unbounded recursion overflows the engine's stack and faults. The
+        // source compiles: the fault is the run's, not the compiler's.
+        let source = b"recurse() { recurse(); } default { state_entry() { recurse(); } }";
+        let error = thread
+            .region_start(
+                item(11),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        assert!(thread.region_state(item(11)).unwrap().is_none());
+        thread.stop().unwrap();
+    }
+
+    /// The held cap refuses the 65th session before the engine opens it,
+    /// with the `script.region-held` readout. A finished script stays
+    /// held, so the cap counts the pin's registered interpreters.
+    #[test]
+    fn the_region_held_cap_refuses_the_sixty_fifth_script() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default { state_entry() { } }";
+        for id in 0..REGION_HELD as u128 {
+            thread
+                .region_start(
+                    item(1_000 + id),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    false,
+                    none(),
+                )
+                .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
+        }
+        let error = thread
+            .region_start(
+                item(2_000),
+                source,
+                executor::CHANGED_REGION_START,
+                false,
+                none(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Held), "{error}");
+        thread.stop().unwrap();
+    }
+
+    /// One drive's say outbox stops at the 64-say cap: the 65th say of the
+    /// drive is dropped, `says_truncated` tells the caller the outbox is
+    /// not the whole set, and the run itself is not refused.
+    #[test]
+    fn the_start_record_stops_at_the_say_cap() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { integer i; for (i = 0; i < 65; i++) { llSay(0, \"x\"); } }\
+        }";
+        let start = thread
+            .region_start(
+                item(12),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.says_truncated);
+        // The literal pins the 64 docs/LIMITS.md states for
+        // `script.start-says`, not whatever the constant says.
+        assert_eq!(start.says.len(), 64);
+        assert!(start.ran_state_entry);
+        assert!(start.finished);
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn the_region_start_matches_the_pin_extract() {
+        let text = include_str!("../../../fixtures/region-start/start.txt");
+        let digest = include_str!("../../../fixtures/region-start/start.sha256");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
+        // The numbers the start path uses, read from the fixture.
+        let bit = fixture_value(text, "arrival-change CHANGED_REGION_START = ");
+        assert_eq!(bit, i64::from(executor::CHANGED_REGION_START));
+        assert_eq!(executor::CHANGED_REGION_START, 0x400);
+        assert_eq!(fixture_value(text, "lsl-item-type "), 10);
+        // The gates the start path follows, as the pin states them.
+        for rule in [
+            "rule if (invItem != null && !invItem.ScriptRunning)",
+            "rule if (req.PostOnRez)",
+            "rule (int)SupportedEventList.Events.CHANGED) != null",
+            "rule EvaluateParcelRule(req.ItemID);",
+            "rule sog.CreateScriptInstances(0, false, DefaultScriptEngine, 0);",
+            "rule RegionStart = 0,",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
+        assert!(text.contains("events state_entry changed"));
+        assert!(text.contains("on-rez posted only if req.PostOnRez"));
+        assert!(text.contains("changed-posted only when the state has changed()"));
+        assert!(text.contains("parcel-pause PauseForParcel: Pause, never stop or reset"));
+    }
+
+    fn fixture_value(text: &str, prefix: &str) -> i64 {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix}"));
+        let tail = &line[prefix.len()..];
+        let digits = tail.trim_end();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("bad value in {line}"))
     }
 
     #[test]

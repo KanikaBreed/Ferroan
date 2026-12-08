@@ -941,6 +941,7 @@ mod tests {
             group_permissions: json_u32(&value["group"]),
             flags: 0,
             experience_id: uuid::Uuid::nil(),
+            running: true,
         }
     }
 

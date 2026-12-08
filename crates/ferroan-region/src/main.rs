@@ -62,6 +62,7 @@ use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
@@ -227,8 +228,43 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         );
     }
     let terrain = load_terrain(&config).await?;
-    let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
+    // The stored region settings are read before the script walk: the
+    // pin's `CreateScriptInstance` returns before starting an item when
+    // `RegionSettings.DisableScripts` is on
+    // (SceneObjectPartInventory.cs:494), so the walk needs the stored
+    // answer. The load also overlays the handshake, which the walk does
+    // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
+    // item is fetched, compiled and started here, before the region
+    // advertises itself. A fetch failure skips the item, as the pin's
+    // StoreScriptError does. Until Phase 5 supplies parcel script rules,
+    // the parcel allows the script. The started items' chat route stays
+    // open while the region runs, for the says of their later drives, and
+    // is closed on shutdown; on an early return its drop closes it.
+    let mut start_chat = None;
+    if let Some(frame) = &terrain {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok();
+        let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+        let scripts_disabled = region_settings
+            .as_deref()
+            .is_some_and(|settings| settings.disable_scripts);
+        let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
+        let records = ferroan_region::region_scripts::start_loaded_scripts(
+            frame,
+            assets.as_ref(),
+            scripts_disabled,
+            &mut chat,
+        )
+        .await;
+        ferroan_region::region_scripts::log_summary(&records);
+        start_chat = Some(chat);
+    }
+    let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let region_environment = load_stored_environment(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
@@ -257,6 +293,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         && let Err(error) = circuit.open_datagram_log(path)
     {
         tracing::warn!("ferroan-region: datagram capture did not open: {error}");
+    }
+    // The started items' later says (a script resumed after a sleep) go to
+    // the circuits seated for chat when each say is delivered, so a viewer
+    // who arrives while a script sleeps hears it (ChatModule.cs 451-456).
+    if let Some(chat) = &start_chat {
+        chat.set_audience(circuit.chat_audience_source());
     }
     let listener = TcpListener::bind(config.http_bind).await?;
     let metrics_listener = match config.monitoring.metrics_listen {
@@ -546,6 +588,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         tracing::error!("ferroan-region: deregistration failed: {error}");
     } else {
         tracing::info!("ferroan-region: deregistered");
+    }
+    // No viewer is left to hear the started items' later says.
+    if let Some(mut chat) = start_chat.take() {
+        chat.close();
     }
     let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
     finish_region(outcome, deregistered, saved)

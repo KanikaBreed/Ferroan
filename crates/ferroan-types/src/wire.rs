@@ -111,10 +111,6 @@ pub(crate) fn put_f32(dest: &mut [u8], value: f32) {
     dest[..4].copy_from_slice(&value.to_le_bytes());
 }
 
-pub(crate) fn put_i16(dest: &mut [u8], value: i16) {
-    dest[..2].copy_from_slice(&value.to_le_bytes());
-}
-
 fn put_f64(dest: &mut [u8], value: f64) {
     dest[..8].copy_from_slice(&value.to_le_bytes());
 }

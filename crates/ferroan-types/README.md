@@ -2,7 +2,7 @@
 
 Packet bytes for the OpenMetaverse value types, checked against `fixtures/oracle`.
 
-`src/wire.rs`, `src/texture.rs`, `src/extra.rs` and `src/shape.rs` are ported from libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`. `src/permissions.rs` is ported from Tranquillity `713857f10b8e91a639a967d4354a4682b080793c`, and the shared permission bits match OpenMetaverse:
+`src/wire.rs`, `src/texture.rs`, `src/extra.rs` and `src/shape.rs` are ported from libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`. `src/texture.rs`, `src/extra.rs` and `src/shape.rs` were rewritten for the MIT relicense (Q407) from those C# files and the C# oracle fixtures, and contain no Aurora Viewer code; their unit tests (`*_tests.rs`) check values produced by the C# code. `src/permissions.rs` is ported from Tranquillity `713857f10b8e91a639a967d4354a4682b080793c`, and the shared permission bits match OpenMetaverse:
 
 - `OpenMetaverse.Types/UUID.cs`
 - `Vector2.cs`, `Vector3.cs`, `Vector3d.cs`, `Vector4.cs`
@@ -62,25 +62,27 @@ A buffer shorter than a fixed layout returns `WireError::Short`. The fixed-field
 
 ## Texture entry
 
-`TextureEntry.GetBytes` writes a face field only when that face's attribute bit is set and the stored value differs from the default face. Null faces are omitted. Colour bytes are inverted. Offset, rotation and glow stay as the short or byte from the wire: `TERotationShort(TERotationFloat(s))` is not the identity, so encoding the public float again would not restore the file.
+Each face keeps the raw wire values and an attribute mask, as `TextureEntryFace` does. `TextureEntry.GetBytes` writes a face field only when that face's attribute bit is set and the stored value differs from the default face, grouping faces with equal values (compared as C# `==`, so NaN values are never grouped). Missing faces are omitted, and faces at or above `maxfaces` are left out. Colour bytes are inverted. Offset, rotation and glow stay as the short or byte from the wire: `TERotationShort(TERotationFloat(s))` is not the identity, so encoding the public float again would not restore the file. NaN bit patterns are kept as read.
 
-Aurora's `aurora-prim` `te.rs` is the viewer packer. It treats the last face as the default and emits every face. Those bytes do not match OpenMetaverse, so it is not copied here. The 7-bit face groups are the same idea; the writer here follows `WriteFaceBitfieldBytes`.
+The setters in `TextureFaceSet` behave as the C# properties. A value equal to the inherited one does not set the attribute bit. Bump, shiny and fullbright share the material byte, and media and mapping share the media byte; their setters compare the edited byte with the face's own stored byte. `TERotationShort` takes the IEEE remainder by `2π` in double precision, so large rotations reduce as C# does. The `(byte)`, `(short)` and similar casts of floats behave as on .NET 9 and later: convert to `int` with saturation (NaN is 0), then keep the low bits.
+
+The decoder clamps a face bitfield to 45 faces in every attribute except repeat V and offset V, where C# throws in `CreateFace` for a face of 45 or more; Ferroan refuses that index (`texture.faces`). Where the C# reader reads past the array without a check (most multi-byte values), Ferroan returns `WireError::Short` ([TB254](../../docs/TRANQUILLITY_BUGS.md)). A face bitfield of more than eight 7-bit groups is refused (`texture.bitfield`); C# accepts it.
 
 `GetBakesBytes` is a different encoder and is not implemented. Object updates use `GetBytes`.
 
 ## Extra parameters
 
-`GetExtraParamsBytes` writes flexible (`0x10`), light (`0x20`), light image (`0x40`), and sculpt (`0x30`) or mesh (`0x60`) when the sculpt type's low three bits are mesh. Extended mesh (`0x70`), render materials (`0x80`) and reflection probes (`0x90`) are not written. Decode skips an unknown type by its declared length, and encoding drops it. Aurora's `extra.rs` parses those viewer blocks; this crate does not treat them as OpenMetaverse output.
+`GetExtraParamsBytes` writes flexible (`0x10`), light (`0x20`), light image (`0x40`), and sculpt (`0x30`) or mesh (`0x60`) when the sculpt type's low three bits are mesh. Extended mesh (`0x70`), render materials (`0x80`) and reflection probes (`0x90`) are not written. Decode skips an unknown type by its declared length, and encoding drops it. A later block of a type replaces an earlier one.
 
-A light stores intensity in the colour alpha and sets `Color.A` to 1 on decode. Flexible tension, drag, gravity and wind are written with `* 10.01` and read back with `/ 10`. Sculpt invert (`64`) and mirror (`128`) live in the same byte as the type. OpenMetaverse's `Type` setter replaces that whole byte; the raw byte is what `GetBytes` writes. A sculpt whose low three bits are mesh uses the mesh parameter type even when invert or mirror is set.
+A light stores intensity in the colour alpha and sets `Color.A` to 1 on decode. Flexible tension, drag, gravity and wind are written with `* 10.01` and the .NET cast above, and read back with `/ 10`. Sculpt invert (`64`) and mirror (`128`) live in the same byte as the type. OpenMetaverse's `Type` setter replaces that whole byte; the raw byte is what `GetBytes` writes. A sculpt whose low three bits are mesh uses the mesh parameter type even when invert or mirror is set.
 
-`SculptData` and `FlexibleData` in C# decide whether the payload is present by looking at the length of the whole buffer, not the bytes remaining at the read position. A payload that runs past the buffer is `WireError::Short` here.
+The decoder follows `SetExtraParamsFromBytes` read by read. A length field cut off by the end of the data reads as 0 (`BytesToUInt`). `SculptData` and `FlexibleData` decide whether the payload is present by the length of the whole buffer, and `LightData` and `LightImage` by the bytes left; a block that fails its test is present with zero values (black for a light). The cursor moves by the declared length as a C# `int`, so a length of 2^31 or more moves it backwards. A type word, flexible or sculpt payload past the end, or a cursor before the start, is where C# reads outside the array; Ferroan returns `WireError::Short` ([TB254](../../docs/TRANQUILLITY_BUGS.md)).
 
 ## Shape parameters
 
-`ObjectAdd` writes `PathCurve` through `ProfileHollow` as 23 bytes. `MathF.Round` sends a midpoint to the even integer, and the cast keeps the low bits of that integer (`(byte)260f` is `4`). Aurora's `pack.rs` rounds midpoints away from zero and then clamps, so it is not copied.
+`ObjectAdd` writes `PathCurve` through `ProfileHollow` as 23 bytes. `MathF.Round` sends a midpoint to the even integer, and the cast keeps the low bits of that integer (`(byte)260f` is `4`; `1e10` saturates to `int.MaxValue` first).
 
-The profile byte keeps the hole in the high nibble and the curve in the low nibble. `AttachmentPoint` is stored in `State` with the nibbles swapped. Unpacking a packed field is not always the float that was packed. Encoding the source float is what restores the file. Packing the unpacked float is what `again_hex` records.
+The profile byte keeps the hole in the high nibble and the curve in the low nibble; the setters OR the value in unmasked, as C# does. `AttachmentPoint` is stored in `State` with the nibbles swapped. Unpacking a packed field is not always the float that was packed. Encoding the source float is what restores the file. Packing the unpacked float is what `again_hex` records.
 
 ## Permission masks
 

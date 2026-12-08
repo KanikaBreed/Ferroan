@@ -1,5 +1,7 @@
 /*
  * Copyright (c) 2006-2016, openmetaverse.co
+ * Copyright (c) Contributors, http://opensimulator.org/
+ * See CONTRIBUTORS.TXT for a full list of copyright holders.
  * All rights reserved.
  *
  * - Redistribution and use in source and binary forms, with or without
@@ -24,44 +26,74 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported to Rust for Ferroan from
-//   OpenMetaverse/Primitives/Primitive.cs (FlexibleData, LightData, LightImage,
-//   SculptData, GetExtraParamsBytes, SetExtraParamsFromBytes)
-//   OpenMetaverse.Types/EnumsPrimitive.cs (ExtraParamType, SculptType)
+// Ferroan port of the extra-parameter blocks. It follows these C# sources:
+//   OpenMetaverse/Primitives/Primitive.cs: FlexibleData, LightData, LightImage,
+//     SculptData (their byte constructors and GetBytes), GetExtraParamsBytes,
+//     SetExtraParamsFromBytes
+//   OpenMetaverse.Types/EnumsPrimitive.cs: ExtraParamType, SculptType
+//   OpenMetaverse.Types/UtilsConversions.cs: BytesToUInt16, BytesToUInt
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// It was rewritten for the MIT relicense (Q407) from those C# sources and the
+// C# oracle fixtures under fixtures/oracle. It contains no Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Extra parameters on an object update: flexible, light, light image, sculpt.
 //!
-//! `GetExtraParamsBytes` writes only those four. Extended mesh (`0x70`), render
-//! materials (`0x80`) and reflection probes (`0x90`) are viewer blobs.
-//! `SetExtraParamsFromBytes` skips them by the declared length, and encoding
-//! drops them. Aurora's `extra.rs` parses those viewer blobs; this module does
-//! not treat them as something OpenMetaverse wrote.
+//! `GetExtraParamsBytes` writes only those four, in that order. A sculpt whose
+//! low three type bits say mesh is written as the mesh type (`0x60`). The
+//! viewer's extended mesh (`0x70`), render material (`0x80`) and reflection
+//! probe (`0x90`) blocks are skipped by their declared length on decode and
+//! are not written again.
 //!
-//! A light stores intensity in the colour alpha byte and forces `Color.A` to 1
-//! on decode. Flexible tension, drag, gravity and wind are quantized with
-//! `* 10.01` on the way out and `/ 10` on the way back.
+//! The decoder follows `SetExtraParamsFromBytes` read by read:
+//!
+//! - The type word is read without a bounds check in C#. Here a type word past
+//!   the end is [`WireError::Short`].
+//! - `BytesToUInt` returns 0 when fewer than four bytes remain, so a cut-off
+//!   length field reads as 0.
+//! - The flexible and sculpt readers test the length of the whole buffer, not
+//!   what is left at the read position; the light and light-image readers test
+//!   what is left. A block that fails its test is present with zero values
+//!   (black for a light). A block that passes but runs past the end reads past
+//!   the array in C#; here it is [`WireError::Short`].
+//! - The cursor moves by the declared length as a C# `int`, so a length of
+//!   2^31 or more moves it backwards. A later read before the start is
+//!   [`WireError::Short`].
+//! - A later block of the same type replaces an earlier one.
+//!
+//! A light keeps its intensity in the colour's alpha byte and sets `Color.A`
+//! to 1 on decode. Flexible tension, drag, gravity and wind are written as
+//! `(byte)(value * 10.01f)` and read back as `byte / 10`.
 
 use glam::Vec3;
 use uuid::Uuid;
 
+use crate::shape::dotnet_int;
 use crate::wire::{
-    self, Color4, WireError, layout_ok, le_array, read_color4, read_f32, read_uuid, read_vec3,
+    Color4, WireError, layout_ok, read_color4, read_f32, read_uuid, read_vec3, refuse_limit,
     write_color4, write_uuid, write_vec3,
 };
 
-/// OpenMetaverse reads past a short extra-parameter blob. Ferroan refuses a
-/// blob larger than this instead.
+/// OpenMetaverse does not cap an extra-parameter blob. Ferroan refuses a blob
+/// larger than this (limit id `extra.bytes`).
 pub const MAX_EXTRA_BYTES: usize = 64 * 1024;
 
-const FLEXIBLE: u16 = 0x10;
-const LIGHT: u16 = 0x20;
-const SCULPT: u16 = 0x30;
-const LIGHT_IMAGE: u16 = 0x40;
-const MESH: u16 = 0x60;
+const TYPE_FLEXIBLE: u16 = 0x10;
+const TYPE_LIGHT: u16 = 0x20;
+const TYPE_SCULPT: u16 = 0x30;
+const TYPE_LIGHT_IMAGE: u16 = 0x40;
+const TYPE_MESH: u16 = 0x60;
+
+const SCULPT_TYPE_MASK: u8 = 7;
 const SCULPT_MESH: u8 = 5;
+const SCULPT_INVERT: u8 = 64;
+const SCULPT_MIRROR: u8 = 128;
+
+const FLEXIBLE_LEN: usize = 16;
+const LIGHT_LEN: usize = 16;
+const LIGHT_IMAGE_LEN: usize = 28;
+const SCULPT_LEN: usize = 17;
 
 /// `Primitive.FlexibleData`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,9 +124,9 @@ pub struct LightImage {
     pub params: Vec3,
 }
 
-/// `Primitive.SculptData`. `type_byte` is the raw byte, including invert and
-/// mirror. `SculptType` is only the low three bits; those have no separate
-/// setters in OpenMetaverse.
+/// `Primitive.SculptData`. `type_byte` is the raw byte, invert and mirror
+/// included. OpenMetaverse's `Type` getter is only the low three bits, and
+/// its setter replaces the whole byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SculptData {
     pub texture: Uuid,
@@ -113,59 +145,40 @@ pub struct ExtraParams {
 impl SculptData {
     /// `SculptData.Type`, which masks with 7.
     pub fn sculpt_type(self) -> u8 {
-        self.type_byte & 7
+        self.type_byte & SCULPT_TYPE_MASK
     }
 
+    /// `SculptData.Invert`: bit 64 of the raw byte.
     pub fn invert(self) -> bool {
-        self.type_byte & 64 != 0
+        self.type_byte & SCULPT_INVERT != 0
     }
 
+    /// `SculptData.Mirror`: bit 128 of the raw byte.
     pub fn mirror(self) -> bool {
-        self.type_byte & 128 != 0
-    }
-
-    fn to_payload(self) -> [u8; 17] {
-        let mut data = [0u8; 17];
-        layout_ok(write_uuid(&self.texture, &mut data[..16]));
-        data[16] = self.type_byte;
-        data
-    }
-
-    fn read(data: &[u8], pos: usize) -> Result<Self, WireError> {
-        // The C# constructor checks the whole buffer, not the bytes left at pos.
-        if data.len() < 17 {
-            return Ok(Self {
-                texture: Uuid::nil(),
-                type_byte: 0,
-            });
-        }
-        if pos + 17 > data.len() {
-            return Err(WireError::Short {
-                need: pos + 17,
-                got: data.len(),
-            });
-        }
-        Ok(Self {
-            texture: read_uuid(&data[pos..])?,
-            type_byte: data[pos + 16],
-        })
+        self.type_byte & SCULPT_MIRROR != 0
     }
 }
 
+/// C# `(byte)` of a float, as .NET 9 and later convert it.
+fn dotnet_byte(value: f32) -> u8 {
+    dotnet_int(value) as u8
+}
+
 impl FlexibleData {
-    fn to_payload(self) -> [u8; 16] {
-        let mut data = [0u8; 16];
-        data[0] = ((self.softness & 2) << 6) as u8;
-        data[1] = ((self.softness & 1) << 7) as u8;
-        data[0] |= byte_trunc(self.tension * 10.01) & 0x7f;
-        data[1] |= byte_trunc(self.drag * 10.01) & 0x7f;
-        data[2] = byte_trunc((self.gravity + 10.0) * 10.01);
-        data[3] = byte_trunc(self.wind * 10.01);
-        layout_ok(write_vec3(self.force, &mut data[4..16]));
-        data
+    /// `FlexibleData.GetBytes`. Softness bit 1 is the top bit of the tension
+    /// byte and bit 0 the top bit of the drag byte.
+    fn to_bytes(self) -> [u8; FLEXIBLE_LEN] {
+        let mut out = [0u8; FLEXIBLE_LEN];
+        out[0] = (((self.softness & 2) << 6) as u8) | (dotnet_byte(self.tension * 10.01) & 0x7f);
+        out[1] = (((self.softness & 1) << 7) as u8) | (dotnet_byte(self.drag * 10.01) & 0x7f);
+        out[2] = dotnet_byte((self.gravity + 10.0) * 10.01);
+        out[3] = dotnet_byte(self.wind * 10.01);
+        layout_ok(write_vec3(self.force, &mut out[4..]));
+        out
     }
 
-    fn read(data: &[u8], pos: usize) -> Result<Self, WireError> {
+    /// `new FlexibleData(data, pos)`, with `data` the whole buffer.
+    fn read(data: &[u8], at: usize) -> Result<Self, WireError> {
         if data.len() < 5 {
             return Ok(Self {
                 softness: 0,
@@ -176,38 +189,37 @@ impl FlexibleData {
                 force: Vec3::ZERO,
             });
         }
-        if pos + 16 > data.len() {
-            return Err(WireError::Short {
-                need: pos + 16,
-                got: data.len(),
-            });
-        }
-        let softness = i32::from((data[pos] & 0x80) >> 6) | i32::from((data[pos + 1] & 0x80) >> 7);
+        let block = span(data, at, FLEXIBLE_LEN)?;
         Ok(Self {
-            softness,
-            tension: f32::from(data[pos] & 0x7f) / 10.0,
-            drag: f32::from(data[pos + 1] & 0x7f) / 10.0,
-            gravity: f32::from(data[pos + 2]) / 10.0 - 10.0,
-            wind: f32::from(data[pos + 3]) / 10.0,
-            force: read_vec3(&data[pos + 4..])?,
+            softness: i32::from(((block[0] & 0x80) >> 6) | ((block[1] & 0x80) >> 7)),
+            tension: f32::from(block[0] & 0x7f) / 10.0,
+            drag: f32::from(block[1] & 0x7f) / 10.0,
+            gravity: f32::from(block[2]) / 10.0 - 10.0,
+            wind: f32::from(block[3]) / 10.0,
+            force: read_vec3(&block[4..])?,
         })
     }
 }
 
 impl LightData {
-    fn to_payload(self) -> [u8; 16] {
-        let mut data = [0u8; 16];
-        let mut color = self.color;
-        color.a = self.intensity;
-        layout_ok(write_color4(color, false, &mut data[..4]));
-        wire::put_f32(&mut data[4..8], self.radius);
-        wire::put_f32(&mut data[8..12], self.cutoff);
-        wire::put_f32(&mut data[12..16], self.falloff);
-        data
+    /// `LightData.GetBytes`: the colour with `A` replaced by the intensity,
+    /// then radius, cutoff and falloff.
+    fn to_bytes(self) -> [u8; LIGHT_LEN] {
+        let mut out = [0u8; LIGHT_LEN];
+        let color = Color4 {
+            a: self.intensity,
+            ..self.color
+        };
+        layout_ok(write_color4(color, false, &mut out[..4]));
+        out[4..8].copy_from_slice(&self.radius.to_le_bytes());
+        out[8..12].copy_from_slice(&self.cutoff.to_le_bytes());
+        out[12..16].copy_from_slice(&self.falloff.to_le_bytes());
+        out
     }
 
-    fn read(data: &[u8], pos: usize) -> Result<Self, WireError> {
-        if data.len().saturating_sub(pos) < 16 {
+    /// `new LightData(data, pos)`.
+    fn read(data: &[u8], at: usize) -> Result<Self, WireError> {
+        if remaining(data, at) < LIGHT_LEN {
             return Ok(Self {
                 color: Color4::from_floats(0.0, 0.0, 0.0, 1.0),
                 intensity: 0.0,
@@ -216,134 +228,173 @@ impl LightData {
                 falloff: 0.0,
             });
         }
-        let mut color = read_color4(&data[pos..], false)?;
-        let intensity = color.a;
-        color.a = 1.0;
+        let block = span(data, at, LIGHT_LEN)?;
+        let wire = read_color4(&block[..4], false)?;
         Ok(Self {
-            color,
-            intensity,
-            radius: read_f32(&data[pos + 4..]),
-            cutoff: read_f32(&data[pos + 8..]),
-            falloff: read_f32(&data[pos + 12..]),
+            color: Color4 { a: 1.0, ..wire },
+            intensity: wire.a,
+            radius: read_f32(&block[4..8]),
+            cutoff: read_f32(&block[8..12]),
+            falloff: read_f32(&block[12..16]),
         })
     }
 }
 
 impl LightImage {
-    fn to_payload(self) -> [u8; 28] {
-        let mut data = [0u8; 28];
-        layout_ok(write_uuid(&self.texture, &mut data[..16]));
-        layout_ok(write_vec3(self.params, &mut data[16..28]));
-        data
+    /// `LightImage.GetBytes`.
+    fn to_bytes(self) -> [u8; LIGHT_IMAGE_LEN] {
+        let mut out = [0u8; LIGHT_IMAGE_LEN];
+        layout_ok(write_uuid(&self.texture, &mut out[..16]));
+        layout_ok(write_vec3(self.params, &mut out[16..]));
+        out
     }
 
-    fn read(data: &[u8], pos: usize) -> Result<Self, WireError> {
-        if data.len().saturating_sub(pos) < 28 {
+    /// `new LightImage(data, pos)`.
+    fn read(data: &[u8], at: usize) -> Result<Self, WireError> {
+        if remaining(data, at) < LIGHT_IMAGE_LEN {
             return Ok(Self {
                 texture: Uuid::nil(),
                 params: Vec3::ZERO,
             });
         }
+        let block = span(data, at, LIGHT_IMAGE_LEN)?;
         Ok(Self {
-            texture: read_uuid(&data[pos..])?,
-            params: read_vec3(&data[pos + 16..])?,
+            texture: read_uuid(block)?,
+            params: read_vec3(&block[16..])?,
         })
     }
+}
+
+impl SculptData {
+    /// `SculptData.GetBytes`.
+    fn to_bytes(self) -> [u8; SCULPT_LEN] {
+        let mut out = [0u8; SCULPT_LEN];
+        layout_ok(write_uuid(&self.texture, &mut out[..16]));
+        out[16] = self.type_byte;
+        out
+    }
+
+    /// `new SculptData(data, pos)`, with `data` the whole buffer.
+    fn read(data: &[u8], at: usize) -> Result<Self, WireError> {
+        if data.len() < SCULPT_LEN {
+            return Ok(Self {
+                texture: Uuid::nil(),
+                type_byte: 0,
+            });
+        }
+        let block = span(data, at, SCULPT_LEN)?;
+        Ok(Self {
+            texture: read_uuid(block)?,
+            type_byte: block[16],
+        })
+    }
+}
+
+/// Bytes left from `at`; none when `at` is past the end.
+fn remaining(data: &[u8], at: usize) -> usize {
+    data.len().saturating_sub(at)
+}
+
+/// `len` bytes from `at`, or [`WireError::Short`] where C# would read past the
+/// array.
+fn span(data: &[u8], at: usize, len: usize) -> Result<&[u8], WireError> {
+    let end = at.saturating_add(len);
+    data.get(at..end).ok_or(WireError::Short {
+        need: end,
+        got: data.len(),
+    })
+}
+
+fn push_block(out: &mut Vec<u8>, kind: u16, payload: &[u8]) {
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
 }
 
 impl ExtraParams {
     /// `Primitive.GetExtraParamsBytes`. An empty prim is a single zero count.
     pub fn to_bytes(self) -> Vec<u8> {
-        let mut parts: Vec<(u16, Vec<u8>)> = Vec::with_capacity(4);
+        let count = [
+            self.flexible.is_some(),
+            self.light.is_some(),
+            self.light_image.is_some(),
+            self.sculpt.is_some(),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count();
+        let mut out =
+            Vec::with_capacity(1 + 4 * 6 + FLEXIBLE_LEN + LIGHT_LEN + LIGHT_IMAGE_LEN + SCULPT_LEN);
+        out.push(count as u8);
         if let Some(flexible) = self.flexible {
-            parts.push((FLEXIBLE, flexible.to_payload().to_vec()));
+            push_block(&mut out, TYPE_FLEXIBLE, &flexible.to_bytes());
         }
         if let Some(light) = self.light {
-            parts.push((LIGHT, light.to_payload().to_vec()));
+            push_block(&mut out, TYPE_LIGHT, &light.to_bytes());
         }
         if let Some(image) = self.light_image {
-            parts.push((LIGHT_IMAGE, image.to_payload().to_vec()));
+            push_block(&mut out, TYPE_LIGHT_IMAGE, &image.to_bytes());
         }
         if let Some(sculpt) = self.sculpt {
             let kind = if sculpt.sculpt_type() == SCULPT_MESH {
-                MESH
+                TYPE_MESH
             } else {
-                SCULPT
+                TYPE_SCULPT
             };
-            parts.push((kind, sculpt.to_payload().to_vec()));
-        }
-        let mut out = Vec::with_capacity(1 + parts.iter().map(|(_, p)| 6 + p.len()).sum::<usize>());
-        // INFALLIBLE: at most one of each of the four extra-parameter kinds is stored.
-        #[allow(clippy::expect_used)]
-        let count = u8::try_from(parts.len()).expect("at most four extra parameters");
-        out.push(count);
-        for (kind, payload) in parts {
-            out.extend_from_slice(&kind.to_le_bytes());
-            // INFALLIBLE: each payload is a fixed 16, 17 or 28 byte block.
-            #[allow(clippy::expect_used)]
-            let len = u32::try_from(payload.len()).expect("payload fits in u32");
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&payload);
+            push_block(&mut out, kind, &sculpt.to_bytes());
         }
         out
     }
 
-    /// `Primitive.SetExtraParamsFromBytes`. Unknown types are skipped.
+    /// `Primitive.SetExtraParamsFromBytes(data, 0)` on a fresh prim. Unknown
+    /// types are skipped by their declared length. A blob over
+    /// [`MAX_EXTRA_BYTES`] is [`WireError::Limit`].
     pub fn from_bytes(data: &[u8]) -> Result<Self, WireError> {
         if data.len() > MAX_EXTRA_BYTES {
-            return Err(crate::wire::refuse_limit(
+            return Err(refuse_limit(
                 ferroan_diag::EXTRA_BYTES,
                 MAX_EXTRA_BYTES,
                 data.len(),
             ));
         }
-        if data.is_empty() {
-            return Ok(Self::default());
-        }
-        let count = data[0];
-        let mut pos = 1;
-        let mut out = Self::default();
+        let mut params = Self::default();
+        let Some(&count) = data.first() else {
+            return Ok(params);
+        };
+        // The C# cursor is an `int`. It starts after the count byte.
+        let mut cursor: i32 = 1;
         for _ in 0..count {
-            if pos + 6 > data.len() {
-                return Err(WireError::Short {
-                    need: pos + 6,
-                    got: data.len(),
-                });
-            }
-            let kind = u16::from_le_bytes(le_array(&data[pos..pos + 2]));
-            let len_u32 = u32::from_le_bytes(le_array(&data[pos + 2..pos + 6]));
-            let len = usize::try_from(len_u32).map_err(|_| {
-                crate::wire::refuse_limit(ferroan_diag::EXTRA_BYTES, MAX_EXTRA_BYTES, data.len())
+            let at = usize::try_from(cursor).map_err(|_| WireError::Short {
+                need: 2,
+                got: data.len(),
             })?;
-            pos += 6;
-            if len > data.len() - pos {
-                return Err(WireError::Short {
-                    need: pos + len,
-                    got: data.len(),
-                });
-            }
+            let kind_bytes = span(data, at, 2)?;
+            let kind = u16::from_le_bytes([kind_bytes[0], kind_bytes[1]]);
+            let length_at = at + 2;
+            let length = match data.get(length_at..length_at + 4) {
+                Some(word) => u32::from_le_bytes([word[0], word[1], word[2], word[3]]),
+                None => 0,
+            };
+            let payload_at = length_at + 4;
             match kind {
-                FLEXIBLE => out.flexible = Some(FlexibleData::read(data, pos)?),
-                LIGHT => out.light = Some(LightData::read(data, pos)?),
-                LIGHT_IMAGE => out.light_image = Some(LightImage::read(data, pos)?),
-                SCULPT | MESH => out.sculpt = Some(SculptData::read(data, pos)?),
+                TYPE_FLEXIBLE => params.flexible = Some(FlexibleData::read(data, payload_at)?),
+                TYPE_LIGHT => params.light = Some(LightData::read(data, payload_at)?),
+                TYPE_LIGHT_IMAGE => {
+                    params.light_image = Some(LightImage::read(data, payload_at)?);
+                }
+                TYPE_SCULPT | TYPE_MESH => {
+                    params.sculpt = Some(SculptData::read(data, payload_at)?)
+                }
                 _ => {}
             }
-            pos += len;
+            // `i += 6` then `i += (int)paramLength`, unchecked. `payload_at` is
+            // under 64 KiB plus 6, so it fits in an `int`.
+            cursor = (payload_at as i32).wrapping_add(length as i32);
         }
-        Ok(out)
+        Ok(params)
     }
 }
 
-/// `(byte)(value)` for the in-range quantities these fields store.
-/// OpenMetaverse truncates toward zero. Values outside 0..256 are not what
-/// the C# cast does; the fixtures stay inside that range.
-fn byte_trunc(value: f32) -> u8 {
-    if value <= 0.0 {
-        return 0;
-    }
-    if value >= 256.0 {
-        return 255;
-    }
-    value as u8
-}
+#[cfg(test)]
+#[path = "extra_tests.rs"]
+mod tests;

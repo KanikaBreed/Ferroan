@@ -14,11 +14,11 @@ Ports the Jolt module's substep accumulator (P3.0b): a heartbeat adds its time a
 
 ## Configuration
 
-The running region passes its ini, so `[Jolt] PhysicsStepRate = 0` takes one step (`JoltScene.cs` 464–470) and a `[Startup] physics` value other than `Jolt` logs one warning naming the setting and the value, and the region runs Jolt ([D110](../../docs/DECISIONS.md)).
+The running region passes its ini, so `[Jolt] PhysicsStepRate = 0` takes one step (`JoltScene.cs` 464–470) and a `[Startup] physics` value other than `Jolt` logs one warning naming the setting and the value, and the region runs Jolt ([D110](../../docs/DECISIONS.md)). A configured collision-step count is clamped to 1..=64 with a warning and reaches the backend as the substep slice count; the debug build traps an out-of-range count before it can reach the backend, which faults on a huge slice count.
 
 ## Console commands
 
-P3.27 records the twelve `jolt` command names, capacity text and metrics text from fixed counts. Process RSS and the process thread count are masked. `charframe` keeps its deadline after the jump-trace flag clears. A duration token with leading and trailing spaces parses as that integer. Metrics text lists every region it is given, one row before the process sum, and stops at `physics.metrics-regions`. A body query is a later row. No command is added to the Ferroan console.
+P3.27 records the twelve `jolt` command names, capacity text and metrics text from fixed counts. Process RSS and the process thread count are masked. `charframe` keeps its deadline after the jump-trace flag clears. A duration token with leading and trailing spaces parses as that integer. The `charframe` deadline sums the step count and the ceiling of the seconds over the frame interval as unchecked 64-bit values, the same unchecked long addition `JoltScene.cs` 755–757 makes; no command is wired to the Ferroan console, so the production step count stays 0 and the sum cannot leave its range. Metrics text lists every region it is given, one row before the process sum, and stops at `physics.metrics-regions`. A body query is a later row. No command is added to the Ferroan console.
 
 ## Prim shapes
 
@@ -30,13 +30,15 @@ P3.10a samples a sculpt map at LOD 32: an asymmetric plane, a 64×64 sphere, a r
 
 P3.11b selects a hull list, one hull or a triangle mesh from the asset and records the backend calls. A prim cooked as cells is volume-selected and waits on the matched build. P3.11b validates the extracted triangle mesh before cooking any asset hulls. A refused child is skipped, and compound completion releases the intermediate handles.
 
+The mesher reads the protocol domain and no wider: `profile_sides` and `hollow_sides_for` pick 3, 4, 6, 12 or 24 sides at any LOD, `profile_range` keeps the cut within 0..=2π, the `i8` twist bytes keep each `add_twist_steps` arm at 29 steps so a straight path walks at most 60 nodes, and the circular arm stops at 256 layers. Vertices and faces stop at `physics.prim-points` before the buffers grow. The sculpt sampler takes a source whose length is `width * height * 3` and halves it until the destination fits, so a destination never passes its source. The Q402 findings fed the private ring builders and the sampler values outside that domain; the saved inputs, the domain walk and the bounded observations of the four allocation and copy findings are in [docs/found/Q402.md](../../docs/found/Q402.md).
+
 ## Bodies
 
 P3.5 creates a body asleep. A physical body wakes on the next simulate unless it is selected, and a selected body stays kinematic. Volume detect is the sensor layer. A phantom touches terrain only. The step reads pose, activation and raw contact from the backend. Zero elapsed steps drain pending activation and leave the body where it is. Each elapsed step calls the backend once. The live set stops at `physics.max-bodies`: a full table is refused and a removal frees the slot. In the recorded scene a solid stops above the slab, a phantom crosses, a sensor scores each distinct overlap across that heartbeat, without a script subscription, and the same pair in a later step is one score. A selected body stays put.
 
 P3.65 records three boxes falling under the gravity law before contact. Buoyancy 0, 0.5 and 0.977 store 0, 0.5 and 1.
 
-The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight.
+The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight. The free-flight checks run the recorded beat counts at the recorded rate; the Q402 findings fed them raw `u32` counts whose product saturates the loop at `u32::MAX` steps, and no packet, asset, row or script call reaches them.
 
 P3.40 runs that toggle on one body. Physical off and on allocate a new id at the same index. Phantom and volume detect keep the id and change the layer. The same body reads the backend sensor bit: clear, then set, then clear again when volume detect is turned off. A recreate copies that body's orientation and its angular velocity. Turning physical on again puts that spin on the new dynamic body. The phantom steps through the slab. Handles, layers and stepped positions match the recording. The sample below the slab stays inside 1 mm and 0.01 m/s of free flight from the phantom snapshot.
 
@@ -58,7 +60,7 @@ P3.58 records an interval with physics disabled. The constructor reads the store
 
 P3.59 turns physics back on through that same estate request and the same console key. The next simulate answers a queued script ray and inserts a queued body before the step, then advances the pose the off interval kept. A failed heartbeat leaves both queued.
 
-P3.74 writes that dilation into the object-update and terse-update region words with FloatZeroOneToushort. The value is the physics heartbeat's dilation window, which starts at 1. A disabled frame does not publish a new sample, so the viewer feed keeps the last word.
+P3.74 writes that dilation into the object-update and terse-update region words with FloatZeroOneToushort. The value is the physics heartbeat's dilation window, which starts at 1. A disabled frame does not publish a new sample, so the viewer feed keeps the last word. The window holds 11 slots; the per-slot step and gap readers are called only from the oracle test's `0..WINDOW` loop, and the debug build asserts the slot range. The stats frame counter starts at 0 and resets after every report, so it cannot accumulate past its range in production.
 
 ## Controllers
 
