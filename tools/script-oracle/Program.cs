@@ -3,26 +3,46 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records two runs:
+// pumped by hand. It records six runs:
 //
-//   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
-//                the script ran, what it said, the chat each viewer got from
-//                the pin's ChatModule, and the datagram the pin's
-//                LLClientView.SendChatMessage makes of each of those calls.
-//   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
-//                mixed with timer and on_rez): which posts were queued, which
-//                were dropped, and the queue the script is left with.
-//   reset.txt    P4.19g's four runs on a hand-driven engine clock (Clock
-//                .SetSourceForTesting): a state change posts state_exit then
-//                state_entry and clears the queue and the listens, a timer is
-//                re-armed only when the new state has timer(), a reset does not
-//                keep globals, and the sixth reset in one clock second sleeps
-//                5 s. reset.lsl holds the four scripts, each after a
-//                "// == <name> ==" marker line. Every run's event list is the
-//                completed events in order; a timer handler is captured as it
-//                runs, inside the pass that woke it (EventTap's post hook).
+//   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
+//                    the script ran, what it said, the chat each viewer got from
+//                    the pin's ChatModule, and the datagram the pin's
+//                    LLClientView.SendChatMessage makes of each of those calls.
+//   flood.txt        A script asleep in state_entry, then 70 posts (touch_start
+//                    mixed with timer and on_rez): which posts were queued, which
+//                    were dropped, and the queue the script is left with.
+//   reset.txt        P4.19g's four runs on a hand-driven engine clock (Clock
+//                    .SetSourceForTesting): a state change posts state_exit then
+//                    state_entry and clears the queue and the listens, a timer is
+//                    re-armed only when the new state has timer(), a reset does
+//                    not keep globals, and the sixth reset in one clock second
+//                    sleeps 5 s. reset.lsl holds the four scripts, each after a
+//                    "// == <name> ==" marker line. Every run's event list is the
+//                    completed events in order; a timer handler is captured as it
+//                    runs, inside the pass that woke it (EventTap's post hook).
+//   permissions.txt  P4.19h's permission grants: llTakeControls called with the
+//                    mask empty, denied with the pin's text on DEBUG_CHANNEL;
+//                    then the owner answers the pin's llRequestPermissions
+//                    question with the bit asked for and the call proceeds,
+//                    leaving the Control record the take writes.
+//   int.txt          P4.F1.2's conversion cases (Q336): one llSay line per case,
+//                    the case name and the integer text of (string)(expr), for
+//                    llFloor, llCeil, llRound and llModPow. int.lsl is the script
+//                    and int-cases.txt the name and expression of every line,
+//                    from the same list. The Rust compare replays each case on
+//                    the Ferroan engine and reads the same text back.
+//   int-kill.txt     P4.F1.2's kill case (Q336): a script that says "before",
+//                    calls llModPow with modulus 0 and would say "after", run on
+//                    the pin's engine with a fixed asset key. The recording holds
+//                    the pin's TerminateWithError stop: the say it made before,
+//                    the shout on DEBUG_CHANNEL carrying the asset key and the
+//                    engine's message, the status the pin reads for the dead
+//                    script, and that it is off the run queue. "after" is never
+//                    said. int-kill.lsl is the script.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt and reset.txt joined.
+// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt,
+// int.txt and int-kill.txt joined in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -56,16 +76,158 @@ internal static class Program
     private static readonly UUID Owner = new("00000000-0000-0000-0000-000000002222");
     private static readonly UUID NearId = new("00000000-0000-0000-0000-000000003333");
     private static readonly UUID FarId = new("00000000-0000-0000-0000-000000004444");
+    // The script asset the kill run rez's with (Q336). The pin's
+    // TerminateWithError shouts the script's asset key
+    // (PhloxExecutionScheduler.cs 3475), so the kill run rez's with a fixed
+    // asset id and the recording carries it; the item id stays the harness's.
+    private static readonly UUID KillAsset = new("00000000-0000-0000-0000-000000005555");
     private const string PrimName = "Prim";
     private static readonly Vector3 PrimAt = new(12.5f, 40f, 23f);
     private static readonly Vector3 NearAt = new(12.5f, 50f, 23f);
     private static readonly Vector3 FarAt = new(100f, 200f, 23f);
+    // Where the owner stands for the permission run: the granter of the grant.
+    private static readonly Vector3 GranterAt = new(12.5f, 46f, 23f);
 
     private const string FloodScript =
         "default\n{\n    state_entry()\n    {\n        llSleep(600.0);\n    }\n"
         + "    touch_start(integer n)\n    {\n    }\n"
         + "    timer()\n    {\n    }\n"
         + "    on_rez(integer p)\n    {\n    }\n}\n";
+
+    // P4.19h: the same gated call twice. state_entry reads the empty mask, calls
+    // llTakeControls (denied), and asks the owner for PERMISSION_TAKE_CONTROLS;
+    // run_time_permissions calls llTakeControls again, with the bit set.
+    private const string PermissionsScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"mask \" + (string)llGetPermissions());\n"
+        + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
+        + "        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);\n"
+        + "    }\n"
+        + "    run_time_permissions(integer mask)\n    {\n"
+        + "        llSay(0, \"grant \" + (string)mask);\n"
+        + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
+        + "    }\n}\n";
+
+    // ── Integer conversion and modular power (P4.F1.2) ────────────────────────
+
+    // The P4.F1.2 conversion cases (Q336), from the pure-function plan's F1.2
+    // row: llFloor, llCeil and llRound of 0, of 2.5, of -2.5, of a value just
+    // inside each integer bound, of 2147483648, of -2147483649, of NaN, and of
+    // both infinities; llModPow of a normal triple, of exponent 0, of a
+    // negative exponent, of a negative base, of a base at or above the
+    // modulus, of modulus 1, of the widest modulus, and of a long exponent.
+    // Each line says the case name and (string)(expr); the four all answer an
+    // integer, so the text is the integer form.
+    //
+    // NaN, +infinity and -infinity are made at run time, not written as
+    // literals: the pin's Phlox compiler cannot compile a float literal that
+    // saturates to an infinity (TB253), so llSqrt(-1.0) is the NaN,
+    // llPow(0.0,-1.0) the +infinity and 0.0 - llPow(0.0,-1.0) the -infinity.
+    // The two integer-argument cases pin the argument narrowing: the integer
+    // 2147483647 widens to 2147483648.0f, and all three conversions answer
+    // -2147483648 for it. The literal -2147483649.0 is not a float and becomes
+    // -2147483648.0f, so that case records the literal rounding;
+    // -2147483904.0, the next float below -2^31, is the one that crosses
+    // LslConvert.FloatToInteger's lower bound (LslConvert.cs 22-27). The zero
+    // of every `0.0` literal is the first script's +0.0 once compiled
+    // (TB255's pool dedup), and the conversion answers 0 for either sign.
+    private static readonly (string Name, string Expr)[] IntCases =
+    {
+        ("floor_zero", "llFloor(0.0)"),
+        ("floor_two_half", "llFloor(2.5)"),
+        ("floor_neg_two_half", "llFloor(-2.5)"),
+        ("floor_just_under_top", "llFloor(2147483520.0)"),
+        ("floor_top", "llFloor(2147483648.0)"),
+        ("floor_bottom", "llFloor(-2147483648.0)"),
+        ("floor_below_bottom", "llFloor(-2147483904.0)"),
+        ("floor_neg_2147483649", "llFloor(-2147483649.0)"),
+        ("floor_nan", "llFloor(llSqrt(-1.0))"),
+        ("floor_pos_inf", "llFloor(llPow(0.0,-1.0))"),
+        ("floor_neg_inf", "llFloor(0.0 - llPow(0.0,-1.0))"),
+        ("floor_int_max", "llFloor(2147483647)"),
+        ("floor_int_min", "llFloor(-2147483648)"),
+        ("ceil_zero", "llCeil(0.0)"),
+        ("ceil_two_half", "llCeil(2.5)"),
+        ("ceil_neg_two_half", "llCeil(-2.5)"),
+        ("ceil_just_under_top", "llCeil(2147483520.0)"),
+        ("ceil_top", "llCeil(2147483648.0)"),
+        ("ceil_bottom", "llCeil(-2147483648.0)"),
+        ("ceil_below_bottom", "llCeil(-2147483904.0)"),
+        ("ceil_neg_2147483649", "llCeil(-2147483649.0)"),
+        ("ceil_nan", "llCeil(llSqrt(-1.0))"),
+        ("ceil_pos_inf", "llCeil(llPow(0.0,-1.0))"),
+        ("ceil_neg_inf", "llCeil(0.0 - llPow(0.0,-1.0))"),
+        ("ceil_int_max", "llCeil(2147483647)"),
+        ("ceil_int_min", "llCeil(-2147483648)"),
+        ("round_zero", "llRound(0.0)"),
+        ("round_two_half", "llRound(2.5)"),
+        ("round_neg_two_half", "llRound(-2.5)"),
+        ("round_half", "llRound(0.5)"),
+        ("round_neg_half", "llRound(-0.5)"),
+        ("round_three_half", "llRound(3.5)"),
+        ("round_two_four", "llRound(2.4)"),
+        ("round_two_six", "llRound(2.6)"),
+        ("round_neg_two_four", "llRound(-2.4)"),
+        ("round_just_under_top", "llRound(2147483520.0)"),
+        ("round_top", "llRound(2147483648.0)"),
+        ("round_bottom", "llRound(-2147483648.0)"),
+        ("round_below_bottom", "llRound(-2147483904.0)"),
+        ("round_neg_2147483649", "llRound(-2147483649.0)"),
+        ("round_nan", "llRound(llSqrt(-1.0))"),
+        ("round_pos_inf", "llRound(llPow(0.0,-1.0))"),
+        ("round_neg_inf", "llRound(0.0 - llPow(0.0,-1.0))"),
+        ("round_int_max", "llRound(2147483647)"),
+        ("modpow_normal", "llModPow(2,10,1000)"),
+        ("modpow_exp_zero", "llModPow(5,0,7)"),
+        ("modpow_exp_neg", "llModPow(5,-1,7)"),
+        ("modpow_neg_base", "llModPow(-3,1,5)"),
+        ("modpow_neg_base_pow", "llModPow(-3,3,5)"),
+        ("modpow_base_ge_mod", "llModPow(7,1,5)"),
+        ("modpow_mod_one", "llModPow(123,456,1)"),
+        ("modpow_wide_mod", "llModPow(2147483646,2,2147483647)"),
+        ("modpow_big_exp", "llModPow(2,31,1000000007)"),
+    };
+
+    /// <summary>The F1.2 script: one llSay line per case, in list order.</summary>
+    private static string IntScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in IntCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>int-cases.txt: the case name and expression of every said line, tab separated.</summary>
+    private static string IntCasesText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in IntCases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    // The kill case (Q336): the pin's llModPow reduces `a` modulo `c` as its
+    // first statement (LSLSystemAPI.cs 1518-1527), so modulus 0 throws
+    // DivideByZeroException for every exponent, and the script dies with the
+    // shout the plan's section 1 records. The exponent here is 0 on purpose:
+    // an implementation that answered a non-positive exponent before reducing
+    // would return 1 and keep the script alive, and this recording would not
+    // match. The modulus is read from a run-time value, not written as the
+    // literal 0, so no compiler folding can answer the call before the engine
+    // runs it; llGetTime() * 0.0 is 0.0 on both engines and the cast is 0.
+    private const string KillScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        integer m = (integer)(llGetTime() * 0.0);\n"
+        + "        llModPow(1, 0, m);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
@@ -195,11 +357,17 @@ internal static class Program
         string defaults;
         string flood;
         string reset;
+        string permissions;
+        string intValues;
+        string intKill;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             reset = RunReset(revision, yengine);
+            permissions = RunPermissions(revision, yengine);
+            intValues = RunIntValues(revision, yengine);
+            intKill = RunIntKill(revision, yengine);
         }
         catch (Exception e)
         {
@@ -211,7 +379,11 @@ internal static class Program
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] resetBytes = utf8.GetBytes(reset);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).ToArray())) + "\n";
+        byte[] permissionsBytes = utf8.GetBytes(permissions);
+        byte[] intValuesBytes = utf8.GetBytes(intValues);
+        byte[] intKillBytes = utf8.GetBytes(intKill);
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes)
+            .Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -219,6 +391,13 @@ internal static class Program
             ("flood.lsl", utf8.GetBytes(FloodScript)),
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
+            ("permissions.txt", permissionsBytes),
+            ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
+            ("int.txt", intValuesBytes),
+            ("int.lsl", utf8.GetBytes(IntScript())),
+            ("int-cases.txt", utf8.GetBytes(IntCasesText())),
+            ("int-kill.txt", intKillBytes),
+            ("int-kill.lsl", utf8.GetBytes(KillScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -791,6 +970,208 @@ internal static class Program
         Line(sb, "entries 6");
         Line(sb, "entries after wake 7");
         return new Section(h.Engine.Name, sb.ToString());
+    }
+
+    // ── The permission grants ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// P4.19h: the same gated call twice. With the mask empty the pin refuses
+    /// llTakeControls and shouts its text on DEBUG_CHANNEL (ShoutError,
+    /// LSLSystemAPI.cs). The script then asks its owner for
+    /// PERMISSION_TAKE_CONTROLS; the pin hooks the owner's client and sends the
+    /// question (SendScriptQuestion, which the TestClient records), the owner
+    /// answers with exactly what was asked (FireScriptAnswer, the viewer's
+    /// ScriptAnswerYes path), and the pin grants the bit and posts
+    /// run_time_permissions. The second llTakeControls proceeds and leaves the
+    /// Control record (RuntimeState.MiscAttr.Control) the take writes. The
+    /// granter line carries the granter the engine noted for the answer
+    /// (NoteItemGrant notes it in the script's state), not the recorder's input
+    /// constant, so the recording is evidence the pin attributed the grant to
+    /// the owner that answered.
+    /// </summary>
+    private static string RunPermissions(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        // The owner answers as a resident, so the grant has a granter the scene knows.
+        var granter = Viewer(h, Owner, GranterAt);
+
+        UUID item = h.RezScriptInto(part, PermissionsScript);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(
+                () => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && Questions(granter).Count > 0, Cap))
+            throw new InvalidOperationException("the permission script did not finish state_entry: " + h.Diagnose(item));
+
+        List<(UUID TaskID, UUID ItemID, int Question)> asked = Questions(granter);
+        if (asked.Count != 1)
+            throw new InvalidOperationException("the pin asked " + asked.Count + " questions, not one");
+        (UUID taskID, UUID itemID, int question) = asked[0];
+        if (taskID != Source || question != global::Phlox.ScriptEngine.SlConst.PERMISSION_TAKE_CONTROLS)
+            throw new InvalidOperationException(
+                "the question is not the prim's TAKE_CONTROLS request: " + taskID + " " + question);
+
+        // The viewer allows exactly what the pin asked.
+        granter.FireScriptAnswer(taskID, itemID, question);
+        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.RUN_TIME_PERMISSIONS), Cap))
+            throw new InvalidOperationException("run_time_permissions did not run: " + h.Diagnose(item));
+        // A fixed window after it, as the default run takes, so nothing later is left out.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the permission script is " + h.RunStateOf(item));
+
+        // The Control record the proceeded call writes: controls, accept, pass_on.
+        object state = h.StateOf(item) ?? throw new InvalidOperationException("the script has no state");
+        var misc = (IDictionary)state.GetType().GetField("MiscAttributes")!.GetValue(state)!;
+        int control = (int)RuntimeState.MiscAttr.Control;
+        if (!misc.Contains(control))
+            throw new InvalidOperationException("the granted call left no Control record");
+        var record = (object[])misc[control]!;
+        if (record.Length != 3)
+            throw new InvalidOperationException("the Control record holds " + record.Length + " values, not three");
+
+        // The granter the engine noted for the answer: PermsChange stores the
+        // answering client's agent id on the item (LSLSystemAPI.cs 3317), and
+        // GrantChanged notes the grant in the script's state through
+        // NoteItemGrant (LSLSystemAPI.cs 1285). The granter line below carries
+        // this observed value, not the recorder's input constant, so the
+        // recording is evidence the pin attributed the grant to the owner that
+        // answered; were the engine to attribute it elsewhere, the line would
+        // record that and the match test's granter assertion would go red.
+        object noted = state.GetType().GetField("PermsGranter")?.GetValue(state);
+        string notedGranter = noted as string;
+        if (string.IsNullOrEmpty(notedGranter))
+            throw new InvalidOperationException("the engine noted no granter for the grant");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PermissionsScript))));
+        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
+        Line(sb, "granter " + notedGranter + " at " + V(GranterAt));
+        foreach (string e in tap.Log) Line(sb, "event " + e);
+        foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "question " + taskID + " " + question);
+        Line(sb, "answer " + question);
+        Line(sb, "controls " + record[0] + " " + record[1] + " " + record[2]);
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    // ── The P4.F1.2 conversion cases ──────────────────────────────────────────
+
+    private static string RunIntValues(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        string source = IntScript();
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= IntCases.Length && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the int script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the int script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != IntCases.Length)
+            throw new InvalidOperationException($"the int script said {h.SaidOn.Count} lines, not {IntCases.Length}");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel != 0)
+                throw new InvalidOperationException("the int script said on channel " + channel);
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    private static string RunIntKill(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+
+        // RezScript rez's into the harness prim and takes the asset id, so
+        // the kill shout the pin records — TerminateWithError speaks the
+        // script's asset key (PhloxExecutionScheduler.cs 3475) — carries the
+        // fixed key below and the recording reproduces.
+        UUID item = h.RezScript(KillScript, KillAsset);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap))
+            throw new InvalidOperationException("the kill script was not killed: " + h.Diagnose(item));
+        // A fixed window after it, so chat that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+
+        // The stop the pin records for the dead script: RunState Killed, the
+        // GeneralEnable flag off, and the termination reason the engine's
+        // message (TerminateWithError, PhloxExecutionScheduler.cs 3452-3476).
+        string status = h.StatusOf(item);
+        if (!status.Contains("RunState=Killed") || !status.Contains("GeneralEnable=False") ||
+            !status.Contains("terminated=Attempted to divide by zero."))
+            throw new InvalidOperationException("the killed script's status is " + status);
+        bool onRunQueue = h.IsOnRunQueue(item);
+        if (onRunQueue)
+            throw new InvalidOperationException("the killed script is still on the run queue");
+
+        // Exactly two lines of chat: the "before" say and the shout on
+        // DEBUG_CHANNEL. "after" was never said — the script died before it.
+        if (h.SaidOn.Count != 2)
+            throw new InvalidOperationException($"the kill run said {h.SaidOn.Count} lines, not two");
+        var (firstChannel, firstMessage) = h.SaidOn[0];
+        if (firstChannel != 0 || firstMessage != "before")
+            throw new InvalidOperationException($"the first say is {firstChannel} {firstMessage}");
+        var (shoutChannel, shoutMessage) = h.SaidOn[1];
+        if (shoutChannel != global::Phlox.ScriptEngine.SlConst.DEBUG_CHANNEL)
+            throw new InvalidOperationException("the kill shout is on channel " + shoutChannel);
+        string expected =
+            "Script error: Script " + KillAsset +
+            " encountered a problem and was stopped: Attempted to divide by zero.";
+        if (shoutMessage != expected)
+            throw new InvalidOperationException("the kill shout is " + shoutMessage);
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(KillScript))));
+        Line(sb, "asset " + KillAsset);
+        foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "status " + status);
+        Line(sb, "on-run-queue " + (onRunQueue ? "true" : "false"));
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    /// <summary>The permission questions the pin sent to this viewer, as recorded.</summary>
+    private static List<(UUID TaskID, UUID ItemID, int Question)> Questions(TestClient client)
+    {
+        lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────

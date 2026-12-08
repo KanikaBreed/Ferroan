@@ -15,9 +15,10 @@ using System.Text;
 using System.Text.Json;
 using OpenSim.Region.ScriptEngine.Yengine;
 
-if (args.Length != 1)
+if (args.Length != 1 && !(args.Length == 3 && args[0] == "--receive"))
 {
     Console.Error.WriteLine("usage: yengine-values-oracle <output-directory>");
+    Console.Error.WriteLine("   or: yengine-values-oracle --receive <written-directory> <output-directory>");
     return 2;
 }
 
@@ -55,6 +56,11 @@ string[] fields =
     "iarRotations", "iarStrings", "iarVectors", "iarSDTClObjs", "iarSDTIntfObjs",
 };
 
+if (args.Length == 3 && args[0] == "--receive")
+{
+    return ReceiveFiles(args[1], args[2], names, fields);
+}
+
 var rows = new List<CaseRow>
 {
     Capture("shared", false, 0, names, fields, Shared),
@@ -68,6 +74,13 @@ var rows = new List<CaseRow>
     CaptureBytes("wrong-slot", true, 0, names, fields, WrongSlot()),
     CaptureBytes("lslkey-int", true, 0, names, fields, LslKeyInt()),
     CaptureBytes("unknown-code", true, 0, names, fields, UnknownCode()),
+    Capture("equal-strings", false, 0, names, fields, EqualStrings),
+    Capture("shared-array", false, 0, names, fields, SharedArray),
+    CaptureBytes("string-in-int-array", true, 0, names, fields, StringInIntArray()),
+    CaptureBytes("char-4byte", true, 0, names, fields, CharFourByte()),
+    Capture("widened-int", false, 0, names, fields, WidenedInt),
+    Capture("slot-string-array", false, 0, names, fields, SlotStringArray),
+    CaptureBytes("int-in-object-jagged", true, 0, names, fields, IntInObjectJagged()),
 };
 
 var digest = new StringBuilder();
@@ -149,6 +162,24 @@ static void BoolInObjects(XMRInstArrays arrays)
     Set(arrays, "iarObjects", new object[] { true });
 }
 
+static void EqualStrings(XMRInstArrays arrays)
+{
+    // Two separately allocated copies of "x". migrateOutObjects is a
+    // Dictionary<object, int> and System.String compares by value, so the
+    // pinned sender emits the string once and a back-reference for the copy.
+    Set(arrays, "iarStrings", new[] { new string('x', 1), string.Concat("x", "") });
+}
+
+static void SharedArray(XMRInstArrays arrays)
+{
+    // The same string[] in the strings slot and inside iarObjects. The
+    // pinned sender emits a back-reference for the strings slot, and
+    // RecvArrays accepts it: iarStrings is iarObjects[0].
+    string[] shared = { "x" };
+    Set(arrays, "iarStrings", shared);
+    Set(arrays, "iarObjects", new object[] { shared });
+}
+
 static byte[] WrongSlot()
 {
     // A char[] in the integers slot, then the seven slots after it.
@@ -190,6 +221,81 @@ static byte[] UnknownCode()
     };
 }
 
+static byte[] StringInIntArray()
+{
+    // An ob[] whose element is an int[] holding a string. RecvObjValue
+    // stores elements with Array.SetValue, which raises on the string.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0,
+        9, 2, (byte)'o', (byte)'b',
+        1, 0, 0, 0,
+        9, 2, (byte)'i', (byte)'n',
+        1, 0, 0, 0,
+        13, 1, (byte)'x',
+        0, 0, 0, 0, 0,
+    };
+}
+
+static byte[] CharFourByte()
+{
+    // A SYSCHAR whose four UTF-8 bytes are one code point past U+FFFF, in
+    // the chars slot. BinaryReader.ReadChar raises ArgumentException on
+    // those bytes.
+    return new byte[]
+    {
+        0,
+        9, 2, (byte)'c', (byte)'h',
+        1, 0, 0, 0,
+        20, 0xF0, 0x9F, 0xA6, 0x80,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+}
+
+static void WidenedInt(XMRInstArrays arrays)
+{
+    // An int[] a char was stored in with Array.SetValue and a null in.
+    // SetValue widens the char to int 65 and stores the null as the
+    // default; the pinned sender reads the typed array back
+    // (XMRInstAbstract.cs 1673), so the elements leave as the stored
+    // ints, not as a SYSCHAR or a null tag.
+    int[] ints = new int[2];
+    ints.SetValue('A', 0);
+    ints.SetValue(null, 1);
+    Set(arrays, "iarIntegers", ints);
+}
+
+static void SlotStringArray(XMRInstArrays arrays)
+{
+    // A string[] in the objects slot. RecvArrays casts the slot with
+    // (object[])recver() (XMRInstAbstract.cs 230) and array covariance
+    // lets a string[] pass that cast, so the pinned sender writes the
+    // slot with its own element type and the pinned reader restores it
+    // with its string-array type intact.
+    Set(arrays, "iarObjects", new[] { "x" });
+}
+
+static byte[] IntInObjectJagged()
+{
+    // An ob[] whose element is an ob[] holding an int[]. RecvObjValue
+    // stores elements with Array.SetValue (XMRInstAbstract.cs 1927), and
+    // array covariance needs a reference element type: int is not one, so
+    // the int[] is not an object[] and the typed assignment raises
+    // InvalidCastException.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0,
+        9, 2, (byte)'o', (byte)'b',
+        1, 0, 0, 0,
+        9, 4, (byte)'o', (byte)'b', (byte)'[', (byte)']',
+        1, 0, 0, 0,
+        9, 2, (byte)'i', (byte)'n',
+        1, 0, 0, 0,
+        12, 1, 0, 0, 0,
+        0, 0, 0, 0, 0,
+    };
+}
+
 static byte[] BadUtf8()
 {
     // iarStrings. ReadString replaces each ill-formed subsequence with U+FFFD.
@@ -223,6 +329,152 @@ static CaseRow Capture(string name, bool refusal, int lead, string[] names, stri
 static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names, string[] fields, byte[] bytes)
 {
     return Receive(name, refusal, lead, names, fields, bytes);
+}
+
+// The --receive mode: hand bytes another program wrote to the pin's
+// RecvArrays. written.json holds {name, lead, refusal, hex} rows; the reply
+// is received.json, one {name, text} per row, the text RecvArrays printed or
+// the refusal it threw. A row marked refusal must be refused and one not
+// marked must be accepted; either mismatch fails the run, the way capture
+// mode does.
+
+static int ReceiveFiles(string writtenDir, string outputDir, string[] names, string[] fields)
+{
+    // The input is bounded before the allocation: the manifest at 64 MiB, the
+    // case count at 64, and each case's hex at twice the 8 MiB snapshot cap
+    // (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
+    // byte. Both file bounds are yengine.values-file-bytes. The manifest comes
+    // from one open stream and the read stops at the cap, so a file that grows
+    // between the check and the read cannot push the bytes past the bound;
+    // the parse stops at the 65th row, so no row past the case cap is ever
+    // allocated. A row that is null or has no name or no hex field fails the
+    // run before it is measured or decoded, the way an empty manifest does,
+    // and a manifest that is not valid JSON fails with the file named instead
+    // of a stack trace.
+    const long MaxManifestBytes = 64 * 1024 * 1024;
+    const int MaxCases = 64;
+    const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
+
+    string manifestPath = Path.Combine(writtenDir, "written.json");
+    byte[] manifest;
+    try
+    {
+        using var stream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[1 << 16];
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (buffer.Length + read > MaxManifestBytes)
+            {
+                Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " is past the "
+                    + MaxManifestBytes + " byte cap");
+                return 1;
+            }
+            buffer.Write(chunk, 0, read);
+        }
+        manifest = buffer.ToArray();
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine("could not read " + manifestPath + ": " + ex.Message);
+        return 1;
+    }
+
+    var rows = new List<ReceivedRow>();
+    bool closed;
+    try
+    {
+        var json = new Utf8JsonReader(manifest);
+        closed = false;
+        if (!json.Read() || json.TokenType != JsonTokenType.StartArray)
+        {
+            Console.Error.WriteLine(manifestPath + " holds no cases");
+            return 1;
+        }
+        while (json.Read())
+        {
+            if (json.TokenType == JsonTokenType.EndArray)
+            {
+                closed = true;
+                break;
+            }
+            if (rows.Count == MaxCases)
+            {
+                Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " holds more than "
+                    + MaxCases + " cases, past the " + MaxCases + " case cap");
+                return 1;
+            }
+            WrittenRow row;
+            try
+            {
+                row = JsonSerializer.Deserialize<WrittenRow>(ref json);
+            }
+            // The reader's own exception type is not public in the net10.0
+            // reference assemblies, so the truncated case is told from the
+            // runtime type name.
+            catch (JsonException ex) when (ex.GetType().Name == "JsonReaderException")
+            {
+                Console.Error.WriteLine(manifestPath + " is truncated or malformed");
+                return 1;
+            }
+            catch (JsonException)
+            {
+                Console.Error.WriteLine(manifestPath + " holds a row that is not a complete JSON object");
+                return 1;
+            }
+            if (row is null || row.name is null || row.hex is null)
+            {
+                Console.Error.WriteLine(manifestPath + " holds a case without a name or a hex field");
+                return 1;
+            }
+            if (row.hex.Length > MaxBlobHexChars)
+            {
+                Console.Error.WriteLine("yengine.migrate-bytes: " + row.name + " holds "
+                    + row.hex.Length + " hex characters, past twice the 8 MiB snapshot cap");
+                return 1;
+            }
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromHexString(row.hex);
+            }
+            catch (FormatException)
+            {
+                Console.Error.WriteLine(row.name + ": hex is not hex");
+                return 1;
+            }
+            CaseRow received = Receive(row.name, row.refusal, row.lead, names, fields, bytes);
+            rows.Add(new ReceivedRow { name = received.name, text = received.text });
+        }
+    }
+    catch (JsonException ex) when (ex.GetType().Name == "JsonReaderException")
+    {
+        Console.Error.WriteLine(manifestPath + " is truncated or malformed");
+        return 1;
+    }
+    catch (JsonException)
+    {
+        Console.Error.WriteLine(manifestPath + " holds a manifest that is not valid JSON");
+        return 1;
+    }
+    if (!closed)
+    {
+        Console.Error.WriteLine(manifestPath + " is truncated");
+        return 1;
+    }
+    if (rows.Count == 0)
+    {
+        Console.Error.WriteLine(manifestPath + " holds no cases");
+        return 1;
+    }
+    Directory.CreateDirectory(outputDir);
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(
+        Path.Combine(outputDir, "received.json"),
+        JsonSerializer.Serialize(new ReceivedFile { runtime = Pins.Runtime, pin = Pins.Pin, cases = rows }, options) + "\n");
+    Console.WriteLine(rows.Count + " received");
+    return 0;
 }
 
 static (XMRInstAbstract, XMRInstArrays) Fresh()
@@ -742,4 +994,25 @@ sealed class DigestFile
     public string pin { get; set; }
     public string digest { get; set; }
     public int cases { get; set; }
+}
+
+sealed class WrittenRow
+{
+    public string name { get; set; }
+    public int lead { get; set; }
+    public bool refusal { get; set; }
+    public string hex { get; set; }
+}
+
+sealed class ReceivedRow
+{
+    public string name { get; set; }
+    public string text { get; set; }
+}
+
+sealed class ReceivedFile
+{
+    public string runtime { get; set; }
+    public string pin { get; set; }
+    public List<ReceivedRow> cases { get; set; }
 }

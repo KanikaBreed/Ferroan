@@ -38,6 +38,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -321,13 +322,149 @@ void register_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
-// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`.
+// The F1.2 integer conversion and modular power family (Q336). Phlox at
+// Pin10 7dbaf74dd6 declares the four at LSLSystemAPI.cs 1377-1379 and
+// 1518-1527. `llFloor` and `llCeil` pass `Math.Floor` and `Math.Ceiling`
+// through `LslConvert.FloatToInteger` (LslConvert.cs 22-27): NaN, a value
+// at or above 2147483648.0 or at or below -2147483649.0 give int.MinValue,
+// and anything else truncates toward zero. `llRound` passes `Math.Round`
+// with `MidpointRounding.AwayFromZero` through the same converter. The
+// engine's own `Floor` and `Ceil` builtins (VM/src/lll.cpp 630-645) answer
+// the same values through `lsl_float_to_int` (llsl.h 140-149); the
+// replacements below state the pin's rule itself and keep the contract in
+// one place, and the engine has no `Round` or `ModPow` builtin at all.
+// `llModPow` with modulus 0 is the row's kill case: the pin's first
+// statement `la %= c` throws `DivideByZeroException` ("Attempted to divide
+// by zero." on .NET 10), the tick catch (PhloxExecutionScheduler.cs
+// 1441-1452) calls `TerminateWithError` (3452-3476), and the script stops
+// with the shout on DEBUG_CHANNEL. The builtin marks that fault and raises
+// the error; `handler_killed` below is the one reader, and the region pair
+// reports the kill as its own code so the host can stop the script and
+// speak the pin's shout (Q336).
+
+// `LslConvert.FloatToInteger` (LslConvert.cs 22-27). The guard leaves
+// integral values inside the int32 range, so the cast below is in range on
+// every input the three conversion bodies can hand it: `Math.Floor`,
+// `Math.Ceiling` and `Math.Round` answer integral doubles.
+int32_t float_to_integer(double f) {
+    if (std::isnan(f) || f >= 2147483648.0 || f <= -2147483649.0) {
+        return std::numeric_limits<int32_t>::min();
+    }
+    return static_cast<int32_t>(f);
+}
+
+int ll_floor(lua_State *L) {
+    // Phlox: FloatToInteger(Math.Floor(f)), the float argument widened to
+    // the double `Math.Floor` runs on (LSLSystemAPI.cs 1377).
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushnativeinteger(L, float_to_integer(std::floor((double)f)));
+    return 1;
+}
+
+int ll_ceil(lua_State *L) {
+    // Phlox: FloatToInteger(Math.Ceiling(f)) (LSLSystemAPI.cs 1378).
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushnativeinteger(L, float_to_integer(std::ceil((double)f)));
+    return 1;
+}
+
+int ll_round(lua_State *L) {
+    // Phlox: FloatToInteger(Math.Round(f, MidpointRounding.AwayFromZero))
+    // (LSLSystemAPI.cs 1379). std::round rounds halfway cases away from
+    // zero, the pin's rule on every value the recording names; the
+    // conversion's guard, not the rounding, answers the bounds.
+    float f = (float)luaL_checknumber(L, 1);
+    luaSL_pushnativeinteger(L, float_to_integer(std::round((double)f)));
+    return 1;
+}
+
+// The kill message: the pin's `DivideByZeroException.Message`
+// ("Attempted to divide by zero." on .NET 10), which `TerminateWithError`
+// carries in the shout (PhloxExecutionScheduler.cs 3475). One constant is
+// the signal and the payload: `handler_killed` reads it back off the fault
+// the builtin set, and the region pair reports the fault text, which is
+// this string, as the engine's message.
+const char kModPowDivideByZero[] = "Attempted to divide by zero.";
+
+// The one reader of the kill marker. `FaultKind::Unknown` is the engine's
+// host-marked kind (Script.h 35-43); its other producer is `abortHandler`
+// (Script.cpp 611-620), which the shim never calls, and the string check
+// separates the two even if that changes. Both sides live in this file.
+bool handler_killed(Script *script) {
+    return script != nullptr &&
+           script->getFaultKind() == Luau::Executor::FaultKind::Unknown &&
+           script->getFaultString() == kModPowDivideByZero;
+}
+
+int ll_modpow(lua_State *L) {
+    // Phlox: `long la = a, result = 1; la %= c;` then square-multiply
+    // while `b > 0` (LSLSystemAPI.cs 1518-1527). A negative or zero
+    // exponent skips the loop and returns 1, and the reduction of `a`
+    // happens before it, so modulus 0 throws for every exponent. The
+    // products stay inside int64: every factor's magnitude is below the
+    // modulus, and the modulus is at most 2^31 in magnitude.
+    int32_t a = luaL_checkinteger(L, 1);
+    int32_t b = luaL_checkinteger(L, 2);
+    int32_t c = luaL_checkinteger(L, 3);
+    if (c == 0) {
+        // The pin's first statement throws. Mark the fault first so the
+        // engine keeps it (Script.cpp setLuaFaultFromStatus does not
+        // clobber an existing fault), then unwind the handler with the
+        // same text. The engine's `luaL_error` is a void longjmp
+        // (lualib.h 7), as the engine's own builtins raise (lll.cpp 32).
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setFault(Luau::Executor::FaultKind::Unknown, kModPowDivideByZero);
+        }
+        luaL_error(L, "%s", kModPowDivideByZero);
+        return 0;
+    }
+    int64_t la = a;
+    int64_t result = 1;
+    la %= c;
+    while (b > 0) {
+        if ((b & 1) == 1) {
+            result = (result * la) % c;
+        }
+        b >>= 1;
+        la = (la * la) % c;
+    }
+    luaSL_pushnativeinteger(L, static_cast<int32_t>(result));
+    return 1;
+}
+
+void register_intconv(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_floor, "Floor");
+        lua_rawsetfield(L, -2, "Floor");
+        lua_pushcfunction(L, ll_ceil, "Ceil");
+        lua_rawsetfield(L, -2, "Ceil");
+        lua_pushcfunction(L, ll_round, "Round");
+        lua_rawsetfield(L, -2, "Round");
+        lua_pushcfunction(L, ll_modpow, "ModPow");
+        lua_rawsetfield(L, -2, "ModPow");
+    }
+    lua_pop(L, 1);
+}
+
+// The F1.2 family installs into both builtin tables from this one setup
+// (Q336), at the same three sites the say and memory bindings install: the
+// default-script run, the region start and the quanta sessions, so a
+// scheduled script and a default script resolve the four the same way.
+void populate_intconv(IEnvironment &, lua_State *L) {
+    register_intconv(L, "ll");
+    register_intconv(L, "llcompat");
+}
+
+// A script run here sees the memory functions and the F1.2 family too, so
+// LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work beside `Say`,
+// `GetRegionFPS` and `GetRegionTimeDilation`.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
+    populate_intconv(environment, L);
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -630,12 +767,13 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions and the region clock pair, the same bindings the default-script
-// run installs beside the sleep.
+// functions, the region clock pair and the F1.2 family, the same bindings
+// the default-script run installs beside the sleep.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    populate_intconv(environment, L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -772,6 +910,12 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
         if (result.status == HandlerRunStatus::Fault) {
             const char *fault = script->getFaultString().c_str();
             write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
+            // A kill leaves as 3, the code the region pair reads as the
+            // pin's TerminateWithError stop (Q336). The fault text stays
+            // in err: it is the engine's message, the pin's `e.Message`.
+            if (handler_killed(script)) {
+                return 3;
+            }
             return 1;
         }
         if (result.status == HandlerRunStatus::StateChange) {
@@ -864,10 +1008,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        size_t *trunc_observed, int *queued_state_entry,
                                                        int *queued_changed, int *ran_state_entry,
                                                        int *ran_changed, float *sleep, int *finished,
-                                                       char *err, size_t err_cap) {
+                                                       int *killed, char *err, size_t err_cap) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
-        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr) {
+        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
+        killed == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
     }
@@ -882,6 +1027,7 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *ran_changed = 0;
     *sleep = 0.0f;
     *finished = 0;
+    *killed = 0;
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
         return nullptr;
@@ -955,12 +1101,18 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         if (run != 0) {
             DriveOutcome out;
             session->record.begin_drive();
-            if (drive_region_start(*session, out, err, err_cap) != 0) {
+            int code = drive_region_start(*session, out, err, err_cap);
+            if (code != 0) {
                 // The says the drive made before the fault leave the shim
                 // with it, as the pin's llSay has already published them
-                // (LSLSystemAPI.cs 1542). The fault text stays in err.
+                // (LSLSystemAPI.cs 1542). The fault text stays in err; on
+                // the kill code (3) `killed` says the fault is the pin's
+                // TerminateWithError stop, not an ordinary refusal (Q336).
                 copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
                                     trunc_bytes, trunc_observed);
+                if (code == 3) {
+                    *killed = 1;
+                }
                 delete session;
                 return nullptr;
             }
@@ -1040,7 +1192,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         if (code != 0) {
             // The says the drive made before the fault leave the shim with
             // it, as the pin's llSay has already published them
-            // (LSLSystemAPI.cs 1542). The fault text stays in err.
+            // (LSLSystemAPI.cs 1542). The fault text stays in err; the
+            // kill code (3) leaves as the drive wrote it (Q336).
             copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
                                 trunc_bytes, trunc_observed);
             return code;
@@ -1587,10 +1740,14 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions too, the same bindings the
-// default script and ordinary evaluation install.
+// A quanta script sees the memory functions and the F1.2 family too, the
+// same bindings the default-script run installs, so a scheduled script and
+// a default script resolve `ll.Floor` and the other three the same way
+// (Q336). The Say replacement is not installed here: the quanta host
+// context is the print record, not the say record `ll.Say` reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    populate_intconv(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
 }

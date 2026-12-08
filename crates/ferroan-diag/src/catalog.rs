@@ -154,6 +154,8 @@ pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
+pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
+pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
@@ -176,6 +178,7 @@ pub const YENGINE_MIGRATE_BYTES: &str = "yengine.migrate-bytes";
 pub const YENGINE_MIGRATE_ITEMS: &str = "yengine.migrate-items";
 pub const YENGINE_MIGRATE_DEPTH: &str = "yengine.migrate-depth";
 pub const YENGINE_MIGRATE_STRING: &str = "yengine.migrate-string";
+pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
 pub const FORMAT_CHARS: &str = "format.chars";
@@ -246,6 +249,12 @@ pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
+/// Distinct assets with prims waiting on their mesh (`JoltScene._meshAssetWaiting`).
+pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
+
+/// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
+pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
+
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 
@@ -255,3 +264,12 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
+
+/// Bytes in one OSSL gate function name.
+pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
+
+/// Per-function entries the OSSL gate caches.
+pub const OSSL_FUNCTIONS: &str = "ossl.functions";
+
+/// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
+pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";

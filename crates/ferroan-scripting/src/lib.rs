@@ -46,7 +46,8 @@
 //! records. [`read_migrate_arrays`] reads the eleven arrays `SendArrays`
 //! writes, and [`MigrateArrays::get`] returns the value at one of those slots.
 //! [`MigrateReader`] keeps one reference table across an earlier value and the
-//! arrays. [`ScriptThread`] starts one script thread and joins it. That
+//! arrays. [`MigrateWriter`] writes those arrays back: `SendObjValue` and
+//! `SendArrays` over the same two tables, without stack frames. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread, and [`ScriptThread::region_start`]
@@ -82,6 +83,11 @@
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
+//! [`OsslGate`] reads the `[OSSL]` keys the way the pin's `OsslGate.cs`
+//! does: the master switch, the threat maximum, and the `Allow_` and
+//! `Creators_` lines. A denied call carries the pin's exact text; the `os*`
+//! bodies that throw it are later rows, and this row's [`NoWorld`] grants no
+//! role token.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -94,10 +100,13 @@ mod events;
 mod executor;
 mod number;
 mod object;
+mod ossl_gate;
+mod permissions;
 mod slots;
 mod stats;
 mod thread;
 mod tokenize;
+mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
@@ -109,6 +118,10 @@ pub use executor::{
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
+pub use ossl_gate::{
+    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
@@ -120,10 +133,11 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP, Schedule,
-    ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError,
-    Wake,
+    DEBUG_CHANNEL, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP,
+    Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
+pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
