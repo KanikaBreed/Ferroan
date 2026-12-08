@@ -243,6 +243,12 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
+/// Distinct assets with prims waiting on their mesh (`JoltScene._meshAssetWaiting`).
+pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
+
+/// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
+pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
+
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 
