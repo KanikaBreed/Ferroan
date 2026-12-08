@@ -1285,6 +1285,14 @@ mod tests {
             Err(OsslError::FunctionName) => {}
             other => panic!("{other:?}"),
         }
+        // The refusal reports through ferroan-diag: deleting the readout
+        // fails here, as the entry-bound test observes its own.
+        assert!(
+            ferroan_diag::metrics().contains(
+                "ferroan_limit_hits_total{limit=\"ossl.function-bytes\",action=\"refuse\"}"
+            ),
+            "the name bound must report its refusal"
+        );
         let at_limit = "x".repeat(OSSL_FUNCTION_BYTES);
         // At the limit the name is parsed like any other: no line, so the
         // threat test runs.
@@ -1411,6 +1419,13 @@ mod tests {
             );
         }
         assert_eq!(lock(&gate.perms).len(), OSSL_FUNCTIONS);
+        // The bound reports its drop: deleting the readout fails here, as
+        // the entry-bound test observes its own.
+        assert!(
+            ferroan_diag::metrics()
+                .contains("ferroan_limit_hits_total{limit=\"ossl.functions\",action=\"drop\"}"),
+            "the cache bound must report its drop"
+        );
     }
 
     #[test]
