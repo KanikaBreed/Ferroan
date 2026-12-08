@@ -325,6 +325,11 @@ pub struct Refusal {
 /// [`YENGINE_ONLY_ROUTE`] naming the object, the item and the reason, and
 /// return the refusal so the caller does not start the script.
 ///
+/// The report goes through `ferroan_diag::log_boundary`; that it reaches the
+/// diagnostic ring is proved in `tests/yengine_report.rs`, a binary whose one
+/// test is the report: the ring keeps a route's first line per minute
+/// process-wide, so only a sole reporter can claim its line.
+///
 /// The reason is the compiler diagnostic, which the shim bounds at
 /// [`REFUSAL_REASON_BYTES`]; a longer reason is cut at a character boundary,
 /// reported as a [`SCRIPT_REFUSAL_REASON_BYTES`] truncate, before it is
@@ -741,12 +746,11 @@ mod tests {
         assert!(refusal.message.contains("reason=compile failed"));
     }
 
-    #[test]
-    fn the_report_goes_through_log_boundary() {
-        refuse_yengine_only(1, 2, "yoption arrays");
-        // The first report under the route is kept in the diagnostic ring.
-        assert!(ferroan_diag::render().contains(YENGINE_ONLY_ROUTE));
-    }
+    // The report's ring assertion is not here: the diagnostic ring is
+    // process-wide and keeps a route's first line per minute, and these
+    // tests report under the same route in parallel, so a bare route
+    // membership cannot prove this call reported. tests/yengine_report.rs is
+    // its own binary with this as the only report, and proves the call there.
 
     #[test]
     fn a_yengine_routed_refusal_is_refused_and_an_ordinary_error_is_not() {
