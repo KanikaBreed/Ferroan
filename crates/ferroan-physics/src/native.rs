@@ -8,7 +8,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate, the
-//    listening switch and the contact report 1628-1679, CreateHeightFieldShape,
+//    listening switch and the contact report 1628-1679, the contact record's
+//    create-time carry and removal 2157 and 2241, CreateHeightFieldShape,
 //    SetTerrain, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
@@ -898,7 +899,9 @@ struct ContactLaw {
     parts: RwLock<std::collections::BTreeMap<JPH_BodyID, CompoundParts>>,
     /// `JoltBodyRecord.WantsContactEvents` by Jolt body id (`PushContact`'s
     /// Persist gate and estimator switch, `JoltPhysicsBackend.cs` 1633–1639,
-    /// Pin9). Bounded by the scene's body cap: one entry per watched body.
+    /// Pin9). Bounded by the scene's body cap: one entry per held body,
+    /// carried at create (`AddBody`'s record, 2157) and cleared at every
+    /// destroy that retires the id (`RemoveBody`, 2241).
     wants: RwLock<std::collections::BTreeMap<u32, bool>>,
     /// The report ring the added and persisted callbacks push. At most
     /// [`CONTACT_RING_CAP`] reports between drains; the rest are counted.
@@ -955,13 +958,15 @@ impl ContactLaw {
     }
 
     /// `SetBodyWantsContactEvents` (`JoltPhysicsBackend.cs` 2963, Pin9) and
-    /// the create-time `desc.WantsContactEvents`: the body's flag in the
-    /// record `PushContact` reads. The physics thread writes; a callback
-    /// reads. Held bodies are never removed before the scene drops, so no
-    /// entry outlives its body except until that drop. Test-only until a
-    /// production row wires a subscription or a create-time flag to it; the
-    /// gate follows the counter in `shapes.rs`, not an allow.
-    #[cfg(test)]
+    /// the create-time `desc.WantsContactEvents` the record copies at
+    /// `AddBody` (2157): the body's flag in the record `PushContact` reads.
+    /// The physics thread writes; a callback reads. The entry lives with the
+    /// body: every create path carries it and every destroy that retires a
+    /// body id clears it, as `RemoveBody` removes the record (2241). C#
+    /// fills the value from the prim's collision-subscription count
+    /// (`JoltPrim.cs` 576, 880 and 2289–2294); that mechanism is a later
+    /// row, so the production create paths carry `false`, as an
+    /// unsubscribed prim's record carries false in C#.
     fn set_wants(&self, body: u32, wants: bool) {
         self.wants
             .write()
@@ -977,6 +982,17 @@ impl ContactLaw {
             .get(&body)
             .copied()
             .unwrap_or(false)
+    }
+
+    /// `RemoveBody` removes the body's record (`JoltPhysicsBackend.cs` 2241,
+    /// Pin9): the entry dies with the body, so an id Jolt recycles never
+    /// inherits a stale flag. The physics thread calls this at every destroy
+    /// that retires an id; a callback reads.
+    fn clear_wants(&self, body: u32) {
+        self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&body);
     }
 
     /// Push one report from a callback. The ring mutex is the only shared
@@ -1440,6 +1456,7 @@ impl RegionScene {
             )?;
         }
         self.register_handle(self.terrain_body);
+        self.carry_wants(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -1665,6 +1682,7 @@ impl RegionScene {
                 }
             }
             self.release_handle(held.id);
+            self.retire_wants(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
             children.push(WeldedChild {
@@ -1730,6 +1748,7 @@ impl RegionScene {
             if let Some(law) = self.sink.law() {
                 law.clear_parts(old_id);
             }
+            self.retire_wants(old_id);
             let added = match compound {
                 Some(compound) => {
                     // `desc.Mass = 0` for a compound, so `ComputeMass` takes
@@ -1810,6 +1829,7 @@ impl RegionScene {
             return;
         };
         self.register_handle(id);
+        self.carry_wants(id);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
         {
@@ -2025,6 +2045,7 @@ impl RegionScene {
             }
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
             prim.local,
@@ -2114,6 +2135,7 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
+        self.retire_wants(held.id);
         for child in &held.children {
             self.linked_to.remove(&child.local);
         }
@@ -2263,6 +2285,7 @@ impl RegionScene {
             result?
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -2340,8 +2363,10 @@ impl RegionScene {
     /// `rotation` is XYZW and reaches the body as the given bits once its
     /// length is within the D156 tolerance, as [`unit_body_rotation`] keeps.
     /// `linear` and `angular` are the creation velocities, which do not wake
-    /// the body. `wants` is the record's flag `PushContact` gates on; the
-    /// platform box is created with false, as a non-physical prim is.
+    /// the body. `wants` is the record's flag `PushContact` gates on, carried
+    /// at create the way the recording's descriptor carries it
+    /// (`JoltPhysicsBackend.cs` 2157, Pin9); the platform box is created
+    /// with false, as a non-physical prim is.
     ///
     /// Returns the held index the other `more` methods take.
     #[cfg(test)]
@@ -2422,8 +2447,8 @@ impl RegionScene {
             self.more_shapes.push(shape);
             result?
         };
-        if wants && let Some(law) = self.sink.law() {
-            law.set_wants(id, true);
+        if let Some(law) = self.sink.law() {
+            law.set_wants(id, wants);
         }
         self.register_handle(id);
         self.more_bodies.push(HeldBody {
@@ -2568,6 +2593,30 @@ impl RegionScene {
     fn release_handle(&mut self, id: u32) {
         if let Some(handle) = self.handles.remove(&id) {
             self.slots.remove(handle);
+        }
+    }
+
+    /// The create-time carry of the body's contact record: C#'s `AddBody`
+    /// writes the descriptor's `WantsContactEvents` into the record
+    /// (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), and `SetTerrain` creates
+    /// the terrain's record the same way with false (4591). The value comes
+    /// from the module's collision-subscription count (`JoltPrim.cs` 576),
+    /// a later row; every create here carries false, as an unsubscribed
+    /// prim's record carries false in C#.
+    fn carry_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.set_wants(body, false);
+        }
+    }
+
+    /// The destroy-time clear of the body's contact record: `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2241, Pin9), and so does every
+    /// destroy here that retires a body id — `remove_prim`, the weld sync
+    /// and the compound rebuild — so a recycled id never inherits a stale
+    /// flag.
+    fn retire_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.clear_wants(body);
         }
     }
 
@@ -7162,6 +7211,98 @@ mod tests {
             before + 1,
             "the drain did not report the ring's drops exactly once"
         );
+    }
+
+    /// The wants record's lifecycle on both ends C# keeps: `AddBody`
+    /// creates the record with the descriptor's flag and `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
+    /// an id Jolt recycles never inherits a stale flag — the stale-identity
+    /// failure the cached-pose review taught. The weld sync and the
+    /// compound rebuild retire ids the same way, and the recreated root's
+    /// record is carried again, false until the subscription row flips it
+    /// through the setter (2963), as C#'s module recomputes it across a
+    /// recreate (`JoltPrim.cs` 576).
+    #[test]
+    fn the_wants_record_lives_and_dies_with_its_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let keys = |scene: &RegionScene| {
+                scene
+                    .sink
+                    .law()
+                    .expect("the scene has a law")
+                    .wants
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .copied()
+                    .collect::<Vec<u32>>()
+            };
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            // The terrain and the box creator carry their records too.
+            scene.set_height_map(&level_map(25.0))?;
+            let terrain = scene.terrain_body;
+            scene.add_wood_box([0.5; 3], [64.5, 64.5, 30.0], true, 1.0)?;
+            let wood = scene.more_bodies[0].id;
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "terrain and the wood box hold records");
+            // A placed prim carries its record, false: the subscription
+            // count that fills the value in C# is a later row.
+            assert_eq!(scene.sync_prims(&[], &[prim(7301, 7301)]), 1);
+            let root1 = scene.prims[&7301].id;
+            let mut held = vec![terrain, wood, root1];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the placed prim holds a record");
+            assert!(
+                !scene.sink.law().expect("law").wants(root1),
+                "an unsubscribed prim carries false"
+            );
+            // The setter flips it — what the subscription row calls (2963).
+            scene.sink.law().expect("law").set_wants(root1, true);
+            assert!(
+                scene.sink.law().expect("law").wants(root1),
+                "the setter flips the record"
+            );
+            // A physical child welds: the weld sync destroys its body and
+            // the rebuild replaces the root's. Both retired ids leave the
+            // table (2241); the new root's record is carried, false.
+            assert_eq!(scene.sync_prims(&[], &[prim(7302, 7301)]), 1);
+            let root2 = scene.prims[&7301].id;
+            assert_ne!(root2, root1, "the rebuild replaced the root's body");
+            let mut held = vec![terrain, wood, root2];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "both retired ids left the table");
+            assert!(
+                !scene.sink.law().expect("law").wants(root2),
+                "the recreation carries false"
+            );
+            // Removing the root kills its record with the body (2241).
+            scene.sync_prims(&[7301], &[]);
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the record died with the body");
+            Ok(())
+        })
     }
 
     /// The enabled cells of Pin9 `JoltPhysicsBackend.ShouldCollide`
