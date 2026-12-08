@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // Nini oracle for the Ferroan library reader (Q400).
 //
 // Runs the pinned stack — Nini 0.9.2.16's XmlConfigSource and OpenMetaverse
