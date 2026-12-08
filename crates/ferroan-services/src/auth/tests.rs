@@ -38,12 +38,23 @@ fn scratch_auth() -> (std::path::PathBuf, ferroan_testkit::TempDir) {
     (path, dir)
 }
 
-async fn sqlite_store() -> (AuthStore, ferroan_testkit::TempDir) {
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool. The last element is a second handle to the
+// same pool: the tests close the pool with it before the test ends, so no
+// database handle is open when the guard removes the folder
+// (docs/TESTING.md).
+async fn sqlite_store() -> (
+    ferroan_testkit::TempDir,
+    AuthStore,
+    sqlx::sqlite::SqlitePool,
+) {
     let (path, dir) = scratch_auth();
     let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"])
         .await
         .unwrap();
-    (AuthStore::new(pool, "auth").unwrap(), dir)
+    let closer = pool.sqlite().unwrap().clone();
+    (dir, AuthStore::new(pool, "auth").unwrap(), closer)
 }
 
 fn password_service(store: AuthStore) -> AuthService {
@@ -74,7 +85,7 @@ async fn call(app: Router, uri: &str, body: &str) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn password_round_trip_matches_the_login_hash() {
-    let (store, _dir) = sqlite_store().await;
+    let (_dir, store, closer) = sqlite_store().await;
     let service = password_service(store);
     let id = principal();
     assert!(service.set_password(id, "harness-secret").await.unwrap());
@@ -96,11 +107,13 @@ async fn password_round_trip_matches_the_login_hash() {
             .unwrap()
             .is_empty()
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn set_data_item_writes_one_known_column() {
-    let (store, _dir) = sqlite_store().await;
+    let (_dir, store, closer) = sqlite_store().await;
     let id = principal();
     store
         .store(&AuthRow {
@@ -121,11 +134,13 @@ async fn set_data_item_writes_one_known_column() {
     assert!(!store.set_data_item(id, "not-a-column", "x").await.unwrap());
     let row = store.get(id).await.unwrap().unwrap();
     assert_eq!(row.web_login_key, WEB_KEY);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn http_plain_methods_and_authorization_match_the_captured_documents() {
-    let (store, _dir) = sqlite_store().await;
+    let (_dir, store, closer) = sqlite_store().await;
     let app = http(password_service(store));
     let set = format!("METHOD=setpassword&PRINCIPAL={PRINCIPAL}&PASSWORD=harness-secret");
     let (status, body) = call(app.clone(), "/auth/plain", &set).await;
@@ -220,6 +235,8 @@ async fn http_plain_methods_and_authorization_match_the_captured_documents() {
             "<Message>11111111-1111-1111-1111-111111111111 has been authorized</Message>"
         )
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
@@ -234,7 +251,7 @@ async fn webkey_consumes_the_key_and_or_password_accepts_the_hash() {
         web_login_key: WEB_KEY.to_string(),
         account_type: "UserAccount".to_string(),
     };
-    let (web_store, _web_dir) = sqlite_store().await;
+    let (_web_dir, web_store, web_closer) = sqlite_store().await;
     web_store.store(&row).await.unwrap();
     let web = AuthService::new(web_store, AuthKind::Webkey);
     assert!(web.authenticate(id, "short", 30).await.unwrap().is_empty());
@@ -244,13 +261,16 @@ async fn webkey_consumes_the_key_and_or_password_accepts_the_hash() {
     assert!(web.authenticate(id, WEB_KEY, 30).await.unwrap().is_empty());
     assert_eq!(web.get(id).await.unwrap().unwrap().web_login_key, ZERO_KEY);
 
-    let (both_store, _both_dir) = sqlite_store().await;
+    let (_both_dir, both_store, both_closer) = sqlite_store().await;
     both_store.store(&row).await.unwrap();
     let both = AuthService::new(both_store, AuthKind::WebkeyOrPassword);
     let presented = hash::md5_text("harness-secret");
     let token = both.authenticate(id, &presented, 30).await.unwrap();
     assert!(Uuid::parse_str(&token).is_ok());
     assert_eq!(both.get(id).await.unwrap().unwrap().web_login_key, WEB_KEY);
+    // Close both pools before the guards remove the folders (docs/TESTING.md).
+    web_closer.close().await;
+    both_closer.close().await;
 }
 
 #[test]
@@ -319,6 +339,13 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     open_authorization(&authorization).unwrap();
     let missing = Config::parse("[AuthorizationService]\n").unwrap();
     assert!(open_authorization(&missing).is_err());
+    // AuthHttp::open owns the pool and this test cannot reach it to close
+    // it, so let the runtime run the pool's connection-release tasks before
+    // the test ends. The router was consumed by the call above, so the
+    // release tasks hold the last pool handles: they close the connections
+    // as they finish, and no database file is open when the guard removes
+    // the folder (docs/TESTING.md).
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 }
 
 #[tokio::test]
@@ -477,7 +504,7 @@ async fn authorization_documents_match_pin8_status_and_body_bytes() {
 #[tokio::test]
 async fn auth_list_field_updates_the_row_as_in_pin8() {
     let case = &pin8_auth_edges()["list"];
-    let (store, _dir) = sqlite_store().await;
+    let (_dir, store, closer) = sqlite_store().await;
     let service = password_service(store);
     assert!(service.set_password(principal(), "fixture").await.unwrap());
     let app = http(service);
@@ -499,6 +526,8 @@ async fn auth_list_field_updates_the_row_as_in_pin8() {
         "<AccountType>{}</AccountType>",
         case["account_type"].as_str().unwrap()
     )));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 fn webkey_row() -> AuthRow {
@@ -511,11 +540,15 @@ fn webkey_row() -> AuthRow {
     }
 }
 
+// The guard is the first element of the tuple, so it drops last. The third
+// element is a second handle to the same pool as the service's store: the
+// tests close the pool with it before the test ends, so no database handle
+// is open when the guard removes the folder (docs/TESTING.md).
 async fn sqlite_webkey_fixture() -> (
+    ferroan_testkit::TempDir,
     AuthService,
     sqlx::SqlitePool,
     AuthRow,
-    ferroan_testkit::TempDir,
 ) {
     let (path, dir) = scratch_auth();
     let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"])
@@ -525,13 +558,15 @@ async fn sqlite_webkey_fixture() -> (
     let store = AuthStore::new(pool, "auth").unwrap();
     let row = webkey_row();
     assert!(store.store(&row).await.unwrap());
-    (AuthService::new(store, AuthKind::Webkey), sqlite, row, dir)
+    (dir, AuthService::new(store, AuthKind::Webkey), sqlite, row)
 }
 
 #[tokio::test]
 async fn sqlite_reset_racing_a_consume_keeps_the_key_spent() {
-    let (service, pool, _, _dir) = sqlite_webkey_fixture().await;
+    let (_dir, service, pool, _) = sqlite_webkey_fixture().await;
     reset_racing_a_consume(&pool, &service).await;
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    pool.close().await;
 }
 
 async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, service: &AuthService) {
@@ -583,7 +618,7 @@ async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, servi
 
 #[tokio::test]
 async fn racing_webkey_authentications_issue_exactly_one_token() {
-    let (service, sqlite, row, _dir) = sqlite_webkey_fixture().await;
+    let (_dir, service, sqlite, row) = sqlite_webkey_fixture().await;
     let mut held = Vec::new();
     for _ in 0..sqlite.options().get_max_connections() {
         held.push(sqlite.acquire().await.unwrap());
@@ -613,6 +648,8 @@ async fn racing_webkey_authentications_issue_exactly_one_token() {
             .web_login_key,
         ZERO_KEY
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    sqlite.close().await;
 }
 
 #[tokio::test]
@@ -621,7 +658,7 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
     assert_eq!(reference["clear_attempts"], 1);
     assert_eq!(reference["token_issued"], true);
 
-    let (service, sqlite, row, _dir) = sqlite_webkey_fixture().await;
+    let (_dir, service, sqlite, row) = sqlite_webkey_fixture().await;
     // Model Store returning false (zero rows changed), separately from a SQL exception.
     sqlx::query(
         "CREATE TRIGGER refuse_clear BEFORE UPDATE ON auth BEGIN SELECT RAISE(IGNORE); END",
@@ -641,4 +678,6 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    sqlite.close().await;
 }

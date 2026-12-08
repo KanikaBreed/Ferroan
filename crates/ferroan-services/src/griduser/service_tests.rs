@@ -626,7 +626,7 @@ async fn console_commands_print_the_stored_row_and_the_five_day_count() {
 
 #[tokio::test]
 async fn sqlite_login_logout_and_console_use_the_store() {
-    let (store, _path, _dir) = open_sqlite().await;
+    let (_dir, store, _path, closer) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let service = GridUserService::new(store, TestClock::new(UNIX));
     let body = http::dispatch(&service, &format!("METHOD=loggedin&UserID={USER}")).await;
@@ -652,6 +652,8 @@ async fn sqlite_login_logout_and_console_use_the_store() {
     assert!(read.contains("<Online>False</Online>"));
     assert!(read.contains(&format!("<LastRegionID>{REGION}</LastRegionID>")));
     assert!(read.contains("&lt;1.5, 0.25, 10&gt;"));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
@@ -685,7 +687,7 @@ async fn open_reads_the_grid_user_section_and_refuses_a_bad_one() {
 
 #[tokio::test]
 async fn post_answers_xml_and_a_huge_body_is_413() {
-    let (store, _path, _dir) = open_sqlite().await;
+    let (_dir, store, _path, closer) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let http = GridUserHttp::new(GridUserService::new(store, SystemClock), true);
     let app = http.into_router();
@@ -765,6 +767,8 @@ async fn post_answers_xml_and_a_huge_body_is_413() {
     .await
     .expect("response");
     assert_eq!(refused_huge.status(), axum::http::StatusCode::FORBIDDEN);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
@@ -848,7 +852,7 @@ async fn replay_service_fixture(doc: &serde_json::Value) {
     let steps = doc["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 35);
     let spellings = date_spellings(doc);
-    let (store, _path, _dir) = open_sqlite().await;
+    let (_dir, store, _path, closer) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let clock = Arc::new(TestClock::new(0));
     let service = GridUserService::new(store, Arc::clone(&clock));
@@ -893,6 +897,8 @@ async fn replay_service_fixture(doc: &serde_json::Value) {
             other => panic!("unknown service step {other}"),
         }
     }
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 fn date_spellings(doc: &serde_json::Value) -> Vec<String> {
@@ -969,7 +975,18 @@ fn scrub_secret(text: &str) -> String {
     result
 }
 
-async fn open_sqlite() -> (GridUserStore, std::path::PathBuf, ferroan_testkit::TempDir) {
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool. The last element is a second handle to the
+// same pool: the tests close the pool with it before the test ends, so no
+// database handle is open when the guard removes the folder
+// (docs/TESTING.md).
+async fn open_sqlite() -> (
+    ferroan_testkit::TempDir,
+    GridUserStore,
+    std::path::PathBuf,
+    sqlx::sqlite::SqlitePool,
+) {
     let dir = ferroan_testkit::TempDir::new("ferroan-griduser-service");
     let path = dir.path().join("GridUserStore.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -978,5 +995,6 @@ async fn open_sqlite() -> (GridUserStore, std::path::PathBuf, ferroan_testkit::T
     let pool = ferroan_db::open_sqlite_file(&path, &["GridUserStore"])
         .await
         .expect("open");
-    (GridUserStore::open(pool).expect("store"), path, dir)
+    let closer = pool.sqlite().unwrap().clone();
+    (dir, GridUserStore::open(pool).expect("store"), path, closer)
 }

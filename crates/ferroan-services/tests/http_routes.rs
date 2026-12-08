@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn store_get_exists_and_refuses_to_overwrite() {
-    let (app, _dir) = router(AssetOptions::default()).await;
+    let (_dir, app, closer) = router(AssetOptions::default()).await;
     let texture = fixture("asset/texture.xml");
     let stored = call(&app, "POST", "/assets/", &texture, None).await;
     assert_eq!(stored.status, StatusCode::OK);
@@ -129,6 +129,8 @@ async fn store_get_exists_and_refuses_to_overwrite() {
     )
     .await;
     assert_eq!(kept.status, StatusCode::OK);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 /// TB1. A stored row whose flags are 8, or 9 (Maptile mixed with that unnamed
@@ -140,6 +142,10 @@ async fn stored_unnamed_and_mixed_flags_match_the_csharp_get() {
     let pool = open_sqlite_file(&path, &["AssetStore"])
         .await
         .expect("open asset store");
+    // A second handle to the same pool: the test closes it before the end,
+    // so no database handle is open when the guard removes the folder
+    // (docs/TESTING.md).
+    let closer = pool.sqlite().unwrap().clone();
     let store = AssetStore::new(pool).expect("sqlite");
     let cases = [
         ("unnamed-flags", "33333333-4444-5555-6666-777777777777", 8),
@@ -169,11 +175,13 @@ async fn stored_unnamed_and_mixed_flags_match_the_csharp_get() {
         assert_eq!(got.content_type, "text/xml", "{name}");
         assert_eq!(got.body, fixture(&format!("asset/{name}.xml")), "{name}");
     }
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn long_names_are_truncated_to_64_utf16_units() {
-    let (app, _dir) = router(AssetOptions::default()).await;
+    let (_dir, app, closer) = router(AssetOptions::default()).await;
     let posted = call(
         &app,
         "POST",
@@ -195,11 +203,13 @@ async fn long_names_are_truncated_to_64_utf16_units() {
     assert_eq!(decoded.asset.name, "n".repeat(64));
     assert_eq!(decoded.asset.description, "d".repeat(64));
     assert_eq!(decoded.asset.data.len(), 200);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn maptile_delete_follows_the_flags() {
-    let (app, _dir) = router(AssetOptions {
+    let (_dir, app, closer) = router(AssetOptions {
         delete: DeleteMode::Maptile,
         ..AssetOptions::default()
     })
@@ -236,11 +246,13 @@ async fn maptile_delete_follows_the_flags() {
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
     assert_eq!(gone.content_type, "text/plain");
     assert!(gone.body.is_empty());
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn missing_asset_redirects_and_unknown_commands_are_rejected() {
-    let (app, _dir) = router(AssetOptions {
+    let (_dir, app, closer) = router(AssetOptions {
         redirect_url: Some("http://example.test".to_string()),
         ..AssetOptions::default()
     })
@@ -258,7 +270,7 @@ async fn missing_asset_redirects_and_unknown_commands_are_rejected() {
         missing.location.as_deref(),
         Some("http://example.test/assets/00112233-4455-6677-8899-aabbccddeeff/data")
     );
-    let (slash, _dir) = router(AssetOptions {
+    let (_slash_dir, slash, slash_closer) = router(AssetOptions {
         redirect_url: Some("http://example.test/".to_string()),
         ..AssetOptions::default()
     })
@@ -293,11 +305,14 @@ async fn missing_asset_redirects_and_unknown_commands_are_rejected() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
     assert_eq!(bad.content_type, "application/xml");
     assert!(bad.body.is_empty());
+    // Close both pools before the guards remove the folders (docs/TESTING.md).
+    closer.close().await;
+    slash_closer.close().await;
 }
 
 #[tokio::test]
 async fn shard_header_is_forbidden_except_on_exists() {
-    let (app, _dir) = router(AssetOptions::default()).await;
+    let (_dir, app, closer) = router(AssetOptions::default()).await;
     let blocked = call(
         &app,
         "GET",
@@ -317,12 +332,18 @@ async fn shard_header_is_forbidden_except_on_exists() {
     .await;
     assert_eq!(exists.status, StatusCode::OK);
     assert_eq!(exists.body, encode_bools(&[false]));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused() {
     let (path, _dir) = scratch_db();
     let pool = open_sqlite_file(&path, &["AssetStore"]).await.unwrap();
+    // A second handle to the same pool: the test closes it before the end,
+    // so no database handle is open when the guard removes the folder
+    // (docs/TESTING.md).
+    let closer = pool.sqlite().unwrap().clone();
     let app = AssetHttp::new(AssetStore::new(pool).unwrap(), AssetOptions::default())
         .into_router_limited(32);
     let response = app
@@ -336,6 +357,8 @@ async fn a_body_over_the_limit_is_refused() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
@@ -398,6 +421,13 @@ async fn open_reads_the_asset_section_and_rejects_other_backends() {
         panic!("basic auth was accepted");
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
+    // AssetHttp::open owns the pool and this test cannot reach it to close
+    // it, so let the runtime run the pool's connection-release tasks before
+    // the test ends. The router was dropped above, so the release tasks
+    // hold the last pool handles: they close the connections as they finish,
+    // and no database file is open when the guard removes the folder
+    // (docs/TESTING.md).
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 }
 
 struct Answer {
@@ -407,13 +437,22 @@ struct Answer {
     body: Vec<u8>,
 }
 
-async fn router(options: AssetOptions) -> (Router, ferroan_testkit::TempDir) {
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// router, its store and the connection pool. The last element is a second
+// handle to the same pool: the tests close the pool with it before the test
+// ends, so no database handle is open when the guard removes the folder
+// (docs/TESTING.md).
+async fn router(
+    options: AssetOptions,
+) -> (ferroan_testkit::TempDir, Router, sqlx::sqlite::SqlitePool) {
     let (path, dir) = scratch_db();
     let pool = open_sqlite_file(&path, &["AssetStore"])
         .await
         .expect("open asset store");
+    let closer = pool.sqlite().unwrap().clone();
     let http = AssetHttp::new(AssetStore::new(pool).expect("sqlite"), options);
-    (http.into_router(), dir)
+    (dir, http.into_router(), closer)
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: &[u8], shard: Option<&str>) -> Answer {

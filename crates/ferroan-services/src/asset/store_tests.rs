@@ -19,7 +19,7 @@ use super::AssetStore;
 
 #[tokio::test]
 async fn plugin_store_fetch_metadata_exists_and_delete() {
-    let (store, _path, _dir) = open_sqlite().await;
+    let (_dir, store, _path) = open_sqlite().await;
     check_plugin(&store).await;
     store.close().await;
 
@@ -284,7 +284,7 @@ async fn csharp_and_rust_read_each_others_rows() {
         return;
     }
 
-    let (store, path, _dir) = open_sqlite().await;
+    let (_dir, store, path) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
     let backend = store.backend();
     let page = prepare_cross(&store).await;
@@ -563,7 +563,11 @@ async fn open_sqlite_at(path: &std::path::Path) -> AssetStore {
     AssetStore::new(pool).expect("store")
 }
 
-async fn open_sqlite() -> (AssetStore, PathBuf, ferroan_testkit::TempDir) {
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool and removes the folder only after the
+// database handles are closed.
+async fn open_sqlite() -> (ferroan_testkit::TempDir, AssetStore, PathBuf) {
     let dir = ferroan_testkit::TempDir::new("ferroan-asset-store");
     let path = dir.path().join("AssetStore.db");
     let source =
@@ -573,7 +577,7 @@ async fn open_sqlite() -> (AssetStore, PathBuf, ferroan_testkit::TempDir) {
         .await
         .expect("open sqlite");
     let store = AssetStore::new(pool).expect("store");
-    (store, path, dir)
+    (dir, store, path)
 }
 
 async fn open_url(var: &str, label: &str) -> Option<AssetStore> {

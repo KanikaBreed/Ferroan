@@ -42,7 +42,7 @@ fn like_prefix_escapes_wildcards_and_keeps_a_quote() {
 
 #[tokio::test]
 async fn griduser_plugins_match_the_pin() {
-    let (store, _path, _dir) = open_sqlite().await;
+    let (_dir, store, _path) = open_sqlite().await;
     check_plugin(&store).await;
     store.close().await;
     if let Some(store) = open_url("FERROAN_MYSQL_URL", "MySQL").await {
@@ -67,7 +67,7 @@ async fn griduser_plugins_cross_read() {
         eprintln!("FERROAN_GRIDUSER_CROSS is unset; grid user cross-read was not run");
         return;
     }
-    let (store, path, _dir) = open_sqlite().await;
+    let (_dir, store, path) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
     cross_sqlite(store, &oracle, &ado, &path).await;
 
@@ -548,14 +548,18 @@ fn scrub(text: &str) -> String {
     result
 }
 
-async fn open_sqlite() -> (GridUserStore, PathBuf, ferroan_testkit::TempDir) {
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool and removes the folder only after the
+// database handles are closed.
+async fn open_sqlite() -> (ferroan_testkit::TempDir, GridUserStore, PathBuf) {
     let dir = ferroan_testkit::TempDir::new("ferroan-griduser");
     let path = dir.path().join("GridUserStore.db");
     let source =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/GridUserStore.db");
     std::fs::copy(&source, &path).expect("copy fixture");
     let store = open_sqlite_at(&path).await;
-    (store, path, dir)
+    (dir, store, path)
 }
 
 async fn open_sqlite_at(path: &std::path::Path) -> GridUserStore {

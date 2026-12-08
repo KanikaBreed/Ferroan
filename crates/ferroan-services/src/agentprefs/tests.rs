@@ -36,7 +36,7 @@ async fn agentprefs_plugins_cross_read() {
         eprintln!("FERROAN_AGENTPREFS_CROSS is unset; agent preferences cross-read was not run");
         return;
     }
-    let (store, path, _dir) = open_sqlite().await;
+    let (_dir, store, path) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
     cross_one(store, &oracle, "sqlite", &ado, Some(path)).await;
 
@@ -179,10 +179,14 @@ fn row(
     ])
 }
 
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool and removes the folder only after the
+// database handles are closed.
 async fn open_sqlite() -> (
+    ferroan_testkit::TempDir,
     AgentPrefsStore,
     std::path::PathBuf,
-    ferroan_testkit::TempDir,
 ) {
     let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-cross");
     let path = dir.path().join("AgentPrefs.db");
@@ -190,7 +194,7 @@ async fn open_sqlite() -> (
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
     let store = open_sqlite_at(&path).await;
-    (store, path, dir)
+    (dir, store, path)
 }
 
 async fn open_sqlite_at(path: &std::path::Path) -> AgentPrefsStore {

@@ -26,7 +26,7 @@ const FAILURE: &str =
 
 #[tokio::test]
 async fn god_account_and_create_round_trip() {
-    let (app, _dir) = account_router(true, true).await;
+    let (_dir, app, closer) = account_router(true, true).await;
     let god = call(&app, "METHOD=getaccount&FirstName=GRID&LastName=SERVICES").await;
     assert_eq!(god.status, StatusCode::OK);
     assert_eq!(god.content_type, "application/xml");
@@ -79,11 +79,13 @@ async fn god_account_and_create_round_trip() {
     .await;
     assert_eq!(bad_scope.body, missing.body);
     assert_eq!(call(&app, "METHOD=nope").await.body, FAILURE);
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn flags_search_and_sqlite_multi_get() {
-    let (app, _dir) = account_router(true, true).await;
+    let (_dir, app, closer) = account_router(true, true).await;
     assert_eq!(
         call(&app, "METHOD=createuser&FirstName=Only").await.body,
         FAILURE
@@ -137,11 +139,13 @@ async fn flags_search_and_sqlite_multi_get() {
     .await;
     assert!(updated.body.contains("<Email>next@example.com</Email>"));
     assert!(updated.body.contains("<UserLevel>3</UserLevel>"));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn create_and_set_are_off_until_the_ini_says_so() {
-    let (app, _dir) = account_router(false, false).await;
+    let (_dir, app, closer) = account_router(false, false).await;
     assert_eq!(
         call(
             &app,
@@ -160,11 +164,13 @@ async fn create_and_set_are_off_until_the_ini_says_so() {
         .body,
         FAILURE
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn shard_header_is_forbidden() {
-    let (app, _dir) = account_router(true, true).await;
+    let (_dir, app, closer) = account_router(true, true).await;
     let response = app
         .oneshot(
             Request::builder()
@@ -183,11 +189,13 @@ async fn shard_header_is_forbidden() {
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "text/plain"
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn commands_change_the_row_and_do_not_keep_a_password() {
-    let (service, _path, _dir) = open_accounts().await;
+    let (_dir, service, _path, closer) = open_accounts().await;
     let created = service
         .command(
             &[
@@ -268,11 +276,13 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
         .unwrap();
     assert_eq!(account.created, 1_600_000_000);
     assert!(!format!("{account:?}").contains("harness-password"));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn replace_resets_active_and_stores_country() {
-    let (service, path, _dir) = open_accounts().await;
+    let (_dir, service, path, closer) = open_accounts().await;
     service
         .create_user(
             Uuid::nil(),
@@ -326,11 +336,15 @@ async fn replace_resets_active_and_stores_country() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.user_country.as_deref(), Some("XX"));
+    // Close both pools before the guard removes the folder: this test opens
+    // a second pool of its own for the direct updates (docs/TESTING.md).
+    pool.close().await;
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn alias_routes_round_trip() {
-    let (app, _dir) = alias_router().await;
+    let (_dir, app, closer) = alias_router().await;
     let alias = "44444444-4444-4444-8444-444444444444";
     let missing = call_at(
         &app,
@@ -343,11 +357,13 @@ async fn alias_routes_round_trip() {
         call_at(&app, "/useralias", "METHOD=nope").await.body,
         FAILURE
     );
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 #[tokio::test]
 async fn alias_command_stores_and_deletes() {
-    let (service, _path, _dir) = open_alias().await;
+    let (_dir, service, _path, closer) = open_alias().await;
     let user = "33333333-3333-4333-8333-333333333333";
     let alias = "44444444-4444-4444-8444-444444444444";
     let created = service
@@ -361,6 +377,8 @@ async fn alias_command_stores_and_deletes() {
     assert_eq!(deleted.lines, vec![format!("Alias for ID {alias} deleted")]);
     let gone = service.command(&["show", "alias", user]).await;
     assert!(gone.lines[0].contains("No aliases"));
+    // Close the pool before the guard removes the folder (docs/TESTING.md).
+    closer.close().await;
 }
 
 struct Answer {
@@ -403,17 +421,33 @@ async fn call_at(app: &Router, path: &str, body: &str) -> Answer {
     }
 }
 
-async fn account_router(allow_create: bool, allow_set: bool) -> (Router, ferroan_testkit::TempDir) {
-    let (service, _path, dir) = open_accounts().await;
+// The guard is the first element of every tuple these helpers return: the
+// tests destructure it first, and locals drop in reverse declaration order,
+// so the guard outlives the service and its connection pool. The last
+// element is a second handle to the same pool: the tests close the pool
+// with it before the test ends, so no database handle is open when the
+// guard removes the folder (docs/TESTING.md).
+async fn account_router(
+    allow_create: bool,
+    allow_set: bool,
+) -> (ferroan_testkit::TempDir, Router, sqlx::sqlite::SqlitePool) {
+    let (dir, service, _path, closer) = open_accounts().await;
     (
-        AccountHttp::new(service, allow_create, allow_set, true).into_router(),
         dir,
+        AccountHttp::new(service, allow_create, allow_set, true).into_router(),
+        closer,
     )
 }
 
-async fn open_accounts() -> (AccountService, PathBuf, ferroan_testkit::TempDir) {
+async fn open_accounts() -> (
+    ferroan_testkit::TempDir,
+    AccountService,
+    PathBuf,
+    sqlx::sqlite::SqlitePool,
+) {
     let (path, dir) = scratch_db("UserAccount.db");
     let pool = open_sqlite_file(&path, &["UserAccount"]).await.unwrap();
+    let closer = pool.sqlite().unwrap().clone();
     let store = AccountStore::new(pool, "UserAccounts").unwrap();
     let service = AccountService::open(
         store,
@@ -423,15 +457,20 @@ async fn open_accounts() -> (AccountService, PathBuf, ferroan_testkit::TempDir) 
     )
     .await
     .unwrap();
-    (service, path, dir)
+    (dir, service, path, closer)
 }
 
-async fn alias_router() -> (Router, ferroan_testkit::TempDir) {
-    let (service, _path, dir) = open_alias().await;
-    (AliasHttp::new(service, true).into_router(), dir)
+async fn alias_router() -> (ferroan_testkit::TempDir, Router, sqlx::sqlite::SqlitePool) {
+    let (dir, service, _path, closer) = open_alias().await;
+    (dir, AliasHttp::new(service, true).into_router(), closer)
 }
 
-async fn open_alias() -> (AliasService, PathBuf, ferroan_testkit::TempDir) {
+async fn open_alias() -> (
+    ferroan_testkit::TempDir,
+    AliasService,
+    PathBuf,
+    sqlx::sqlite::SqlitePool,
+) {
     let (path, dir) = scratch_db("UserAccount.db");
     let pool = ferroan_db::Pool::connect(
         ferroan_db::Backend::Sqlite,
@@ -439,9 +478,10 @@ async fn open_alias() -> (AliasService, PathBuf, ferroan_testkit::TempDir) {
     )
     .await
     .unwrap();
+    let closer = pool.sqlite().unwrap().clone();
     AliasStore::create_table(&pool, "UserAlias").await.unwrap();
     let store = AliasStore::new(pool, "UserAlias").await.unwrap();
-    (AliasService::new(store), path, dir)
+    (dir, AliasService::new(store), path, closer)
 }
 
 fn scratch_db(name: &str) -> (PathBuf, ferroan_testkit::TempDir) {
