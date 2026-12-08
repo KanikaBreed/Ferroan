@@ -8,7 +8,7 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate, the
-//    listening switch and the contact report 1628-1676, CreateHeightFieldShape,
+//    listening switch and the contact report 1628-1679, CreateHeightFieldShape,
 //    SetTerrain, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
@@ -929,7 +929,9 @@ impl ReportRing {
         self.reports.push(report);
     }
 
-    /// Take the ring, keeping its capacity for the next update.
+    /// Take the ring's reports and drop count. The caller owns the buffer it
+    /// gets back; the ring starts empty again and regrows as the next
+    /// update's reports arrive, bounded by the cap.
     fn drain(&mut self) -> (Vec<StoredReport>, u64) {
         let reports = std::mem::take(&mut self.reports);
         let dropped = self.dropped;
@@ -7092,6 +7094,52 @@ mod tests {
         assert_eq!(dropped, 0);
     }
 
+    /// The drain is where the ring's cap becomes a `physics.contacts`
+    /// report: seed the scene's law past the cap through the same push the
+    /// callbacks make, drain through the production path, and the held
+    /// reports stop at the cap, the unheld bodies read handle 0, and the one
+    /// drop hit lands on the counter. The count is exact under the crate's
+    /// shared limit lock: the collision admission and FlagWorld tests report
+    /// the same id and hold the same lock, so none can race this delta.
+    #[test]
+    fn the_scene_drain_reports_what_the_ring_cap_drops() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = contact_drops();
+        let reports = run_scene(|scene| {
+            let law = scene
+                .sink
+                .law()
+                .expect("the region scene's sink is the law");
+            for index in 0..=CONTACT_RING_CAP as u32 + 1 {
+                law.push_report(StoredReport {
+                    a: 1,
+                    b: index,
+                    phase: PHASE_BEGIN,
+                    point: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    relative_speed: 0.0,
+                    impulse: 0.0,
+                });
+            }
+            Ok(scene.drain_contacts())
+        });
+        assert_eq!(
+            reports.len(),
+            CONTACT_RING_CAP,
+            "the drain held reports past the cap"
+        );
+        assert!(
+            reports.iter().all(|report| report.a == 0 && report.b == 0),
+            "a body the scene does not hold did not read handle 0"
+        );
+        assert_eq!(
+            contact_drops(),
+            before + 1,
+            "the drain did not report the ring's drops exactly once"
+        );
+    }
+
     /// The enabled cells of Pin9 `JoltPhysicsBackend.ShouldCollide`
     /// (lines 790-846), before the query, parked, phantom and moving-static
     /// rewrites, as `(Terrain, Static, Dynamic, Avatar, Sensor, Debris)` pairs.
@@ -7448,6 +7496,10 @@ mod tests {
 
     #[test]
     fn contact_log_keeps_a_new_contact_and_drops_past_the_cap() {
+        // The crate's shared limit lock: this drain reports the same
+        // `physics.contacts` drop id the collision admission and the scene
+        // ring tests count.
+        let _limits = crate::terrain::test_refusal_lock();
         let log = ContactLog::new();
         log.watch(1, false);
         log.watch(2, false);
