@@ -559,7 +559,8 @@ int pure_push_entry(lua_State *L) {
 // raises a Lua error, which stops the script the way the pin's kill stops
 // it. The string block is freed after the push copied its bytes - on the
 // push's success and on the VM's refusal of it both - so the Lua string
-// owns its own copy and nothing Rust-owned outlives the call.
+// owns its own copy and nothing Rust-owned outlives the call; a block is
+// never even allocated before the protected call is in place.
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
@@ -567,9 +568,23 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     size_t out_cap = 0;
     char err[512];
     err[0] = '\0';
+    // The closure goes on before the Rust call. Its own allocation is the
+    // VM's, and the VM refuses it with LUA_ERRMEM when the script is at
+    // its memory limit: the closure goes through luaF_newCclosure into
+    // the script's memcat (lfunc.cpp 166-168, lmem.cpp 725-729), and the
+    // debug name's interning runs the same refusal (lstring.cpp
+    // 201-206). That refusal is a longjmp no C++ catch sees, so nothing
+    // Rust-owned may exist when it fires: with this order, a refused
+    // closure push leaves no block behind, and a block exists only
+    // between the Rust call and the protected call's release.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
     int32_t status =
         ferroan_pure_call(func, &args, &int_result, &out, &out_len, &out_cap, err, sizeof(err));
     if (status == FERROAN_PURE_OK_INT) {
+        // The integer path never pushes through the closure; the stack
+        // goes back where it was found.
+        lua_settop(L, top);
         return luaSL_pushnativeinteger(L, int_result);
     }
     if (status == FERROAN_PURE_OK_STR) {
@@ -579,8 +594,6 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         // never fit), and the refusal is the VM's longjmp, which would
         // otherwise skip the release below.
         PurePushBlock block{out, out_len, out_cap};
-        int top = lua_gettop(L);
-        lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
         lua_pushlightuserdata(L, &block);
         int pushed = lua_pcall(L, 1, 1, 0);
         if (pushed == 0) {
