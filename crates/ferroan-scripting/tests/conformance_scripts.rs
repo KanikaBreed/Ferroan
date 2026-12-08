@@ -269,6 +269,36 @@ fn a_refused_allocation_faults_with_the_fault_string_once() {
     worker.stop().unwrap();
 }
 
+/// A script's own runtime fault carries the engine's kind label and the
+/// script's message: the extended fault string (the error object plus the
+/// traceback) does not start with the label "runtime error", so the entry
+/// appends it below the label (`Script.cpp` 505-527: a runtime fault's
+/// string is the kind label, the extended string the error object and the
+/// traceback). No pinned case produces a runtime fault on this host any
+/// more — Table Clone OoM returns OK at its pinned limit, and Weak Table
+/// OoM faults with the memory label, whose extended string starts with the
+/// label and takes the entry's non-append branch — so the probe is a test
+/// literal: a top-level `error` call with no `pcall` to catch it. Removing
+/// the entry's append branch would drop the script's message from the text
+/// and fail the assertion below; the OoM tests alone would not see it.
+#[test]
+fn a_script_fault_carries_the_label_and_the_message() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(b"error(\"probe-message\")\n", ConformanceCase::Value)
+        .expect_err("the chunk faults on its own error call");
+    let text = error.to_string();
+    assert!(
+        text.contains("runtime error"),
+        "the fault carries the engine's kind label: {text}"
+    );
+    assert!(
+        text.contains("probe-message"),
+        "the fault carries the script's own message through the appended extended string: {text}"
+    );
+    worker.stop().unwrap();
+}
+
 // The three review fixes below are regression tests for the pinned rule the
 // cases above cannot show on their own: each pinned script that returns a
 // result returns one `OK`, so none of them tells the first value from the
