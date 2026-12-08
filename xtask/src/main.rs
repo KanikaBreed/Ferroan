@@ -271,7 +271,6 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
-       cargo xtask yengine-values generate|verify   (MigrateOut value fixture)
        cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
