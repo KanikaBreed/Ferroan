@@ -23,8 +23,12 @@
 //! the engine's 500 ms and armed by the arrival changed's handler start, the
 //! three stimuli queue in post order with the masks the scene posts
 //! (Changed.SCALE 8, Changed.POSITION 32768), none runs inside the window, the
-//! wake releases them from the floor's expiry in that order, and the queue ends
-//! empty. The three
+//! wake releases them on the pin's two-step schedule - 500 releasing the held
+//! touch and the scale changed together, with the position changed held, and
+//! 1000 releasing it - and the queue ends empty. That shape is the evidence for
+//! TB256, the pin's bug that the wake's delivery does not arm the floor, so the
+//! test compares the steps as records and not as one list of names: a delivery
+//! spaced one floor apart, or released in a single step, fails here. The three
 //! queued events also replay into [`EventQueue`]: admitting them is the one
 //! class of observation the Rust path makes from this file today. That match
 //! is the recording side of the acceptance.
@@ -272,29 +276,27 @@ mod tests {
             "the window did not hold all three until its expiry"
         );
 
-        // The delivery: the first release is at the floor's expiry, the three
-        // held events are released in post order, and the queue ends empty.
-        assert!(!steps.is_empty(), "the recording holds no delivery step");
+        // The delivery, step by step as the engine recorded it, and not as one
+        // flattened list of names: the pin's schedule is two steps. At the
+        // floor's expiry (500) the wake releases the held touch and the scale
+        // changed together - they start at the same instant because the wake's
+        // delivery does not arm the floor, which is TB256 - and leaves the
+        // position changed queued; one floor later (1000) the second wake
+        // releases it. Comparing the records is what makes that shape the
+        // recording, so a delivery that released all three at 500, or spaced
+        // the three one floor apart, fails here the way a dropped or reordered
+        // event does.
+        let schedule: Vec<String> = steps
+            .iter()
+            .map(|s| format!("{} [{}] queue {}", s.elapsed, s.released.join(" "), s.queue))
+            .collect();
         assert_eq!(
-            steps[0].elapsed, 500,
-            "the first delivery was not at the floor's expiry"
-        );
-        let released: Vec<String> = steps.iter().flat_map(|s| s.released.clone()).collect();
-        assert_eq!(
-            released,
-            ["TOUCH_START", "CHANGED", "CHANGED"],
-            "the delivery is not the three held events in post order"
-        );
-        for pair in steps.windows(2) {
-            assert!(
-                pair[1].elapsed > pair[0].elapsed,
-                "the delivery steps do not move the clock forward"
-            );
-        }
-        assert_eq!(
-            steps.last().expect("a step").queue,
-            0,
-            "the delivery left a queue"
+            schedule,
+            [
+                "500 [TOUCH_START CHANGED] queue 1",
+                "1000 [CHANGED] queue 0"
+            ],
+            "the delivery is not the pin's two steps: 500 releasing the touch and the scale changed with the position changed held, then 1000 releasing it"
         );
 
         // The event trace: the script's start (state_entry and its arrival
