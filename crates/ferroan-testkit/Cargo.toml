@@ -10,7 +10,7 @@ publish.workspace = true
 # A dev-only crate: tests reach it through [dev-dependencies] only, and it
 # may panic when scratch space cannot be set up, which no test can do without.
 [lints.rust]
-unsafe_code = "deny"
+unsafe_code = "forbid"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"

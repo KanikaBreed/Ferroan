@@ -101,17 +101,19 @@ mod tests {
 
     #[test]
     fn a_guard_removes_its_folder_when_the_test_panics() {
-        let path = {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            // The guard lives inside the closure: the panic unwinds through
+            // it, so its drop removes the folder during the unwind itself,
+            // before catch_unwind returns.
             let dir = TempDir::new("ferroan-testkit-panic");
-            let path = dir.path().to_path_buf();
+            sender.send(dir.path().to_path_buf()).unwrap();
             std::fs::write(dir.path().join("file"), b"x").unwrap();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                panic!("intentional");
-            }));
-            assert!(result.is_err());
-            path
-        }; // the guard drops here, after the panic
-        assert!(!path.exists(), "the panic left {} behind", path.display());
+            panic!("intentional");
+        }));
+        assert!(result.is_err());
+        let path = receiver.recv().unwrap();
+        assert!(!path.exists(), "the unwind left {} behind", path.display());
     }
 
     #[test]
