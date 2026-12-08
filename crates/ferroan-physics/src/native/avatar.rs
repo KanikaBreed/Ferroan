@@ -62,8 +62,11 @@
 //!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
 //!     `Push` or `PendingPush`, so `pushed` is always false and
 //!     `ApplyPushes` returns the velocity it was given. It still runs in
-//!     full: its allowance refill and its `-0.0`-to-`+0.0` component adds
-//!     are part of the recorded bits.
+//!     full: its `-0.0`-to-`+0.0` component adds are part of the recorded
+//!     bits, and its allowance refill runs every recorded step exactly as
+//!     the pin's does (4040) — though no recorded bit observes it, because
+//!     the pin's own bound is the cap (4047) and the allowance's consumers
+//!     (`AddCharacterImpulse` 3981-3984 and 3435) are the push row's.
 //!
 //! `SetCharacterWantsContactEvents` waits for the contact row with the
 //! listener it gates.
@@ -617,8 +620,15 @@ impl RegionScene {
         entry.jump_requested = false;
         // The Z-up remap of the stair settings (4242-4254). The step-up stays
         // on: `LooseAtSide` has no writer here and `LooseObjectInStep` finds
-        // no dynamic body in a scene with none. Nothing pulls a flying
-        // avatar down; gravity pulls the rest.
+        // no dynamic body in a scene with none. The pin hands the flying
+        // avatar the stick-to-floor sweep too (4248: `rec.Flying || gz < 0f`;
+        // `hovering` has no writer here, so the pin's `!hovering` term is
+        // always true). Jolt runs the sweep only when the character leaves
+        // support without moving up (its `ExtendedUpdate`'s `ground_to_air`
+        // gate), so a flyer that never touched the ground is unaffected by
+        // it: a flyer 0.30 m above flat ground, inside the 0.45 m step-down,
+        // does not move. The flying-side term has no observable effect in
+        // this port and is transcribed as the pin writes it.
         let step_up = !entry.loose_at_side;
         let stick = entry.flying || gz < 0.0;
         let ext = extended_update(entry.step_height, step_up, stick);

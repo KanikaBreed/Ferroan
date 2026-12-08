@@ -6760,8 +6760,8 @@ mod tests {
     // stands on, the descriptor and the native settings the port rebuilds,
     // every state line (creation plus one per heartbeat) and every sample the
     // harness read after its drain. D150 pins the bit-for-bit comparison on
-    // Linux x64; other hosts compare structure exactly and floats within a
-    // centimetre, since the terrain tangent and the solver may round
+    // Linux x64; other hosts compare structure exactly and floats within
+    // 0.01 per axis, since the terrain tangent and the solver may round
     // differently off the pin.
 
     /// One `state` line of an avatar recording: every field as recorded.
@@ -6965,9 +6965,12 @@ mod tests {
         }
     }
 
-    /// The pinned host compares bits (D150); other hosts compare within a
-    /// centimetre, since the terrain tangent and the solver may round
-    /// differently off the pin.
+    /// The pinned host compares bits (D150); other hosts compare each axis
+    /// within 0.01 — metres for the position and the marker, metres per
+    /// second for the velocities, one unit component for the normal — since
+    /// the terrain tangent and the solver may round differently off the pin.
+    /// Only the bit-for-bit path certifies the one-ulp asked-vs-moved
+    /// difference (404CCCC0 against 404CCCCD).
     fn near_floats(label: &str, name: &str, got: [f32; 3], want: [u32; 3]) {
         let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
         for axis in 0..3 {
