@@ -847,9 +847,9 @@ mod tests {
     #[test]
     fn the_list_cases_match_the_phlox_recording() {
         let names = case_names();
-        assert_eq!(names.len(), 63, "the recording names 63 cases");
+        assert_eq!(names.len(), 76, "the recording names 76 cases");
         let cases = value_cases();
-        assert_eq!(cases.len(), 63, "the recording carries 63 cases");
+        assert_eq!(cases.len(), 76, "the recording carries 76 cases");
         for case in &cases {
             // The answer the port gives: the integer the call returns, the text
             // it hands ScriptShoutError, and, for the three list calls, the
@@ -1292,51 +1292,80 @@ mod tests {
                 .len(),
             1
         );
-    }
-
-    /// `iwMatchList` (16635-16665): the empty-list answer comes before the
-    /// switch, so a type that shouts does not shout when a side is empty, and
-    /// a type the switch does not name answers 0 with no shout.
-    #[test]
-    fn the_empty_and_unnamed_arms_of_iw_match_list() {
-        let two = [LslValue::Int(1), LslValue::Int(2)];
-        let empty: Vec<LslValue> = Vec::new();
-        for kind in [-2, 2, 3, 4, 9] {
-            let answer = iw_match_list(&empty, &two, kind).expect("no refusal");
-            assert_eq!(answer.value, 0, "type {kind} with one side empty");
-            assert_eq!(
-                answer.shout, None,
-                "type {kind} with one side empty does not shout"
-            );
-        }
-        for kind in [-2, -1, 0, 1] {
-            assert_eq!(
-                iw_match_list(&empty, &empty, kind)
-                    .expect("no refusal")
-                    .value,
-                1,
-                "two empty lists are equal at type {kind}"
-            );
-        }
-        for kind in [2, 3, 4] {
-            let answer = iw_match_list(&empty, &empty, kind).expect("no refusal");
-            assert_eq!(answer.value, 0, "two empty lists answer 0 at type {kind}");
-            assert_eq!(
-                answer.shout, None,
-                "and the empty answer comes before the switch, so type {kind} does not shout"
-            );
-        }
-        let answer = iw_match_list(&two, &two, -2).expect("no refusal");
-        assert_eq!(answer.value, 0, "IW_MATCH_INCLUDE falls out of the switch");
-        assert_eq!(answer.shout, None, "and it does not shout");
-        for (kind, text) in [
-            (2, "IW_MATCH_REGEX not implemented for iwMatchList."),
-            (3, "IW_MATCH_COUNT not implemented for iwMatchList."),
-            (4, "IW_MATCH_COUNT_REGEX not implemented for iwMatchList."),
-        ] {
-            let answer = iw_match_list(&two, &two, kind).expect("no refusal");
-            assert_eq!(answer.value, 0);
-            assert_eq!(answer.shout.as_deref(), Some(text), "type {kind}");
-        }
+        // Every construction of a new list runs the same check, so the other
+        // three ports refuse at their own site too, and each of the seven
+        // checked places is exercised at the cap and one past it.
+        //
+        // `iwReverseList` with a stride under 1 builds the reversed copy
+        // (16695) and checks it, apart from the block walk below.
+        assert_eq!(
+            iw_reverse_list(&over, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the reversed copy is checked too"
+        );
+        assert_eq!(
+            iw_reverse_list(&exact, -1)
+                .expect("the copy is exactly the cap")
+                .value
+                .len(),
+            32_768
+        );
+        // `iwListRemoveElements` checks the list it builds in both modes
+        // (16732, 16747). Mode 0 keeps all 32,769 entries when nothing matches;
+        // mode 1 drops the one match and is refused on the 32,769 it keeps.
+        let wide = vec![LslValue::Int(0); 32_769];
+        assert_eq!(
+            iw_list_remove_elements(&wide, &[LslValue::Int(1)], -1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "mode 0 keeps all 32,769 entries"
+        );
+        let with_match = std::iter::once(LslValue::Str("a".to_string()))
+            .chain(std::iter::repeat_n(LslValue::Int(0), 32_769))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_elements(&with_match, &[LslValue::Str("a".to_string())], -1, 1),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "mode 1 drops the match and keeps 32,769 integers"
+        );
+        // `iwMatchList` reaches the cap through `GetSublist` (16651, 16654): a
+        // head or tail match builds the sublist the comparison reads, and the
+        // helper checks it before the comparison runs.
+        assert_eq!(
+            iw_match_list(&wide, &wide, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "a head match builds a 32,769 entry sublist"
+        );
+        assert_eq!(
+            iw_match_list(&wide, &wide, 1),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "a tail match builds the same sublist"
+        );
+        assert_eq!(
+            iw_match_list(&exact, &exact, 0)
+                .expect("the sublist is exactly the cap")
+                .value,
+            1,
+            "the cap itself is allowed"
+        );
+        // `GetSublist` checks the piece it returns, and in the segmented case
+        // the list the `+` joins. None of the five call shapes above reaches
+        // that case, because each asks for a contiguous range, so the helper is
+        // checked here on its own terms (`LSLList.cs` 252-336).
+        let small = vec![LslValue::Int(1), LslValue::Int(2), LslValue::Int(3)];
+        assert_eq!(
+            get_sublist(&small, 2, 0).expect("inside the cap"),
+            vec![LslValue::Int(1), LslValue::Int(3)],
+            "a segmented ask joins [0, end] to [start, end of list]"
+        );
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 40_000], 1, 0),
+            Err(IwListError::OverHeap { size: 39_999 * 4 }),
+            "the tail of a segmented ask crosses the cap on its own"
+        );
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 32_769], 1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the tail is within the cap but the joined list is not"
+        );
     }
 }

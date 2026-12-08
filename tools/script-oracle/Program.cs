@@ -52,7 +52,7 @@
 //                    that read it.
 //   listmatch.txt
 //                    The P4.F2.9 cases (Q363) in two sections. `section values`
-//                    is one LSL script making each of the 63 iwMatchList,
+//                    is one LSL script making each of the 76 iwMatchList,
 //                    iwListIncludesElements, iwReverseList, iwListRemoveElements
 //                    and iwListRemoveDuplicates cases in state_entry, each behind a
 //                    `case <n> go` marker the tool reads to tell whose debug-channel
@@ -1700,6 +1700,42 @@ internal static class Program
                 LeItem.Int(1),
             },
             Array.Empty<LeItem>(), 0, 0),
+        // The empty-list answer and the unnamed type of iwMatchList
+        // (16639-16643, 16664): the switch is never reached when a side is
+        // empty, so a type that shouts does not shout there, and a type the
+        // switch does not name answers 0 with no shout. The engine decides
+        // these arms; the port does not mirror them.
+        new(64, "match-two-empty-include", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), -2, 0),
+        new(65, "match-two-empty-head", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 0, 0),
+        new(66, "match-two-empty-regex", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 2, 0),
+        new(67, "match-two-empty-unnamed", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 9, 0),
+        new(68, "match-one-empty-include", "match",
+            Array.Empty<LeItem>(), new[] { LeItem.Int(1) }, -2, 0),
+        new(69, "match-one-empty-head", "match",
+            Array.Empty<LeItem>(), new[] { LeItem.Int(1) }, 0, 0),
+        new(70, "match-one-empty-count", "match",
+            Array.Empty<LeItem>(), new[] { LeItem.Int(1) }, 3, 0),
+        new(71, "match-one-empty-count-regex", "match",
+            Array.Empty<LeItem>(), new[] { LeItem.Int(1) }, 4, 0),
+        new(72, "match-unnamed-type", "match",
+            new[] { LeItem.Int(1), LeItem.Int(2) },
+            new[] { LeItem.Int(1), LeItem.Int(2) }, 9, 0),
+        // The boundary of the early return itself: 16641 reads `matchType <= 1`,
+        // so a tail match on two empty lists answers 1 while a regex match
+        // (case 66) answers 0. Case 65 pins 0 and case 66 pins 2; this pins 1.
+        new(73, "match-two-empty-tail", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 1, 0),
+        new(74, "match-two-empty-count", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 3, 0),
+        new(75, "match-two-empty-count-regex", "match",
+            Array.Empty<LeItem>(), Array.Empty<LeItem>(), 4, 0),
+        new(76, "match-include-same", "match",
+            new[] { LeItem.Int(1), LeItem.Int(2) },
+            new[] { LeItem.Int(1), LeItem.Int(2) }, -2, 0),
     };
 
     private static string RunListMatchEdit(string revision, bool yengine)

@@ -1,6 +1,6 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script e330419becb5e13d345c0a0dc6494e3c544185da4eac2cd534db2da7bcb8edc2
+script b306ee96fad3d4bc10dffa8ffe6b5a2c91ccfbd888d5813fdcedbe8427bd5009
 shoutscript dc8a620d9f41066c867bfea0e00a27e44d6c69ccd86096118efb6f16fbc0ba09
 section values
 nan-source 6c6c4c69737432466c6f6174285b302e30202f20302e305d2c203029
@@ -307,6 +307,58 @@ case 63 out 3
 case 63 elem 0 5 3c4e614e2c20302e3030303030302c20302e3030303030303e
 case 63 elem 1 5 3c4e614e2c20302e3030303030302c20302e3030303030303e
 case 63 elem 2 1 31
+case 64 match-two-empty-include
+case 64 in match - - i-2
+case 64 shout -
+case 64 out 1
+case 65 match-two-empty-head
+case 65 in match - - i0
+case 65 shout -
+case 65 out 1
+case 66 match-two-empty-regex
+case 66 in match - - i2
+case 66 shout -
+case 66 out 0
+case 67 match-two-empty-unnamed
+case 67 in match - - i9
+case 67 shout -
+case 67 out 0
+case 68 match-one-empty-include
+case 68 in match - i1 i-2
+case 68 shout -
+case 68 out 0
+case 69 match-one-empty-head
+case 69 in match - i1 i0
+case 69 shout -
+case 69 out 0
+case 70 match-one-empty-count
+case 70 in match - i1 i3
+case 70 shout -
+case 70 out 0
+case 71 match-one-empty-count-regex
+case 71 in match - i1 i4
+case 71 shout -
+case 71 out 0
+case 72 match-unnamed-type
+case 72 in match i1,i2 i1,i2 i9
+case 72 shout -
+case 72 out 0
+case 73 match-two-empty-tail
+case 73 in match - - i1
+case 73 shout -
+case 73 out 1
+case 74 match-two-empty-count
+case 74 in match - - i3
+case 74 shout -
+case 74 out 0
+case 75 match-two-empty-count-regex
+case 75 in match - - i4
+case 75 shout -
+case 75 out 0
+case 76 match-include-same
+case 76 in match i1,i2 i1,i2 i-2
+case 76 shout -
+case 76 out 0
 section shouts
 shout match-regex
 shout match-regex text 536372697074206572726f723a2049575f4d415443485f5245474558206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
