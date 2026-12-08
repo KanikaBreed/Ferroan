@@ -1274,19 +1274,29 @@ extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out,
     std::string payload;
     // The engine's serializeState: the executor state only (sleep, memory
     // limit, fault, the state registers and the thread blob via
-    // eris_serialize_thread). The shim does not rebuild any of it.
-    if (!session->script->serializeState(payload)) {
-        write_cstr(err, err_cap, "the engine refused the save");
+    // eris_serialize_thread). The shim does not rebuild any of it. It
+    // materialises the payload in a std::string, so a failed allocation
+    // throws; the catch keeps that from crossing the C boundary.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "region save failed");
         return 1;
     }
-    *out_len = payload.size();
-    if (out == nullptr || payload.size() > cap) {
-        return 2;
-    }
-    if (!payload.empty()) {
-        std::memcpy(out, payload.data(), payload.size());
-    }
-    return 0;
 }
 
 extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source, size_t len,
@@ -2589,18 +2599,29 @@ extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, s
         return 1;
     }
     std::string payload;
-    if (!session->script->serializeState(payload)) {
-        write_cstr(err, err_cap, "the engine refused the save");
+    // The same serializeState as the region save: a failed allocation in the
+    // payload string throws, and the catch keeps it from crossing the C
+    // boundary.
+    try {
+        if (!session->script->serializeState(payload)) {
+            write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        *out_len = payload.size();
+        if (out == nullptr || payload.size() > cap) {
+            return 2;
+        }
+        if (!payload.empty()) {
+            std::memcpy(out, payload.data(), payload.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "saved save failed");
         return 1;
     }
-    *out_len = payload.size();
-    if (out == nullptr || payload.size() > cap) {
-        return 2;
-    }
-    if (!payload.empty()) {
-        std::memcpy(out, payload.data(), payload.size());
-    }
-    return 0;
 }
 
 extern "C" void ferroan_executor_saved_close(FerroanSaved *handle) {
