@@ -453,10 +453,14 @@ mod tests {
         assert_eq!(left.body, 0);
         assert!(!left.removed);
 
+        // The replays prove the budget, not the mapping: comparing each
+        // result against one built by the same call would prove nothing
+        // (AGENTS.md §6). The contract is pinned by the asserts above.
         let started = std::time::Instant::now();
-        let expected = format!("{left:?}");
         for _ in 0..20_000 {
-            assert_eq!(format!("{:?}", leave_out_of_bounds(prim, orient)), expected);
+            let prim = std::hint::black_box(prim);
+            let orient = std::hint::black_box(orient);
+            std::hint::black_box(leave_out_of_bounds(prim, orient));
         }
         let elapsed = started.elapsed();
         println!("f112: 20 000 leave_out_of_bounds calls in {elapsed:?}");

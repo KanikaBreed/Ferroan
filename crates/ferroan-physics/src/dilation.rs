@@ -153,12 +153,14 @@ impl DilationWindow {
 /// passes `physics` of 1.
 ///
 /// `SimStatsReporter.AddFrameStats` (459–480) increments `m_fps`, a C#
-/// `int` field (line 101), in unchecked context, which wraps at 2^31 frames;
-/// a release build of this function wraps the same way, at `u32::MAX`. The
-/// production counter (`ferroan-scene` `sim_stats.rs`) resets to 0 at every
-/// report (`ResetFrameStats`, 484), so reaching the wrap would take billions
-/// of heartbeats without a single report (fuzz finding F117, unreachable).
-/// Debug builds trap on the overflow.
+/// `int` field (line 101), in unchecked context, which wraps at 2^31 frames.
+/// The frame increment here is an explicit wrapping add in every profile,
+/// matching that unchecked C# add; the widths differ (`u32` wraps at 2^32,
+/// the C# `int` at 2^31) and the counter stays `u32` because the production
+/// counter resets at every report and is never wire-visible. The production
+/// counter (`ferroan-scene` `sim_stats.rs`) resets to 0 at every report
+/// (`ResetFrameStats`, 484), so reaching the wrap would take billions of
+/// heartbeats without a single report (fuzz finding F117, unreachable).
 pub fn accumulate_frame(
     frames: &mut u32,
     dilation_sum: &mut f32,
@@ -166,7 +168,7 @@ pub fn accumulate_frame(
     dilation: f32,
     physics: f32,
 ) {
-    *frames += 1;
+    *frames = frames.wrapping_add(1);
     *dilation_sum += dilation;
     *physics_sum += physics;
 }
@@ -497,14 +499,13 @@ mod tests {
     /// gives `frames = u32::MAX`, `0x23 % 10 == 5` gives
     /// `dilation_sum = f32::from_bits(1)`, `0x3c % 10 == 0` gives
     /// `physics_sum = 0.0`, and offsets 12 and 14 are past the input and
-    /// decode to 0.0. `*frames += 1` then overflows. C# increments an `int`
-    /// field in unchecked context (`SimStatsReporter.cs` 101, 465) and wraps;
-    /// a release build of this function wraps the same way, at `u32::MAX`.
-    /// The production counter resets to 0 at every report, so the wrap is
-    /// unreachable; this test pins the debug-build trap.
-    #[cfg(debug_assertions)]
+    /// decode to 0.0. The frame increment is an explicit wrapping add in
+    /// every profile, as the unchecked C# `int` is (`SimStatsReporter.cs`
+    /// 101, 465): from `u32::MAX` the counter answers 0. The production
+    /// counter resets to 0 at every report, so the wrap is unreachable;
+    /// this test pins the wrapped counter in every profile.
     #[test]
-    fn f117_accumulate_frame_traps_on_overflow() {
+    fn f117_accumulate_frame_wraps_on_overflow() {
         let input: [u8; 9] = [0x3A, 0x00, 0x2A, 0x92, 0x23, 0x6B, 0x5D, 0xDF, 0x3C];
         let mut frames = edge_u32(&input, 0);
         let mut dilation_sum = edge_f32(&input, 4);
@@ -516,20 +517,16 @@ mod tests {
         assert_eq!(physics_sum.to_bits(), 0);
         assert_eq!(dilation.to_bits(), 0);
         assert_eq!(physics.to_bits(), 0);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            accumulate_frame(
-                &mut frames,
-                &mut dilation_sum,
-                &mut physics_sum,
-                dilation,
-                physics,
-            );
-        }));
-        let message = panic_message(caught.expect_err("F117: the frame increment did not trap"));
-        assert!(
-            message.contains("attempt to add with overflow"),
-            "{message}"
+        accumulate_frame(
+            &mut frames,
+            &mut dilation_sum,
+            &mut physics_sum,
+            dilation,
+            physics,
         );
+        assert_eq!(frames, 0);
+        assert_eq!(dilation_sum.to_bits(), 1);
+        assert_eq!(physics_sum.to_bits(), 0);
     }
 
     /// The text of a captured panic.
@@ -544,8 +541,7 @@ mod tests {
     }
 
     /// The finding's decode rules, verbatim (`F117.md`). Only the F117 test
-    /// uses them, and that test compiles only in debug builds.
-    #[cfg(debug_assertions)]
+    /// uses them.
     fn bits_f32(input: &[u8], off: usize) -> f32 {
         let mut b = [0u8; 4];
         for (i, slot) in b.iter_mut().enumerate() {
@@ -554,7 +550,6 @@ mod tests {
         f32::from_bits(u32::from_le_bytes(b))
     }
 
-    #[cfg(debug_assertions)]
     fn bits_u64(input: &[u8], off: usize) -> u64 {
         let mut b = [0u8; 8];
         for (i, slot) in b.iter_mut().enumerate() {
@@ -563,7 +558,6 @@ mod tests {
         u64::from_le_bytes(b)
     }
 
-    #[cfg(debug_assertions)]
     fn edge_f32(input: &[u8], off: usize) -> f32 {
         match input.get(off).copied().unwrap_or(0) % 10 {
             0 => f32::from_bits(0),
@@ -579,7 +573,6 @@ mod tests {
         }
     }
 
-    #[cfg(debug_assertions)]
     fn edge_u32(input: &[u8], off: usize) -> u32 {
         match input.get(off).copied().unwrap_or(0) % 8 {
             0 => 0,

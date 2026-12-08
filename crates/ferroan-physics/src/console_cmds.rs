@@ -98,7 +98,8 @@ impl JoltConsole {
     /// steps: 20 seconds is the fallback, and an `i32` token spans
     /// ±2.1e9 seconds (fuzz finding F113). No production caller raises the
     /// step — no command is added to the Ferroan console, and the field
-    /// stays at 0 — so the trap in debug builds is unreachable in service.
+    /// stays at 0 — and [`Self::charframe`] adds with `wrapping_add` in
+    /// every profile, so the wrap is unreachable in service.
     pub fn set_step(&mut self, step: i64) {
         self.step = step;
     }
@@ -122,7 +123,11 @@ impl JoltConsole {
     /// whitespace, and a character after that NUL does not parse.
     pub fn charframe(&mut self, seconds: Option<&str>) -> String {
         let secs = seconds.and_then(parse_duration_seconds).unwrap_or(20);
-        self.char_frame_until = self.step + (f64::from(secs) / FRAME_STEP).ceil() as i64;
+        // C# adds the two `long` values in unchecked context
+        // (`JoltScene.cs` 756), so the sum wraps in every profile.
+        self.char_frame_until = self
+            .step
+            .wrapping_add((f64::from(secs) / FRAME_STEP).ceil() as i64);
         self.char_jump_trace = true;
         format!(
             "{SCENE} --- region '{}' ---\n{SCENE} [charframe]+[charjump] on for ~{secs}s (until step {}). Walk/jump now; trace goes to the log at Debug.",
@@ -1326,34 +1331,23 @@ mod tests {
 
     /// F113: the recorded input (`70617273650a`, "parse\n") does not parse
     /// as a number, so the handler falls back to 20 seconds
-    /// (`JoltScene.cs` 755–757) and the deadline addition at line 115
-    /// overflows: `i64::MAX + 221`. C# adds two `long` values in unchecked
-    /// context and wraps; a release build of this function wraps the same
-    /// way; a debug build traps. No production caller raises the step (no
-    /// command is added to the Ferroan console), so this pins the trap, not
-    /// a behavior change.
-    #[cfg(debug_assertions)]
+    /// (`JoltScene.cs` 755–757). The deadline delta is
+    /// `ceil(20 / 0.0908) = 221` steps, and with the step at `i64::MAX`
+    /// the C# add wraps: `JoltScene.cs` 756 adds two `long` values in
+    /// unchecked context, so `i64::MAX + 221` answers
+    /// `-9_223_372_036_854_775_588`. The deadline addition is an explicit
+    /// wrapping add in every profile, so this test asserts the wrapped
+    /// deadline in every profile. No production caller raises the step (no
+    /// command is added to the Ferroan console).
     #[test]
-    fn f113_charframe_deadline_traps_on_overflow() {
+    fn f113_charframe_deadline_wraps_on_overflow() {
+        // The delta derivation, from the C# constants: 20 s is the fallback
+        // (JoltScene.cs 755) and 0.0908 the step seconds (756).
+        assert_eq!((20.0f64 / 0.0908).ceil() as i64, 221);
         let mut console = super::JoltConsole::new("North");
         console.set_step(i64::MAX);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            console.charframe(str::from_utf8(b"parse\n").ok())
-        }));
-        let payload = caught.expect_err("F113: the deadline addition did not trap");
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_string())
-            })
-            .unwrap_or_default();
-        assert!(
-            message.contains("attempt to add with overflow"),
-            "{message}"
-        );
+        console.charframe(str::from_utf8(b"parse\n").ok());
+        assert_eq!(console.char_frame_until(), -9_223_372_036_854_775_588);
     }
 
     fn metrics_before_view() -> MetricSnapshot {

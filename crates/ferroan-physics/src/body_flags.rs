@@ -2109,8 +2109,10 @@ mod tests {
     /// `heartbeat`). Production builds the owner only from configuration
     /// clamped to 1..=64, so the debug trap in `simulate` refuses the
     /// sequence before it reaches Jolt. The guard is a `debug_assert`, so
-    /// this test only exists in debug builds; the same sequence in a release
-    /// build has no trap to hit.
+    /// this test only exists in debug builds; the release side is covered by
+    /// `collision_steps_is_clamped_to_one_through_sixty_four` in
+    /// `jolt_config.rs`, which pins the loader clamp the guard relies on in
+    /// every profile.
     #[cfg(debug_assertions)]
     #[test]
     fn f111_extreme_step_simulate() {
@@ -2159,8 +2161,10 @@ mod tests {
     /// bytes, which set `kinematic` only, and calls `create_body` 20 000
     /// times. That function is a loop-free field mapping, so the recorded
     /// timeout is an artifact of the harness, not of this module. This test
-    /// decodes the flags with the finding's reader, checks the mapping the
-    /// pinned fixture pins, and then runs 20 000 calls.
+    /// decodes the flags with the finding's reader, checks the mapping
+    /// against the literals the pin's `JoltPrim.cs` fixes — layer 241–245,
+    /// sensor 578, motion and `StartActive` 581–616, activation 2260–2267 —
+    /// and then runs 20 000 calls under a budget.
     #[test]
     fn f114_create_body_completes() {
         fn get_u8(input: &[u8], at: usize) -> u8 {
@@ -2192,26 +2196,13 @@ mod tests {
         assert!(!created.start_active);
         assert!(!created.activation_pending);
 
-        let expected = (
-            created.layer.name(),
-            created.motion.name(),
-            created.sensor,
-            created.start_active,
-            created.activation_pending,
-        );
+        // The replays prove the budget, not the mapping: comparing each
+        // result against one built by the same call would prove nothing
+        // (AGENTS.md §6). The mapping is pinned by the literals above.
         let started = std::time::Instant::now();
         for _ in 0..20_000 {
-            let replay = create_body(flags);
-            assert_eq!(
-                (
-                    replay.layer.name(),
-                    replay.motion.name(),
-                    replay.sensor,
-                    replay.start_active,
-                    replay.activation_pending
-                ),
-                expected
-            );
+            let flags = std::hint::black_box(flags);
+            std::hint::black_box(create_body(flags));
         }
         let elapsed = started.elapsed();
         println!("f114: 20 000 create_body calls in {elapsed:?}");
