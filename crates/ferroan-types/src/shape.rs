@@ -24,48 +24,39 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported to Rust for Ferroan from
-//   OpenMetaverse/Primitives/Primitive.cs (ConstructionData profile nibbles,
-//   PackBeginCut, PackEndCut, PackPathScale, PackPathShear, PackPathTwist,
-//   PackPathTaper, PackPathRevolutions, PackProfileHollow, and the Unpack*
-//   partners)
-//   OpenMetaverse.Types/UtilsConversions.cs (SwapNibbles)
-//   OpenMetaverse.Types/EnumsPrimitive.cs (PathCurve, ProfileCurve, HoleType)
-//   libopenmetaverse/data/message_template.msg (ObjectAdd ObjectData field order)
+// Ferroan port of the prim shape fields. It follows these C# sources:
+//   OpenMetaverse/Primitives/Primitive.cs: the CUT/SCALE/SHEAR/TAPER/REV/HOLLOW
+//     quanta, PackBeginCut, PackEndCut, PackPathScale, PackPathShear,
+//     PackPathTwist, PackPathTaper, PackPathRevolutions, PackProfileHollow, the
+//     matching Unpack* methods, and the ConstructionData ProfileCurve and
+//     ProfileHole accessors
+//   OpenMetaverse.Types/UtilsConversions.cs: SwapNibbles
+//   OpenMetaverse.Types/EnumsPrimitive.cs: PathCurve, ProfileCurve, HoleType
+//   data/message_template.msg: the ObjectAdd ObjectData field order
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// It was rewritten for the MIT relicense (Q407) from those C# sources and the
+// C# oracle fixtures under fixtures/oracle. It contains no Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Prim shape fields from an `ObjectAdd` / `ObjectShape` object block.
+//! Prim shape fields from an `ObjectAdd` or `ObjectShape` object block.
 //!
-//! `MathF.Round` rounds a midpoint to the even integer. The following cast
-//! keeps the low bits of that integer (`(byte)256f` is `0`). Rust float casts
-//! saturate, so these functions round first and then wrap the integer.
+//! Each `Pack*` method in C# is `MathF.Round` of a scaled float, followed by
+//! a cast to a small integer. `MathF.Round` sends a midpoint to the even
+//! integer. On .NET 9 and later the cast first converts to `int` with
+//! saturation (NaN becomes 0) and then keeps the low bits, so `(byte)260f`
+//! is 4. [`dotnet_int`] is that first step; the `as` narrowing that follows
+//! in each function is the second.
 //!
-//! Aurora's `pack.rs` uses `f32::round` (midpoints away from zero) and clamps.
-//! Those bytes are not OpenMetaverse's, so that packer is not copied.
+//! Unpacking a packed field does not always give back the float that was
+//! packed. The fixtures keep both directions apart: the source floats must
+//! encode to the file, and the unpacked floats must pack to `again_hex`.
 
-use crate::wire::{WireError, put_u16, read_u16};
+use crate::wire::{WireError, need, put_u16, read_u16};
 
 /// Bytes of the shape fields in `ObjectAdd`'s `ObjectData` block, from
 /// `PathCurve` through `ProfileHollow`.
 pub const SHAPE_LEN: usize = 23;
-
-const CUT_QUANTA: f32 = 0.00002;
-const CUT_INV: f32 = 1.0 / CUT_QUANTA;
-const SCALE_QUANTA: f32 = 0.01;
-const SCALE_INV: f32 = 1.0 / SCALE_QUANTA;
-const SHEAR_QUANTA: f32 = 0.01;
-const SHEAR_INV: f32 = 1.0 / SHEAR_QUANTA;
-const TAPER_QUANTA: f32 = 0.01;
-const TAPER_INV: f32 = 1.0 / TAPER_QUANTA;
-const REV_QUANTA: f32 = 0.015;
-const REV_INV: f32 = 1.0 / REV_QUANTA;
-const HOLLOW_QUANTA: f32 = 0.00002;
-const HOLLOW_INV: f32 = 1.0 / HOLLOW_QUANTA;
-
-const PROFILE_MASK: u8 = 0x0f;
-const HOLE_MASK: u8 = 0xf0;
 
 /// `PathCurve.Line`. A new box uses this.
 pub const PATH_LINE: u8 = 0x10;
@@ -75,6 +66,35 @@ pub const PATH_CIRCLE: u8 = 0x20;
 pub const PROFILE_SQUARE: u8 = 0x01;
 /// `HoleType.Triangle`.
 pub const HOLE_TRIANGLE: u8 = 0x30;
+
+const PROFILE_MASK: u8 = 0x0f;
+const HOLE_MASK: u8 = 0xf0;
+
+// The quanta are single-precision constants in C#, and so are their inverses.
+const CUT_QUANTA: f32 = 0.00002;
+const CUT_QUANTA_INV: f32 = 1.0 / CUT_QUANTA;
+const SCALE_QUANTA: f32 = 0.01;
+const SCALE_QUANTA_INV: f32 = 1.0 / SCALE_QUANTA;
+const SHEAR_QUANTA: f32 = 0.01;
+const SHEAR_QUANTA_INV: f32 = 1.0 / SHEAR_QUANTA;
+const TAPER_QUANTA: f32 = 0.01;
+const TAPER_QUANTA_INV: f32 = 1.0 / TAPER_QUANTA;
+const REV_QUANTA: f32 = 0.015;
+const REV_QUANTA_INV: f32 = 1.0 / REV_QUANTA;
+const HOLLOW_QUANTA: f32 = 0.00002;
+const HOLLOW_QUANTA_INV: f32 = 1.0 / HOLLOW_QUANTA;
+
+/// The first step of a C# `(byte)`, `(sbyte)`, `(short)` or `(ushort)` cast
+/// of a float on .NET 9 and later: convert to `int`, saturating, with NaN as
+/// 0. Rust's `as` gives the same result. The caller narrows the `int`.
+pub(crate) fn dotnet_int(value: f32) -> i32 {
+    value as i32
+}
+
+/// `MathF.Round(value)`: nearest integer, a midpoint to the even one.
+fn round_even(value: f32) -> i32 {
+    dotnet_int(value.round_ties_even())
+}
 
 /// Float shape parameters. `to_bytes` quantizes them. `from_bytes` stores the
 /// unpacked floats, which are not always the floats that were packed.
@@ -125,33 +145,31 @@ impl ShapeParams {
         out
     }
 
-    /// `Primitive.Unpack*` of a 23-byte shape block.
+    /// `Primitive.Unpack*` of a 23-byte shape block. Bytes after the block
+    /// are not read; a shorter slice is [`WireError::Short`].
     pub fn from_bytes(data: &[u8]) -> Result<Self, WireError> {
-        if data.len() != SHAPE_LEN {
-            return Err(WireError::Short {
-                need: SHAPE_LEN,
-                got: data.len(),
-            });
-        }
+        need(data, SHAPE_LEN)?;
+        let word = |at: usize| read_u16(&data[at..at + 2]);
+        let signed = |at: usize| data[at] as i8;
         Ok(Self {
             path_curve: data[0],
             profile_curve: data[1],
-            path_begin: unpack_begin_cut(read_u16(&data[2..4])),
-            path_end: unpack_end_cut(read_u16(&data[4..6])),
+            path_begin: unpack_begin_cut(word(2)),
+            path_end: unpack_end_cut(word(4)),
             path_scale_x: unpack_path_scale(data[6]),
             path_scale_y: unpack_path_scale(data[7]),
-            path_shear_x: unpack_path_shear(data[8] as i8),
-            path_shear_y: unpack_path_shear(data[9] as i8),
-            path_twist: unpack_path_twist(data[10] as i8),
-            path_twist_begin: unpack_path_twist(data[11] as i8),
-            path_radius_offset: unpack_path_twist(data[12] as i8),
-            path_taper_x: unpack_path_taper(data[13] as i8),
-            path_taper_y: unpack_path_taper(data[14] as i8),
+            path_shear_x: unpack_path_shear(signed(8)),
+            path_shear_y: unpack_path_shear(signed(9)),
+            path_twist: unpack_path_twist(signed(10)),
+            path_twist_begin: unpack_path_twist(signed(11)),
+            path_radius_offset: unpack_path_twist(signed(12)),
+            path_taper_x: unpack_path_taper(signed(13)),
+            path_taper_y: unpack_path_taper(signed(14)),
             path_revolutions: unpack_path_revolutions(data[15]),
-            path_skew: unpack_path_twist(data[16] as i8),
-            profile_begin: unpack_begin_cut(read_u16(&data[17..19])),
-            profile_end: unpack_end_cut(read_u16(&data[19..21])),
-            profile_hollow: unpack_profile_hollow(read_u16(&data[21..23])),
+            path_skew: unpack_path_twist(signed(16)),
+            profile_begin: unpack_begin_cut(word(17)),
+            profile_end: unpack_end_cut(word(19)),
+            profile_hollow: unpack_profile_hollow(word(21)),
         })
     }
 }
@@ -166,61 +184,64 @@ pub fn profile_hole(profile: u8) -> u8 {
     profile & HOLE_MASK
 }
 
-/// `ConstructionData.ProfileCurve` setter. The value is stored as given.
+/// `ConstructionData.ProfileCurve` setter. The hole nibble is kept and the
+/// value is ORed in unmasked, as C# does.
 pub fn set_profile_curve(profile: u8, curve: u8) -> u8 {
     (profile & HOLE_MASK) | curve
 }
 
-/// `ConstructionData.ProfileHole` setter. The value is stored as given.
+/// `ConstructionData.ProfileHole` setter. The curve nibble is kept and the
+/// value is ORed in unmasked, as C# does.
 pub fn set_profile_hole(profile: u8, hole: u8) -> u8 {
     (profile & PROFILE_MASK) | hole
 }
 
 /// `Utils.SwapNibbles`. `AttachmentPoint` is stored in `State` this way.
 pub fn swap_nibbles(value: u8) -> u8 {
-    ((value & 0xf0) >> 4) | ((value & 0x0f) << 4)
+    value.rotate_left(4)
 }
 
 /// `Primitive.PackBeginCut`.
 pub fn pack_begin_cut(begin_cut: f32) -> u16 {
-    round_i32(begin_cut * CUT_INV) as u16
+    round_even(begin_cut * CUT_QUANTA_INV) as u16
 }
 
-/// `Primitive.PackEndCut`.
+/// `Primitive.PackEndCut`: `50000` minus the rounded cut, both as `ushort`.
 pub fn pack_end_cut(end_cut: f32) -> u16 {
-    let rounded = round_i32(end_cut * CUT_INV) as u16;
-    (50_000i32 - i32::from(rounded)) as u16
+    let cut = round_even(end_cut * CUT_QUANTA_INV) as u16;
+    (50000 - i32::from(cut)) as u16
 }
 
-/// `Primitive.PackPathScale`.
+/// `Primitive.PackPathScale`: `200` minus the rounded scale, both as `byte`.
 pub fn pack_path_scale(path_scale: f32) -> u8 {
-    let rounded = round_i32(path_scale * SCALE_INV) as u8;
-    (200i32 - i32::from(rounded)) as u8
+    let scale = round_even(path_scale * SCALE_QUANTA_INV) as u8;
+    (200 - i32::from(scale)) as u8
 }
 
 /// `Primitive.PackPathShear`.
 pub fn pack_path_shear(path_shear: f32) -> i8 {
-    round_i32(path_shear * SHEAR_INV) as i8
+    round_even(path_shear * SHEAR_QUANTA_INV) as i8
 }
 
-/// `Primitive.PackPathTwist`. Also packs twist-begin, radius offset and skew.
+/// `Primitive.PackPathTwist`, which uses the scale quantum. C# also packs
+/// twist-begin, radius offset and skew with it.
 pub fn pack_path_twist(path_twist: f32) -> i8 {
-    round_i32(path_twist * SCALE_INV) as i8
+    round_even(path_twist * SCALE_QUANTA_INV) as i8
 }
 
 /// `Primitive.PackPathTaper`.
 pub fn pack_path_taper(path_taper: f32) -> i8 {
-    round_i32(path_taper * TAPER_INV) as i8
+    round_even(path_taper * TAPER_QUANTA_INV) as i8
 }
 
-/// `Primitive.PackPathRevolutions`.
+/// `Primitive.PackPathRevolutions`: one revolution is 0.
 pub fn pack_path_revolutions(path_revolutions: f32) -> u8 {
-    round_i32((path_revolutions - 1.0) * REV_INV) as u8
+    round_even((path_revolutions - 1.0) * REV_QUANTA_INV) as u8
 }
 
 /// `Primitive.PackProfileHollow`.
 pub fn pack_profile_hollow(profile_hollow: f32) -> u16 {
-    round_i32(profile_hollow * HOLLOW_INV) as u16
+    round_even(profile_hollow * HOLLOW_QUANTA_INV) as u16
 }
 
 /// `Primitive.UnpackBeginCut`.
@@ -228,14 +249,14 @@ pub fn unpack_begin_cut(begin_cut: u16) -> f32 {
     f32::from(begin_cut) * CUT_QUANTA
 }
 
-/// `Primitive.UnpackEndCut`.
+/// `Primitive.UnpackEndCut`. A word above 50000 gives a negative cut.
 pub fn unpack_end_cut(end_cut: u16) -> f32 {
-    (50_000 - i32::from(end_cut)) as f32 * CUT_QUANTA
+    (50000 - i32::from(end_cut)) as f32 * CUT_QUANTA
 }
 
-/// `Primitive.UnpackPathScale`.
+/// `Primitive.UnpackPathScale`. A byte above 200 gives a negative scale.
 pub fn unpack_path_scale(path_scale: u8) -> f32 {
-    (200 - i32::from(path_scale)) as f32 * SCALE_QUANTA
+    f32::from(200 - i16::from(path_scale)) * SCALE_QUANTA
 }
 
 /// `Primitive.UnpackPathShear`.
@@ -243,7 +264,7 @@ pub fn unpack_path_shear(path_shear: i8) -> f32 {
     f32::from(path_shear) * SHEAR_QUANTA
 }
 
-/// `Primitive.UnpackPathTwist`.
+/// `Primitive.UnpackPathTwist`, with the scale quantum.
 pub fn unpack_path_twist(path_twist: i8) -> f32 {
     f32::from(path_twist) * SCALE_QUANTA
 }
@@ -253,7 +274,8 @@ pub fn unpack_path_taper(path_taper: i8) -> f32 {
     f32::from(path_taper) * TAPER_QUANTA
 }
 
-/// `Primitive.UnpackPathRevolutions`.
+/// `Primitive.UnpackPathRevolutions`: a multiply, then `+ 1`, rounded after
+/// each step (no fused multiply-add).
 pub fn unpack_path_revolutions(path_revolutions: u8) -> f32 {
     f32::from(path_revolutions) * REV_QUANTA + 1.0
 }
@@ -263,9 +285,6 @@ pub fn unpack_profile_hollow(profile_hollow: u16) -> f32 {
     f32::from(profile_hollow) * HOLLOW_QUANTA
 }
 
-/// `MathF.Round` then the integer cast. The rounded value has to fit in `i32`,
-/// which the shape quanta in the fixtures do. Out of that range, Rust saturates
-/// and C# leaves the result unspecified.
-fn round_i32(value: f32) -> i32 {
-    value.round_ties_even() as i32
-}
+#[cfg(test)]
+#[path = "shape_tests.rs"]
+mod tests;

@@ -24,36 +24,57 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Ported to Rust for Ferroan from
-//   OpenMetaverse/Primitives/TextureEntry.cs
-//   OpenMetaverse/Helpers.cs (TEOffsetShort, TEOffsetFloat, TERotationShort,
-//   TERotationFloat, TEGlowByte, TEGlowFloat)
+// Ferroan port of the texture entry. It follows these C# sources:
+//   OpenMetaverse/Primitives/TextureEntry.cs: TextureAttributes,
+//     TextureEntryFace (fields, constructor, property getters and setters),
+//     TextureEntry (MAX_FACES, WHITE_TEXTURE, the constructors, CreateFace,
+//     FromBytes, GetBytes, ReadFaceBitfield, WriteFaceBitfieldBytes)
+//   OpenMetaverse/Helpers.cs: TEOffsetShort, TEOffsetFloat, TERotationShort,
+//     TERotationFloat, TEGlowByte, TEGlowFloat
+//   OpenMetaverse.Types/Utils.cs: Clamp(float, float, float)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// It was rewritten for the MIT relicense (Q407) from those C# sources and the
+// C# oracle fixtures under fixtures/oracle. It contains no Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `Primitive.TextureEntry` bytes.
 //!
-//! A face field is written only when its attribute bit is set and the stored
-//! value differs from the default face. Aurora's `te.rs` is the viewer packer
-//! (`LLPrimitive::packTEMessage`): it treats the last face as the default and
-//! emits every face. Those bytes do not match OpenMetaverse, so this module
-//! follows `TextureEntry.GetBytes` / `FromBytes`.
+//! Each face keeps the raw wire values (offsets and rotation as shorts, glow,
+//! material and media as bytes) and an attribute mask, as
+//! `TextureEntryFace` does. A face without an attribute bit reads that value
+//! from the default face. `TERotationShort(TERotationFloat(s))` is not the
+//! identity, so the encoder writes the stored short and never quantizes the
+//! public float again.
 //!
-//! Offset, rotation and glow are stored as the quantized short or byte.
-//! `TERotationShort(TERotationFloat(s))` is not the identity, so encoding must
-//! write the stored short rather than quantize the public float again.
+//! `GetBytes` walks the faces from the highest present one down. For each
+//! attribute it writes the default value, then one group per distinct value
+//! that differs from the default: a 7-bit face bitfield and the value. Faces
+//! without the attribute bit, and missing faces, are left out. Colours are
+//! written inverted. Each attribute ends with a zero byte.
 //!
-//! OpenMetaverse does not cap a texture entry. A blob over [`MAX_TEXTURE_BYTES`]
-//! is rejected, and a face bitfield is limited to eight 7-bit groups (a 45-face
-//! mask fits in seven). A read past the provided slice is [`WireError::Short`]
-//! where the C# reader would throw.
+//! The setters on [`TextureFaceSet`] behave as the C# properties do. A value
+//! equal to the inherited one does not set the attribute bit. Bump, shiny and
+//! fullbright share the material byte, and media and mapping share the media
+//! byte. Their setters compare the new byte with the face's own stored byte,
+//! not with the inherited one, so a face can keep inheriting a value it was
+//! set to.
+//!
+//! OpenMetaverse does not cap a texture entry. A blob over
+//! [`MAX_TEXTURE_BYTES`] is refused (`texture.bytes`), a face bitfield is
+//! limited to eight 7-bit groups (`texture.bitfield`; a 45-face mask fits in
+//! seven), and a face index of 45 or more is refused (`texture.faces`). C#
+//! throws for that index in the repeat-V and offset-V attributes and in
+//! `CreateFace`; the other attributes clamp the bitfield to 45 faces first,
+//! and so does this decoder. Where C# reads past the array without a check,
+//! this decoder returns [`WireError::Short`].
 
 use uuid::Uuid;
 
+use crate::shape::dotnet_int;
 use crate::wire::{
-    self, Color4, WireError, layout_ok, read_color4, read_f32, read_i16, read_uuid, write_color4,
-    write_uuid,
+    Color4, WireError, layout_ok, read_color4, read_f32, read_i16, read_uuid, refuse_limit,
+    write_color4,
 };
 
 /// `TextureEntry.MAX_FACES`.
@@ -62,29 +83,43 @@ pub const MAX_FACES: usize = 45;
 /// Ferroan refuses a texture entry larger than this. The C# reader does not.
 pub const MAX_TEXTURE_BYTES: usize = 64 * 1024;
 
-/// `TextureEntry.WHITE_TEXTURE`.
+/// `TextureEntry.WHITE_TEXTURE`, `5748decc-f629-461c-9a36-a35a221fe21f`.
 pub const WHITE_TEXTURE: Uuid = Uuid::from_bytes([
     0x57, 0x48, 0xde, 0xcc, 0xf6, 0x29, 0x46, 0x1c, 0x9a, 0x36, 0xa3, 0x5a, 0x22, 0x1f, 0xe2, 0x1f,
 ]);
 
-const TEXTURE_ID: u32 = 1 << 0;
-const RGBA: u32 = 1 << 1;
-const REPEAT_U: u32 = 1 << 2;
-const REPEAT_V: u32 = 1 << 3;
-const OFFSET_U: u32 = 1 << 4;
-const OFFSET_V: u32 = 1 << 5;
-const ROTATION: u32 = 1 << 6;
-const MATERIAL: u32 = 1 << 7;
-const MEDIA: u32 = 1 << 8;
-const GLOW: u32 = 1 << 9;
-const MATERIAL_ID: u32 = 1 << 10;
-const ALL: u32 = 0xffff_ffff;
+/// Groups of seven face bits read before the bitfield is refused.
+const MAX_BITFIELD_GROUPS: usize = 8;
 
+// `TextureAttributes`.
+const ATTR_TEXTURE_ID: u32 = 1 << 0;
+const ATTR_RGBA: u32 = 1 << 1;
+const ATTR_REPEAT_U: u32 = 1 << 2;
+const ATTR_REPEAT_V: u32 = 1 << 3;
+const ATTR_OFFSET_U: u32 = 1 << 4;
+const ATTR_OFFSET_V: u32 = 1 << 5;
+const ATTR_ROTATION: u32 = 1 << 6;
+const ATTR_MATERIAL: u32 = 1 << 7;
+const ATTR_MEDIA: u32 = 1 << 8;
+const ATTR_GLOW: u32 = 1 << 9;
+const ATTR_MATERIAL_ID: u32 = 1 << 10;
+const ATTR_ALL: u32 = u32::MAX;
+
+// The material byte is SSFBBBBB (shiny, fullbright, bump). The media byte is
+// .....TTM (mapping, media flag).
 const BUMP_MASK: u8 = 0x1f;
 const FULLBRIGHT_MASK: u8 = 0x20;
 const SHINY_MASK: u8 = 0xc0;
 const MEDIA_MASK: u8 = 0x01;
 const TEX_MAP_MASK: u8 = 0x06;
+
+// `Helpers` constants. C# folds these in single precision. Its `6.2831853f`
+// is the same float as `TAU` (bits 0x40c90fdb).
+const TWO_PI: f32 = std::f32::consts::TAU;
+const ROTATION_TO_SHORT: f32 = 32768.0 / TWO_PI;
+const SHORT_TO_ROTATION: f32 = TWO_PI / 32768.0;
+const SHORT_TO_OFFSET: f32 = 1.0 / 32767.0;
+const BYTE_TO_GLOW: f32 = 1.0 / 255.0;
 
 /// Values passed to the public setters. Absent fields are left alone.
 /// Setters run in the order the fields are declared here.
@@ -125,8 +160,9 @@ pub struct TextureFaceView {
     pub mapping: u8,
 }
 
+/// `TextureEntryFace`: the stored values and the attribute mask.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct TextureFace {
+struct Face {
     texture_id: Uuid,
     material_id: Uuid,
     rgba: Color4,
@@ -141,17 +177,10 @@ struct TextureFace {
     attributes: u32,
 }
 
-/// `Primitive.TextureEntry`. `faces[i]` is `None` when that face was never
-/// created. Getters on a missing face are the default face; the wire form
-/// omits it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextureEntry {
-    default: Option<TextureFace>,
-    faces: [Option<TextureFace>; MAX_FACES],
-}
-
-impl TextureFace {
-    fn default_face() -> Self {
+impl Face {
+    /// `new TextureEntryFace(defaultTexture)`. A face made without a default
+    /// face has every attribute bit; that is how the default face is made.
+    fn new(has_default: bool) -> Self {
         Self {
             texture_id: Uuid::nil(),
             material_id: Uuid::nil(),
@@ -164,333 +193,343 @@ impl TextureFace {
             glow: 0,
             material: 0,
             media: 0,
-            attributes: ALL,
+            attributes: if has_default { 0 } else { ATTR_ALL },
         }
     }
 
-    fn child() -> Self {
-        Self {
-            attributes: 0,
-            ..Self::default_face()
-        }
+    fn has(&self, bit: u32) -> bool {
+        self.attributes & bit != 0
     }
+}
 
-    fn apply(&mut self, set: &TextureFaceSet, parent: Option<&TextureFace>) {
-        if let Some(value) = set.texture_id {
-            self.set_texture_id(value, parent);
-        }
-        if let Some(value) = set.rgba {
-            self.set_rgba(value, parent);
-        }
-        if let Some(value) = set.repeat_u {
-            self.set_repeat_u(value, parent);
-        }
-        if let Some(value) = set.repeat_v {
-            self.set_repeat_v(value, parent);
-        }
-        if let Some(value) = set.offset_u {
-            self.set_offset_u(value, parent);
-        }
-        if let Some(value) = set.offset_v {
-            self.set_offset_v(value, parent);
-        }
-        if let Some(value) = set.rotation {
-            self.set_rotation(value, parent);
-        }
-        if let Some(value) = set.glow {
-            self.set_glow(value, parent);
-        }
-        if let Some(value) = set.bump {
-            self.set_bump(value, parent);
-        }
-        if let Some(value) = set.shiny {
-            self.set_shiny(value, parent);
-        }
-        if let Some(value) = set.fullbright {
-            self.set_fullbright(value, parent);
-        }
-        if let Some(value) = set.media_flags {
-            self.set_media(value, parent);
-        }
-        if let Some(value) = set.mapping {
-            self.set_mapping(value, parent);
-        }
-        if let Some(value) = set.material_id {
-            self.set_material_id(value, parent);
-        }
+/// The face a getter reads `bit` from: the face itself when it has the bit,
+/// else the default face.
+fn source<'a>(face: &'a Face, default: Option<&'a Face>, bit: u32) -> &'a Face {
+    match default {
+        Some(default) if !face.has(bit) => default,
+        _ => face,
     }
+}
 
-    fn view(self, parent: &TextureFace) -> TextureFaceView {
-        let material = self.pick(MATERIAL, self.material, parent.material);
-        let media = self.pick(MEDIA, self.media, parent.media);
-        TextureFaceView {
-            texture_id: self.pick(TEXTURE_ID, self.texture_id, parent.texture_id),
-            material_id: self.pick(MATERIAL_ID, self.material_id, parent.material_id),
-            rgba: self.pick(RGBA, self.rgba, parent.rgba),
-            repeat_u: self.pick(REPEAT_U, self.repeat_u, parent.repeat_u),
-            repeat_v: self.pick(REPEAT_V, self.repeat_v, parent.repeat_v),
-            offset_u: te_offset_float(self.pick(OFFSET_U, self.offset_u, parent.offset_u)),
-            offset_v: te_offset_float(self.pick(OFFSET_V, self.offset_v, parent.offset_v)),
-            rotation: te_rotation_float(self.pick(ROTATION, self.rotation, parent.rotation)),
-            glow: te_glow_float(self.pick(GLOW, self.glow, parent.glow)),
-            bump: material & BUMP_MASK,
-            shiny: material & SHINY_MASK,
-            fullbright: material & FULLBRIGHT_MASK != 0,
-            media_flags: media & MEDIA_MASK != 0,
-            mapping: media & TEX_MAP_MASK,
-        }
+fn view_of(face: &Face, default: Option<&Face>) -> TextureFaceView {
+    let from = |bit| source(face, default, bit);
+    let material = from(ATTR_MATERIAL).material;
+    let media = from(ATTR_MEDIA).media;
+    TextureFaceView {
+        texture_id: from(ATTR_TEXTURE_ID).texture_id,
+        material_id: from(ATTR_MATERIAL_ID).material_id,
+        rgba: from(ATTR_RGBA).rgba,
+        repeat_u: from(ATTR_REPEAT_U).repeat_u,
+        repeat_v: from(ATTR_REPEAT_V).repeat_v,
+        offset_u: te_offset_float(from(ATTR_OFFSET_U).offset_u),
+        offset_v: te_offset_float(from(ATTR_OFFSET_V).offset_v),
+        rotation: te_rotation_float(from(ATTR_ROTATION).rotation),
+        glow: te_glow_float(from(ATTR_GLOW).glow),
+        bump: material & BUMP_MASK,
+        shiny: material & SHINY_MASK,
+        fullbright: material & FULLBRIGHT_MASK != 0,
+        media_flags: media & MEDIA_MASK != 0,
+        mapping: media & TEX_MAP_MASK,
     }
+}
 
-    fn pick<T: Copy>(self, bit: u32, own: T, parent: T) -> T {
-        if self.attributes & bit == 0 {
-            parent
-        } else {
-            own
-        }
-    }
+/// A face being changed through its C# property setters.
+struct FaceSetter<'a> {
+    face: &'a mut Face,
+    default: Option<&'a Face>,
+}
 
-    /// An unset attribute bit means this face inherits from its parent.
-    fn inherit(parent: Option<&TextureFace>) -> &TextureFace {
-        // INFALLIBLE: an unset attribute bit means this face inherits from its parent.
-        #[allow(clippy::expect_used)]
-        parent.expect("texture face default")
-    }
-
-    fn set_texture_id(&mut self, value: Uuid, parent: Option<&TextureFace>) {
-        let current = if self.attributes & TEXTURE_ID == 0 {
-            Self::inherit(parent).texture_id
-        } else {
-            self.texture_id
+impl FaceSetter<'_> {
+    /// The setter of a plain value: compare with the inherited value, and on
+    /// a difference store it and set the attribute bit.
+    fn value<T: PartialEq + Copy>(&mut self, bit: u32, value: T, field: fn(&mut Face) -> &mut T) {
+        let current = match self.default {
+            Some(default) if !self.face.has(bit) => *field(&mut { *default }),
+            _ => *field(self.face),
         };
         if current != value {
-            self.texture_id = value;
-            self.attributes |= TEXTURE_ID;
+            *field(self.face) = value;
+            self.face.attributes |= bit;
         }
     }
 
-    fn set_rgba(&mut self, value: Color4, parent: Option<&TextureFace>) {
-        let current = if self.attributes & RGBA == 0 {
-            Self::inherit(parent).rgba
-        } else {
-            self.rgba
-        };
-        if current != value {
-            self.rgba = value;
-            self.attributes |= RGBA;
+    /// The setter of part of a packed byte. C# keeps the face's own byte for
+    /// the comparison, copies the inherited byte in when the attribute is
+    /// unset, edits that, and sets the bit only when the result differs from
+    /// the kept byte.
+    fn packed(&mut self, bit: u32, field: fn(&mut Face) -> &mut u8, edit: impl FnOnce(u8) -> u8) {
+        let before = *field(self.face);
+        if !self.face.has(bit)
+            && let Some(default) = self.default
+        {
+            *field(self.face) = *field(&mut { *default });
+        }
+        let after = edit(*field(self.face));
+        if before != after {
+            *field(self.face) = after;
+            self.face.attributes |= bit;
         }
     }
 
-    fn set_repeat_u(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & REPEAT_U == 0 {
-            Self::inherit(parent).repeat_u
-        } else {
-            self.repeat_u
-        };
-        if current != value {
-            self.repeat_u = value;
-            self.attributes |= REPEAT_U;
+    /// The public setters, in [`TextureFaceSet`] order.
+    fn apply(&mut self, set: &TextureFaceSet) {
+        if let Some(id) = set.texture_id {
+            self.value(ATTR_TEXTURE_ID, id, |f| &mut f.texture_id);
         }
+        if let Some(rgba) = set.rgba {
+            self.value(ATTR_RGBA, rgba, |f| &mut f.rgba);
+        }
+        if let Some(repeat) = set.repeat_u {
+            self.value(ATTR_REPEAT_U, repeat, |f| &mut f.repeat_u);
+        }
+        if let Some(repeat) = set.repeat_v {
+            self.value(ATTR_REPEAT_V, repeat, |f| &mut f.repeat_v);
+        }
+        if let Some(offset) = set.offset_u {
+            self.value(ATTR_OFFSET_U, te_offset_short(offset), |f| &mut f.offset_u);
+        }
+        if let Some(offset) = set.offset_v {
+            self.value(ATTR_OFFSET_V, te_offset_short(offset), |f| &mut f.offset_v);
+        }
+        if let Some(rotation) = set.rotation {
+            self.value(ATTR_ROTATION, te_rotation_short(rotation), |f| {
+                &mut f.rotation
+            });
+        }
+        if let Some(glow) = set.glow {
+            self.value(ATTR_GLOW, te_glow_byte(glow), |f| &mut f.glow);
+        }
+        if let Some(bump) = set.bump {
+            self.packed(ATTR_MATERIAL, |f| &mut f.material, |m| (m & 0xe0) | bump);
+        }
+        if let Some(shiny) = set.shiny {
+            self.packed(ATTR_MATERIAL, |f| &mut f.material, |m| (m & 0x3f) | shiny);
+        }
+        if let Some(fullbright) = set.fullbright {
+            let bit = if fullbright { FULLBRIGHT_MASK } else { 0 };
+            self.packed(ATTR_MATERIAL, |f| &mut f.material, |m| (m & 0xdf) | bit);
+        }
+        if let Some(media) = set.media_flags {
+            let bit = if media { MEDIA_MASK } else { 0 };
+            self.packed(ATTR_MEDIA, |f| &mut f.media, |m| (m & 0xfe) | bit);
+        }
+        if let Some(mapping) = set.mapping {
+            self.packed(ATTR_MEDIA, |f| &mut f.media, |m| (m & 0xf9) | mapping);
+        }
+        if let Some(id) = set.material_id {
+            self.value(ATTR_MATERIAL_ID, id, |f| &mut f.material_id);
+        }
+    }
+}
+
+/// `Primitive.TextureEntry`. `faces[i]` is `None` when that face was never
+/// created. Getters on a missing face are the default face; the wire form
+/// omits it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextureEntry {
+    default: Option<Face>,
+    faces: [Option<Face>; MAX_FACES],
+}
+
+/// The read cursor of `FromBytes`.
+struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], WireError> {
+        let end = self.pos + len;
+        let bytes = self.data.get(self.pos..end).ok_or(WireError::Short {
+            need: end,
+            got: self.data.len(),
+        })?;
+        self.pos = end;
+        Ok(bytes)
     }
 
-    fn set_repeat_v(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & REPEAT_V == 0 {
-            Self::inherit(parent).repeat_v
-        } else {
-            self.repeat_v
-        };
-        if current != value {
-            self.repeat_v = value;
-            self.attributes |= REPEAT_V;
-        }
+    fn byte(&mut self) -> Result<u8, WireError> {
+        Ok(self.take(1)?[0])
     }
 
-    fn set_offset_u(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & OFFSET_U == 0 {
-            Self::inherit(parent).offset_u
-        } else {
-            self.offset_u
-        };
-        let quantized = te_offset_short(value);
-        if current != quantized {
-            self.offset_u = quantized;
-            self.attributes |= OFFSET_U;
-        }
+    fn uuid(&mut self) -> Result<Uuid, WireError> {
+        read_uuid(self.take(16)?)
     }
 
-    fn set_offset_v(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & OFFSET_V == 0 {
-            Self::inherit(parent).offset_v
-        } else {
-            self.offset_v
-        };
-        let quantized = te_offset_short(value);
-        if current != quantized {
-            self.offset_v = quantized;
-            self.attributes |= OFFSET_V;
-        }
+    fn color(&mut self) -> Result<Color4, WireError> {
+        read_color4(self.take(4)?, true)
     }
 
-    fn set_rotation(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & ROTATION == 0 {
-            Self::inherit(parent).rotation
-        } else {
-            self.rotation
-        };
-        let quantized = te_rotation_short(value);
-        if current != quantized {
-            self.rotation = quantized;
-            self.attributes |= ROTATION;
-        }
+    fn float(&mut self) -> Result<f32, WireError> {
+        Ok(read_f32(self.take(4)?))
     }
 
-    fn set_glow(&mut self, value: f32, parent: Option<&TextureFace>) {
-        let current = if self.attributes & GLOW == 0 {
-            Self::inherit(parent).glow
-        } else {
-            self.glow
-        };
-        let quantized = te_glow_byte(value);
-        if current != quantized {
-            self.glow = quantized;
-            self.attributes |= GLOW;
-        }
+    fn short(&mut self) -> Result<i16, WireError> {
+        Ok(read_i16(self.take(2)?))
     }
 
-    fn set_bump(&mut self, value: u8, parent: Option<&TextureFace>) {
-        let old = self.material;
-        if self.attributes & MATERIAL == 0 {
-            self.material = Self::inherit(parent).material;
+    /// `ReadFaceBitfield`: `None` at the end of the data or at a zero byte
+    /// (which is consumed). Otherwise the face bits and the number of faces
+    /// they cover, seven per byte, most significant group first.
+    fn bitfield(&mut self) -> Result<Option<(u64, usize)>, WireError> {
+        if self.pos >= self.data.len() {
+            return Ok(None);
         }
-        let mixed = (self.material & 0xe0) | value;
-        if old != mixed {
-            self.material = mixed;
-            self.attributes |= MATERIAL;
+        let mut byte = self.byte()?;
+        if byte == 0 {
+            return Ok(None);
         }
+        let mut bits = u64::from(byte & 0x7f);
+        let mut groups = 1;
+        while byte & 0x80 != 0 {
+            if groups == MAX_BITFIELD_GROUPS {
+                return Err(refuse_limit(
+                    ferroan_diag::TEXTURE_BITFIELD,
+                    MAX_BITFIELD_GROUPS,
+                    groups + 1,
+                ));
+            }
+            byte = self.byte()?;
+            bits = (bits << 7) | u64::from(byte & 0x7f);
+            groups += 1;
+        }
+        Ok(Some((bits, groups * 7)))
     }
+}
 
-    fn set_shiny(&mut self, value: u8, parent: Option<&TextureFace>) {
-        let old = self.material;
-        if self.attributes & MATERIAL == 0 {
-            self.material = Self::inherit(parent).material;
-        }
-        let mixed = (self.material & 0x3f) | value;
-        if old != mixed {
-            self.material = mixed;
-            self.attributes |= MATERIAL;
-        }
+/// `WriteFaceBitfieldBytes`: seven bits per byte, most significant group
+/// first, the high bit set on every byte but the last. Zero writes nothing.
+fn write_bitfield(out: &mut Vec<u8>, bits: u64) {
+    if bits == 0 {
+        return;
     }
+    let mut groups = 1;
+    while groups < 9 && bits >> (7 * groups) != 0 {
+        groups += 1;
+    }
+    for group in (1..groups).rev() {
+        out.push(((bits >> (7 * group)) as u8) | 0x80);
+    }
+    out.push((bits & 0x7f) as u8);
+}
 
-    fn set_fullbright(&mut self, value: bool, parent: Option<&TextureFace>) {
-        let old = self.material;
-        if self.attributes & MATERIAL == 0 {
-            self.material = Self::inherit(parent).material;
-        }
-        let mut mixed = self.material & 0xdf;
-        if value {
-            mixed |= FULLBRIGHT_MASK;
-        }
-        if old != mixed {
-            self.material = mixed;
-            self.attributes |= MATERIAL;
-        }
-    }
+/// The state `GetBytes` carries from one attribute to the next.
+struct Encoder<'a> {
+    faces: &'a [Option<Face>; MAX_FACES],
+    default: &'a Face,
+    /// The highest present face below `maxfaces`, if any.
+    top: Option<usize>,
+    /// The missing faces below `maxfaces`, one bit each.
+    missing: u64,
+    out: Vec<u8>,
+}
 
-    fn set_media(&mut self, value: bool, parent: Option<&TextureFace>) {
-        let old = self.media;
-        if self.attributes & MEDIA == 0 {
-            self.media = Self::inherit(parent).media;
+impl Encoder<'_> {
+    /// One attribute of `GetBytes`: the default value, then, from the top
+    /// face down, each face that has the attribute and a value other than the
+    /// default, grouped with every lower face that has the same value. The
+    /// values compare as C# `==` does, so a NaN is never grouped.
+    fn attribute(
+        &mut self,
+        bit: u32,
+        write: impl Fn(&mut Vec<u8>, &Face),
+        same: impl Fn(&Face, &Face) -> bool,
+    ) {
+        write(&mut self.out, self.default);
+        let mut done = self.missing;
+        if let Some(top) = self.top {
+            for index in (0..=top).rev() {
+                let mut group = 1u64 << index;
+                if done & group != 0 {
+                    continue;
+                }
+                let Some(face) = self.faces[index].as_ref() else {
+                    continue;
+                };
+                if !face.has(bit) || same(face, self.default) {
+                    continue;
+                }
+                for lower in (0..index).rev() {
+                    let mask = 1u64 << lower;
+                    if done & mask != 0 {
+                        continue;
+                    }
+                    let Some(other) = self.faces[lower].as_ref() else {
+                        continue;
+                    };
+                    if other.has(bit) && same(other, face) {
+                        done |= mask;
+                        group |= mask;
+                    }
+                }
+                write_bitfield(&mut self.out, group);
+                write(&mut self.out, face);
+            }
         }
-        let mut mixed = self.media & 0xfe;
-        if value {
-            mixed |= MEDIA_MASK;
-        }
-        if old != mixed {
-            self.media = mixed;
-            self.attributes |= MEDIA;
-        }
+        self.out.push(0);
     }
+}
 
-    fn set_mapping(&mut self, value: u8, parent: Option<&TextureFace>) {
-        let old = self.media;
-        if self.attributes & MEDIA == 0 {
-            self.media = Self::inherit(parent).media;
-        }
-        let mixed = (self.media & 0xf9) | value;
-        if old != mixed {
-            self.media = mixed;
-            self.attributes |= MEDIA;
-        }
-    }
-
-    fn set_material_id(&mut self, value: Uuid, parent: Option<&TextureFace>) {
-        let current = if self.attributes & MATERIAL_ID == 0 {
-            Self::inherit(parent).material_id
-        } else {
-            self.material_id
-        };
-        if current != value {
-            self.material_id = value;
-            self.attributes |= MATERIAL_ID;
-        }
-    }
+fn face_limit(index: usize) -> WireError {
+    refuse_limit(ferroan_diag::TEXTURE_FACES, MAX_FACES, index)
 }
 
 impl TextureEntry {
     /// `new TextureEntry(defaultTextureID)`.
     pub fn new(default_texture: Uuid) -> Self {
-        let mut face = TextureFace::default_face();
-        face.set_texture_id(default_texture, None);
+        let mut default = Face::new(false);
+        default.texture_id = default_texture;
         Self {
-            default: Some(face),
-            faces: [None; MAX_FACES],
-        }
-    }
-
-    fn blank() -> Self {
-        Self {
-            default: None,
+            default: Some(default),
             faces: [None; MAX_FACES],
         }
     }
 
     /// Setters on the default face. The default face starts with every
     /// attribute bit set, which is what `new TextureEntryFace(null)` does.
+    /// An entry decoded from fewer than 16 bytes has no default face; C#
+    /// throws there, and this does nothing.
     pub fn apply_default(&mut self, set: &TextureFaceSet) {
-        self.default_mut().apply(set, None);
+        if let Some(face) = self.default.as_mut() {
+            FaceSetter {
+                face,
+                default: None,
+            }
+            .apply(set);
+        }
     }
 
     /// `CreateFace` followed by the public setters, in [`TextureFaceSet`] order.
+    /// An index of [`MAX_FACES`] or more is [`WireError::Limit`].
     pub fn apply_face(&mut self, index: usize, set: &TextureFaceSet) -> Result<(), WireError> {
-        if index >= MAX_FACES {
-            return Err(crate::wire::refuse_limit(
-                ferroan_diag::TEXTURE_FACES,
-                MAX_FACES,
-                index,
-            ));
+        let has_default = self.default.is_some();
+        let slot = self.faces.get_mut(index).ok_or_else(|| face_limit(index))?;
+        let face = slot.get_or_insert_with(|| Face::new(has_default));
+        FaceSetter {
+            face,
+            default: self.default.as_ref(),
         }
-        let parent = *self.default_face();
-        self.faces[index]
-            .get_or_insert_with(TextureFace::child)
-            .apply(set, Some(&parent));
+        .apply(set);
         Ok(())
     }
 
+    /// The default face's getters, or `None` when the entry has no default
+    /// face (it was decoded from fewer than 16 bytes).
     pub fn default_view(&self) -> Option<TextureFaceView> {
-        self.default.as_ref().map(|face| face.view(face))
+        self.default.as_ref().map(|face| view_of(face, None))
     }
 
     /// `FaceTextures[index] != null`. A missing face still inherits the default
     /// on the wire; this is the face object itself.
     pub fn has_face(&self, index: usize) -> bool {
-        self.faces.get(index).is_some_and(|face| face.is_some())
+        matches!(self.faces.get(index), Some(Some(_)))
     }
 
     /// `None` when `FaceTextures[index]` is null. A missing face still inherits
     /// the default on the wire; this is the face object itself.
     pub fn face_view(&self, index: usize) -> Option<TextureFaceView> {
         let face = self.faces.get(index)?.as_ref()?;
-        let parent = self.default.as_ref()?;
-        Some(face.view(parent))
+        Some(view_of(face, self.default.as_ref()))
     }
 
     /// `GetBytes()` with `maxfaces` 45.
@@ -501,697 +540,205 @@ impl TextureEntry {
     /// `GetBytes(maxfaces)`. Faces at or above `max_faces` are left out.
     /// A null default face encodes as an empty buffer.
     pub fn to_bytes_max(&self, max_faces: usize) -> Vec<u8> {
-        let Some(default) = self.default else {
+        let Some(default) = self.default.as_ref() else {
             return Vec::new();
         };
+        // C# finds the missing faces and the highest present face while it
+        // writes the texture attribute, and every later attribute starts from
+        // them. Finding them first gives the same texture bytes as well: a
+        // missing face is skipped either way.
         let limit = max_faces.min(MAX_FACES);
-        let mut out = Vec::new();
-        let (last, nulls) = self.write_textures(&mut out, &default, limit);
-        self.write_colors(&mut out, &default, last, nulls);
-        self.write_repeat(&mut out, &default, last, nulls, true);
-        self.write_repeat(&mut out, &default, last, nulls, false);
-        self.write_offset(&mut out, &default, last, nulls, true);
-        self.write_offset(&mut out, &default, last, nulls, false);
-        self.write_rotation(&mut out, &default, last, nulls);
-        self.write_material(&mut out, &default, last, nulls);
-        self.write_media(&mut out, &default, last, nulls);
-        self.write_glow(&mut out, &default, last, nulls);
-        self.write_material_id(&mut out, &default, last, nulls);
-        out
+        let mut missing = 0u64;
+        let mut top = None;
+        for index in (0..limit).rev() {
+            match self.faces[index] {
+                None => missing |= 1 << index,
+                Some(_) if top.is_none() => top = Some(index),
+                Some(_) => {}
+            }
+        }
+        let mut encoder = Encoder {
+            faces: &self.faces,
+            default,
+            top,
+            missing,
+            out: Vec::with_capacity(256),
+        };
+        encoder.attribute(
+            ATTR_TEXTURE_ID,
+            |out, f| out.extend_from_slice(f.texture_id.as_bytes()),
+            |a, b| a.texture_id == b.texture_id,
+        );
+        encoder.attribute(
+            ATTR_RGBA,
+            |out, f| {
+                let mut bytes = [0u8; 4];
+                layout_ok(write_color4(f.rgba, true, &mut bytes));
+                out.extend_from_slice(&bytes);
+            },
+            |a, b| a.rgba == b.rgba,
+        );
+        encoder.attribute(
+            ATTR_REPEAT_U,
+            |out, f| out.extend_from_slice(&f.repeat_u.to_le_bytes()),
+            |a, b| a.repeat_u == b.repeat_u,
+        );
+        encoder.attribute(
+            ATTR_REPEAT_V,
+            |out, f| out.extend_from_slice(&f.repeat_v.to_le_bytes()),
+            |a, b| a.repeat_v == b.repeat_v,
+        );
+        encoder.attribute(
+            ATTR_OFFSET_U,
+            |out, f| out.extend_from_slice(&f.offset_u.to_le_bytes()),
+            |a, b| a.offset_u == b.offset_u,
+        );
+        encoder.attribute(
+            ATTR_OFFSET_V,
+            |out, f| out.extend_from_slice(&f.offset_v.to_le_bytes()),
+            |a, b| a.offset_v == b.offset_v,
+        );
+        encoder.attribute(
+            ATTR_ROTATION,
+            |out, f| out.extend_from_slice(&f.rotation.to_le_bytes()),
+            |a, b| a.rotation == b.rotation,
+        );
+        encoder.attribute(
+            ATTR_MATERIAL,
+            |out, f| out.push(f.material),
+            |a, b| a.material == b.material,
+        );
+        encoder.attribute(
+            ATTR_MEDIA,
+            |out, f| out.push(f.media),
+            |a, b| a.media == b.media,
+        );
+        encoder.attribute(
+            ATTR_GLOW,
+            |out, f| out.push(f.glow),
+            |a, b| a.glow == b.glow,
+        );
+        encoder.attribute(
+            ATTR_MATERIAL_ID,
+            |out, f| out.extend_from_slice(f.material_id.as_bytes()),
+            |a, b| a.material_id == b.material_id,
+        );
+        encoder.out
     }
 
-    /// `new TextureEntry(data, 0, data.Length)`.
+    /// `new TextureEntry(data, 0, data.Length)`. Fewer than 16 bytes is an
+    /// entry with no default face and no faces.
     pub fn from_bytes(data: &[u8]) -> Result<Self, WireError> {
         if data.len() > MAX_TEXTURE_BYTES {
-            return Err(crate::wire::refuse_limit(
+            return Err(refuse_limit(
                 ferroan_diag::TEXTURE_BYTES,
                 MAX_TEXTURE_BYTES,
                 data.len(),
             ));
         }
         if data.len() < 16 {
-            return Ok(Self::blank());
+            return Ok(Self {
+                default: None,
+                faces: [None; MAX_FACES],
+            });
         }
+        let mut entry = Self::new(Uuid::nil());
         let mut reader = Reader { data, pos: 0 };
-        let mut entry = Self::blank();
-        entry.default = Some(TextureFace::default_face());
-        entry.default_mut().texture_id = reader.read_uuid()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_uuid(),
-            TEXTURE_ID,
-            |face, value| {
-                face.texture_id = value;
-            },
-        )?;
-
-        entry.default_mut().rgba = reader.read_color()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_color(),
-            RGBA,
-            |face, value| {
-                face.rgba = value;
-            },
-        )?;
-
-        entry.default_mut().repeat_u = reader.read_f32()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_f32(),
-            REPEAT_U,
-            |face, value| face.repeat_u = value,
-        )?;
-
-        entry.default_mut().repeat_v = reader.read_f32()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_f32(),
-            REPEAT_V,
-            |face, value| face.repeat_v = value,
-        )?;
-
-        entry.default_mut().offset_u = reader.read_i16()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_i16(),
-            OFFSET_U,
-            |face, value| face.offset_u = value,
-        )?;
-
-        entry.default_mut().offset_v = reader.read_i16()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_i16(),
-            OFFSET_V,
-            |face, value| face.offset_v = value,
-        )?;
-
-        entry.default_mut().rotation = reader.read_i16()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_i16(),
-            ROTATION,
-            |face, value| face.rotation = value,
-        )?;
-
-        entry.default_mut().material = reader.read_u8()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_u8(),
-            MATERIAL,
-            |face, value| face.material = value,
-        )?;
-
-        entry.default_mut().media = reader.read_u8()?;
-        while reader.pos < reader.data.len() {
-            match reader.read_bitfield()? {
-                None => break,
-                Some((bits, size)) => {
-                    let value = reader.read_u8()?;
-                    paint(&mut entry, bits, size, MEDIA, value, |face, value| {
-                        face.media = value;
-                    });
-                }
+        entry.read_attribute(&mut reader, ATTR_TEXTURE_ID, true, Reader::uuid, |f, v| {
+            f.texture_id = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_RGBA, true, Reader::color, |f, v| {
+            f.rgba = v
+        })?;
+        entry.read_attribute(&mut reader, ATTR_REPEAT_U, true, Reader::float, |f, v| {
+            f.repeat_u = v;
+        })?;
+        // C# does not clamp the repeat-V and offset-V bitfields to 45 faces.
+        entry.read_attribute(&mut reader, ATTR_REPEAT_V, false, Reader::float, |f, v| {
+            f.repeat_v = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_OFFSET_U, true, Reader::short, |f, v| {
+            f.offset_u = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_OFFSET_V, false, Reader::short, |f, v| {
+            f.offset_v = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_ROTATION, true, Reader::short, |f, v| {
+            f.rotation = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_MATERIAL, true, Reader::byte, |f, v| {
+            f.material = v;
+        })?;
+        entry.read_attribute(&mut reader, ATTR_MEDIA, true, Reader::byte, |f, v| {
+            f.media = v
+        })?;
+        entry.read_attribute(&mut reader, ATTR_GLOW, true, Reader::byte, |f, v| {
+            f.glow = v
+        })?;
+        // The material ids are optional: C# reads them only while 16 bytes
+        // remain before each bitfield.
+        if reader.pos + 16 <= data.len() {
+            let id = reader.uuid()?;
+            if let Some(default) = entry.default.as_mut() {
+                default.material_id = id;
             }
-        }
-
-        entry.default_mut().glow = reader.read_u8()?;
-        reader.overrides(
-            &mut entry,
-            |reader| reader.read_u8(),
-            GLOW,
-            |face, value| {
-                face.glow = value;
-            },
-        )?;
-
-        if reader.remaining() >= 16 {
-            entry.default_mut().material_id = reader.read_uuid()?;
-            while reader.remaining() >= 16 {
-                match reader.read_bitfield()? {
-                    None => break,
-                    Some((bits, size)) => {
-                        let value = reader.read_uuid()?;
-                        paint(&mut entry, bits, size, MATERIAL_ID, value, |face, value| {
-                            face.material_id = value;
-                        });
-                    }
-                }
+            while reader.pos + 16 <= data.len() {
+                let Some((bits, size)) = reader.bitfield()? else {
+                    break;
+                };
+                let id = reader.uuid()?;
+                entry.set_faces(bits, size.min(MAX_FACES), ATTR_MATERIAL_ID, |f| {
+                    f.material_id = id;
+                })?;
             }
         }
         Ok(entry)
     }
 
-    fn default_face(&self) -> &TextureFace {
-        // INFALLIBLE: new() and a decoded entry install the default face before a setter runs.
-        #[allow(clippy::expect_used)]
-        self.default.as_ref().expect("texture entry default")
-    }
-
-    fn default_mut(&mut self) -> &mut TextureFace {
-        // INFALLIBLE: new() and a decoded entry install the default face before a setter runs.
-        #[allow(clippy::expect_used)]
-        self.default.as_mut().expect("texture entry default")
-    }
-
-    fn write_textures(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        limit: usize,
-    ) -> (Option<usize>, u64) {
-        push_uuid(out, default.texture_id);
-        let mut done = 0u64;
-        let mut nulls = 0u64;
-        let mut last = None;
-        let mut cursor = limit;
-        while cursor > 0 {
-            cursor -= 1;
-            let bit = 1u64 << cursor;
-            let Some(face) = &self.faces[cursor] else {
-                nulls |= bit;
-                continue;
-            };
-            if last.is_none() {
-                last = Some(cursor);
-            }
-            if done & bit != 0 || face.attributes & TEXTURE_ID == 0 {
-                continue;
-            }
-            let id = face.texture_id;
-            if id == default.texture_id {
-                continue;
-            }
-            let cur = self.group_lower(cursor, &mut done, bit, &mut nulls, true, |other| {
-                other.attributes & TEXTURE_ID != 0 && other.texture_id == id
-            });
-            write_face_bitfield(out, cur);
-            push_uuid(out, id);
-        }
-        out.push(0);
-        (last, nulls)
-    }
-
-    fn write_colors(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        push_color(out, default.rgba, true);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.rgba,
-            RGBA,
-            |face| face.rgba,
-            |out, value| {
-                push_color(out, value, true);
-            },
-        );
-    }
-
-    fn write_repeat(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-        horizontal: bool,
-    ) {
-        let (attr, value) = if horizontal {
-            (REPEAT_U, default.repeat_u)
-        } else {
-            (REPEAT_V, default.repeat_v)
-        };
-        push_f32(out, value);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            value,
-            attr,
-            |face| {
-                if horizontal {
-                    face.repeat_u
-                } else {
-                    face.repeat_v
-                }
-            },
-            push_f32,
-        );
-    }
-
-    fn write_offset(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-        horizontal: bool,
-    ) {
-        let (attr, value) = if horizontal {
-            (OFFSET_U, default.offset_u)
-        } else {
-            (OFFSET_V, default.offset_v)
-        };
-        push_i16(out, value);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            value,
-            attr,
-            |face| {
-                if horizontal {
-                    face.offset_u
-                } else {
-                    face.offset_v
-                }
-            },
-            push_i16,
-        );
-    }
-
-    fn write_rotation(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        push_i16(out, default.rotation);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.rotation,
-            ROTATION,
-            |face| face.rotation,
-            push_i16,
-        );
-    }
-
-    fn write_material(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        out.push(default.material);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.material,
-            MATERIAL,
-            |face| face.material,
-            |out, value| out.push(value),
-        );
-    }
-
-    fn write_media(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        out.push(default.media);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.media,
-            MEDIA,
-            |face| face.media,
-            |out, value| out.push(value),
-        );
-    }
-
-    fn write_glow(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        out.push(default.glow);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.glow,
-            GLOW,
-            |face| face.glow,
-            |out, value| {
-                out.push(value);
-            },
-        );
-    }
-
-    fn write_material_id(
-        &self,
-        out: &mut Vec<u8>,
-        default: &TextureFace,
-        last: Option<usize>,
-        nulls: u64,
-    ) {
-        push_uuid(out, default.material_id);
-        self.write_grouped(
-            out,
-            FaceSpan { last, nulls },
-            default.material_id,
-            MATERIAL_ID,
-            |face| face.material_id,
-            push_uuid,
-        );
-    }
-
-    fn write_grouped<T: Copy + PartialEq>(
-        &self,
-        out: &mut Vec<u8>,
-        span: FaceSpan,
-        default_value: T,
-        attr: u32,
-        get: impl Fn(&TextureFace) -> T,
-        write: impl Fn(&mut Vec<u8>, T),
-    ) {
-        let mut done = span.nulls;
-        let mut nulls_unused = span.nulls;
-        let Some(mut cursor) = span.last else {
-            out.push(0);
-            return;
-        };
-        loop {
-            let bit = 1u64 << cursor;
-            if done & bit == 0 {
-                let face = match self.faces[cursor].as_ref() {
-                    Some(face) => face,
-                    None => {
-                        // INFALLIBLE: a null face is recorded in the null mask, and this loop skips those bits.
-                        #[allow(clippy::panic)]
-                        {
-                            panic!("null face was not in the null mask");
-                        }
-                    }
-                };
-                if face.attributes & attr != 0 {
-                    let value = get(face);
-                    if value != default_value {
-                        let cur = self.group_lower(
-                            cursor,
-                            &mut done,
-                            bit,
-                            &mut nulls_unused,
-                            false,
-                            |other| other.attributes & attr != 0 && get(other) == value,
-                        );
-                        write_face_bitfield(out, cur);
-                        write(out, value);
-                    }
-                }
-            }
-            if cursor == 0 {
-                break;
-            }
-            cursor -= 1;
-        }
-        out.push(0);
-    }
-
-    fn group_lower(
-        &self,
-        index: usize,
-        done: &mut u64,
-        mut cur: u64,
-        nulls: &mut u64,
-        record_nulls: bool,
-        same: impl Fn(&TextureFace) -> bool,
-    ) -> u64 {
-        if index == 0 {
-            return cur;
-        }
-        let mut lower = index;
-        while lower > 0 {
-            lower -= 1;
-            let next = 1u64 << lower;
-            if *done & next != 0 {
-                continue;
-            }
-            match &self.faces[lower] {
-                None => {
-                    if record_nulls {
-                        *nulls |= next;
-                        *done |= next;
-                    }
-                }
-                Some(face) => {
-                    if same(face) {
-                        *done |= next;
-                        cur |= next;
-                    }
-                }
-            }
-        }
-        cur
-    }
-}
-
-fn paint<T: Copy>(
-    entry: &mut TextureEntry,
-    bits: u64,
-    size: usize,
-    attr: u32,
-    value: T,
-    write: impl Fn(&mut TextureFace, T),
-) {
-    let count = size.min(MAX_FACES);
-    for (index, slot) in entry.faces.iter_mut().enumerate().take(count) {
-        if bits & (1u64 << index) == 0 {
-            continue;
-        }
-        let face = slot.get_or_insert_with(TextureFace::child);
-        write(face, value);
-        face.attributes |= attr;
-    }
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], WireError> {
-        let end = self.pos + len;
-        if end > self.data.len() {
-            return Err(WireError::Short {
-                need: end,
-                got: self.data.len(),
-            });
-        }
-        let start = self.pos;
-        self.pos = end;
-        Ok(&self.data[start..end])
-    }
-
-    fn read_u8(&mut self) -> Result<u8, WireError> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn read_i16(&mut self) -> Result<i16, WireError> {
-        Ok(read_i16(self.take(2)?))
-    }
-
-    fn read_f32(&mut self) -> Result<f32, WireError> {
-        Ok(read_f32(self.take(4)?))
-    }
-
-    fn read_uuid(&mut self) -> Result<Uuid, WireError> {
-        read_uuid(self.take(16)?)
-    }
-
-    fn read_color(&mut self) -> Result<Color4, WireError> {
-        read_color4(self.take(4)?, true)
-    }
-
-    /// `None` when the slice is exhausted or the next byte is the terminator.
-    /// A continuation past the slice is [`WireError::Short`]. More than eight
-    /// groups is [`WireError::Limit`].
-    fn read_bitfield(&mut self) -> Result<Option<(u64, usize)>, WireError> {
-        if self.pos >= self.data.len() {
-            return Ok(None);
-        }
-        let mut byte = self.data[self.pos];
-        self.pos += 1;
-        if byte == 0 {
-            return Ok(None);
-        }
-        let mut bits = u64::from(byte & 0x7f);
-        let mut size = 7usize;
-        let mut groups = 1usize;
-        while byte & 0x80 != 0 {
-            if self.pos >= self.data.len() {
-                return Err(WireError::Short {
-                    need: self.pos + 1,
-                    got: self.data.len(),
-                });
-            }
-            if groups >= 8 {
-                return Err(crate::wire::refuse_limit(
-                    ferroan_diag::TEXTURE_BITFIELD,
-                    8,
-                    groups + 1,
-                ));
-            }
-            byte = self.data[self.pos];
-            self.pos += 1;
-            bits = (bits << 7) | u64::from(byte & 0x7f);
-            size += 7;
-            groups += 1;
-        }
-        Ok(Some((bits, size)))
-    }
-
-    fn overrides<T: Copy>(
+    /// One attribute of `FromBytes`: the default value, then each bitfield
+    /// and its value until a zero byte or the end of the data.
+    fn read_attribute<'d, T: Copy>(
         &mut self,
-        entry: &mut TextureEntry,
-        mut read_value: impl FnMut(&mut Self) -> Result<T, WireError>,
-        attr: u32,
-        write: impl Fn(&mut TextureFace, T),
+        reader: &mut Reader<'d>,
+        bit: u32,
+        clamp: bool,
+        read: fn(&mut Reader<'d>) -> Result<T, WireError>,
+        store: fn(&mut Face, T),
     ) -> Result<(), WireError> {
-        loop {
-            match self.read_bitfield()? {
-                None => return Ok(()),
-                Some((bits, size)) => {
-                    let value = read_value(self)?;
-                    paint(entry, bits, size, attr, value, &write);
-                }
-            }
+        let value = read(reader)?;
+        if let Some(default) = self.default.as_mut() {
+            store(default, value);
         }
-    }
-}
-
-fn write_face_bitfield(out: &mut Vec<u8>, bitfield: u64) {
-    if bitfield == 0 {
-        return;
-    }
-    if bitfield >= 0x80 {
-        if bitfield >= 0x4000 {
-            if bitfield >= 0x20_0000 {
-                if bitfield >= 0x1000_0000 {
-                    if bitfield >= 0x8_0000_0000 {
-                        if bitfield >= 1u64 << 42 {
-                            if bitfield >= 1u64 << 49 {
-                                out.push(((bitfield >> 49) as u8) | 0x80);
-                            }
-                            out.push(((bitfield >> 42) as u8) | 0x80);
-                        }
-                        out.push(((bitfield >> 35) as u8) | 0x80);
-                    }
-                    out.push(((bitfield >> 28) as u8) | 0x80);
-                }
-                out.push(((bitfield >> 21) as u8) | 0x80);
-            }
-            out.push(((bitfield >> 14) as u8) | 0x80);
+        while let Some((bits, size)) = reader.bitfield()? {
+            let size = if clamp { size.min(MAX_FACES) } else { size };
+            let value = read(reader)?;
+            self.set_faces(bits, size, bit, |f| store(f, value))?;
         }
-        out.push(((bitfield >> 7) as u8) | 0x80);
+        Ok(())
     }
-    out.push((bitfield & 0x7f) as u8);
-}
 
-fn push_uuid(out: &mut Vec<u8>, id: Uuid) {
-    let mut buf = [0u8; 16];
-    layout_ok(write_uuid(&id, &mut buf));
-    out.extend_from_slice(&buf);
-}
-
-fn push_color(out: &mut Vec<u8>, color: Color4, inverted: bool) {
-    let mut buf = [0u8; 4];
-    layout_ok(write_color4(color, inverted, &mut buf));
-    out.extend_from_slice(&buf);
-}
-
-fn push_f32(out: &mut Vec<u8>, value: f32) {
-    let mut buf = [0u8; 4];
-    wire::put_f32(&mut buf, value);
-    out.extend_from_slice(&buf);
-}
-
-fn push_i16(out: &mut Vec<u8>, value: i16) {
-    let mut buf = [0u8; 2];
-    wire::put_i16(&mut buf, value);
-    out.extend_from_slice(&buf);
-}
-
-/// Literal `6.2831853f` from `Helpers.TERotationShort` and `TERotationFloat`.
-/// That is not [`f32::consts::TAU`].
-#[allow(clippy::approx_constant)]
-const TE_TWO_PI: f32 = 6.2831853;
-
-/// The highest face a field walk may reach, and the null-face mask from the
-/// texture pass. Later fields start from this so they do not read a null face.
-#[derive(Clone, Copy)]
-struct FaceSpan {
-    last: Option<usize>,
-    nulls: u64,
-}
-
-/// `Helpers.TEOffsetShort`.
-fn te_offset_short(mut offset: f32) -> i16 {
-    offset = clamp_f32(offset, -1.0, 1.0);
-    offset *= 32767.0;
-    if offset >= 0.0 {
-        offset += 0.5;
-    } else {
-        offset -= 0.5;
+    /// `CreateFace(face)` for each set bit below `size`, then the value and
+    /// the attribute bit.
+    fn set_faces(
+        &mut self,
+        bits: u64,
+        size: usize,
+        bit: u32,
+        store: impl Fn(&mut Face),
+    ) -> Result<(), WireError> {
+        let has_default = self.default.is_some();
+        for index in (0..size).filter(|index| bits & (1u64 << index) != 0) {
+            let slot = self.faces.get_mut(index).ok_or_else(|| face_limit(index))?;
+            let face = slot.get_or_insert_with(|| Face::new(has_default));
+            store(face);
+            face.attributes |= bit;
+        }
+        Ok(())
     }
-    offset as i16
 }
 
-/// `Helpers.TEOffsetFloat`.
-fn te_offset_float(offset: i16) -> f32 {
-    f32::from(offset) * (1.0 / 32767.0)
-}
-
-/// `Helpers.TERotationShort`. `Math.IEEERemainder` rounds halfway cases to even.
-fn te_rotation_short(rotation: f32) -> i16 {
-    const SCALED: f32 = 32768.0 / TE_TWO_PI;
-    let mut rotation = ieee_remainder(rotation, TE_TWO_PI);
-    rotation *= SCALED;
-    if rotation >= 0.0 {
-        rotation += 0.5;
-    } else {
-        rotation -= 0.5;
-    }
-    rotation as i16
-}
-
-/// `Helpers.TERotationFloat`.
-fn te_rotation_float(rotation: i16) -> f32 {
-    f32::from(rotation) * (TE_TWO_PI / 32768.0)
-}
-
-/// `Helpers.TEGlowByte` for a glow in `0..=1`, which is the range the fixtures use.
-fn te_glow_byte(glow: f32) -> u8 {
-    let scaled = glow * 255.0;
-    if scaled <= 0.0 {
-        return 0;
-    }
-    if scaled >= 255.0 {
-        return 255;
-    }
-    scaled as u8
-}
-
-/// `Helpers.TEGlowFloat`.
-fn te_glow_float(glow: u8) -> f32 {
-    f32::from(glow) * (1.0 / 255.0)
-}
-
-fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
+/// `Utils.Clamp(float, float, float)`. NaN clamps to `max`.
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
     if value < max {
         if value > min { value } else { min }
     } else {
@@ -1199,39 +746,71 @@ fn clamp_f32(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-fn ieee_remainder(x: f32, y: f32) -> f32 {
-    let x = f64::from(x);
-    let y = f64::from(y);
-    let quotient = (x / y).round_ties_even();
-    (x - y * quotient) as f32
+/// `Helpers.TEOffsetShort`.
+fn te_offset_short(offset: f32) -> i16 {
+    let scaled = clamp(offset, -1.0, 1.0) * 32767.0;
+    let rounded = if scaled >= 0.0 {
+        scaled + 0.5
+    } else {
+        scaled - 0.5
+    };
+    dotnet_int(rounded) as i16
+}
+
+/// `Helpers.TEOffsetFloat(short)`.
+fn te_offset_float(offset: i16) -> f32 {
+    f32::from(offset) * SHORT_TO_OFFSET
+}
+
+/// `Helpers.TERotationShort`: the IEEE remainder by two pi in double
+/// precision, then scaled and rounded half away from zero.
+fn te_rotation_short(rotation: f32) -> i16 {
+    let reduced = remainder_two_pi(f64::from(rotation)) as f32;
+    let scaled = reduced * ROTATION_TO_SHORT;
+    let rounded = if scaled >= 0.0 {
+        scaled + 0.5
+    } else {
+        scaled - 0.5
+    };
+    dotnet_int(rounded) as i16
+}
+
+/// `Helpers.TERotationFloat(short)`.
+fn te_rotation_float(rotation: i16) -> f32 {
+    f32::from(rotation) * SHORT_TO_ROTATION
+}
+
+/// `Helpers.TEGlowByte`.
+fn te_glow_byte(glow: f32) -> u8 {
+    dotnet_int(glow * 255.0) as u8
+}
+
+/// `Helpers.TEGlowFloat(byte)`.
+fn te_glow_float(glow: u8) -> f32 {
+    f32::from(glow) * BYTE_TO_GLOW
+}
+
+/// `Math.IEEERemainder(x, TWO_PI)`: `x - n * TWO_PI`, with `n` the integer
+/// nearest to `x / TWO_PI` and a tie going to the even `n`. The result keeps
+/// the sign of `x` when it is zero. Infinity and NaN give NaN.
+fn remainder_two_pi(x: f64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let period = f64::from(TWO_PI);
+    let half = period * 0.5;
+    // The remainder by twice the period keeps the parity of the quotient, and
+    // each subtraction below is exact.
+    let mut r = x.abs() % (2.0 * period);
+    if r > half {
+        r -= period;
+        if r >= half {
+            r -= period;
+        }
+    }
+    if x.is_sign_negative() { -r } else { r }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shorter_than_a_uuid_has_no_default() {
-        let entry = TextureEntry::from_bytes(&[0; 8]).unwrap();
-        assert!(entry.default_view().is_none());
-        assert!(entry.to_bytes().is_empty());
-    }
-
-    #[test]
-    fn a_uuid_without_the_rest_is_short() {
-        let err = TextureEntry::from_bytes(&[0; 16]).unwrap_err();
-        assert!(matches!(err, WireError::Short { .. }));
-    }
-
-    #[test]
-    fn over_the_cap_is_rejected() {
-        let err = TextureEntry::from_bytes(&vec![0; MAX_TEXTURE_BYTES + 1]).unwrap_err();
-        assert_eq!(
-            err,
-            WireError::Limit {
-                limit: MAX_TEXTURE_BYTES,
-                got: MAX_TEXTURE_BYTES + 1,
-            }
-        );
-    }
-}
+#[path = "texture_tests.rs"]
+mod tests;
