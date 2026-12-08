@@ -84,6 +84,7 @@ mod events;
 mod executor;
 mod number;
 mod object;
+mod permissions;
 mod slots;
 mod stats;
 mod thread;
