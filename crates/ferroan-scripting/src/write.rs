@@ -74,6 +74,16 @@
 //! [`write_fits`] mirrors those rules, and a `char` past U+FFFF never
 //! reaches the tag: `BinaryReader.ReadChar` raises `ArgumentException` on
 //! the four UTF-8 bytes (`XMRInstAbstract.cs` 1944).
+//!
+//! An element that fits is written as the value `Array.SetValue` stores:
+//! the pinned sender reads the typed array back (`array.GetValue(i)`,
+//! `XMRInstAbstract.cs` 1673) before serializing it, so a `char` in an
+//! `int[]` leaves as the stored `int` and a null in a value-type array
+//! leaves as the stored default ([`stored_element`]). An array value is
+//! stored by reference conversion only: array covariance is real for
+//! reference element types (`string[]` is an `object[]`) and not for value
+//! element types (`int[]` is not an `object[]`), and a slot takes the
+//! arrays the pin's cast accepts ([`reference_assigns`]).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -311,8 +321,10 @@ impl MigrateWriter {
     ///
     /// `None` is a null slot: `SendObjValue` writes a null tag and the reader
     /// substitutes an empty array of the slot type. `Some(data)` writes the
-    /// field's array object: its element code must be the slot's, and the
-    /// array takes a reference number the way the field's array object does.
+    /// field's array object: its element code must be one the pin's slot cast
+    /// accepts — the slot's own code, or, for the objects slot, any reference
+    /// array covariant with `object[]` — and the array takes a reference
+    /// number the way the field's array object does.
     /// The array is keyed by its `Rc` on the same table an `Encode::Array`
     /// uses, so a slot that is the same object as an array written earlier —
     /// an element or another slot — is a `DUPREF`, the way `SendArrays` sends
@@ -399,11 +411,16 @@ impl MigrateWriter {
         self.send_registered_array(data)
     }
 
-    /// One slot: the field's array object. Its element code is the slot's;
-    /// the body is written the way `SendObjValue` writes the field's own
-    /// array, so the same `Rc` seen earlier is a `DUPREF`.
+    /// One slot: the field's array object. Its element code must be one the
+    /// pin's slot cast accepts — `RecvArrays` casts each slot to the field's
+    /// array type (`XMRInstAbstract.cs` 230 for the objects slot), and a
+    /// reference conversion is what the cast is: the objects slot takes the
+    /// reference arrays covariant with `object[]`, so a `string[]` in
+    /// `iarObjects` leaves as a `string[]` and comes back one. The body is
+    /// written the way `SendObjValue` writes the field's own array, so the
+    /// same `Rc` seen earlier is a `DUPREF`.
     fn send_slot(&mut self, array: GlobalArray, data: &Rc<ArrayData>) -> Result<(), Failure> {
-        if data.code != element_code(array) {
+        if !reference_assigns(data.code, element_code(array)) {
             return Err(Failure::Object(format!(
                 "slot {} takes {}, not {}",
                 array.type_name(),
@@ -432,7 +449,13 @@ impl MigrateWriter {
             if !write_fits(data.code, item) {
                 return Err(Failure::Object(format!("element in {}[]", data.code)));
             }
-            self.send(item)?;
+            // The pinned sender serializes the value `Array.SetValue`
+            // stored, read back with `array.GetValue(i)`
+            // (`XMRInstAbstract.cs` 1673): the widened primitive, or the
+            // default a null became. The element as given would write the
+            // `char` tag or a null tag the sender never writes.
+            let stored = stored_element(data.code, item);
+            self.send(&stored)?;
         }
         Ok(())
     }
@@ -619,7 +642,11 @@ fn write_fits(code: &str, value: &Encode) -> bool {
     match value {
         Encode::Null => true,
         Encode::Bool(_) => code == "bo",
-        Encode::Char(_) => matches!(code, "ch" | "in" | "fl" | "do"),
+        // A `char` past U+FFFF is not a `System.Char` the pinned runtime
+        // holds, so it fits nowhere, a widened array included.
+        Encode::Char(value) => {
+            u32::from(*value) <= 0xFFFF && matches!(code, "ch" | "in" | "fl" | "do")
+        }
         Encode::Int(_) => matches!(code, "in" | "fl" | "do"),
         Encode::Float(_) => matches!(code, "fl" | "do"),
         Encode::Double(_) => code == "do",
@@ -628,39 +655,114 @@ fn write_fits(code: &str, value: &Encode) -> bool {
         Encode::List(_) => code == "li",
         Encode::Str(_) => code == "st",
         Encode::LslStr(_) | Encode::LslInt(_) | Encode::LslFloat(_) => false,
-        Encode::Array(data) => array_code_fits(data.code, code),
+        Encode::Array(data) => array_assigns(data.code, code),
+    }
+}
+
+/// The value `Array.SetValue` stores in an element of type `code`: the
+/// widened primitive, or the default a null became. The pin's sender reads
+/// the typed array back (`array.GetValue(i)`, `XMRInstAbstract.cs` 1673)
+/// and serializes that value, so a `char` in an `int[]` leaves as the
+/// stored `int` — `0c 41 00 00 00` for `'A'`, not the `SYSCHAR` — and a
+/// null in a value-type array leaves as the stored default. A value the
+/// element code takes unchanged, and every value an `object[]` holds,
+/// leaves as given; the runtime stores those unchanged. `write_fits` runs
+/// first, so the combinations that reach the widening arms are the ones
+/// `SetValue` widens. The reader's `store_element` and `exact_or_widen`
+/// model the same stored value.
+fn stored_element(code: &str, value: &Encode) -> Encode {
+    match value {
+        Encode::Null => match code {
+            "bo" => Encode::Bool(false),
+            "ch" => Encode::Char('\0'),
+            "do" => Encode::Double(0.0),
+            "fl" => Encode::Float(0.0),
+            "in" => Encode::Int(0),
+            // `default(Quaternion)` is zero, not `Quaternion.Identity`.
+            "ro" => Encode::Rotation(0.0, 0.0, 0.0, 0.0),
+            "ve" => Encode::Vector(0.0, 0.0, 0.0),
+            _ => Encode::Null,
+        },
+        Encode::Char(value) => {
+            // `RuntimeHelpers.CanPrimitiveWiden`: char widens to int,
+            // float and double. `write_fits` refused the code points past
+            // U+FFFF, so the widened value always fits.
+            let code_point = u32::from(*value);
+            match code {
+                "in" => match i32::try_from(code_point) {
+                    Ok(stored) => Encode::Int(stored),
+                    // Unreachable: a Rust char is at most U+10FFFF. The
+                    // char leaves as it is and `send` refuses it.
+                    Err(_) => Encode::Char(*value),
+                },
+                "fl" => Encode::Float(code_point as f32),
+                "do" => Encode::Double(f64::from(code_point)),
+                _ => Encode::Char(*value),
+            }
+        }
+        Encode::Int(value) => match code {
+            "fl" => Encode::Float(*value as f32),
+            "do" => Encode::Double(f64::from(*value)),
+            _ => Encode::Int(*value),
+        },
+        Encode::Float(value) => match code {
+            "do" => Encode::Double(f64::from(*value)),
+            _ => Encode::Float(*value),
+        },
+        other => other.clone(),
     }
 }
 
 /// `Array.SetValue` for an array value: `element` is the element code of
-/// the value's own array and `target` the element code of the array it is
-/// stored in. Reference arrays are covariant; value arrays are not. The
-/// reader's `array_fits` and `type_fits` model the same rules.
-fn array_code_fits(element: &str, target: &str) -> bool {
-    if target.strip_suffix("[]") == Some(element) {
+/// the value's own array, so its runtime type is `element[]`, and
+/// `location` the type of the place it is stored in. The runtime stores an
+/// array value by reference conversion: the same type, the `object`
+/// location every array is, or two array types whose element types are
+/// reference-convertible — covariance. A value element type blocks the
+/// covariance: `int[]` is an `object`, but it is not an `object[]`, and
+/// the pin's reader raises `InvalidCastException` at the typed assignment
+/// (`XMRInstAbstract.cs` 1927) for the `int[]` in an `object[][]` the
+/// first cut of this writer accepted. The reader's `array_assigns` in
+/// `codec.rs` models the same rule.
+fn array_assigns(element: &str, location: &str) -> bool {
+    if location == "ob" {
         return true;
     }
-    let Some(target_element) = target.strip_suffix("[]") else {
-        return false;
-    };
-    type_code_fits(element, target_element)
+    match location.strip_suffix("[]") {
+        Some(inner) => reference_assigns(element, inner),
+        None => false,
+    }
 }
 
-fn type_code_fits(value: &str, target: &str) -> bool {
-    if value == target || target == "ob" {
+/// The implicit reference conversion `value` → `target`: the same type,
+/// anything reference-typed to `object`, or two array types whose element
+/// types are reference-convertible. This is also the slot rule: `RecvArrays`
+/// casts each slot to the field's array type (`object[] objs =
+/// (object[])recver()`, `XMRInstAbstract.cs` 230), and the cast succeeds
+/// exactly when the slot array's element code reference-converts to the
+/// field's element code.
+fn reference_assigns(value: &str, target: &str) -> bool {
+    if value == target {
         return true;
     }
-    let Some(element) = value.strip_suffix("[]") else {
-        return false;
-    };
-    if is_value_element_code(element) {
-        return false;
+    if target == "ob" {
+        return is_reference_code(value);
     }
-    array_code_fits(element, target)
+    match (value.strip_suffix("[]"), target.strip_suffix("[]")) {
+        (Some(source), Some(destination)) => reference_assigns(source, destination),
+        _ => false,
+    }
 }
 
-fn is_value_element_code(code: &str) -> bool {
-    matches!(code, "bo" | "ch" | "do" | "fl" | "in" | "ro" | "ve")
+/// Whether `code` is a type the runtime holds by reference: the reference
+/// classes and every array type, value element type included — an `int[]`
+/// is a reference type, it only never converts to `object[]` by
+/// covariance.
+fn is_reference_code(code: &str) -> bool {
+    if !known_type(code) {
+        return false;
+    }
+    code.ends_with("[]") || matches!(code, "de" | "li" | "ob" | "sc" | "st" | "xa")
 }
 
 #[cfg(test)]
@@ -1015,19 +1117,199 @@ sdt-interfaces (arr 10 de[][])
     #[test]
     fn a_char_widens_into_an_integer_slot() {
         // Array.SetValue widens char to int, float and double; the pin's
-        // reader stores the widened value, so the writer accepts it.
+        // reader stores the widened value, so the writer accepts it. The
+        // pin's sender reads the typed array back (XMRInstAbstract.cs
+        // 1673) and serializes the stored int: the element leaves as the
+        // SYSINT 65 the pinned sender wrote (0c 41 00 00 00), not as the
+        // SYSCHAR the widened input carried.
         let integers = slot(GlobalArray::Integers, vec![Encode::Char('A')]);
         let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         slots[GlobalArray::Integers.index()] = Some(&integers);
         let bytes = write_migrate_arrays(slots).unwrap();
         let arrays = read_migrate_arrays(&bytes).unwrap();
         assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(65)));
+        // The integers slot is the fourth: three null tags, then the SYSARRAY
+        // header and count, then the stored element.
+        let element = &bytes[11..16];
+        assert_eq!(element, &[0x0c, 0x41, 0x00, 0x00, 0x00], "{bytes:?}");
+        assert!(!bytes.contains(&TAG_SYSCHAR), "{bytes:?}");
+    }
+
+    #[test]
+    fn a_widened_element_leaves_as_the_stored_value() {
+        // The same rule for every widening SetValue allows: char to float
+        // and double, int to float and double, float to double. The nested
+        // arrays ride an object slot; the element code is the array's own.
+        let floats = Rc::new(ArrayData {
+            code: "fl",
+            items: vec![Encode::Char('A'), Encode::Int(7), Encode::Float(1.5)],
+        });
+        let doubles = Rc::new(ArrayData {
+            code: "do",
+            items: vec![Encode::Char('A'), Encode::Int(7), Encode::Float(1.5)],
+        });
+        let objects = slot(
+            GlobalArray::Objects,
+            vec![Encode::Array(floats), Encode::Array(doubles)],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        // No SYSCHAR tag: every widened element left as its stored value.
+        assert!(!bytes.contains(&TAG_SYSCHAR), "{bytes:?}");
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::Array { items, .. } = arrays.get(GlobalArray::Objects, 0).unwrap() else {
+            panic!("objects[0] is not an array");
+        };
+        assert_eq!(items.get(0), Some(Value::F32(65.0f32.to_bits())));
+        assert_eq!(items.get(1), Some(Value::F32(7.0f32.to_bits())));
+        assert_eq!(items.get(2), Some(Value::F32(1.5f32.to_bits())));
+        let Value::Array { items, .. } = arrays.get(GlobalArray::Objects, 1).unwrap() else {
+            panic!("objects[1] is not an array");
+        };
+        assert_eq!(items.get(0), Some(Value::F64(65.0f64.to_bits())));
+        assert_eq!(items.get(1), Some(Value::F64(7.0f64.to_bits())));
+        assert_eq!(items.get(2), Some(Value::F64(1.5f64.to_bits())));
+    }
+
+    #[test]
+    fn an_int_array_is_not_an_object_array() {
+        // The reviewer's case: an int[] in an object[][]. Array covariance
+        // needs a reference element type, and int is not one, so the
+        // pin's SetValue raises InvalidCastException (XMRInstAbstract.cs
+        // 1927) on those bytes; the writer refuses the structure before
+        // it writes them.
+        let jagged = Rc::new(ArrayData {
+            code: "ob[]",
+            items: vec![Encode::Array(Rc::new(ArrayData {
+                code: "in",
+                items: vec![Encode::Int(1)],
+            }))],
+        });
+        let objects = slot(GlobalArray::Objects, vec![Encode::Array(jagged)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("element"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_reference_array_is_covariant_into_an_object_array() {
+        // The covariance the runtime does allow: a string[] is an object[],
+        // and an int[][] is an object[] (its element int[] is a reference
+        // type). Both fit the object[][] the pin's SetValue accepts.
+        let strings = Rc::new(ArrayData {
+            code: "st",
+            items: vec![Encode::Str(Rc::from("y"))],
+        });
+        let inner = Rc::new(ArrayData {
+            code: "ob[]",
+            items: vec![Encode::Array(strings)],
+        });
+        let integers = Rc::new(ArrayData {
+            code: "in[]",
+            items: vec![Encode::Array(Rc::new(ArrayData {
+                code: "in",
+                items: vec![Encode::Int(2)],
+            }))],
+        });
+        let objects = slot(
+            GlobalArray::Objects,
+            vec![Encode::Array(inner), Encode::Array(integers)],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::Array { items, .. } = arrays.get(GlobalArray::Objects, 0).unwrap() else {
+            panic!("objects[0] is not an array");
+        };
+        let Value::Array { code, .. } = items.get(0).unwrap() else {
+            panic!("objects[0][0] is not an array");
+        };
+        assert_eq!(code, "st");
+        let Value::Array { items, .. } = arrays.get(GlobalArray::Objects, 1).unwrap() else {
+            panic!("objects[1] is not an array");
+        };
+        // The element of the int[][] is the int[], and its element is the
+        // stored int.
+        let Value::Array { code, items } = items.get(0).unwrap() else {
+            panic!("objects[1][0] is not an array");
+        };
+        assert_eq!(code, "in");
+        assert_eq!(items.get(0), Some(Value::I32(2)));
+    }
+
+    #[test]
+    fn a_string_array_slot_is_the_objects_slot() {
+        // The reviewer's other direction: RecvArrays casts the objects slot
+        // with (object[])recver() (XMRInstAbstract.cs 230), and array
+        // covariance lets a string[] pass that cast, so the pinned sender
+        // writes the slot as a string[] and the pinned reader restores it
+        // with its string-array type intact. The writer takes the slot.
+        let strings = Rc::new(ArrayData {
+            code: "st",
+            items: vec![Encode::Str(Rc::from("x"))],
+        });
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&strings);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        // The slot leaves as the string[] itself: SYSARRAY "st".
+        assert!(
+            bytes.starts_with(&[0; 5]),
+            "the five slots before it are null: {bytes:?}"
+        );
+        assert_eq!(&bytes[5..9], &[TAG_SYSARRAY, 2, b's', b't'], "{bytes:?}");
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        // The slot is the string[] itself: its first element is the string.
+        assert_eq!(arrays.get(GlobalArray::Objects, 0), Some(Value::Str("x")));
+        assert_eq!(
+            migrate_text(&arrays),
+            "\
+arrays (arr 0 xa[])
+chars (arr 1 ch[])
+floats (arr 2 do[])
+integers (arr 3 in[])
+lists (arr 4 li[])
+objects (arr 5 st[] (str 6 \"x\"))
+rotations (arr 7 ro[])
+strings (arr 8 st[])
+vectors (arr 9 ve[])
+sdt-objects (arr 10 sc[])
+sdt-interfaces (arr 11 de[][])
+",
+            "{}",
+            migrate_text(&arrays)
+        );
+    }
+
+    #[test]
+    fn an_object_array_is_not_a_string_array() {
+        // The cast at XMRInstAbstract.cs 249 is to string[]: an object[]
+        // does not reference-convert to it, so the strings slot keeps its
+        // exact element code.
+        let objects = Rc::new(ArrayData {
+            code: "ob",
+            items: vec![Encode::Str(Rc::from("x"))],
+        });
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&objects);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("iarStrings"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
     }
 
     #[test]
     fn a_null_is_the_default_of_a_value_slot() {
         // Array.SetValue stores null in a value-type array as its default;
-        // the pin's reader does the same, so the writer accepts it.
+        // the pin's reader does the same, so the writer accepts it. The
+        // pin's sender reads the array back and writes the stored default,
+        // so the null leaves as the SYSINT 0, not as a null tag.
         let integers = slot(GlobalArray::Integers, vec![Encode::Null, Encode::Int(5)]);
         let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         slots[GlobalArray::Integers.index()] = Some(&integers);
@@ -1035,20 +1317,34 @@ sdt-interfaces (arr 10 de[][])
         let arrays = read_migrate_arrays(&bytes).unwrap();
         assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(0)));
         assert_eq!(arrays.get(GlobalArray::Integers, 1), Some(Value::I32(5)));
+        // The stored default leaves as the SYSINT 0 the pinned sender
+        // writes; the three null slot tags before it stay.
+        assert_eq!(&bytes[11..16], &[0x0c, 0x00, 0x00, 0x00, 0x00], "{bytes:?}");
+        assert_eq!(&bytes[16..21], &[0x0c, 0x05, 0x00, 0x00, 0x00], "{bytes:?}");
     }
 
     #[test]
     fn a_char_past_ffff_is_refused() {
-        // BinaryReader.ReadChar raises ArgumentException on four UTF-8
-        // bytes; the fixture's char-4byte case captures the refusal.
+        // A Rust char past U+FFFF is not a System.Char the pinned runtime
+        // holds, so it fits no array, a widened one included: the element
+        // check refuses it. BinaryReader.ReadChar raises ArgumentException
+        // on the four UTF-8 bytes; the fixture's char-4byte case captures
+        // the refusal on the read side, and a lead value leaves through
+        // send, which names the code point.
         let chars = slot(GlobalArray::Chars, vec![Encode::Char('\u{1F980}')]);
         let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         slots[GlobalArray::Chars.index()] = Some(&chars);
         match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("element"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+        let mut writer = MigrateWriter::new();
+        match writer.send(&Encode::Char('\u{1F980}')) {
             Err(Failure::Object(message)) => {
                 assert!(message.contains("U+1F980"), "{message}")
             }
-            Ok(_) => panic!("expected an object failure"),
+            Ok(()) => panic!("expected an object failure"),
             Err(other) => panic!("expected an object failure, got {other}"),
         }
     }
