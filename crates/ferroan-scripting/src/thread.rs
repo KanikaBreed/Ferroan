@@ -2887,6 +2887,95 @@ mod tests {
         }
     }
 
+    /// The conformance name bound fires at the ownership boundary (P4.28a4
+    /// re-review): an overlong name is refused on the calling thread, before
+    /// the queued command exists and before any source copy. The test
+    /// observes the ordering, not just the message: the worker is held inside
+    /// `Hold`, and the refused call runs on a caller thread that counts the
+    /// source copies its call makes, the way the mailbox refusal test counts
+    /// them. A boundary refusal comes back inside the timeout with no copies;
+    /// a call that slipped past the boundary reaches the queue behind the
+    /// held worker and cannot come back before the hold ends, so the test
+    /// releases the hold, joins the caller and fails — removing the boundary
+    /// call from `ScriptThread::run_conformance` turns this test red without
+    /// hanging it.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn an_overlong_conformance_name_is_refused_before_the_command_is_built() {
+        let worker = std::sync::Arc::new(ScriptThread::start().unwrap());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        worker.park_until(entered_tx, release_rx).unwrap();
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+
+        let copies = Copies::default();
+        let (done_tx, done_rx) = mpsc::channel();
+        let caller = {
+            let worker = std::sync::Arc::clone(&worker);
+            let copies = std::sync::Arc::clone(&copies);
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let counted = std::sync::Arc::clone(&copies);
+                COUNT_SOURCE.with(|slot| *slot.borrow_mut() = Some(copies));
+                // 257 bytes: one past the 256-byte cap.
+                let long_name = "n".repeat(257);
+                let result =
+                    worker.run_conformance(b"return \"OK\"\n", &long_name, ConformanceCase::Value);
+                let count = counted.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = done_tx.send((result, count));
+            })
+        };
+
+        let (result, count) = match done_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(pair) => pair,
+            Err(_) => {
+                // The call did not come back while the worker was held: it
+                // reached the queue, which is the violation. Release the hold
+                // so the caller can finish, join it, and fail with what the
+                // queued call copied.
+                drop(release_tx);
+                let _ = caller.join();
+                let detail = match done_rx.try_recv() {
+                    Ok((_, count)) => format!("the queued call copied {count} source slice(s)"),
+                    Err(_) => "the queued call never answered".to_owned(),
+                };
+                panic!("the overlong name reached the script thread's queue: {detail}");
+            }
+        };
+        caller.join().unwrap();
+        match result {
+            Err(ExecError::Engine(message)) => assert!(
+                message.contains("name is too long"),
+                "the refusal is the name bound: {message}"
+            ),
+            Ok(_) => panic!("the overlong name must not run"),
+            Err(other) => panic!("the refusal must be the name bound, not the queue: {other:?}"),
+        }
+        assert_eq!(
+            count, 0,
+            "a caller refused at the boundary copies no source"
+        );
+
+        // The refusal took no slot and broke nothing: releasing the hold
+        // leaves the thread running a conformance call afterwards. The retry
+        // absorbs the moment between the hold's release and the worker's
+        // next command.
+        drop(release_tx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let run = loop {
+            match worker.run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value) {
+                Ok(run) => break run,
+                Err(ExecError::Mailbox) if std::time::Instant::now() < deadline => {
+                    std::thread::yield_now();
+                }
+                Err(other) => panic!("the thread runs after the refusal: {other:?}"),
+            }
+        };
+        assert_eq!(run.result, b"OK");
+    }
+
     #[test]
     fn a_second_chunk_is_still_the_engine_refusal() {
         let worker = ScriptThread::start().unwrap();
