@@ -9,8 +9,8 @@
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
 //   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
-//   SetCharacterMovement 3954-3966, RelaxArrivalCarry 4008-4021,
-//   ApplyPushes 4031-4062, StepCharacter 4102-4310, SetClear 4337-4346,
+//   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
+//   StepCharacter 4102-4310, SetClear 4337-4346,
 //   the Step phase 1 at 5131-5147 and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
@@ -26,8 +26,8 @@
 //! solve, so it sees the world at frame start, and syncs each marker to the
 //! just-stepped pose. `StepCharacter` (4102) is the motion path: ground
 //! velocity, jump, the ground hold, the split gravity, the flying branch's
-//! full 3D control, the arrival carry, the pushes, the Z-up stair settings,
-//! the extended update, the late gravity and the placed set-out.
+//! full 3D control, the pushes, the Z-up stair settings, the extended update,
+//! the late gravity and the placed set-out.
 //! `RemoveCharacter` (3760) is the lifecycle counterpart:
 //! the marker body first, then the controller, then the two shapes.
 //!
@@ -49,12 +49,16 @@
 //!     `SetCharacterConstantForce`, `AdvanceForceCarry`, `CapLength`,
 //!     `FinishForceCarry`): `HoverAt` and `ForceAcceleration` have no writer
 //!     here, so `hovering` and `forced` are always false;
-//!   - the arrival-carry writer `SetCharacterCarry` (3989): `StepCharacter`
-//!     reads `Carry` on the ground (4213-4214) and in flight (4154-4158),
-//!     and `RelaxArrivalCarry` (4008-4021) is ported with both reads, but
-//!     neither recording sets a carry and the pinned harness has no carry
-//!     scenario, so the fade's bits have no pin-side evidence here; the
-//!     thread API exposes the setter with the recording that has one;
+//!   - the arrival carry, whole: the writer `SetCharacterCarry`
+//!     (3989-3997), `StepCharacter`'s reads of `Carry` on the ground
+//!     (4213-4214) and in flight (4154-4158) and `RelaxArrivalCarry`
+//!     (4008-4021) leave with the writer that brings them, the avatar push
+//!     row's: the pin's one caller is the arrival momentum,
+//!     `JoltCharacter.SetMomentum` (`JoltCharacter.cs` 378-389, the call at
+//!     387). Neither recording sets a carry and the pinned harness has no
+//!     carry scenario, so the fade's bits — including the
+//!     `MathF.Exp(-dt / 0.1)` ground branch — have no pin-side evidence
+//!     here, and a writerless fade would ship unreachable and unverified;
 //!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
 //!     `Push` or `PendingPush`, so `pushed` is always false and
 //!     `ApplyPushes` returns the velocity it was given. It still runs in
@@ -86,10 +90,6 @@ const SET_OUT_CLEARANCE: f32 = 0.01;
 /// `FlyingCharacterMass` (4331): the mass (kg) the controller carries while
 /// the avatar flies, so it presses nothing it touches with its weight.
 const FLYING_CHARACTER_MASS: f32 = 0.001;
-
-/// `ArrivalCarryFadeSeconds` (4006): how fast the arrival velocity gives way
-/// to the controls on walkable ground (s).
-const ARRIVAL_CARRY_FADE_SECONDS: f32 = 0.1;
 
 /// `MinQuaternionLengthSq` (2037): an orientation below this length squared
 /// is unusable.
@@ -167,7 +167,6 @@ pub(crate) struct CharacterEntry {
     pub(crate) desired: [f32; 3],
     pub(crate) jump_requested: bool,
     pub(crate) flying: bool,
-    pub(crate) carry: [f32; 3],
     pub(crate) push: [f32; 3],
     pub(crate) pending_push: [f32; 3],
     pub(crate) push_allowance: f32,
@@ -321,7 +320,6 @@ impl RegionScene {
                 desired: [0.0; 3],
                 jump_requested: false,
                 flying: false,
-                carry: [0.0; 3],
                 push: [0.0; 3],
                 pending_push: [0.0; 3],
                 push_allowance,
@@ -545,15 +543,10 @@ impl RegionScene {
         let mut new_vel;
         if entry.flying {
             // Flying: full 3D control, ground gravity disabled (4148-4164).
-            // The arrival carry fades to what the controls ask for, as it does
-            // on the ground; the climb and descent are the controls' alone.
+            // The climb and descent are the controls' alone. The arrival
+            // carry's read and fade go with their writer (the module note).
             // `forced` stays false: the force fields have no writer here.
-            let desired = entry.desired;
-            new_vel = desired;
-            if entry.carry != [0.0; 3] {
-                let across = relax_arrival_carry(entry, [desired[0], desired[1], 0.0], true, dt);
-                new_vel = [across[0], across[1], desired[2]];
-            }
+            new_vel = entry.desired;
         } else {
             let mut ground_velocity = zero_vec();
             let on_walkable;
@@ -593,11 +586,10 @@ impl RegionScene {
                 falling = true;
             }
             // Horizontal = intent, plus the ground's horizontal velocity so
-            // we ride a platform being pushed sideways (4212-4218).
+            // we ride a platform being pushed sideways (4212-4218). The
+            // arrival carry's read and fade go with their writer (the module
+            // note).
             let mut horiz = [entry.desired[0], entry.desired[1], 0.0];
-            if entry.carry != [0.0; 3] {
-                horiz = relax_arrival_carry(entry, horiz, on_walkable, dt);
-            }
             if on_walkable {
                 horiz[0] += ground_velocity.x;
                 horiz[1] += ground_velocity.y;
@@ -737,35 +729,6 @@ impl RegionScene {
             self.removed_ids.insert(id);
         }
     }
-}
-
-/// `RelaxArrivalCarry` (4008-4021): the arrival velocity gives way to the
-/// step's walking intent. It stays as it was in the air and on walkable
-/// ground the part beyond the intent fades; below the square threshold the
-/// carry is spent and the intent stands alone.
-fn relax_arrival_carry(
-    entry: &mut CharacterEntry,
-    intent: [f32; 3],
-    on_walkable: bool,
-    dt: f32,
-) -> [f32; 3] {
-    let mut rel = [
-        entry.carry[0] - intent[0],
-        entry.carry[1] - intent[1],
-        entry.carry[2] - intent[2],
-    ];
-    if on_walkable {
-        // `MathF.Exp` of the fade; the recordings never take this branch (no
-        // carry is ever set), so its bits are unrecorded.
-        let fade = (-dt / ARRIVAL_CARRY_FADE_SECONDS).exp();
-        rel = [rel[0] * fade, rel[1] * fade, rel[2] * fade];
-    }
-    if length_sq(rel) < 1e-4 {
-        entry.carry = [0.0; 3];
-        return intent;
-    }
-    entry.carry = [intent[0] + rel[0], intent[1] + rel[1], intent[2] + rel[2]];
-    entry.carry
 }
 
 /// `ApplyPushes` (4031-4062): the pushes received since the last step folded
