@@ -1611,7 +1611,23 @@ internal sealed class Gate : IDisposable
 
     public void Open() => m_open.Set();
 
-    public void Dispose() => m_open.Set();
+    /// <summary>
+    /// Opens the gate and lets the calls that reached it finish before the run's harness is
+    /// torn down: a run that fails between the gate and its end would otherwise dispose the
+    /// scene while a lane thread is still executing a gated call. The wait is bounded by the
+    /// same safety cap as Pass()'s, so a stuck call fails the run instead of hanging it.
+    /// </summary>
+    public void Dispose()
+    {
+        m_open.Set();
+        var waited = TimeSpan.Zero;
+        var step = TimeSpan.FromMilliseconds(10);
+        while (Inside > 0 && waited < TimeSpan.FromSeconds(SafetyCapSeconds))
+        {
+            Thread.Sleep(step);
+            waited += step;
+        }
+    }
 }
 
 /// <summary>
