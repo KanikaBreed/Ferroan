@@ -43,10 +43,12 @@
 
 use base64::Engine as _;
 
-use crate::dotnet::{DOTNET_NAN, from_base64, parse_double, parse_uuid};
+use crate::dotnet::{DOTNET_NAN, base64_decoded_len, from_base64, parse_double, parse_uuid};
+use crate::dotnet_uri::uri_accepts;
 use crate::number::{format_date, format_real, parse_date_text, push_ascii_low};
 use crate::xml::{Element, Node, XmlError};
-use crate::{Llsd, LlsdError, Map};
+use crate::xml_encoding::{Fail as EncodingFail, decode_document};
+use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
 /// Deepest element nesting [`from_xml`] follows (`llsd.xml-depth`).
 const MAX_DEPTH: usize = 256;
@@ -64,6 +66,17 @@ enum Fail {
     Xml(XmlError),
     /// Well-formed, but not LLSD `ParseLLSDXmlElement` accepts.
     Llsd(&'static str),
+    /// A `<uri>` that `new Uri(text, UriKind.RelativeOrAbsolute)` refuses.
+    /// The document reads as undef.
+    Uri,
+    /// The parse would build more than its budget (`llsd.parsed-bytes`).
+    TooLarge(LlsdError),
+}
+
+impl From<LlsdError> for Fail {
+    fn from(e: LlsdError) -> Self {
+        Fail::TooLarge(e)
+    }
 }
 
 /// The node an `XmlTextReader` stands on.
@@ -114,6 +127,8 @@ struct Open {
 /// character references not range-checked.
 struct Reader<'a> {
     src: &'a [u8],
+    /// Where the XML declaration [`crate::xml_encoding`] read ends.
+    declaration_end: Option<usize>,
     pos: usize,
     started: bool,
     root_seen: bool,
@@ -131,7 +146,7 @@ fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
 }
 
-fn is_name_start(c: char) -> bool {
+pub(crate) fn is_name_start(c: char) -> bool {
     matches!(c,
         ':' | 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}'
         | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}'
@@ -140,27 +155,18 @@ fn is_name_start(c: char) -> bool {
         | '\u{10000}'..='\u{effff}')
 }
 
-fn is_name_char(c: char) -> bool {
+pub(crate) fn is_name_char(c: char) -> bool {
     is_name_start(c)
         || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
 }
 
 impl<'a> Reader<'a> {
-    fn new(src: &'a [u8]) -> Self {
-        // One NUL as the last byte reads as the end of the data, as the
-        // terminator `XmlTextReader` keeps after its decoded characters.
-        let src = src.strip_suffix(b"\0").unwrap_or(src);
-        // A UTF-8 sequence cut short by the end of the input is dropped, as
-        // the .NET decoder drops it when the stream ends.
-        let src = (1..=3)
-            .filter_map(|back| src.len().checked_sub(back))
-            .find(|&start| {
-                matches!(std::str::from_utf8(&src[start..]),
-                    Err(e) if e.valid_up_to() == 0 && e.error_len().is_none())
-            })
-            .map_or(src, |start| &src[..start]);
+    /// A reader over a document [`crate::xml_encoding::decode_document`]
+    /// has already turned into UTF-8.
+    fn new(src: &'a [u8], declaration_end: Option<usize>) -> Self {
         Reader {
             src,
+            declaration_end,
             pos: 0,
             started: false,
             root_seen: false,
@@ -250,51 +256,110 @@ impl<'a> Reader<'a> {
 
     /// Text up to `<` (or the end of an attribute value at `quote`), with
     /// entities expanded. Returns the text and whether an entity was in it.
+    ///
+    /// The text is gathered as UTF-16, as `XmlTextReader` holds it, so two
+    /// references to the halves of a surrogate pair make one character. A
+    /// half left alone becomes U+FFFD, as it does when C# encodes the string
+    /// as UTF-8.
     fn chars_until(&mut self, quote: Option<u8>) -> Result<(String, bool), Fail> {
-        let mut out = String::new();
+        let mut out: Vec<u16> = Vec::new();
         let mut entity = false;
+        let done = |out: &[u16], entity| Ok((String::from_utf16_lossy(out), entity));
         loop {
             match self.src.get(self.pos) {
-                None => return Ok((out, entity)),
-                Some(b'<') if quote.is_none() => return Ok((out, entity)),
+                None => return done(&out, entity),
+                Some(b'<') if quote.is_none() => return done(&out, entity),
                 Some(b'<') => return Err(self.xml("'<' in an attribute value")),
-                Some(&b) if Some(b) == quote => return Ok((out, entity)),
+                Some(&b) if Some(b) == quote => return done(&out, entity),
                 Some(b'&') => {
-                    out.push(self.entity()?);
+                    out.extend_from_slice(&self.entity()?);
                     entity = true;
                 }
                 Some(b']') if quote.is_none() && self.starts(b"]]>") => {
                     return Err(self.xml("']]>' in text"));
                 }
-                Some(_) => out.push(self.take_char()?),
+                Some(_) => {
+                    let mut buf = [0u16; 2];
+                    out.extend_from_slice(self.take_char()?.encode_utf16(&mut buf));
+                }
             }
         }
     }
 
-    /// `&lt;` and the other four, or a character reference. A reference to
-    /// any Unicode scalar is allowed (`&#0;` too); a named entity is not,
-    /// because the DTD that could declare it is ignored.
-    fn entity(&mut self) -> Result<char, Fail> {
+    /// `&lt;` and the other four, or a character reference, as UTF-16
+    /// units. A named entity other than those is an error, because the DTD
+    /// that could declare it is ignored.
+    fn entity(&mut self) -> Result<Vec<u16>, Fail> {
         self.pos += 1;
-        let semi = self.src[self.pos..]
-            .iter()
-            .take(16)
-            .position(|&b| b == b';')
-            .ok_or_else(|| self.xml("unterminated entity reference"))?;
-        let body = &self.src[self.pos..self.pos + semi];
-        let c = match body {
-            b"lt" => Some('<'),
-            b"gt" => Some('>'),
-            b"amp" => Some('&'),
-            b"quot" => Some('"'),
-            b"apos" => Some('\''),
-            [b'#', b'x', hex @ ..] => number_ref(hex, 16),
-            [b'#', dec @ ..] => number_ref(dec, 10),
-            _ => None,
+        if self.starts(b"#") {
+            self.pos += 1;
+            let units = self.char_ref()?;
+            return Ok(units);
+        }
+        for (name, c) in [
+            (&b"lt;"[..], b'<'),
+            (b"gt;", b'>'),
+            (b"amp;", b'&'),
+            (b"quot;", b'"'),
+            (b"apos;", b'\''),
+        ] {
+            if self.starts(name) {
+                self.pos += name.len();
+                return Ok(vec![u16::from(c)]);
+            }
+        }
+        Err(self.xml("undeclared entity"))
+    }
+
+    /// `ParseNumericCharRefInline` with normalization off, as an
+    /// `XmlTextReader` has it: any number of digits (leading zeroes too)
+    /// up to `int.MaxValue`, then `;`. The value is not range-checked. Up
+    /// to U+FFFF it is one UTF-16 unit, surrogates and NUL included; above
+    /// that it is split into a pair by `XmlCharType.SplitSurrogateChar`,
+    /// each half cut to 16 bits, which for a value past U+10FFFF is not a
+    /// real pair.
+    fn char_ref(&mut self) -> Result<Vec<u16>, Fail> {
+        let radix = if self.starts(b"x") {
+            self.pos += 1;
+            16
+        } else {
+            10
         };
-        let c = c.ok_or_else(|| self.xml("undeclared entity or bad character reference"))?;
-        self.pos += semi + 1;
-        Ok(c)
+        let digits_start = self.pos;
+        let mut value: i32 = 0;
+        while let Some(&b) = self.src.get(self.pos) {
+            let Some(digit) = char::from(b).to_digit(radix) else {
+                break;
+            };
+            // C# adds a hex digit's value, but a decimal digit's character
+            // code before it subtracts '0' (`val * 10 + chars[pos] - '0'`,
+            // checked), so `&#2147483647;` already overflows.
+            let step = if radix == 16 {
+                digit as i32
+            } else {
+                i32::from(b)
+            };
+            value = value
+                .checked_mul(radix as i32)
+                .and_then(|v| v.checked_add(step))
+                .ok_or_else(|| self.xml("character reference too large"))?;
+            if radix == 10 {
+                value -= i32::from(b'0');
+            }
+            self.pos += 1;
+        }
+        if self.pos == digits_start || !self.starts(b";") {
+            return Err(self.xml("bad character reference"));
+        }
+        self.pos += 1;
+        let value = value as u32;
+        if value <= 0xffff {
+            return Ok(vec![value as u16]);
+        }
+        let v = value - 0x10000;
+        let high = (0xd800 + v / 1024) as u16;
+        let low = (0xdc00 + v % 1024) as u16;
+        Ok(vec![high, low])
     }
 
     /// Move past `end`, checking every character on the way.
@@ -316,16 +381,10 @@ impl<'a> Reader<'a> {
     fn read(&mut self) -> Result<(), Fail> {
         if !self.started {
             self.started = true;
-            if self.src.starts_with(b"\xef\xbb\xbf") {
-                self.pos = 3;
-            }
-            if self.starts(b"<?xml")
-                && matches!(
-                    self.src.get(self.pos + 5),
-                    Some(b' ' | b'\t' | b'\n' | b'\r')
-                )
-            {
-                self.chars_past(b"?>")?;
+            // The byte-order mark and the declaration were read while the
+            // document was decoded.
+            if let Some(end) = self.declaration_end {
+                self.pos = end;
                 self.tok = Tok::Declaration;
                 return Ok(());
             }
@@ -603,14 +662,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn number_ref(digits: &[u8], radix: u32) -> Option<char> {
-    if digits.is_empty() || !digits.iter().all(|b| char::from(*b).is_digit(radix)) {
-        return None;
-    }
-    let text = std::str::from_utf8(digits).ok()?;
-    char::from_u32(u32::from_str_radix(text, radix).ok()?)
-}
-
 fn local_name(qualified: &str) -> &str {
     qualified
         .split_once(':')
@@ -626,7 +677,7 @@ fn parse_int(text: &str) -> i32 {
 }
 
 /// `ParseLLSDXmlElement`.
-fn element(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
     r.skip_whitespace()?;
     let (kind, empty) = match &r.tok {
         Tok::Start { local, empty, .. } => (local.clone(), *empty),
@@ -673,21 +724,31 @@ fn element(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
         }
         "string" => {
             r.read()?;
-            Llsd::String(r.read_string()?)
+            let text = r.read_string()?;
+            budget.charge(text.len())?;
+            Llsd::String(text)
         }
         "binary" => {
             if r.attr("encoding").is_some_and(|e| e != "base64") {
                 return Err(Fail::Binary);
             }
             r.read()?;
-            Llsd::Binary(from_base64(r.read_string()?.trim()).ok_or(Fail::Binary)?)
+            let text = r.read_string()?;
+            let text = text.trim();
+            budget.charge(base64_decoded_len(text))?;
+            Llsd::Binary(from_base64(text).ok_or(Fail::Binary)?)
         }
         "uri" => {
             r.read()?;
-            Llsd::Uri(r.read_string()?)
+            let text = r.read_string()?;
+            if !uri_accepts(&text) {
+                return Err(Fail::Uri);
+            }
+            budget.charge(text.len())?;
+            Llsd::Uri(text)
         }
-        "map" => return map(r),
-        "array" => return array(r),
+        "map" => return map(r, budget),
+        "array" => return array(r, budget),
         _ => {
             // C# steps past the element before it finds no end tag there.
             r.read()?;
@@ -737,7 +798,7 @@ fn empty_value(kind: &str) -> Llsd {
 }
 
 /// `ParseLLSDXmlMap`: `<key>` and a value, repeated, up to `</map>`.
-fn map(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+fn map(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
     let mut entries = Map::new();
     let empty = matches!(r.tok, Tok::Start { empty: true, .. });
     r.read()?;
@@ -758,13 +819,14 @@ fn map(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
             return Err(Fail::Llsd("expected </key>"));
         }
         r.read()?;
-        let value = element(r)?;
+        budget.charge(MAP_ENTRY_COST.saturating_add(key.len()))?;
+        let value = element(r, budget)?;
         entries.insert(key, value);
     }
 }
 
 /// `ParseLLSDXmlArray`: values up to `</array>`.
-fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+fn array(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
     let mut items = Vec::new();
     let empty = matches!(r.tok, Tok::Start { empty: true, .. });
     r.read()?;
@@ -777,7 +839,8 @@ fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
             r.read()?;
             return Ok(Llsd::Array(items));
         }
-        items.push(element(r)?);
+        budget.charge_values(1)?;
+        items.push(element(r, budget)?);
     }
 }
 
@@ -796,15 +859,28 @@ fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
 /// first element holds no value is undef. A root named after an LLSD value
 /// (`<map>`, `<integer>` …) is read as that value, not as a wrapper.
 pub fn from_xml(src: &[u8]) -> Result<Llsd, LlsdError> {
-    let mut r = Reader::new(src);
+    from_xml_within(src, Budget::for_input(src.len()))
+}
+
+/// [`from_xml`] with the budget given.
+fn from_xml_within(src: &[u8], mut budget: Budget) -> Result<Llsd, LlsdError> {
+    let decoded = match decode_document(src, &mut budget) {
+        Ok(decoded) => decoded,
+        Err(EncodingFail::Encoding) => return Ok(Llsd::Undef),
+        Err(EncodingFail::Xml(msg, pos)) => return Err(LlsdError::Xml(XmlError { pos, msg })),
+        Err(EncodingFail::TooLarge(e)) => return Err(e),
+    };
+    let mut r = Reader::new(&decoded.text, decoded.declaration_end);
+    let budget = &mut budget;
     let result = (|| {
+        budget.charge(VALUE_COST)?;
         r.read()?;
         r.skip_whitespace()?;
         if matches!(&r.tok, Tok::Start { local, .. } if is_value_name(local)) {
             // A bare value with no wrapper, which Ferroan's callers parse
             // (event-queue elements, stored fragments). C# would read this
             // root as the wrapper too.
-            return element(&mut r);
+            return element(&mut r, budget);
         }
         r.read()?;
         r.skip_whitespace()?;
@@ -812,11 +888,12 @@ pub fn from_xml(src: &[u8]) -> Result<Llsd, LlsdError> {
             // The first element closed with no value in it.
             return Ok(Llsd::Undef);
         }
-        element(&mut r)
+        element(&mut r, budget)
     })();
     match result {
         Ok(value) => Ok(value),
-        Err(Fail::Char | Fail::Binary) => Ok(Llsd::Undef),
+        Err(Fail::Char | Fail::Binary | Fail::Uri) => Ok(Llsd::Undef),
+        Err(Fail::TooLarge(e)) => Err(e),
         Err(Fail::Llsd(why)) => Err(LlsdError::Invalid(why)),
         Err(Fail::Xml(e)) => Err(LlsdError::Xml(e)),
     }
@@ -826,7 +903,8 @@ pub fn from_xml(src: &[u8]) -> Result<Llsd, LlsdError> {
 ///
 /// The same rules as [`from_xml`] on a tree [`crate::xml::parse`] built, so
 /// comments are already gone from it. Names are matched without any
-/// namespace prefix. A `<binary>` OpenMetaverse would refuse is an error.
+/// namespace prefix. A `<binary>` or `<uri>` OpenMetaverse would refuse is
+/// an error.
 ///
 /// An `<llsd>` element is read as the document wrapper `from_xml` skips:
 /// its first child element is the value, white space before it is
@@ -887,7 +965,13 @@ fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
         }
         "date" => Llsd::Date(parse_date_text(text()?.trim()).unwrap_or(0)),
         "string" => Llsd::String(text()?),
-        "uri" => Llsd::Uri(text()?),
+        "uri" => {
+            let t = text()?;
+            if !uri_accepts(&t) {
+                return Err(LlsdError::Invalid("URI that new Uri refuses"));
+            }
+            Llsd::Uri(t)
+        }
         "binary" => {
             if el.attr("encoding").is_some_and(|e| e != "base64") {
                 return Err(LlsdError::InvalidBinary("unsupported encoding"));
@@ -1101,6 +1185,132 @@ mod tests {
 
     fn value(inner: &str) -> Llsd {
         read(&format!("<llsd>{inner}</llsd>")).unwrap()
+    }
+
+    /// Results of `DeserializeLLSDXml` from OpenMetaverse a3596616 on .NET
+    /// 10.0.14 (TZ=UTC, en-US), read with the scratch C# probe.
+    #[test]
+    fn utf16_and_utf32_documents_are_decoded() {
+        let doc = "<llsd><integer>42</integer></llsd>";
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(doc.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(from_xml(&utf16).unwrap(), Llsd::Integer(42));
+        let mut utf32 = vec![0xff, 0xfe, 0, 0];
+        utf32.extend(doc.chars().flat_map(|c| u32::from(c).to_le_bytes()));
+        assert_eq!(from_xml(&utf32).unwrap(), Llsd::Integer(42));
+        // `<` in UTF-16 with no byte-order mark, and a declared Latin-1.
+        let bare: Vec<u8> = doc.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(from_xml(&bare).unwrap(), Llsd::Integer(42));
+        let latin =
+            b"<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><llsd><string>caf\xe9</string></llsd>";
+        assert_eq!(from_xml(latin).unwrap(), Llsd::String("café".into()));
+        // An encoding .NET does not know, and UTF-16 with no mark, throw.
+        for name in ["windows-1252", "utf-16"] {
+            let doc = format!(
+                "<?xml version=\"1.0\" encoding=\"{name}\"?><llsd><integer>1</integer></llsd>"
+            );
+            assert_eq!(read(&doc).unwrap(), Llsd::Undef, "{name}");
+        }
+    }
+
+    #[test]
+    fn character_references_take_leading_zeroes_and_any_value() {
+        assert_eq!(
+            value("<string>&#000000000000000065;</string>"),
+            Llsd::String("A".into())
+        );
+        assert_eq!(
+            value("<string>&#x0000000000000041;</string>"),
+            Llsd::String("A".into())
+        );
+        assert_eq!(
+            value("<string>&#xD83D;&#xDE00;</string>"),
+            Llsd::String("😀".into())
+        );
+        assert_eq!(
+            value("<string>&#xD800;</string>"),
+            Llsd::String("\u{fffd}".into())
+        );
+        assert_eq!(
+            value("<string>&#x1F600;</string>"),
+            Llsd::String("😀".into())
+        );
+        // Past U+10FFFF the halves are cut to 16 bits: 0x7FFFFFFF gives
+        // U+D7BF and a lone low surrogate.
+        assert_eq!(
+            value("<string>&#x7FFFFFFF;</string>"),
+            Llsd::String("\u{d7bf}\u{fffd}".into())
+        );
+        assert!(read("<llsd><string>&#2147483648;</string></llsd>").is_err());
+        // The decimal digit's character code is added before '0' is taken
+        // off, so this overflows in C# where the hex form does not.
+        assert!(read("<llsd><string>&#2147483647;</string></llsd>").is_err());
+        assert_eq!(
+            value("<string>&#2147483599;</string>"),
+            value("<string>&#x7FFFFFCF;</string>")
+        );
+        assert!(read("<llsd><string>&#X41;</string></llsd>").is_err());
+    }
+
+    #[test]
+    fn dates_and_uris_follow_try_parse_and_new_uri() {
+        assert_eq!(
+            value("<date>1/2/2020</date>"),
+            Llsd::Date(15_779_232_000_000_000)
+        );
+        assert_eq!(
+            value("<date>2024-05-06T12:34:56.123456789012345678901234567890123Z</date>"),
+            Llsd::Date(17_149_988_961_234_568)
+        );
+        assert_eq!(
+            value("<uri>http://example.test/x</uri>"),
+            Llsd::Uri("http://example.test/x".into())
+        );
+        assert_eq!(value("<uri>https://:example.test/x</uri>"), Llsd::Undef);
+        assert_eq!(
+            value("<array><string>a</string><uri>https://:example.test/x</uri></array>"),
+            Llsd::Undef
+        );
+    }
+
+    #[test]
+    fn containers_and_text_are_charged_before_they_are_kept() {
+        let doc = b"<llsd><array><integer>1</integer><integer>2</integer><integer>3</integer></array></llsd>";
+        // Room for the root and two array slots, not three.
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 3 * VALUE_COST).unwrap();
+        assert!(matches!(
+            from_xml_within(doc, budget),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 4 * VALUE_COST).unwrap();
+        assert!(from_xml_within(doc, budget).is_ok());
+        // A map entry costs its key besides the entry.
+        let doc = b"<llsd><map><key>k</key><integer>1</integer></map></llsd>";
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - VALUE_COST - MAP_ENTRY_COST).unwrap();
+        assert!(matches!(
+            from_xml_within(doc, budget),
+            Err(LlsdError::TooLarge)
+        ));
+        // Decoded UTF-16 text is charged before it is built.
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(
+            "<llsd><integer>1</integer></llsd>"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 10).unwrap();
+        assert!(matches!(
+            from_xml_within(&utf16, budget),
+            Err(LlsdError::TooLarge)
+        ));
     }
 
     #[test]

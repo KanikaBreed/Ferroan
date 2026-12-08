@@ -103,46 +103,70 @@ fn is_float_syntax(s: &str) -> bool {
     i == b.len()
 }
 
+fn sextet(c: u8) -> Option<u8> {
+    Some(match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    })
+}
+
+/// How many bytes [`from_base64`] returns for `text`, counted without
+/// decoding it, so a reader can charge its budget before the bytes are
+/// allocated. Only the alphabet symbols count; for text that is not base64
+/// it is an upper bound.
+pub(crate) fn base64_decoded_len(text: &str) -> usize {
+    let symbols = text.bytes().filter(|&c| sextet(c).is_some()).count();
+    symbols / 4 * 3
+        + match symbols % 4 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        }
+}
+
 /// `Convert.FromBase64String`: spaces, tabs, CR and LF anywhere are
 /// ignored; what is left must be whole groups of four from the standard
 /// alphabet, with at most two `=` and only at the end. Unused bits in the
-/// last group may be set.
+/// last group may be set. The output is allocated once, at the size
+/// [`base64_decoded_len`] gives.
 pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
-    let mut sextets: Vec<u8> = Vec::with_capacity(text.len());
+    let mut out = Vec::with_capacity(base64_decoded_len(text));
+    let mut group = 0u32;
+    let mut in_group = 0usize;
     let mut padding = 0usize;
     for c in text.bytes() {
-        let value = match c {
-            b' ' | b'\t' | b'\r' | b'\n' => continue,
-            b'=' => {
-                padding += 1;
-                continue;
-            }
-            _ if padding > 0 => return None,
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        sextets.push(value);
+        if matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        if c == b'=' {
+            padding += 1;
+            continue;
+        }
+        if padding > 0 {
+            return None;
+        }
+        group = (group << 6) | u32::from(sextet(c)?);
+        in_group += 1;
+        if in_group == 4 {
+            out.extend_from_slice(&group.to_be_bytes()[1..]);
+            group = 0;
+            in_group = 0;
+        }
     }
-    if padding > 2 || !(sextets.len() + padding).is_multiple_of(4) {
+    if padding > 2 || !(in_group + padding).is_multiple_of(4) {
         return None;
     }
     // A group of four that is all padding, or holds one symbol, is no byte.
-    let tail = sextets.len() % 4;
-    if (padding > 0 && tail == 0) || tail == 1 {
+    if (padding > 0 && in_group == 0) || in_group == 1 {
         return None;
     }
-    let mut out = Vec::with_capacity(sextets.len() / 4 * 3 + 2);
-    for group in sextets.chunks(4) {
-        let n = group
-            .iter()
-            .enumerate()
-            .fold(0u32, |acc, (k, s)| acc | (u32::from(*s) << (18 - 6 * k)));
-        let bytes = n.to_be_bytes();
-        out.extend_from_slice(&bytes[1..group.len()]);
+    if in_group > 0 {
+        let n = group << (6 * (4 - in_group));
+        out.extend_from_slice(&n.to_be_bytes()[1..in_group]);
     }
     Some(out)
 }

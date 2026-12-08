@@ -42,7 +42,8 @@
 use base64::Engine as _;
 use ferroan_diag::{Kind, LLSD_NOTATION_DEPTH};
 
-use crate::dotnet::{from_base64, hex_nibble, parse_double, parse_uuid};
+use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
+use crate::dotnet_uri::uri_accepts;
 use crate::number::{format_date, format_real, parse_date_text};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
@@ -130,9 +131,44 @@ fn is(c: i32, ch: u8) -> bool {
 
 /// `new StreamReader(stream)`: the byte order mark picks the encoding, and
 /// bytes that are not valid in it become U+FFFD.
-fn decode(data: &[u8]) -> Vec<u16> {
-    fn wide(rest: &[u8], width: usize, big: bool) -> Vec<u16> {
-        let text: String = if width == 2 {
+///
+/// The UTF-16 units are counted first and charged to `budget` (two bytes
+/// each) before the buffer is allocated, so the whole input, the part after
+/// the value included, is paid for before it is held.
+fn decode(data: &[u8], budget: &mut Budget) -> Result<Vec<u16>, LlsdError> {
+    /// UTF-8 with each invalid sequence as one U+FFFD (`from_utf8_lossy`).
+    fn utf8(rest: &[u8], out: Option<&mut Vec<u16>>) -> usize {
+        let mut count = 0;
+        let mut out = out;
+        for chunk in rest.utf8_chunks() {
+            for unit in chunk.valid().encode_utf16() {
+                count += 1;
+                if let Some(out) = out.as_deref_mut() {
+                    out.push(unit);
+                }
+            }
+            if !chunk.invalid().is_empty() {
+                count += 1;
+                if let Some(out) = out.as_deref_mut() {
+                    out.push(0xfffd);
+                }
+            }
+        }
+        count
+    }
+    /// UTF-16 or UTF-32 in either byte order; a cut-off final unit is one
+    /// U+FFFD.
+    fn wide(rest: &[u8], width: usize, big: bool, out: Option<&mut Vec<u16>>) -> usize {
+        let mut count = 0;
+        let mut out = out;
+        let mut push = |unit: u16| {
+            count += 1;
+            if let Some(out) = out.as_deref_mut() {
+                out.push(unit);
+            }
+        };
+        let mut buf = [0u16; 2];
+        if width == 2 {
             let units = rest.as_chunks::<2>().0.iter().map(|&pair| {
                 if big {
                     u16::from_be_bytes(pair)
@@ -140,37 +176,46 @@ fn decode(data: &[u8]) -> Vec<u16> {
                     u16::from_le_bytes(pair)
                 }
             });
-            char::decode_utf16(units)
-                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect()
+            for c in char::decode_utf16(units) {
+                for &unit in c
+                    .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    .encode_utf16(&mut buf)
+                    .iter()
+                {
+                    push(unit);
+                }
+            }
         } else {
-            rest.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&quad| {
-                    let n = if big {
-                        u32::from_be_bytes(quad)
-                    } else {
-                        u32::from_le_bytes(quad)
-                    };
-                    char::from_u32(n).unwrap_or(char::REPLACEMENT_CHARACTER)
-                })
-                .collect()
-        };
-        let mut units: Vec<u16> = text.encode_utf16().collect();
-        if !rest.len().is_multiple_of(width) {
-            units.push(0xfffd);
+            for &quad in rest.as_chunks::<4>().0 {
+                let n = if big {
+                    u32::from_be_bytes(quad)
+                } else {
+                    u32::from_le_bytes(quad)
+                };
+                let c = char::from_u32(n).unwrap_or(char::REPLACEMENT_CHARACTER);
+                for &unit in c.encode_utf16(&mut buf).iter() {
+                    push(unit);
+                }
+            }
         }
-        units
+        if !rest.len().is_multiple_of(width) {
+            push(0xfffd);
+        }
+        count
     }
-    match data {
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).encode_utf16().collect(),
-        [0xff, 0xfe, 0, 0, rest @ ..] => wide(rest, 4, false),
-        [0, 0, 0xfe, 0xff, rest @ ..] => wide(rest, 4, true),
-        [0xff, 0xfe, rest @ ..] => wide(rest, 2, false),
-        [0xfe, 0xff, rest @ ..] => wide(rest, 2, true),
-        _ => String::from_utf8_lossy(data).encode_utf16().collect(),
-    }
+    let run = |out: Option<&mut Vec<u16>>| match data {
+        [0xef, 0xbb, 0xbf, rest @ ..] => utf8(rest, out),
+        [0xff, 0xfe, 0, 0, rest @ ..] => wide(rest, 4, false, out),
+        [0, 0, 0xfe, 0xff, rest @ ..] => wide(rest, 4, true, out),
+        [0xff, 0xfe, rest @ ..] => wide(rest, 2, false, out),
+        [0xfe, 0xff, rest @ ..] => wide(rest, 2, true, out),
+        _ => utf8(data, out),
+    };
+    let count = run(None);
+    budget.charge(count.saturating_mul(2))?;
+    let mut units = Vec::with_capacity(count);
+    run(Some(&mut units));
+    Ok(units)
 }
 
 /// Parse the first LLSD notation value of `data`, within the same budget
@@ -181,7 +226,7 @@ fn decode(data: &[u8]) -> Vec<u16> {
 pub fn from_notation(data: &[u8]) -> Result<Llsd, LlsdError> {
     let mut budget = Budget::for_input(data.len());
     let mut r = Reader {
-        units: decode(data),
+        units: decode(data, &mut budget)?,
         pos: 0,
     };
     let c = r.peek_skip_white();
@@ -240,6 +285,11 @@ fn element(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Ll
                 return Err(LlsdError::Eof);
             }
             let text = delimited(r, b'"')?;
+            // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
+            // becomes "Invalid Uri format detected".
+            if !uri_accepts(&text) {
+                return Err(bad("invalid notation URI"));
+            }
             budget.charge(text.len())?;
             Ok(Llsd::Uri(text))
         }
@@ -349,8 +399,8 @@ fn binary(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> {
         return Err(LlsdError::Eof);
     }
     let text = delimited(r, b'"')?;
+    budget.charge(base64_decoded_len(&text))?;
     let bytes = from_base64(&text).ok_or(bad("notation binary is not base64"))?;
-    budget.charge(bytes.len())?;
     Ok(Llsd::Binary(bytes))
 }
 
@@ -600,6 +650,46 @@ mod tests {
 
     fn read(text: &str) -> Result<Llsd, LlsdError> {
         from_notation(text.as_bytes())
+    }
+
+    /// `DeserializeLLSDNotation` throws "Invalid Uri format detected" for a
+    /// URI `new Uri(text, UriKind.RelativeOrAbsolute)` refuses (C# probe,
+    /// OpenMetaverse a3596616, .NET 10.0.14), and reads `DateTime.TryParse`
+    /// forms beyond ISO.
+    #[test]
+    fn uris_are_checked_and_dates_read_every_try_parse_form() {
+        assert_eq!(
+            read("l\"http://example.test/x\"").unwrap(),
+            Llsd::Uri("http://example.test/x".into())
+        );
+        assert!(read("l\"https://:example.test/x\"").is_err());
+        assert_eq!(
+            read("d\"1/2/2020\"").unwrap(),
+            Llsd::Date(15_779_232_000_000_000)
+        );
+    }
+
+    #[test]
+    fn the_text_and_decoded_binary_are_charged_before_they_are_built() {
+        // The UTF-16 units of the whole input, two bytes each.
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 11).unwrap();
+        assert!(matches!(
+            decode(b"i123456", &mut budget),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 14).unwrap();
+        assert_eq!(decode(b"i123456", &mut budget).unwrap().len(), 7);
+        assert_eq!(budget.remaining(), 0);
+        // Decoded base64 is counted from the text.
+        assert_eq!(crate::dotnet::base64_decoded_len("QUJD RA=="), 4);
+        assert_eq!(
+            read("b64\"QUJDRA==\"").unwrap(),
+            Llsd::Binary(b"ABCD".to_vec())
+        );
     }
 
     #[test]

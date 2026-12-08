@@ -41,6 +41,7 @@
 
 use ferroan_diag::{Kind, LLSD_BINARY_DEPTH};
 
+use crate::dotnet_uri::uri_accepts;
 use crate::number::{seconds_to_ticks, ticks_to_seconds};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
@@ -211,7 +212,15 @@ fn element(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd
         b'u' => Llsd::Uuid(uuid::Uuid::from_bytes(s.take_array()?)),
         b'b' => Llsd::Binary(s.read_counted(budget)?.to_vec()),
         b's' => Llsd::String(String::from_utf8_lossy(s.read_counted(budget)?).into_owned()),
-        b'l' => Llsd::Uri(String::from_utf8_lossy(s.read_counted(budget)?).into_owned()),
+        b'l' => {
+            let text = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
+            // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
+            // becomes "Invalid Uri format detected".
+            if !uri_accepts(&text) {
+                return Err(LlsdError::Invalid("invalid binary LLSD URI"));
+            }
+            Llsd::Uri(text)
+        }
         b'd' => Llsd::Date(date_ticks(f64::from_le_bytes(s.take_array()?))?),
         b'[' => array(s, budget, deeper(depth)?)?,
         b'{' => map(s, budget, deeper(depth)?)?,
@@ -366,6 +375,28 @@ mod tests {
 
     fn read(bytes: &[u8]) -> Result<(Llsd, usize), LlsdError> {
         from_binary(bytes)
+    }
+
+    /// `DeserializeLLSDBinary` throws "Invalid Uri format detected" for a
+    /// URI `new Uri(text, UriKind.RelativeOrAbsolute)` refuses (C# probe,
+    /// OpenMetaverse a3596616, .NET 10.0.14).
+    #[test]
+    fn uris_are_checked_as_new_uri_checks_them() {
+        let uri = |text: &str| {
+            let mut bytes = vec![b'l'];
+            bytes.extend_from_slice(&(text.len() as i32).to_be_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+            bytes
+        };
+        assert_eq!(
+            read(&uri("http://example.test/x")).unwrap().0,
+            Llsd::Uri("http://example.test/x".into())
+        );
+        assert!(read(&uri("https://:example.test/x")).is_err());
+        assert_eq!(
+            read(&uri("relative/path")).unwrap().0,
+            Llsd::Uri("relative/path".into())
+        );
     }
 
     #[test]

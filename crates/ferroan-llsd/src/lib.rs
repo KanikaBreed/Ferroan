@@ -42,10 +42,13 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod binary;
+mod date_parse;
 mod dotnet;
+mod dotnet_uri;
 pub mod notation;
 mod number;
 pub mod xml;
+mod xml_encoding;
 mod xml_llsd;
 
 use ferroan_diag::{Kind, LLSD_PARSED_BYTES};
@@ -148,6 +151,12 @@ impl Budget {
                 Err(LlsdError::TooLarge)
             }
         }
+    }
+
+    /// What is left to charge.
+    #[cfg(test)]
+    pub(crate) fn remaining(&self) -> usize {
+        self.allowance - self.used
     }
 
     /// `n` values kept side by side (array slots).
