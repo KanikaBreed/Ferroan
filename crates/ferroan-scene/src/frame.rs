@@ -11384,14 +11384,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(height.to_bits(), 25.0f32.to_bits());
-        // The startup water: the 20 m default, stored before the first request.
+        // The startup water: the 20 m default, stored before the first
+        // request. The expected bits are the swap recording's
+        // `water_init_level` (`fixtures/jolt-record/terrain-swap.txt`), the
+        // init water `PhysicsScene.Initialise` stores (`PhysicsScene.cs`
+        // 118-122) — not the `DEFAULT_WATER_HEIGHT` constant the frame
+        // initialises from, so a wrong default fails here.
         let water = frame
             .scene_water_height()
             .unwrap()
             .blocking_wait()
             .unwrap()
             .unwrap();
-        assert_eq!(water.to_bits(), crate::rez::DEFAULT_WATER_HEIGHT.to_bits());
+        assert_eq!(water.to_bits(), 0x41A00000);
         // The region entry: the water request reaches the worker's scene.
         frame
             .set_water_height(30.0)
