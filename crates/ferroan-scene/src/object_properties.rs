@@ -165,7 +165,18 @@ impl PropertyQueue {
 
 /// Byte length of `osUTF8(text, max)`: stop at the first NUL in the first
 /// `max + 1` bytes, otherwise end on a character boundary.
+///
+/// `max` is a fixed field-limit constant: the only callers are
+/// `cut_stored_text` and `limited_text`, and they pass `NAME_LIMIT` (63),
+/// `DESCRIPTION_LIMIT` (127), `TOUCH_LIMIT` (36) or `SIT_LIMIT` (36). No
+/// packet, HTTP body, LLSD value, database row, archive member,
+/// configuration value or script string chooses it; those carry the text
+/// only. The pinned C# agrees: the `SceneObjectPart` setters build their
+/// `osUTF8` fields with literal lengths (Name 63, Description 127, SitName
+/// 36, TouchName 36) and `LLClientView.CreateObjectPropertiesBlock` reads
+/// those pre-cut fields.
 pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
+    debug_assert!(max <= DESCRIPTION_LIMIT);
     let prefix = &text.as_bytes()[..text.len().min(max + 1)];
     if let Some(nul) = prefix.iter().position(|byte| *byte == 0) {
         nul
@@ -179,6 +190,11 @@ pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
 /// Cut a stored prim field the way `SceneObjectPart`'s setter does. The stored
 /// string has no trailing NUL. A value longer than `max` reports
 /// `object.update-field` and the discarded text is not retained.
+///
+/// The callers are the three prim-row loaders in `objects.rs` (SQLite,
+/// MySQL and PostgreSQL). They pass the field-limit constants
+/// (`DESCRIPTION_LIMIT`, `SIT_LIMIT`, `TOUCH_LIMIT`); the row carries the
+/// text, never the width. See `osutf8_len` for the reference comparison.
 pub(crate) fn cut_stored_text(field: &'static str, mut text: String, max: usize) -> String {
     if text.len() > max {
         hit(&Hit {
@@ -201,7 +217,12 @@ pub(crate) fn cut_stored_text(field: &'static str, mut text: String, max: usize)
 /// Name is cut here. Description, SitName and TouchName are already within
 /// their limits when a prim row was loaded, so a stored value does not
 /// report again. A NUL inside the prefix is not a limit hit.
+///
+/// `max` is always one of the field-limit constants passed by
+/// `object_block` and `family_payload`; see `osutf8_len` for the caller
+/// inventory and the reference comparison.
 pub(crate) fn limited_text(field: &'static str, text: &str, max: usize) -> Vec<u8> {
+    debug_assert!(max <= DESCRIPTION_LIMIT);
     let prefix = &text.as_bytes()[..text.len().min(max + 1)];
     if text.len() > max && prefix.iter().all(|byte| *byte != 0) {
         hit(&Hit {
@@ -664,5 +685,76 @@ mod tests {
         let kill = std::fs::read(dir.join("kill-1.bin")).unwrap();
         assert_eq!(kill, std::fs::read(dir.join("kill-2.bin")).unwrap());
         assert_eq!(kill, vec![1, 1, 0, 0, 0]);
+    }
+
+    /// F132 read the way the generator read it: `span = 0x2d % 9 = 0` picks
+    /// `max = usize::MAX`, the text is the first 69 bytes, and
+    /// `input[1] = 0x55`, `0x55 % 5 = 0`, keeps that maximum. The generated
+    /// test called the crate-private `cut_stored_text` with that maximum;
+    /// the only callers are the row loaders in `objects.rs` and they pass
+    /// the field-limit constants (see `osutf8_len`).
+    #[test]
+    fn f132_cut_stored_text_maximum() {
+        const INPUT: &str = "2d55783b465756625867763d6651687340455f4441492d377250232d307d682854546222665d315e7656444831605750232d307d682854546222665d315e7656444831605750";
+        let input: Vec<u8> = (0..INPUT.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&INPUT[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(input.len(), 70);
+        assert_eq!(input[0] % 9, 0);
+        let text = String::from_utf8_lossy(&input[..69]).into_owned();
+        assert_eq!(text.len(), 69);
+        assert_eq!(input.get(1).copied().unwrap_or(0) % 5, 0);
+        // The caller widths still cut a stored row to the limit.
+        assert_eq!(
+            cut_stored_text("SitName", "s".repeat(SIT_LIMIT + 5), SIT_LIMIT).len(),
+            SIT_LIMIT
+        );
+        assert_eq!(
+            cut_stored_text("TouchName", "t".repeat(TOUCH_LIMIT), TOUCH_LIMIT).len(),
+            TOUCH_LIMIT
+        );
+        // The private call with the finding's maximum still trips the
+        // invariant where the add is checked. A plain release build wraps
+        // and is not run here.
+        #[cfg(debug_assertions)]
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = cut_stored_text("SitName", text, usize::MAX);
+            })
+            .is_err()
+        );
+    }
+
+    /// F133 read the way the generator read it: the input is the single byte
+    /// `0x00`, `span = 0 % 9 = 0` picks `max = usize::MAX`, the text is
+    /// empty, and there is no second byte, so `past_len` keeps that
+    /// maximum. The generated test called the crate-private `limited_text`
+    /// with that maximum; `object_block` and `family_payload` only pass the
+    /// field-limit constants (see `osutf8_len`).
+    #[test]
+    fn f133_limited_text_maximum() {
+        let input = [0u8];
+        assert_eq!(input[0] % 9, 0);
+        let text = String::from_utf8_lossy(&input[..0]).into_owned();
+        assert!(text.is_empty());
+        assert_eq!(input.get(1).copied().unwrap_or(0) % 5, 0);
+        // The caller widths still build the reply fields.
+        assert!(limited_text("Description", "", DESCRIPTION_LIMIT).is_empty());
+        let long = "d".repeat(DESCRIPTION_LIMIT + 5);
+        assert_eq!(
+            limited_text("Description", &long, DESCRIPTION_LIMIT).len(),
+            DESCRIPTION_LIMIT + 1
+        );
+        // The private call with the finding's maximum still trips the
+        // invariant where the add is checked. A plain release build wraps
+        // and is not run here.
+        #[cfg(debug_assertions)]
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = limited_text("Description", "", usize::MAX);
+            })
+            .is_err()
+        );
     }
 }
