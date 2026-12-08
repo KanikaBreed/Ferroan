@@ -125,12 +125,13 @@ mod tests {
             }
         }
 
-        // The run is the pin's Phlox on this script.
-        let revision = pin.expect("the recording names no pin");
-        assert_eq!(revision.len(), 40, "the pin is not a revision: {revision}");
-        assert!(
-            revision.bytes().all(|b| b.is_ascii_hexdigit()),
-            "the pin is not a revision: {revision}"
+        // The run is the pin's Phlox on this script: the recorded revision is
+        // the project's Pin10 (docs/REFERENCES.md), the checkout the oracle
+        // runs, so the recording is tied to the reference record and not only
+        // to its own shape.
+        assert_eq!(
+            pin.expect("the recording names no pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
         );
         assert_eq!(engine, Some("InWorldz.Phlox"));
         assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
