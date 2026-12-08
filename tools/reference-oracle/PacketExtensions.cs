@@ -1,13 +1,13 @@
-// Copyright (c) Linden Research, Inc.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The appended block declarations below come from
-//   scripts/messages/message_template.msg
-//   secondlife/viewer @ ff75ab037607d8fe305f43f8b1f43126693ba2db
-// Originally LGPL 2.1, per doc/LICENSE-source.txt at that revision.
-// This validates only those additions; libopenmetaverse remains authoritative
-// for every message header and every preceding block.
+// The one block Ferroan's template adds to libopenmetaverse follows
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (SendInstantMessage)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
+// After BinaryBucket that method writes four bytes, commented there as
+// "EstateBlock" holding the estate's EstateID, as a little-endian U32 zero.
+// Nothing here comes from the Second Life viewer template or Aurora Viewer
+// (rewritten for the MIT relicense, Q409).
 
 using System.Text.Json.Nodes;
 
@@ -15,88 +15,77 @@ namespace Ferroan.ReferenceOracle;
 
 internal static partial class PacketCases
 {
-    const string ViewerRevision = "ff75ab037607d8fe305f43f8b1f43126693ba2db";
+    const string TranquillityRevision = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
     static List<TemplateMessage> extendedTemplate;
 
-    // Message headers here are placeholders. Only these suffix blocks are used.
+    // The header is a placeholder; only the block after it is used.
     const string Suffixes = """
         version 2.0
-        { AlertMessage Low 0 Trusted Unencoded
-          { AgentInfo Variable { AgentID LLUUID } } }
-        { AvatarAppearance Low 0 Trusted Unencoded
-          { AttachmentBlock Variable { ID LLUUID } { AttachmentPoint U8 } } }
-        { ChildAgentUpdate Low 0 Trusted Unencoded
-          { AgentInventoryHost Variable { InventoryHost Variable 1 } } }
-        { ImprovedInstantMessage Low 0 Trusted Unencoded
-          { EstateBlock Single { EstateID U32 } }
-          { MetaData Variable { Data Variable 2 } } }
-        { InviteGroupResponse Low 0 Trusted Unencoded
-          { GroupData Single { GroupLimit S32 } } }
-        { RegionInfo Low 0 Trusted Unencoded
-          { RegionInfo5 Variable
-            { ChatWhisperRange F32 } { ChatNormalRange F32 } { ChatShoutRange F32 }
-            { ChatWhisperOffset F32 } { ChatNormalOffset F32 } { ChatShoutOffset F32 }
-            { ChatFlags U32 } }
-          { CombatSettings Variable
-            { CombatFlags U32 } { OnDeath U8 } { DamageThrottle F32 }
-            { RegenerationRate F32 } { InvulnerabilyTime F32 } { DamageLimit F32 } } }
-        { SimStatus Low 0 Trusted Unencoded
-          { SimFlags Single { Flags U64 } } }
-        { TransferInventory Low 0 Trusted Unencoded
-          { ValidationBlock Single { NeedsValidation BOOL } { EstateID U32 } } }
+        { ImprovedInstantMessage Low 0 NotTrusted Unencoded
+          { EstateBlock Single { EstateID U32 } } }
         """;
 
     static string BlockShape(TemplateBlock block) =>
         block.Name + " " + block.Kind + " " + block.Count + " "
         + string.Join(";", block.Fields.Select(field => field.Name + " " + field.Type + " " + field.Size));
 
+    // The committed template must equal libopenmetaverse message for message,
+    // header for header and block for block, except for the blocks listed in
+    // Suffixes, which must end their message.
     static void ValidateExtensions(List<TemplateMessage> reference, List<TemplateMessage> committed)
     {
         var suffixes = Parse(Suffixes).ToDictionary(message => message.Name, StringComparer.Ordinal);
         if (reference.Count != committed.Count)
-            throw new InvalidOperationException("the extended template changed the message count");
+            throw new InvalidOperationException("the committed template changed the message count");
         for (int i = 0; i < reference.Count; i++)
         {
             TemplateMessage original = reference[i];
             TemplateMessage actual = committed[i];
             if (original.Header != actual.Header)
-                throw new InvalidOperationException("the extended template changed a libopenmetaverse header: " + original.Name);
+                throw new InvalidOperationException("the committed template changed a libopenmetaverse header: " + original.Name);
             var expected = original.Blocks.AsEnumerable();
             if (suffixes.TryGetValue(original.Name, out TemplateMessage extra))
                 expected = expected.Concat(extra.Blocks);
             if (!expected.Select(BlockShape).SequenceEqual(actual.Blocks.Select(BlockShape)))
-                throw new InvalidOperationException("the extended template has an unapproved block change: " + original.Name);
+                throw new InvalidOperationException("the committed template has an unapproved block change: " + original.Name);
         }
     }
 
+    // The validator itself: the approved suffix passes, and each single change
+    // to a header, an existing field or the suffix is refused.
     static void CheckExtensionValidation()
     {
-        const string original = "version 2.0 { AlertMessage Low 134 Trusted Unencoded { AlertData Single { Message Variable 1 } } }";
-        const string valid = "version 2.0 { AlertMessage Low 134 Trusted Unencoded { AlertData Single { Message Variable 1 } } { AgentInfo Variable { AgentID LLUUID } } }";
+        const string original = "version 2.0 { ImprovedInstantMessage Low 254 NotTrusted Zerocoded { MessageBlock Single { BinaryBucket Variable 2 } } }";
+        const string valid = "version 2.0 { ImprovedInstantMessage Low 254 NotTrusted Zerocoded { MessageBlock Single { BinaryBucket Variable 2 } } { EstateBlock Single { EstateID U32 } } }";
         var reference = Parse(original);
         ValidateExtensions(reference, Parse(valid));
         foreach (string invalid in new[]
         {
             original,
-            valid.Replace("Low 134", "Low 135"),
-            valid.Replace("Trusted", "NotTrusted"),
-            valid.Replace("Unencoded", "Zerocoded"),
-            valid.Replace("Message Variable 1", "Message Variable 2"),
-            valid.Replace("AgentID LLUUID", "AgentID U32"),
-            valid.Replace("AgentInfo Variable", "AgentInfo Single"),
+            valid.Replace("Low 254", "Low 255"),
+            valid.Replace("NotTrusted", "Trusted"),
+            valid.Replace("Zerocoded", "Unencoded"),
+            valid.Replace("BinaryBucket Variable 2", "BinaryBucket Variable 1"),
+            valid.Replace("EstateID U32", "EstateID S32"),
+            valid.Replace("EstateBlock Single", "EstateBlock Variable"),
+            valid.Replace("{ EstateBlock Single { EstateID U32 } }", "{ EstateBlock Single { EstateID U32 } } { Extra Variable { Data Variable 2 } }"),
         })
         {
             bool rejected = false;
             try { ValidateExtensions(reference, Parse(invalid)); }
             catch (InvalidOperationException) { rejected = true; }
             if (!rejected)
-                throw new InvalidOperationException("extension validator accepted an unapproved template mutation");
+                throw new InvalidOperationException("extension validator accepted an unapproved template change");
         }
     }
 
+    // One packet-extension case per message in Suffixes: the generic encoder
+    // over the committed layout, whose raw bytes must start with the
+    // libopenmetaverse encoding of the same message.
     static void AddExtensions(List<Fixture> list)
     {
-        foreach (TemplateMessage suffix in Parse(Suffixes))
+        List<TemplateMessage> suffixes = Parse(Suffixes);
+        foreach (TemplateMessage suffix in suffixes)
         {
             TemplateMessage original = template.Single(message => message.Name == suffix.Name);
             TemplateMessage extended = extendedTemplate.Single(message => message.Name == suffix.Name);
@@ -112,11 +101,11 @@ internal static partial class PacketCases
                 ["frequency"] = original.Frequency,
                 ["number"] = (int)original.Number,
                 ["has_class"] = hasClass,
-                ["viewer"] = ViewerRevision,
-                ["viewer_source"] = "scripts/messages/message_template.msg",
+                ["tranquillity"] = TranquillityRevision,
+                ["tranquillity_source"] = "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs::SendInstantMessage",
                 ["libopenmetaverse_comparison"] = "raw-prefix-before-zerocoding",
                 ["libopenmetaverse_prefix_bytes"] = prefix.Length,
-                ["extension_source"] = "template-generated; not a captured C# sender",
+                ["extension_source"] = "template-generated; the captured C# sender is fixtures/trailing",
                 ["appended_blocks"] = new JsonArray(suffix.Blocks.Select(block => JsonValue.Create(block.Name)).ToArray()),
             };
             list.Add(new Fixture
@@ -131,6 +120,6 @@ internal static partial class PacketCases
                 RoundTrip = Codec.RoundTrips("packet-extension", "datagram", wire, parms),
             });
         }
-        Console.WriteLine("packet extensions: 8 viewer layouts match the libopenmetaverse raw prefixes; original class comparisons retained.");
+        Console.WriteLine("packet extensions: " + suffixes.Count + " Tranquillity layout matches the libopenmetaverse raw prefix; original class comparisons retained.");
     }
 }

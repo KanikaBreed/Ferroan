@@ -47,19 +47,12 @@ type BuildResult<T> = Result<T, Box<dyn Error>>;
 
 const TEMPLATE: &str = "message_template.msg";
 
-/// Blocks the pinned Second Life viewer template appends to a libopenmetaverse
-/// layout (docs/PROTOCOL.md, "Appended viewer blocks"). They end the message,
-/// in this order, and may be absent on the wire.
-const APPENDED: &[(&str, &[&str])] = &[
-    ("AlertMessage", &["AgentInfo"]),
-    ("AvatarAppearance", &["AttachmentBlock"]),
-    ("ChildAgentUpdate", &["AgentInventoryHost"]),
-    ("ImprovedInstantMessage", &["EstateBlock", "MetaData"]),
-    ("InviteGroupResponse", &["GroupData"]),
-    ("RegionInfo", &["RegionInfo5", "CombatSettings"]),
-    ("SimStatus", &["SimFlags"]),
-    ("TransferInventory", &["ValidationBlock"]),
-];
+/// Blocks Ferroan's template appends to a libopenmetaverse layout
+/// (docs/PROTOCOL.md, "Blocks added to libopenmetaverse"). They end the
+/// message, in this order, and may be absent on the wire. The one entry is
+/// the four bytes Tranquillity's `LLClientView.SendInstantMessage` writes
+/// after `BinaryBucket` at Pin10 `7dbaf74dd6`.
+const APPENDED: &[(&str, &[&str])] = &[("ImprovedInstantMessage", &["EstateBlock"])];
 
 /// Appended blocks that a default message still writes. Tranquillity's
 /// `LLClientView.SendInstantMessage` always writes `EstateID = 0`.
@@ -268,7 +261,7 @@ struct Message {
     zerocoded: bool,
     deprecated: bool,
     blocks: Vec<Block>,
-    /// Blocks appended from the viewer template (always the last ones).
+    /// Blocks appended to the libopenmetaverse layout (always the last ones).
     appended: usize,
     /// Length of the block suffix that may be absent: Variable blocks and
     /// appended blocks, counted back from the end.
