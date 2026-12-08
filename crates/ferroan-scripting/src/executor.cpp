@@ -2358,8 +2358,16 @@ bool looks_like_uuid(const char *text, size_t len) {
 // VM converts a string argument to the declared key parameter at the call, so
 // a literal or a variable agent that is not a UUID arrives as a key holding
 // the script's own bytes, and the pin gates those through UUID.TryParse on
-// the string form (LSLSystemAPI.cs 3325). The scan stays inside the key
-// bound, and a value that is neither shape asks nothing.
+// the string form (LSLSystemAPI.cs 3325). The bytes are measured before
+// they are scanned. The accessor hands back NUL-terminated text and a key
+// carries no public length (lua_LSLUUID is a flag and the text), so the
+// measure is a read-only walk over bytes the script has already
+// materialized: the engine's memory account rejects any allocation past the
+// script's limit, so the walk cannot run away. The UUID scan and every
+// stored copy stay inside the key bound, and a value over the bound or of
+// neither shape asks nothing. A string value would carry its own length
+// through lua_tolstring, but the VM converts a string argument to the
+// declared key parameter, so this call site never sees one.
 bool agent_parses(lua_State *L) {
     uint8_t type = luaSL_lsl_type(L, 1);
     if (type != static_cast<uint8_t>(LSLIType::LST_KEY) &&

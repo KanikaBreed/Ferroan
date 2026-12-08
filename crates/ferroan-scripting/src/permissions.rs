@@ -569,6 +569,39 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A `run_time_permissions` that faults returns the engine's fault text,
+    /// and the fault does not seal: the engine destroys and resets the
+    /// handler thread on every fault return (Script.cpp `destroyHandlerThread`
+    /// - `lua_resetthread`, the handler no longer active), so nothing carries
+    /// a half-run handler into a later dispatch. The spent question - not the
+    /// seal - is what refuses the next answer: a sealed session would answer
+    /// with the seal's own text. The faulting call is an unregistered
+    /// builtin, which the session environment faults on with its generic
+    /// runtime-error text.
+    #[test]
+    fn a_faulted_run_time_permissions_spends_the_question_without_sealing() {
+        let script = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) { llSleep(100.0); }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .open_permissions(16, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        let err = thread
+            .answer_permissions(16, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "runtime error");
+        let err = thread
+            .answer_permissions(16, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "no question is pending");
+        assert!(thread.close_permissions(16).unwrap());
+        thread.stop().unwrap();
+    }
+
     /// The host-supplied key is bounded before it is copied: a task key past
     /// [`PERMS_KEY_BYTES`] is refused with the Rust-side reason — the shim's
     /// own rejection text is different, so the equality pins the refusal to
