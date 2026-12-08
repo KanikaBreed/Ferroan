@@ -28,9 +28,12 @@
 //! Q245 (P4.11), whose reset ends a grant. `llGetPermissions`,
 //! `llTakeControls` and `llRequestPermissions` are not implemented in
 //! Ferroan's engine environment, so `permissions.lsl` has no run to compare
-//! until Q246 lands, and this row's Rust side is the recording-side match
-//! below. Q246 adds the run compare against this file; its expected values
-//! are the recording, not the C# lines the plan cites.
+//! until Q246 lands. What this branch delivers of the row's "Rust matches
+//! that file" is the recording-side match below; whether the row is
+//! re-scoped to the recording or held blocked on P4.12 until the grants
+//! land is the manager's call, recorded in docs/found/Q264.md. Q246 adds
+//! the run compare against this file; its expected values are the
+//! recording, not the C# lines the plan cites.
 
 #![cfg(test)]
 
