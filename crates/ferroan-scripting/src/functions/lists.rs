@@ -1444,10 +1444,11 @@ mod tests {
     /// then 290-292 drives `end` down to -1 and 296-298 raises `start` to 0,
     /// so the inclusive slice at the foot of the branch runs past the end. The
     /// helper answers before the clamps, and this pins it over the shape of
-    /// every path the pin takes on an empty list. None of the five calls of
-    /// this row reaches it — `iwMatchList` asks from 0 or from `len1 - len2`
-    /// under its `len1 >= len2` test, and `iwReverseList` returns at a length
-    /// of one or less — but `GetSublist` is the shared helper
+    /// every path the pin takes on an empty list. Of the five calls of this
+    /// row only `iwMatchList` and `iwReverseList` reach the helper, and
+    /// neither reaches it with an empty list: `iwMatchList` answers an empty
+    /// side before its switch, and `iwReverseList` returns at a length of one
+    /// or less before it asks for a block. `GetSublist` is the shared helper
     /// `llGetSubList` and `llDeleteSubList` call, so its totality is pinned
     /// here rather than left to those rows.
     #[test]
