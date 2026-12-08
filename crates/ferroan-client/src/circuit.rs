@@ -3422,6 +3422,27 @@ impl CircuitServer {
         }
     }
 
+    /// Where a deliverer outside the serves reads this listener's chat seats
+    /// at the moment it delivers: every live circuit seated for chat then,
+    /// or nobody before [`Self::enable_chat`] or once the server is gone. The
+    /// source holds the server weakly, so it never keeps the socket open.
+    pub fn chat_audience_source(&self) -> crate::chat::AudienceSource {
+        let inner = Arc::downgrade(&self.inner);
+        Arc::new(move || {
+            let chat = inner.upgrade().and_then(|inner| {
+                inner
+                    .chat
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone()
+            });
+            match chat {
+                Some(chat) => chat.audience(),
+                None => crate::chat::ChatAudience::empty(),
+            }
+        })
+    }
+
     /// Record the login pose and name. A valid UseCircuitCode seats the viewer for chat.
     /// `owner` is the circuit generation. A view child already seated keeps its pose.
     pub fn attach_chat(&self, agent: Uuid, name: String, position: [f32; 3], owner: Uuid) {

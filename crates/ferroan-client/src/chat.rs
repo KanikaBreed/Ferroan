@@ -223,7 +223,8 @@ impl ChatAudience {
         ChatAudience(Arc::new(HashMap::new()))
     }
 
-    pub(crate) fn seated_ids(&self) -> Vec<Uuid> {
+    /// The agents seated in this audience, for the caller's pose lookup.
+    pub fn seated_ids(&self) -> Vec<Uuid> {
         self.0.keys().copied().collect()
     }
 
@@ -301,6 +302,49 @@ impl ChatAudience {
                 seat.send(ViewerBound::Chat(packet.clone()));
             }
         }
+    }
+}
+
+/// Where a caller outside the circuit serves reads the region's chat
+/// audience when it delivers: the seats of the live circuits at that moment,
+/// not a snapshot taken earlier. A say made later than the region start
+/// (a script resumed after a sleep) reaches a viewer who arrived in between,
+/// as the pin's `ChatModule` checks each present avatar when the say is
+/// made (`ChatModule.cs` 451-456).
+pub type AudienceSource = Arc<dyn Fn() -> ChatAudience + Send + Sync>;
+
+/// One listener seated on its own seat map, outside any circuit serve. A
+/// region's seats come from its live circuits; this is for a caller that
+/// checks what an object say delivered without a viewer circuit (tests in
+/// the crates that deliver object says).
+#[doc(hidden)]
+pub struct ChatListener {
+    seat: ChatSeat,
+}
+
+#[doc(hidden)]
+impl ChatListener {
+    /// Seat `agent` under `name` on a new seat map.
+    pub fn seat(agent: Uuid, name: &str) -> Self {
+        ChatListener {
+            seat: RegionChat::new().seat(agent, name.to_owned()),
+        }
+    }
+
+    /// The seat map's audience now: this listener alone.
+    pub fn audience(&self) -> ChatAudience {
+        self.seat.hub.audience()
+    }
+
+    /// The chat packets that reached this listener so far, in order.
+    pub fn take(&mut self) -> Vec<ChatFromSimulator> {
+        let mut packets = Vec::new();
+        while let Ok(bound) = self.seat.rx.try_recv() {
+            if let ViewerBound::Chat(packet) = bound {
+                packets.push(packet);
+            }
+        }
+        packets
     }
 }
 

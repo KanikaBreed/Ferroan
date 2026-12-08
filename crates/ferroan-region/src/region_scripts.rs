@@ -87,13 +87,15 @@
 //   Source/OpenSim.Framework/TaskInventoryItem.cs
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/Chat/ChatModule.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   OpenMetaverse.Types/Enums.cs (InventoryType.LSL)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // The walk follows the scene inventory files, the running-flag gate, the
 // stored `DisableScripts` gate and the missing-asset skip the scene's
-// `CreateScriptInstance` and the scheduler name, and the `llSay`-to-scene-
-// chat path the engine's `LSLSystemAPI` names. The C# sources are not copied.
+// `CreateScriptInstance` and the scheduler name, the `llSay`-to-scene-chat
+// path the engine's `LSLSystemAPI` names, and `ChatModule`'s check of each
+// present avatar when a say is made. The C# sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -123,9 +125,14 @@
 //! resume, the rest of a long start). Each item's sink runs on the script
 //! thread and only queues the note on [`START_CHAT_QUEUE`]; one delivery
 //! thread takes the notes in order and builds each channel-0 say's packet
-//! once, so the script thread never waits on the frame. At a fresh start no
-//! viewer circuit exists, so the audience is empty: the packet is built and
-//! queued nowhere until the chat wiring supplies seats, a later row.
+//! once, so the script thread never waits on the frame. Each delivery reads
+//! the audience when it delivers: the circuits seated for chat at that
+//! moment ([`StartChat::set_audience`]) and their scene poses from the
+//! frame, as the pin's `ChatModule` checks every present avatar's position
+//! when the say is made (`ChatModule.cs` 451-456). A viewer who arrived
+//! while a script slept hears what the script says after it wakes. At the
+//! fresh start itself no viewer circuit exists yet, so the start's own says
+//! reach nobody.
 //!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
@@ -139,10 +146,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
-use ferroan_client::{ChatAudience, deliver_script_say};
+use ferroan_client::{AudienceSource, ChatAudience, deliver_script_say};
 use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
 use ferroan_scene::{
     HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
@@ -196,8 +203,13 @@ struct Route {
     worker: JoinHandle<()>,
 }
 
-/// The started items' chat route: the bounded queue their sinks feed, and
-/// the count of channel-0 packets the delivery thread built from it.
+/// Where the delivery thread reads the audience. Empty until the region has
+/// its circuit listener; the walk runs before the listener is bound.
+type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
+
+/// The started items' chat route: the bounded queue their sinks feed, the
+/// audience it delivers to, and the count of channel-0 packets the delivery
+/// thread built from it.
 ///
 /// The route is region-scoped: the region opens it before the walk, keeps
 /// it while the region runs (a held session's later drives still say
@@ -206,6 +218,7 @@ struct Route {
 /// with scripts disabled, no LSL item or only stopped items starts none.
 pub struct StartChat {
     frame: Weak<TerrainFrame>,
+    audience: SharedAudience,
     built: Arc<AtomicUsize>,
     route: Option<Route>,
     /// The route was opened once. It is never opened again: after a
@@ -219,6 +232,7 @@ impl StartChat {
     pub fn new(frame: &Arc<TerrainFrame>) -> Self {
         StartChat {
             frame: Arc::downgrade(frame),
+            audience: Arc::new(Mutex::new(None)),
             built: Arc::new(AtomicUsize::new(0)),
             route: None,
             tried: false,
@@ -234,11 +248,12 @@ impl StartChat {
             let (tx, rx) = sync_channel::<ChatMsg>(START_CHAT_QUEUE);
             let stop = Arc::new(AtomicBool::new(false));
             let weak = self.frame.clone();
+            let audience = Arc::clone(&self.audience);
             let counter = Arc::clone(&self.built);
             let seen = Arc::clone(&stop);
             let spawned = std::thread::Builder::new()
                 .name("ferroan-start-chat".to_owned())
-                .spawn(move || deliver_notes(&rx, &weak, &counter, &seen));
+                .spawn(move || deliver_notes(&rx, &weak, &audience, &counter, &seen));
             match spawned {
                 Ok(worker) => self.route = Some(Route { tx, stop, worker }),
                 Err(error) => tracing::error!(
@@ -247,6 +262,17 @@ impl StartChat {
             }
         }
         self.route.as_ref()
+    }
+
+    /// Deliver to `source`'s audience from now on. Each delivery calls it
+    /// for the seats live at that moment, so a viewer seated after the
+    /// region start hears the later says of a script resumed after a sleep.
+    /// Before this is called the audience is empty.
+    pub fn set_audience(&self, source: AudienceSource) {
+        *self
+            .audience
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(source);
     }
 
     /// The delivery thread is running.
@@ -317,6 +343,7 @@ impl Drop for StartChat {
 fn deliver_notes(
     rx: &Receiver<ChatMsg>,
     frame: &Weak<TerrainFrame>,
+    audience: &Mutex<Option<AudienceSource>>,
     built: &AtomicUsize,
     stop: &AtomicBool,
 ) {
@@ -337,7 +364,11 @@ fn deliver_notes(
                 let Some(frame) = frame.upgrade() else {
                     continue;
                 };
-                let count = deliver_start_says(&frame, part_id, &says);
+                let source = audience
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone();
+                let count = deliver_start_says(&frame, source.as_ref(), part_id, &says);
                 built.fetch_add(count, Ordering::AcqRel);
             }
             RegionNote::Fault(reason) => {
@@ -455,24 +486,43 @@ pub async fn start_loaded_scripts(
 
 /// Route one drive's says through the object-say path, carrying the source
 /// prim. Channel 0 only: `object_say` answers another channel `Ok(None)`
-/// and queues nothing, as the pin's chat does. At a fresh start no viewer
-/// circuit exists, so the audience is empty: the packet is built and queued
-/// nowhere until the chat wiring supplies the seats, a later row. Returns
-/// the number of channel-0 says that built a packet.
-fn deliver_start_says(frame: &TerrainFrame, part_id: Uuid, says: &[HostSay]) -> usize {
+/// and queues nothing, as the pin's chat does. The audience is read now:
+/// the seats `source` reports at this moment and their poses from the
+/// frame, so the say-range check uses where each viewer is when the say is
+/// delivered (`ChatModule.cs` 451-456). No source, or no seat, is nobody.
+/// This runs on the delivery thread, a plain thread, so it may block on the
+/// frame; the script thread never waits on it. Returns the number of
+/// channel-0 says that built a packet.
+fn deliver_start_says(
+    frame: &TerrainFrame,
+    source: Option<&AudienceSource>,
+    part_id: Uuid,
+    says: &[HostSay],
+) -> usize {
+    let audience = source.map_or_else(ChatAudience::empty, |source| source());
+    let seated = audience.seated_ids();
+    let places = if seated.is_empty() {
+        HashMap::new()
+    } else {
+        match frame
+            .chat_positions(&seated)
+            .and_then(ferroan_scene::Pending::blocking_wait)
+        {
+            Ok(places) => places,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: region start: chat positions for part {part_id} failed: {error}"
+                );
+                HashMap::new()
+            }
+        }
+    };
     let mut built = 0;
     for say in says {
         // The engine's strings are UTF-8 after the asset conversion; the
         // lossy read only bounds a say the engine never produced.
         let message = String::from_utf8_lossy(&say.message);
-        match deliver_script_say(
-            frame,
-            &ChatAudience::empty(),
-            &HashMap::new(),
-            part_id,
-            say.channel,
-            &message,
-        ) {
+        match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,
             Ok(None) => {}
             Err(error) => {
@@ -575,6 +625,7 @@ mod tests {
     use axum::extract::Path;
     use axum::http::{StatusCode, header};
     use axum::response::IntoResponse;
+    use ferroan_client::ChatListener;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -797,6 +848,103 @@ mod tests {
             }
         ));
         wait_built(&chat, 2).await;
+    }
+
+    /// A viewer seated while a started item sleeps hears what the item says
+    /// after it wakes: the delivery reads the seats and their scene poses
+    /// when it delivers, as the pin's `ChatModule` checks each present
+    /// avatar when the say is made (`ChatModule.cs` 451-456). The say made
+    /// before the sleep, while nobody was seated, reached nobody, and the
+    /// viewer receives the later say once, as the prim's packet.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_who_arrives_during_a_sleep_hears_the_resumed_say() {
+        let source = b"default { state_entry() { llSay(0, \"before\"); llSleep(1.0); llSay(0, \"after\"); } }";
+        let asset = Uuid::from_u128(121);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let part_id = Uuid::from_u128(122);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(123);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.items.push(lsl_item(Uuid::from_u128(124), asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        // The region's seats: nobody until the viewer arrives.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        let mut chat = StartChat::new(&frame);
+        {
+            let seats = Arc::clone(&seats);
+            chat.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        server.abort();
+        assert!(matches!(
+            records[0].outcome,
+            RegionScriptOutcome::Started {
+                finished: false,
+                ..
+            }
+        ));
+        // "before" is built while nobody is seated.
+        wait_built(&chat, 1).await;
+
+        // The viewer arrives during the sleep, 5 m from the prim.
+        let viewer = Uuid::from_u128(125);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert!(
+            chat.built() == 1,
+            "the sleep ended before the viewer was seated"
+        );
+
+        wait_built(&chat, 2).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert_eq!(heard.len(), 1, "the viewer heard {heard:?}");
+        let packet = &heard[0];
+        assert_eq!(
+            ferroan_protocol::field_str(&packet.chat_data.message),
+            "after"
+        );
+        assert_eq!(packet.chat_data.source_id, part_id);
+        assert_eq!(packet.chat_data.source_type, 2);
+        chat.close();
     }
 
     /// Closing the route joins its delivery thread. A held session that

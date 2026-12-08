@@ -294,6 +294,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     {
         tracing::warn!("ferroan-region: datagram capture did not open: {error}");
     }
+    // The started items' later says (a script resumed after a sleep) go to
+    // the circuits seated for chat when each say is delivered, so a viewer
+    // who arrives while a script sleeps hears it (ChatModule.cs 451-456).
+    if let Some(chat) = &start_chat {
+        chat.set_audience(circuit.chat_audience_source());
+    }
     let listener = TcpListener::bind(config.http_bind).await?;
     let metrics_listener = match config.monitoring.metrics_listen {
         Some(listen) => Some(TcpListener::bind(listen).await?),

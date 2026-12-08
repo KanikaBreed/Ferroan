@@ -603,9 +603,10 @@ impl<T> Pending<T> {
         self.0.await.map_err(|_| TerrainError::Stopped)
     }
 
-    /// Block this thread for the answer. Tests only: it panics on a tokio worker.
-    #[cfg(test)]
-    pub(crate) fn blocking_wait(self) -> Result<T, TerrainError> {
+    /// Block this thread for the answer. For a plain thread off the async
+    /// runtime only (a delivery thread, a test): it panics on a tokio
+    /// worker. A frame that stopped first is [`TerrainError::Stopped`].
+    pub fn blocking_wait(self) -> Result<T, TerrainError> {
         self.0.blocking_recv().map_err(|_| TerrainError::Stopped)
     }
 }

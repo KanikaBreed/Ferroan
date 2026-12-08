@@ -18,7 +18,7 @@ A local teleport sends its start immediately and queues its landing behind previ
 
 ## Chat
 
-A validated `UseCircuitCode` registers a local-chat listener. Each chat line retains its recipients while the frame supplies their positions. An object say on channel 0 is queued on those seats, and the circuit sends that `ChatFromSimulator`. `the_default_script_matches_the_phlox_recording` runs the default script and compares the datagram the near viewer's circuit sends with the one the pin's `LLClientView.SendChatMessage` makes of the call a real Phlox engine and the pin's `ChatModule` gave that viewer; the far viewer must get nothing (`fixtures/script-oracle/default.txt`, written by `tools/script-oracle`, P4.19).
+A validated `UseCircuitCode` registers a local-chat listener. Each chat line retains its recipients while the frame supplies their positions. An object say on channel 0 is queued on those seats, and the circuit sends that `ChatFromSimulator`. `CircuitServer::chat_audience_source` gives a deliverer outside the serves the seats live at the moment it delivers (the region's start chat uses it for a script's later says); it holds the server weakly. `the_default_script_matches_the_phlox_recording` runs the default script and compares the datagram the near viewer's circuit sends with the one the pin's `LLClientView.SendChatMessage` makes of the call a real Phlox engine and the pin's `ChatModule` gave that viewer; the far viewer must get nothing (`fixtures/script-oracle/default.txt`, written by `tools/script-oracle`, P4.19).
 
 ## Seed capability and event queue
 
