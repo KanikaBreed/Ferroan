@@ -239,7 +239,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // item is fetched, compiled and started here, before the region
     // advertises itself. A fetch failure skips the item, as the pin's
     // StoreScriptError does. Until Phase 5 supplies parcel script rules,
-    // the parcel allows the script.
+    // the parcel allows the script. The started items' chat route stays
+    // open while the region runs, for the says of their later drives, and
+    // is closed on shutdown; on an early return its drop closes it.
+    let mut start_chat = None;
     if let Some(frame) = &terrain {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -250,13 +253,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let scripts_disabled = region_settings
             .as_deref()
             .is_some_and(|settings| settings.disable_scripts);
+        let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
             assets.as_ref(),
             scripts_disabled,
+            &mut chat,
         )
         .await;
         ferroan_region::region_scripts::log_summary(&records);
+        start_chat = Some(chat);
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let region_environment = load_stored_environment(&config).await?;
@@ -576,6 +582,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         tracing::error!("ferroan-region: deregistration failed: {error}");
     } else {
         tracing::info!("ferroan-region: deregistered");
+    }
+    // No viewer is left to hear the started items' later says.
+    if let Some(mut chat) = start_chat.take() {
+        chat.close();
     }
     let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
     finish_region(outcome, deregistered, saved)

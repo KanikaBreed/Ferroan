@@ -137,9 +137,10 @@
 //! copied. No thread is spawned per item.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Weak};
+use std::thread::JoinHandle;
 
 use ferroan_client::{ChatAudience, deliver_script_say};
 use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
@@ -179,54 +180,111 @@ struct ChatNote {
     note: RegionNote,
 }
 
+/// What the delivery thread takes off the queue: a note, or the wake
+/// [`StartChat::close`] sends so a thread waiting on an empty queue sees
+/// the stop.
+enum ChatMsg {
+    Note(ChatNote),
+    Stop,
+}
+
+/// The open route: the queue's sending end, the stop flag and the delivery
+/// thread's handle.
+struct Route {
+    tx: SyncSender<ChatMsg>,
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
 /// The started items' chat route: the bounded queue their sinks feed, and
 /// the count of channel-0 packets the delivery thread built from it.
+///
+/// The route is region-scoped: the region opens it before the walk, keeps
+/// it while the region runs (a held session's later drives still say
+/// through it) and closes it on shutdown. Its one delivery thread is only
+/// spawned when the walk hands the first item to the frame, so a region
+/// with scripts disabled, no LSL item or only stopped items starts none.
 pub struct StartChat {
-    tx: Option<SyncSender<ChatNote>>,
+    frame: Weak<TerrainFrame>,
     built: Arc<AtomicUsize>,
+    route: Option<Route>,
+    /// The route was opened once. It is never opened again: after a
+    /// failed spawn or a close the sinks drop their notes.
+    tried: bool,
 }
 
 impl StartChat {
-    /// Open the route and its one delivery thread. The thread holds the
-    /// frame weakly, so it never keeps the region alive, and it ends once
-    /// every sink is gone: when the script thread drops its sessions. A
-    /// thread that cannot start leaves the route closed; the sinks then
-    /// drop their notes with one error line here.
-    pub fn open(frame: &Arc<TerrainFrame>) -> Self {
-        let (tx, rx) = sync_channel::<ChatNote>(START_CHAT_QUEUE);
-        let built = Arc::new(AtomicUsize::new(0));
-        let weak = Arc::downgrade(frame);
-        let counter = Arc::clone(&built);
-        let spawned = std::thread::Builder::new()
-            .name("ferroan-start-chat".to_owned())
-            .spawn(move || deliver_notes(&rx, &weak, &counter));
-        match spawned {
-            Ok(_detached) => StartChat {
-                tx: Some(tx),
-                built,
-            },
-            Err(error) => {
-                tracing::error!(
+    /// A closed route for the region's frame. Nothing is spawned yet. The
+    /// route holds the frame weakly, so it never keeps the region alive.
+    pub fn new(frame: &Arc<TerrainFrame>) -> Self {
+        StartChat {
+            frame: Arc::downgrade(frame),
+            built: Arc::new(AtomicUsize::new(0)),
+            route: None,
+            tried: false,
+        }
+    }
+
+    /// Spawn the delivery thread on first use. A thread that cannot start
+    /// leaves the route closed with one error line; the sinks then drop
+    /// their notes.
+    fn open(&mut self) -> Option<&Route> {
+        if !self.tried {
+            self.tried = true;
+            let (tx, rx) = sync_channel::<ChatMsg>(START_CHAT_QUEUE);
+            let stop = Arc::new(AtomicBool::new(false));
+            let weak = self.frame.clone();
+            let counter = Arc::clone(&self.built);
+            let seen = Arc::clone(&stop);
+            let spawned = std::thread::Builder::new()
+                .name("ferroan-start-chat".to_owned())
+                .spawn(move || deliver_notes(&rx, &weak, &counter, &seen));
+            match spawned {
+                Ok(worker) => self.route = Some(Route { tx, stop, worker }),
+                Err(error) => tracing::error!(
                     "ferroan-region: region start: chat delivery thread did not start: {error}"
-                );
-                StartChat { tx: None, built }
+                ),
             }
+        }
+        self.route.as_ref()
+    }
+
+    /// The delivery thread is running.
+    pub fn is_open(&self) -> bool {
+        self.route.is_some()
+    }
+
+    /// Close the route and join its thread. Notes still queued are not
+    /// delivered, and a sink that queues afterwards finds the route
+    /// disconnected and drops its note. Closing twice does nothing.
+    pub fn close(&mut self) {
+        self.tried = true;
+        let Some(Route { tx, stop, worker }) = self.route.take() else {
+            return;
+        };
+        stop.store(true, Ordering::Release);
+        // A full queue means the thread is busy and sees the flag after
+        // its current note; an empty one needs the wake.
+        let _ = tx.try_send(ChatMsg::Stop);
+        drop(tx);
+        if worker.join().is_err() {
+            tracing::error!("ferroan-region: region start: chat delivery thread panicked");
         }
     }
 
     /// The sink one started item hands its notes to. It queues and returns:
     /// it runs on the script thread, which the frame may be waiting for.
-    fn sink(&self, part_id: Uuid, item_id: Uuid) -> RegionSink {
-        let tx = self.tx.clone();
+    fn sink(&mut self, part_id: Uuid, item_id: Uuid) -> RegionSink {
+        let tx = self.open().map(|route| route.tx.clone());
         Box::new(move |note| {
             let Some(tx) = tx.as_ref() else {
                 return;
             };
-            match tx.try_send(ChatNote {
+            match tx.try_send(ChatMsg::Note(ChatNote {
                 part_id,
                 item_id,
                 note,
-            }) {
+            })) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => {}
                 Err(TrySendError::Full(_)) => drop_bound(
                     SCRIPT_START_CHAT_QUEUE,
@@ -247,15 +305,33 @@ impl StartChat {
     }
 }
 
-/// The delivery thread: every queued note in order, each say once. A fault
-/// a later drive met is logged; the session closed with it.
-fn deliver_notes(rx: &Receiver<ChatNote>, frame: &Weak<TerrainFrame>, built: &AtomicUsize) {
-    while let Ok(ChatNote {
-        part_id,
-        item_id,
-        note,
-    }) = rx.recv()
-    {
+impl Drop for StartChat {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// The delivery thread: every queued note in order, each say once, until
+/// the route closes. A fault a later drive met is logged; the session
+/// closed with it.
+fn deliver_notes(
+    rx: &Receiver<ChatMsg>,
+    frame: &Weak<TerrainFrame>,
+    built: &AtomicUsize,
+    stop: &AtomicBool,
+) {
+    while let Ok(msg) = rx.recv() {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let ChatMsg::Note(ChatNote {
+            part_id,
+            item_id,
+            note,
+        }) = msg
+        else {
+            return;
+        };
         match note {
             RegionNote::Says(says) => {
                 let Some(frame) = frame.upgrade() else {
@@ -294,23 +370,14 @@ fn deliver_notes(rx: &Receiver<ChatNote>, frame: &Weak<TerrainFrame>, built: &At
 /// way. Each fetched source goes to [`TerrainFrame::start_region_script`]
 /// with the parcel's answer: the parcel allows the script until Phase 5
 /// supplies parcel script rules. Every say a started item makes, now or on
-/// a later drive, is routed through the object-say path by one delivery
-/// thread ([`StartChat`]).
+/// a later drive, is routed through the object-say path by `chat`'s one
+/// delivery thread, which the first started item opens. The caller keeps
+/// `chat` for the region's life and closes it on shutdown.
 pub async fn start_loaded_scripts(
-    frame: &Arc<TerrainFrame>,
-    assets: Option<&AssetClient>,
-    scripts_disabled: bool,
-) -> Vec<RegionStartRecord> {
-    let chat = StartChat::open(frame);
-    start_loaded_scripts_with(frame, assets, scripts_disabled, &chat).await
-}
-
-/// [`start_loaded_scripts`] on a chat route the caller opened.
-pub async fn start_loaded_scripts_with(
     frame: &TerrainFrame,
     assets: Option<&AssetClient>,
     scripts_disabled: bool,
-    chat: &StartChat,
+    chat: &mut StartChat,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
     if scripts_disabled {
@@ -631,8 +698,8 @@ mod tests {
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let chat = StartChat::open(&frame);
-        let records = start_loaded_scripts_with(&frame, Some(&assets), false, &chat).await;
+        let mut chat = StartChat::new(&frame);
+        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
         server.abort();
 
         assert_eq!(records.len(), 3);
@@ -718,8 +785,8 @@ mod tests {
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let chat = StartChat::open(&frame);
-        let records = start_loaded_scripts_with(&frame, Some(&assets), false, &chat).await;
+        let mut chat = StartChat::new(&frame);
+        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
         server.abort();
 
         assert!(matches!(
@@ -730,6 +797,58 @@ mod tests {
             }
         ));
         wait_built(&chat, 2).await;
+    }
+
+    /// Closing the route joins its delivery thread. A held session that
+    /// says after the close finds the route disconnected: the say is
+    /// dropped, nothing panics, and no packet is built.
+    #[tokio::test]
+    async fn closing_the_route_ends_its_thread() {
+        let source =
+            b"default { state_entry() { llSay(0, \"a\"); llSleep(0.5); llSay(0, \"b\"); } }";
+        let asset = Uuid::from_u128(111);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(112);
+        part.owner_id = Uuid::from_u128(113);
+        part.items.push(lsl_item(Uuid::from_u128(114), asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let mut chat = StartChat::new(&frame);
+        assert!(!chat.is_open(), "nothing is spawned before the walk");
+        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        server.abort();
+        assert!(matches!(
+            records[0].outcome,
+            RegionScriptOutcome::Started {
+                finished: false,
+                ..
+            }
+        ));
+        assert!(chat.is_open(), "the started item opened the route");
+        wait_built(&chat, 1).await;
+        chat.close();
+        assert!(!chat.is_open());
+        // The sleep ends and "b" is said into the closed route.
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        assert_eq!(chat.built(), 1, "a say after the close was delivered");
+        chat.close();
     }
 
     /// A region whose stored settings carry `DisableScripts` starts
@@ -764,10 +883,15 @@ mod tests {
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let records = start_loaded_scripts(&frame, Some(&assets), true).await;
+        let mut chat = StartChat::new(&frame);
+        let records = start_loaded_scripts(&frame, Some(&assets), true, &mut chat).await;
         server.abort();
 
         assert!(records.is_empty(), "nothing is offered or started");
+        assert!(
+            !chat.is_open(),
+            "no chat thread is spawned for a disabled region"
+        );
         assert!(
             fetched.lock().unwrap().is_empty(),
             "no asset is fetched while scripts are disabled"
@@ -810,9 +934,14 @@ mod tests {
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let records = start_loaded_scripts(&frame, Some(&assets), false).await;
+        let mut chat = StartChat::new(&frame);
+        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
         server.abort();
 
+        assert!(
+            !chat.is_open(),
+            "no chat thread is spawned when no item reached the frame"
+        );
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].outcome, RegionScriptOutcome::FetchFailed);
         assert_eq!(records[1].outcome, RegionScriptOutcome::MissingAsset);
