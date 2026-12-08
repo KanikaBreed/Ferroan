@@ -45,7 +45,7 @@
 //! inline on the script thread: the pin's shim defers such calls off the
 //! interpreter (`SyscallShim.cs` `Defer` 1125-1150) and the scheduler's lane
 //! runs them on dedicated threads, so a slow service stalls only the script
-//! that asked (`PhloxExecutionScheduler.cs` 184-190). This module is the
+//! that asked (`PhloxExecutionScheduler.cs` 185-190). This module is the
 //! scheduler side of that lane: the queues, the workers, the deadline and its
 //! sweep, the failure value, the async lane's cap of six in flight, and the
 //! sequence guard that keeps a late answer from landing in a later syscall.
@@ -54,12 +54,12 @@
 //!
 //!   * The **service lane** (`Defer`) runs the calls that may reach a service
 //!     (`iwGetAgentData`, `llReadKeyValue`). A call carries a deadline
-//!     (`ServiceCallTimeoutMs` 35000, line 198) and a failure value; a worker
-//!     runs it (`ServiceLoop`/`RunServiceCall` 1147-1197), at most
-//!     `ServiceCallThreads` (4, line 199) live threads started on demand and
-//!     exiting after `ServiceThreadIdleMs` (30000, line 200) idle. The
+//!     (`ServiceCallTimeoutMs` 35000, line 199) and a failure value; a worker
+//!     runs it (`ServiceLoop`/`RunServiceCall` 1149-1196), at most
+//!     `ServiceCallThreads` (4, line 200) live threads started on demand and
+//!     exiting after `ServiceThreadIdleMs` (30000, line 201) idle. The
 //!     scheduler thread sweeps the deadline (`ProcessServiceDeadlines`
-//!     1199-1217): a call past its deadline resumes the script with the
+//!     1199-1216): a call past its deadline resumes the script with the
 //!     function's failure value, and the late answer is then dropped by the
 //!     sequence number.
 //!   * The **async lane** (`RunAsync`, `SyscallShim.cs` 1086-1106) runs the
@@ -67,10 +67,10 @@
 //!     value: drain workers, at most `MAX_ASYNC_WORKERS` (6, line 209) in
 //!     flight, dequeue in strict FIFO order and exit when the queue empties
 //!     (`PerformAsyncCall`/`EnsureAsyncWorker`/`DrainAsyncQueue`
-//!     3480-3514).
+//!     3480-3523).
 //!
-//! Both post their answer onto one return queue (`m_SyscallReturns` 179, the
-//! `SyscallReturn` record 182) that the scheduler thread drains with the pin's
+//! Both post their answer onto one return queue (`m_SyscallReturns` 180, the
+//! `SyscallReturn` record 183) that the scheduler thread drains with the pin's
 //! guards (`ProcessSyscallReturns` 3033-3078): skip a return whose script is
 //! gone, whose script is not parked in a syscall, or whose sequence number no
 //! longer matches. The answer's delay parks the script on the sleep heap; a
@@ -123,16 +123,16 @@ fn lane_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Service lane threads, the pin's `ServiceCallThreads` code default
-/// (`PhloxExecutionScheduler.cs` 199). The recording's `threads` line is this.
+/// (`PhloxExecutionScheduler.cs` 200). The recording's `threads` line is this.
 pub const SERVICE_CALL_THREADS: usize = 4;
 
 /// Service lane deadline in milliseconds, the pin's `ServiceCallTimeoutMs`
-/// code default (`PhloxExecutionScheduler.cs` 198). The recording's `timeout`
+/// code default (`PhloxExecutionScheduler.cs` 199). The recording's `timeout`
 /// and `deadline-delta` lines are this.
 pub const SERVICE_CALL_TIMEOUT_MS: u64 = 35_000;
 
 /// A service worker exits after this many idle milliseconds, the pin's
-/// `ServiceThreadIdleMs` (`PhloxExecutionScheduler.cs` 200).
+/// `ServiceThreadIdleMs` (`PhloxExecutionScheduler.cs` 201).
 pub const SERVICE_THREAD_IDLE_MS: u64 = 30_000;
 
 /// Async lane workers in flight, the pin's `MAX_ASYNC_WORKERS`
@@ -273,9 +273,12 @@ pub enum LaneKind {
 pub struct LaneRegistration {
     /// Which lane the pin's shim routes this function to.
     pub kind: LaneKind,
-    /// The failure value the script resumes with when the deadline wins
-    /// (`SyscallShim.cs` 5846 and 6916: `""` for `iwGetAgentData` and
-    /// `llReadKeyValue`). Unused on the async lane, which has no deadline.
+    /// The failure value the script resumes with when the deadline wins.
+    /// The pin's `iwGetAgentData` defers with `""` (`SyscallShim.cs` 5846);
+    /// its `llReadKeyValue` defers with `NULL_KEY`, the all-zero key
+    /// (`SyscallShim.cs` 6916). The async lane has no deadline and never uses
+    /// this. The Ferroan stand-in registers `""` so the reproduced `T1 []`
+    /// line matches the recording.
     pub failure: LaneAnswer,
     /// The body the worker runs.
     pub body: LaneBody,
@@ -283,7 +286,7 @@ pub struct LaneRegistration {
 
 /// One call the lane holds, shared between the queue a worker dequeues and the
 /// outstanding list the sweep reads (the pin's one `DeferredServiceCall`
-/// object, `SyscallContext.cs` 55-114). The `done` flag is the pin's
+/// object, `SyscallContext.cs` 85-105). The `done` flag is the pin's
 /// `m_done`, flipped by `TryFinish` so the worker and the sweep do not both
 /// deliver.
 pub(crate) struct LaneCall {
@@ -317,7 +320,7 @@ impl LaneCall {
     }
 }
 
-/// A posted return (`m_SyscallReturns` 179, the `SyscallReturn` record 182):
+/// A posted return (`m_SyscallReturns` 180, the `SyscallReturn` record 183):
 /// the answer a worker or the sweep posted for one call, awaiting the guarded
 /// apply.
 #[derive(Clone, Debug)]
@@ -423,21 +426,21 @@ impl LaneClock {
 /// scheduler-thread-agnostic half (`m_ServiceQueue`, `m_AsyncQueue`,
 /// `m_SyscallReturns`, the thread counts and `SyscallContext.NextSeq`).
 pub(crate) struct LaneCore {
-    /// The service lane queue (`m_ServiceQueue` 191).
+    /// The service lane queue (`m_ServiceQueue` 192).
     service_queue: Mutex<VecDeque<Arc<LaneCall>>>,
-    /// Rouses one idle service worker (`m_ServiceSignal` 192). The queue mutex
+    /// Rouses one idle service worker (`m_ServiceSignal` 193). The queue mutex
     /// serialises the push against the wait, so a wake is never lost: a worker
     /// checks the queue under the lock before it waits.
     service_signal: Condvar,
-    /// Live service worker threads (`m_ServiceThreadCount` 193).
+    /// Live service worker threads (`m_ServiceThreadCount` 194).
     service_workers: AtomicUsize,
-    /// Service workers blocked in the idle wait (`m_ServiceThreadsIdle` 194).
+    /// Service workers blocked in the idle wait (`m_ServiceThreadsIdle` 195).
     service_idle: AtomicUsize,
     /// The async lane queue (`m_AsyncQueue` 210).
     async_queue: Mutex<VecDeque<Arc<LaneCall>>>,
     /// Live async drain workers (`m_AsyncWorkers` 211).
     async_workers: AtomicUsize,
-    /// The posted returns awaiting the guarded apply (`m_SyscallReturns` 179).
+    /// The posted returns awaiting the guarded apply (`m_SyscallReturns` 180).
     returns: Mutex<VecDeque<LaneReturn>>,
     /// The next syscall sequence number (`SyscallContext.NextSeq`).
     seq: AtomicU64,
@@ -490,7 +493,7 @@ impl LaneCore {
 
     /// Dequeues one service call, waiting up to the idle timeout. `None` when
     /// the worker should exit: stopping, or idle past the timeout with an empty
-    /// queue (`ServiceLoop` 1147-1174).
+    /// queue (`ServiceLoop` 1149-1174).
     fn dequeue_service(&self) -> Option<Arc<LaneCall>> {
         let mut queue = lane_lock(&self.service_queue);
         loop {
@@ -525,12 +528,12 @@ impl LaneCore {
     }
 
     /// Dequeues one async call, `None` when the queue is empty (`DrainAsyncQueue`
-    /// 3500-3514's `TryDequeue`).
+    /// 3503-3523's `TryDequeue`).
     fn dequeue_async(&self) -> Option<Arc<LaneCall>> {
         lane_lock(&self.async_queue).pop_front()
     }
 
-    /// Runs one service call on this worker (`RunServiceCall` 1176-1197): a
+    /// Runs one service call on this worker (`RunServiceCall` 1176-1196): a
     /// call the deadline already answered is not run, a late answer is dropped,
     /// and the answer is posted once.
     fn run_service_call(&self, call: &LaneCall) {
@@ -746,7 +749,7 @@ fn ensure_async_worker(core: &Arc<LaneCore>) {
     }
 }
 
-/// One service worker's loop (`ServiceLoop` 1147-1174): dequeue and run until
+/// One service worker's loop (`ServiceLoop` 1149-1174): dequeue and run until
 /// stopping or idle past the timeout, then give the thread back and re-kick if
 /// a call landed meanwhile.
 fn service_worker(core: Arc<LaneCore>) {
@@ -763,7 +766,7 @@ fn service_worker(core: Arc<LaneCore>) {
     }
 }
 
-/// One async drain worker's loop (`DrainAsyncQueue` 3500-3514): dequeue in
+/// One async drain worker's loop (`DrainAsyncQueue` 3503-3523): dequeue in
 /// strict FIFO order and run until the queue empties, then exit so an idle
 /// region holds no thread, re-kicking if a call landed meanwhile.
 fn async_worker(core: Arc<LaneCore>) {
@@ -890,12 +893,12 @@ pub(crate) enum LanePark {
 /// sweep reads, the parked map the guarded apply checks, the registered bodies,
 /// the mode and the clock. It is never `Send` — the script thread owns it, as
 /// the pin owns `m_OutstandingServiceCalls` on its scheduler thread
-/// (`PhloxExecutionScheduler.cs` 196-197).
+/// (`PhloxExecutionScheduler.cs` 197-198).
 pub(crate) struct Lane {
     /// The shared queues, workers, returns and counters.
     core: Arc<LaneCore>,
     /// Service calls handed to the lane and not yet swept
-    /// (`m_OutstandingServiceCalls` 197).
+    /// (`m_OutstandingServiceCalls` 198).
     outstanding: Vec<Arc<LaneCall>>,
     /// The sessions parked in a lane call and their sequence numbers, the
     /// apply guard's counterpart to the pin's `RunState == Syscall` and
@@ -1000,7 +1003,7 @@ impl Lane {
         Ok(LanePark::Handed)
     }
 
-    /// The deadline sweep (`ProcessServiceDeadlines` 1199-1217), run on the
+    /// The deadline sweep (`ProcessServiceDeadlines` 1199-1216), run on the
     /// script thread: a finished call is dropped without a second delivery, a
     /// call past its deadline resumes the script with the failure value, and
     /// its late answer is then dropped by the sequence number.
@@ -1036,7 +1039,7 @@ impl Lane {
     }
 
     /// The earliest unfinished service deadline minus `now`, the pin's
-    /// `EarliestServiceDeadline` (1219-1226) as a delta; `None` when nothing
+    /// `EarliestServiceDeadline` (1218-1224) as a delta; `None` when nothing
     /// is outstanding.
     pub(crate) fn earliest_deadline_delta(&self, now: u64) -> Option<u64> {
         self.outstanding
