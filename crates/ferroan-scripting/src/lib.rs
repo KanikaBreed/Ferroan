@@ -66,12 +66,16 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
-//! Three refusals stand at the native boundary (Q255). A memory grow request
-//! past [`MEMORY_LIMIT_BYTES`] is refused by [`admit_memory_grow`] before the
-//! memory call. A clock pair that holds a NaN or an infinity is refused by
-//! [`ScriptThread::run_script`] before the native call. A queue post past a
-//! cap is dropped by [`EventQueue`]. The `script-fuzz` binary reads one input
-//! from stdin and drives all three; `cargo xtask check` compiles it.
+//! Refusals stand at the native boundary (Q255). A memory grow request past
+//! [`MEMORY_LIMIT_BYTES`] is carried through to the boundary operation:
+//! [`ScriptThread::memory_grow`] refuses it at the entry, before the source is
+//! copied, and the wrapper refuses it again before the memory call. A clock
+//! pair that holds a NaN or an infinity is refused by [`ScriptThread::run_script`]
+//! before the native call. A queue post past a cap is dropped by [`EventQueue`].
+//! The `script-fuzz` binary reads one input from stdin within the [`CHUNK_BYTES`]
+//! bound, refuses an oversize input before dispatch, drives these refusals, and
+//! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
+//! check` compiles it.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:

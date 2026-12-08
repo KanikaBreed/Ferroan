@@ -116,7 +116,8 @@ use uuid::Uuid;
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
-    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair,
+    run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -274,6 +275,8 @@ enum Command {
         reply: Sender<Option<RegionStart>>,
     },
     Grow {
+        /// The grow request the boundary operation admits or refuses.
+        requested: u64,
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryGrow, ExecError>>,
     },
@@ -1063,11 +1066,25 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread. The source is a fixture
-    /// measurement input from `fixtures/script-memory`, not external text;
-    /// see [`Self::submit_source`] for why a source cannot stall the thread.
-    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
-        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    /// Run the resize source on this thread for a grow request of `requested`
+    /// bytes.
+    ///
+    /// The request is refused here, before a slot is taken and before the
+    /// source is copied, when it is past [`MEMORY_LIMIT_BYTES`][crate::MEMORY_LIMIT_BYTES].
+    /// The request then rides on to the boundary operation, which refuses it
+    /// again before the native memory call, so the native call only ever runs
+    /// for an admitted request.
+    ///
+    /// The source is a fixture measurement input from `fixtures/script-memory`,
+    /// not external text; see [`Self::submit_source`] for why a source cannot
+    /// stall the thread.
+    pub fn memory_grow(&self, requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        admit_memory_grow(requested)?;
+        self.submit_source(source, move |source, reply| Command::Grow {
+            requested,
+            source,
+            reply,
+        })
     }
 
     /// Run the host-function source on this thread. The source is a fixture
@@ -1813,9 +1830,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
-            Command::Grow { source, reply } => {
+            Command::Grow {
+                requested,
+                source,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => memory_grow(&source),
+                    Ok(source) => memory_grow(requested, &source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -2822,7 +2843,11 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
+        // Admitted request; the overlong source is what the boundary refuses.
+        assert!(matches!(
+            worker.memory_grow(crate::MEMORY_LIMIT_BYTES, &huge),
+            Err(ExecError::Chunk)
+        ));
 
         drop(release_tx);
         assert!(

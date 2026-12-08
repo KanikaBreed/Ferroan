@@ -766,10 +766,19 @@ pub struct MemoryPair {
     pub second_reading: i32,
 }
 
-/// Run the resize source. The clock does not advance, and this does not call `lua_gc`.
+/// Run the resize source for a grow request of `requested` bytes. The clock
+/// does not advance, and this does not call `lua_gc`.
+///
+/// The request is the bound this operation enforces: [`admit_memory_grow`]
+/// refuses a request past [`MEMORY_LIMIT_BYTES`] here, before the source is
+/// length-checked and before the native memory call, so the refused request
+/// reaches neither the shim nor the engine. The resize source itself is the
+/// pin's fixed probe; the request is what the caller asked the memory account
+/// to grow, and it gates whether the probe runs at all.
 ///
 /// The script thread is the caller. A public entry point does not call this.
-pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
+pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
     let mut kept = 0;
@@ -784,8 +793,10 @@ pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
     // the shim does not keep them.
     // Threading: the script thread is the caller. The shim's clock does not
     // start a watchdog, and this call does not start another thread.
-    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
-    // capacity the shim writes, including the trailing NUL.
+    // Bounds: `requested` is at most `MEMORY_LIMIT_BYTES` (checked above, so
+    // the native call only runs for an admitted request). `source.len()` is at
+    // most `CHUNK_BYTES`. `err.len()` is the capacity the shim writes,
+    // including the trailing NUL.
     let code = unsafe {
         ferroan_executor_memory_grow(
             source.as_ptr(),
@@ -1602,7 +1613,8 @@ seen = 1
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
         let mut thread = ScriptThread::start().unwrap();
-        let memory = thread.memory_grow(&chunk).unwrap_err();
+        // An admitted request; the overlong source is what the boundary refuses.
+        let memory = thread.memory_grow(MEMORY_LIMIT_BYTES, &chunk).unwrap_err();
         assert!(matches!(memory, ExecError::Chunk));
         thread.stop().unwrap();
     }
@@ -1684,6 +1696,40 @@ seen = 1
         assert!(matches!(error, ExecError::Memory), "{error}");
     }
 
+    /// Q255 review fix: the requested size is carried through to the boundary
+    /// operation, where it is enforced. An excessive request is refused with
+    /// the admission error before the native memory call, and the same request
+    /// at the limit is admitted and runs the pin's resize probe. The expected
+    /// `limit`, `grew` and `kept` come from `fixtures/script-memory/header.txt`,
+    /// the pin's C# oracle, not from decoding the request here.
+    #[test]
+    fn the_memory_grow_boundary_enforces_the_request_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        let mut thread = ScriptThread::start().unwrap();
+        // An excessive request is refused with the admission error. The Memory
+        // variant is produced only by `admit_memory_grow`, so the native shim
+        // never ran for it. The entry refuses before a slot or a copy; the
+        // boundary operation refuses again before the native call.
+        let error = thread
+            .memory_grow(MEMORY_LIMIT_BYTES + 1, grow_src)
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = thread.memory_grow(u64::MAX, grow_src).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The same request one byte under the limit is admitted: the boundary
+        // runs the probe and the result matches the pin's recording.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES - 1, grow_src)
+            .unwrap();
+        assert_eq!(grow.limit, limit);
+        assert_eq!(grow.grew, field(header, "grew"));
+        assert_eq!(grow.kept, field(header, "kept"));
+        thread.stop().unwrap();
+    }
+
     /// Q255: a non-finite float argument never reaches the native call. The
     /// account stores what the last frame posted, and `run_script` hands that
     /// pair to the engine. A NaN or an infinity in either float is refused
@@ -1752,7 +1798,10 @@ seen = 1
         let mut thread = ScriptThread::start().unwrap();
         let caller = std::thread::current().id();
 
-        let grow = thread.memory_grow(grow_src.as_bytes()).unwrap();
+        // The request is admitted at the pin's limit; the resize probe runs.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES, grow_src.as_bytes())
+            .unwrap();
         assert_ne!(thread.ran_on(), caller);
         assert_eq!(thread.ran_on(), thread.id());
         assert_eq!(grow.grew, grew);
