@@ -67,6 +67,48 @@
       "lead": 0,
       "bytes": "09027a7a0000000000000000000000000000",
       "text": "refused Exception\n"
+    },
+    {
+      "name": "equal-strings",
+      "lead": 0,
+      "bytes": "0000000000000009027374020000000d01780f01000000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022x\u0022) (ref 8))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "shared-array",
+      "lead": 0,
+      "bytes": "000000000009026f620100000009027374010000000d0178000f01000000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[] (arr 6 st[] (str 7 \u0022x\u0022)))\nrotations (arr 8 ro[])\nstrings (ref 6)\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "string-in-int-array",
+      "lead": 0,
+      "bytes": "000000000009026f62010000000902696e010000000d01780000000000",
+      "text": "refused InvalidCastException\n"
+    },
+    {
+      "name": "char-4byte",
+      "lead": 0,
+      "bytes": "00090263680100000014f09fa680000000000000000000",
+      "text": "refused ArgumentException\n"
+    },
+    {
+      "name": "widened-int",
+      "lead": 0,
+      "bytes": "0000000902696e020000000c410000000c0000000000000000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[] (i32 65) (i32 0))\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[])\nvectors (arr 8 ve[])\nsdt-objects (arr 9 sc[])\nsdt-interfaces (arr 10 de[][])\n"
+    },
+    {
+      "name": "slot-string-array",
+      "lead": 0,
+      "bytes": "000000000009027374010000000d01780000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 st[] (str 6 \u0022x\u0022))\nrotations (arr 7 ro[])\nstrings (arr 8 st[])\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "int-in-object-jagged",
+      "lead": 0,
+      "bytes": "000000000009026f620100000009046f625b5d010000000902696e010000000c010000000000000000",
+      "text": "refused InvalidCastException\n"
     }
   ]
 }

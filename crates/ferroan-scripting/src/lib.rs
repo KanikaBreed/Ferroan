@@ -46,7 +46,8 @@
 //! records. [`read_migrate_arrays`] reads the eleven arrays `SendArrays`
 //! writes, and [`MigrateArrays::get`] returns the value at one of those slots.
 //! [`MigrateReader`] keeps one reference table across an earlier value and the
-//! arrays. [`ScriptThread`] starts one script thread and joins it. That
+//! arrays. [`MigrateWriter`] writes those arrays back: `SendObjValue` and
+//! `SendArrays` over the same two tables, without stack frames. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread, and [`ScriptThread::region_start`]
@@ -89,6 +90,7 @@ mod slots;
 mod stats;
 mod thread;
 mod tokenize;
+mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
@@ -118,3 +120,4 @@ pub use thread::{
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
+pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};

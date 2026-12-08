@@ -465,11 +465,10 @@ fn appearance_digest(message: &AvatarAppearance) -> String {
         None => "none".to_string(),
     };
     format!(
-        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof} attachments={}",
+        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof}",
         message.object_data.texture_entry.len(),
         message.visual_param.len(),
-        message.appearance_data.len(),
-        message.attachment_block.len()
+        message.appearance_data.len()
     )
 }
 
@@ -1096,8 +1095,7 @@ mod tests {
             appearance_hover: vec![AppearanceHover {
                 hover_height: [0.0, 0.0, 0.0].into(),
             }],
-            attachment_block: Vec::new(),
-            omitted_trailing_blocks: 1,
+            omitted_trailing_blocks: 0,
         }
     }
 

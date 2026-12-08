@@ -18,7 +18,7 @@ fn fixtures() -> PathBuf {
 }
 
 #[test]
-fn viewer_extensions_preserve_the_openmetaverse_prefix() {
+fn the_estate_block_extension_preserves_the_openmetaverse_prefix() {
     let root = fixtures();
     let manifest: Value =
         serde_json::from_str(&fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
@@ -39,7 +39,7 @@ fn viewer_extensions_preserve_the_openmetaverse_prefix() {
         assert!(extended.body.len() > old.body.len(), "{id}");
         assert_eq!(&extended.body[..old.body.len()], old.body, "{id}");
     }
-    assert_eq!(seen, 8);
+    assert_eq!(seen, 1);
 }
 
 #[test]

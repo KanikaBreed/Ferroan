@@ -209,7 +209,7 @@ impl AvatarWire {
         update
     }
 
-    /// cofVersion -1: no `AppearanceData` block, one hover vector, no attachment count.
+    /// cofVersion -1: no `AppearanceData` block, then one hover vector, which ends the body.
     pub fn appearance(&self) -> AvatarAppearance {
         AvatarAppearance {
             sender: Sender {
@@ -233,8 +233,7 @@ impl AvatarWire {
             appearance_hover: vec![AppearanceHover {
                 hover_height: [0.0, 0.0, self.hover].into(),
             }],
-            attachment_block: Vec::new(),
-            omitted_trailing_blocks: 1,
+            omitted_trailing_blocks: 0,
         }
     }
 }
@@ -395,8 +394,7 @@ mod tests {
         let appearance = wire.appearance();
         assert!(appearance.appearance_data.is_empty());
         assert_eq!(appearance.appearance_hover.len(), 1);
-        assert!(appearance.attachment_block.is_empty());
-        assert_eq!(appearance.omitted_trailing_blocks, 1);
+        assert_eq!(appearance.omitted_trailing_blocks, 0);
         assert_eq!(appearance.visual_param.len(), DEFAULT_VISUAL_PARAMS.len());
         assert_eq!(appearance.object_data.texture_entry.len(), 64);
     }

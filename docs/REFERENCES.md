@@ -14,7 +14,6 @@ To move a pin, open a PR that changes this file and says why, and check what cha
 | `Aurora-Viewer` | [Aurora-Viewer/Aurora-Viewer](https://github.com/Aurora-Viewer/Aurora-Viewer) `main` | `48cb76e830a13965ac080128bb874afedda86d69` | GPL-3.0-or-later | Rust crates to reuse (`aurora-prim`; `ferroan-llsd` and `ferroan-protocol` no longer derive from `aurora-llsd` and `aurora-msg`); the viewer side of the protocol (`aurora-net`); the viewer used for login checks |
 | `slua` | [secondlife/slua](https://github.com/secondlife/slua) | `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` | MIT | Linden Lab's script engine (Phase 4, and the SLua work in Tranquillity) |
 | `Ferrobot` | [BlackBox-Roleplay-Systems/Ferrobot](https://github.com/BlackBox-Roleplay-Systems/Ferrobot) `main` | `9cc7ab284c78b7f17ae209039e8a3405a12620b6` | GPL-3.0 | Second test client ([D17](DECISIONS.md)), built in scratch and run as a separate process through its signed HTTP API. See [LIVE.md](LIVE.md#ferrobot) for P0.10h commands and [TASKS.md](../TASKS.md) for validation. Not a behavior reference or porting source |
-| `~/Git/viewer` (committed source only) | [secondlife/viewer](https://github.com/secondlife/viewer) | `ff75ab037607d8fe305f43f8b1f43126693ba2db` | LGPL-2.1 | Eight trailing message layouts from `scripts/messages/message_template.msg`, used under GPL-3.0-or-later as LGPL-2.1 section 3 permits. Message numbers, flags and existing blocks remain from libopenmetaverse |
 
 CI reads the repository URLs and revisions from this table. The `OpenSim-Tranquillity-jolt` revision is on the fork, not on OpenSim-NGC, so CI fetches it into the same `OpenSim-Tranquillity` checkout. Set `FERROAN_REF` to the parent of clean alternate checkouts when needed.
 
@@ -30,6 +29,7 @@ Other checkouts the maintainers have, read for context only:
 | --- | --- | --- |
 | `~/Git/opensim` | [opensim/opensim](https://github.com/opensim/opensim) | Core OpenSimulator, for history and differences from Tranquillity |
 | `~/Git/libremetaverse` | [cinderblocks/libremetaverse](https://github.com/cinderblocks/libremetaverse) | A newer OpenMetaverse fork (BSD-3-Clause); compare when libopenmetaverse is unclear |
+| `~/Git/viewer` | [secondlife/viewer](https://github.com/secondlife/viewer) | The Second Life viewer (LGPL-2.1). Until Q409, eight trailing layouts in `ferroan-protocol`'s template came from its `scripts/messages/message_template.msg` at `ff75ab037607d8fe305f43f8b1f43126693ba2db`; Q409 re-derived them from Tranquillity and none comes from it now ([PROTOCOL.md](PROTOCOL.md)) |
 | `~/Git/phoenix-firestorm` | [FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) | Firestorm (LGPL-2.1): the viewer most residents use |
 | `~/Git/dcs-srs-rust` | KanikaBreed/dcs-srs-rust | Workflow patterns: the check script, CI, and a C# oracle that verifies Rust-encoded fixtures |
 

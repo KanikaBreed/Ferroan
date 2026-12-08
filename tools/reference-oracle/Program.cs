@@ -296,7 +296,7 @@ internal static class Program
         }
 
         Console.WriteLine("verify: " + cases.Count + " fixtures match the reference oracle"
-            + (semantic ? " (fields only)" : " (viewer extensions use the recorded raw-prefix comparison)") + ".");
+            + (semantic ? " (fields only)" : " (the packet extension uses the recorded raw-prefix comparison)") + ".");
         return 0;
     }
 
