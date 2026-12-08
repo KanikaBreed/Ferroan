@@ -829,6 +829,27 @@ int copy_region_record(RegionSession &session, uint8_t *says, size_t says_cap, s
     return 0;
 }
 
+// Copies a faulted drive's outbox out beside the fault, so the says the
+// script made before it are delivered once, in order, and then the fault.
+// A record the say callback flagged (off the thread, or not valid) is not
+// copied; neither is one that does not fit (unreachable under the caps).
+// The fault text in err is left as the drive wrote it.
+void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap, size_t *says_len,
+                         int *truncated, int *trunc_says, int *trunc_bytes, size_t *trunc_observed) {
+    if (session.record.off_thread || session.record.bad) {
+        return;
+    }
+    char ignored[1];
+    if (copy_region_record(session, says, says_cap, says_len, truncated, trunc_says, trunc_bytes,
+                           trunc_observed, ignored, sizeof ignored) != 0) {
+        *says_len = 0;
+        *truncated = 0;
+        *trunc_says = 0;
+        *trunc_bytes = 0;
+        *trunc_observed = 0;
+    }
+}
+
 } // namespace
 
 extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
@@ -930,6 +951,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
             DriveOutcome out;
             session->record.begin_drive();
             if (drive_region_start(*session, out, err, err_cap) != 0) {
+                // The says the drive made before the fault leave the shim
+                // with it, as the pin's llSay has already published them
+                // (LSLSystemAPI.cs 1542). The fault text stays in err.
+                copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                    trunc_bytes, trunc_observed);
                 delete session;
                 return nullptr;
             }
@@ -1007,6 +1033,11 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         session->finished = out.finished;
         session->more = out.more;
         if (code != 0) {
+            // The says the drive made before the fault leave the shim with
+            // it, as the pin's llSay has already published them
+            // (LSLSystemAPI.cs 1542). The fault text stays in err.
+            copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                trunc_bytes, trunc_observed);
             return code;
         }
         if (session->record.off_thread) {

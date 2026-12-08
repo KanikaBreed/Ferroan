@@ -359,6 +359,41 @@ fn read_start(
     })
 }
 
+/// A region-start drive that faulted, or that the engine refused, with the
+/// says the drive made before it, in order. The pin's `llSay` publishes each
+/// message inside the call (`LSLSystemAPI.cs` 1542), so a later fault does
+/// not take back what the script already said: the caller hands these on
+/// once, then reports `error`. A refusal before anything ran has none.
+#[derive(Debug)]
+pub(crate) struct RegionFault {
+    /// The drive's `llSay` messages before the fault, in order.
+    pub(crate) says: Vec<HostSay>,
+    /// The fault or refusal.
+    pub(crate) error: ExecError,
+}
+
+impl From<ExecError> for RegionFault {
+    fn from(error: ExecError) -> Self {
+        RegionFault {
+            says: Vec::new(),
+            error,
+        }
+    }
+}
+
+/// The says a faulted drive copied out beside its fault. A record that
+/// does not unpack is dropped: the fault is still reported.
+fn faulted_says(
+    says: &[u8],
+    says_len: usize,
+    trunc_says: i32,
+    trunc_bytes: i32,
+    trunc_observed: usize,
+) -> Vec<HostSay> {
+    report_truncation(trunc_says, trunc_bytes, trunc_observed);
+    read_says(&says[..says_len.min(says.len())]).unwrap_or_default()
+}
+
 /// Open one fresh region start of a loaded prim's LSL item through the shim
 /// and keep it.
 ///
@@ -367,13 +402,14 @@ fn read_start(
 /// the queued events reported, and nothing runs. The script thread is the
 /// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
 /// through the reference asset text conversion ([`asset_text`]) before it is
-/// compiled.
+/// compiled. A first drive that faults reports the says it made before the
+/// fault with it ([`RegionFault`]).
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
-) -> Result<(RegionSession, RegionStart), ExecError> {
+) -> Result<(RegionSession, RegionStart), RegionFault> {
     admit_source_len(source.len())?;
     let text = asset_text(source);
     let mut says = says_buffer();
@@ -432,7 +468,10 @@ pub(crate) fn region_open(
         )
     };
     if raw.is_null() {
-        return Err(ExecError::Engine(message_from(&err)));
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error: ExecError::Engine(message_from(&err)),
+        });
     }
     let start = read_start(
         &says,
@@ -461,7 +500,7 @@ pub(crate) fn region_open(
             // nothing else holds it. This is the one free; the read failure
             // leaves the session without an owner.
             unsafe { ferroan_executor_region_close(raw) }
-            Err(error)
+            Err(error.into())
         }
     }
 }
@@ -472,11 +511,12 @@ pub(crate) fn region_open(
 /// resumes any handler in flight, commits a pending state change and runs
 /// the pending state bits and the posted changed. A drive that stops with
 /// `sleep` above zero parked the script again; `finished` says the sequence
-/// ran to its end. The script thread owns the session.
+/// ran to its end. The script thread owns the session. A drive that faults
+/// reports the says it made before the fault with it ([`RegionFault`]).
 pub(crate) fn region_continue(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
-) -> Result<RegionStart, ExecError> {
+) -> Result<RegionStart, RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
     let mut truncated = 0i32;
@@ -525,12 +565,13 @@ pub(crate) fn region_continue(
         )
     };
     if code == 2 {
-        return Err(ExecError::Engine(
-            "say record exceeds the buffer".to_owned(),
-        ));
+        return Err(ExecError::Engine("say record exceeds the buffer".to_owned()).into());
     }
     if code != 0 {
-        return Err(ExecError::Engine(message_from(&err)));
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error: ExecError::Engine(message_from(&err)),
+        });
     }
     read_start(
         &says,
@@ -546,6 +587,7 @@ pub(crate) fn region_continue(
         sleep,
         finished,
     )
+    .map_err(RegionFault::from)
 }
 
 /// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,

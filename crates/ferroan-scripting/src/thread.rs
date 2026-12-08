@@ -688,15 +688,21 @@ fn report_slice_cap() {
 
 /// One drive of the held session `held_id`, the scheduler's timeslice. A
 /// paused session is not driven. The drive's says go to the sink once, and
-/// the session goes where the drive left it. A drive that faults or that
-/// the engine refuses closes the session, hands the reason to the sink and
-/// leaves the map, as a faulted start leaves nothing held.
+/// the session goes where the drive left it. A sleep's deadline is taken
+/// from the thread's clock when this drive returns, not from the pass's
+/// start: the pin sets `NextWakeup` from `Clock.Now` at the sleep itself
+/// (`LSLSystemAPI.cs` 248, `PhloxExecutionScheduler.cs` 3076), and the
+/// drive returns after the sleep call, so the wake is never earlier than
+/// the script asked for however long the drives before it ran. A drive
+/// that faults or that the engine refuses hands the says it made before
+/// the fault to the sink, then the reason, closes the session and leaves
+/// the map, as a faulted start leaves nothing held.
 fn drive_held(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
     held_id: u64,
-    now: u64,
+    epoch: Instant,
 ) {
     let Some(item) = started
         .iter()
@@ -721,13 +727,16 @@ fn drive_held(
         Ok(mut state) => {
             state.paused = false;
             hand_says(&mut held.sink, &state);
-            schedule_held(host, held_id, false, &state, now);
+            schedule_held(host, held_id, false, &state, region_clock(epoch));
             held.state = state;
         }
-        Err(error) => {
+        Err(fault) => {
             host.forget(held_id);
             if let Some(mut gone) = started.remove(&item) {
-                (gone.sink)(RegionNote::Fault(error.to_string()));
+                if !fault.says.is_empty() {
+                    (gone.sink)(RegionNote::Says(fault.says));
+                }
+                (gone.sink)(RegionNote::Fault(fault.error.to_string()));
             }
         }
     }
@@ -736,19 +745,22 @@ fn drive_held(
 /// The region sessions' share of the pin's `DoWork`: wake the sleepers due
 /// at `now` (`CheckSleepingScripts`), then give every session that was
 /// runnable one drive, in run-queue order (`DoTimeslices`). A session its
-/// drive left runnable joins the back of the queue for the next pass.
+/// drive left runnable joins the back of the queue for the next pass. The
+/// wake check reads the clock once at the pass's start, as
+/// `CheckSleepingScripts` does; each drive reads it again for its own
+/// sleep's deadline.
 fn region_work(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
-    now: u64,
+    epoch: Instant,
 ) {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
-    let _ = host.tick(now);
+    let _ = host.tick(region_clock(epoch));
     let runnable = std::mem::take(&mut host.running);
     for held_id in runnable {
-        drive_held(started, host, account, held_id, now);
+        drive_held(started, host, account, held_id, epoch);
     }
 }
 
@@ -1600,12 +1612,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         // session is runnable, otherwise wait for a command or the earliest
         // wake. A command is taken between passes, so a busy script does not
         // shut the thread's callers out.
-        region_work(
-            &mut started,
-            &mut region_host,
-            &account,
-            region_clock(epoch),
-        );
+        region_work(&mut started, &mut region_host, &account, epoch);
         let next = if !region_host.running.is_empty() {
             match rx.try_recv() {
                 Ok(command) => Some(command),
@@ -1713,7 +1720,15 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                     );
                                     Ok(state)
                                 }
-                                Err(error) => Err(from_exec(error)),
+                                Err(fault) => {
+                                    // The says the first drive made before
+                                    // the fault are handed on once, then
+                                    // the fault is the start's answer.
+                                    if !fault.says.is_empty() {
+                                        sink(RegionNote::Says(fault.says));
+                                    }
+                                    Err(from_exec(fault.error))
+                                }
                             }
                         }
                     }
@@ -2445,6 +2460,124 @@ mod tests {
         assert!(thread.region_state(item(17)).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
+    }
+
+    /// A resumed drive that says and then faults hands the say on first,
+    /// once, then the fault: the pin's `llSay` publishes the message inside
+    /// the call (`LSLSystemAPI.cs` 1542), so the later fault does not take
+    /// it back.
+    #[test]
+    fn a_fault_after_a_resumed_say_delivers_the_say_then_the_fault() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); llSay(0, \"before\"); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(item(18), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        match notes.recv_timeout(NOTE_WAIT).unwrap() {
+            RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
+            other => panic!("the say did not come first: {other:?}"),
+        }
+        let note = notes.recv_timeout(NOTE_WAIT).unwrap();
+        assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
+        assert!(thread.region_state(item(18)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A start whose first drive says and then faults hands the say to the
+    /// sink once before the start answers with the fault.
+    #[test]
+    fn a_fault_after_a_say_in_the_start_delivers_the_say_first() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"recurse() { recurse(); } default { state_entry() { llSay(0, \"before\"); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        let error = thread
+            .region_start(item(19), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        match notes.recv_timeout(NOTE_WAIT).unwrap() {
+            RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
+            other => panic!("the say did not reach the sink: {other:?}"),
+        }
+        assert!(thread.region_state(item(19)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A sleep's deadline is taken when the drive that slept returns, not
+    /// at the start of the scheduler pass: the pin sets `NextWakeup` from
+    /// `Clock.Now` at the sleep (`LSLSystemAPI.cs` 248,
+    /// `PhloxExecutionScheduler.cs` 3076). In this pass the session ahead
+    /// takes 300 ms (its sink is slow) before the second session runs and
+    /// asks for a 200 ms sleep; the wake still lies the whole sleep after
+    /// that drive, not on the next pass.
+    #[test]
+    fn a_sleep_deadline_starts_when_its_drive_returns() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let open = |source: &[u8]| {
+            let (session, state) =
+                executor::region_open(source, executor::CHANGED_REGION_START, true, clock).unwrap();
+            assert!(state.sleep > 0.0, "the first drive did not sleep");
+            (session, state)
+        };
+        let (slow_session, slow_state) =
+            open(b"default { state_entry() { llSleep(0.01); llSay(0, \"slow\"); } }");
+        let (session, state) = open(
+            b"default { state_entry() { llSleep(0.01); llSay(0, \"a\"); llSleep(0.2); llSay(0, \"b\"); } }",
+        );
+        let slow_sink: RegionSink = Box::new(|note| {
+            if matches!(note, RegionNote::Says(_)) {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let (sink, notes) = channel_sink();
+        let mut started = HashMap::new();
+        started.insert(
+            item(40),
+            RegionHeld {
+                session: slow_session,
+                held_id: 1,
+                paused: false,
+                sink: slow_sink,
+                state: slow_state,
+            },
+        );
+        started.insert(
+            item(41),
+            RegionHeld {
+                session,
+                held_id: 2,
+                paused: false,
+                sink,
+                state,
+            },
+        );
+        // Both sleeps were served: both sessions are runnable, the slow one
+        // first.
+        let mut host = Host {
+            running: vec![1, 2],
+            sleeping: Vec::new(),
+            waiting: Vec::new(),
+        };
+        let epoch = Instant::now();
+        let pass_start = region_clock(epoch);
+        region_work(&mut started, &mut host, &account, epoch);
+        let pass_end = region_clock(epoch);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
+        let ready = host.next_wake().expect("the second session slept");
+        assert!(
+            ready >= pass_start + 300 + 200,
+            "the wake at {ready} ms does not leave the sleep after the drive (pass {pass_start}..{pass_end} ms)"
+        );
+        assert!(
+            ready <= pass_end + 201,
+            "the wake at {ready} ms is later than the pass end {pass_end} ms plus the sleep"
+        );
     }
 
     /// A start that faults at runtime leaves nothing held: the session
