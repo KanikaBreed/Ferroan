@@ -22,6 +22,8 @@
 //                                     a host is P3.24b, JoltPrim.SetVehicle)
 //   VehicleController.cs 906-1010     the motors across a region border: GetRunningMotors,
 //                                     RestoreMotorDirections and RestoreRunningMotors
+//   VehicleController.cs 1251-1343    Halcyon's cut of a spike the engine's contacts put
+//                                     into the velocity (the gate stands at 1183-1186)
 //   VehicleController.cs 1357-1520    the rest rule: IsIdle, HoldsAtRest, SteadySpeed,
 //                                     Rest and Hold
 //   VehicleController.cs 2032-2078    the boat ground drag and the sled's slope assist
@@ -30,6 +32,8 @@
 //   VehicleController.cs 2407-2543    the vertical attractor and the roll it owns
 //   VehicleController.cs 2659-2756    banking
 //   VehicleController.cs 2966-2977    the linear motor's offset turn
+//   VehicleController.cs 3040-3115    InWorldz's motor-height rule: the down rays, the
+//                                     measured height and the motors-off clock
 //   VehicleController.cs 3122-3413    the angular motor and friction in both modes: the
 //                                     documented step, InWorldz's halcyon motor and its
 //                                     banking turn, and ChangeToWorld
@@ -84,7 +88,7 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1357-1520 1640-1670 1817-1875 2032-2078 2138-2317 2407-2543 2659-2756 2966-2977 3122-3413 3438-3540\n");
+        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1251-1343 1357-1520 1640-1670 1817-1875 2032-2078 2138-2317 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540\n");
         text.Append("source HalcyonVehicleLaws.cs 79-102 536-578 623-647\n");
         text.Append("source VehicleSpring.cs 12-82\n");
         text.Append("source VehicleStepProvider.cs 30-160\n");
@@ -689,6 +693,99 @@ static class VehicleStepOracle
                 });
         }
 
+        // ---- 21. InWorldz's motor-height rule, ray hit: a moving car with a box
+        // and a floor 2.5 m below the left ray's start measures its height as the
+        // ray distance less the vehicle's own metre (1.5), over the 1 m limit. The
+        // rule's clock runs eight steps' time on every step, so the delay of 0.5 s
+        // runs out on the third step above the limit and the linear motor is
+        // switched off: the car can no longer be driven. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.DISABLE_MOTORS_ABOVE, 1f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.DISABLE_MOTORS_AFTER, 0.5f);
+            rig.Body.BoundsHalfSize = new Vector3(1f, 2f, 0.5f);
+            rig.Body.RayFloorZ = 0f;
+            rig.Body.Position = new Vector3(128f, 128f, 2f);
+            rig.Body.LinearVelocity = new Vector3(2f, 0f, 0f);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 10; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "motor-height-ray-hit",
+                "rig car inworldz gravity=false; DISABLE_MOTORS_ABOVE=1, DISABLE_MOTORS_AFTER=0.5; bounds half (1,2,0.5); "
+                    + "ray floor z=0; body z=2, linear=(2,0,0); LINEAR_MOTOR_DIRECTION=(8,0,0); 10x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "rays_cast " + rig.Body.RaysCast.ToString(CultureInfo.InvariantCulture),
+                    "height_above " + Fx(FieldHeightAbove(rig.Car)),
+                    "motors_off " + (FieldMotorsOffByHeight(rig.Car) ? "1" : "0"),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 22. The same rule with both rays missing: the floor is 12.5 m below
+        // the ray start, past three times the limit, so the height stands at the
+        // limit-plus-one fallback, over the limit all the same, and the motors go
+        // off on the same clock. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.DISABLE_MOTORS_ABOVE, 1f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.DISABLE_MOTORS_AFTER, 0.5f);
+            rig.Body.BoundsHalfSize = new Vector3(1f, 2f, 0.5f);
+            rig.Body.RayFloorZ = -10f;
+            rig.Body.Position = new Vector3(128f, 128f, 2f);
+            rig.Body.LinearVelocity = new Vector3(2f, 0f, 0f);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 10; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "motor-height-ray-miss",
+                "rig car inworldz gravity=false; DISABLE_MOTORS_ABOVE=1, DISABLE_MOTORS_AFTER=0.5; bounds half (1,2,0.5); "
+                    + "ray floor z=-10; body z=2, linear=(2,0,0); LINEAR_MOTOR_DIRECTION=(8,0,0); 10x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "rays_cast " + rig.Body.RaysCast.ToString(CultureInfo.InvariantCulture),
+                    "height_above " + Fx(FieldHeightAbove(rig.Car)),
+                    "motors_off " + (FieldMotorsOffByHeight(rig.Car) ? "1" : "0"),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 23. Halcyon's spike cut: an InWorldz vehicle whose engine-side
+        // velocity changes past both limits between two collision steps (60 m/s
+        // upward over the 50, 120 rad/s of pitch over the 100) has the change cut
+        // from its velocities in the next step, and the two counters say so. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Body.Log = true;
+            rig.StepUpdate(Update, 1);
+            rig.Body.LinearVelocity = new Vector3(0f, 0f, 60f);
+            rig.Body.AngularVelocity = new Vector3(0f, 120f, 0f);
+            rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "physx-spike-cut",
+                "rig car inworldz gravity=false; StepUpdate(Update,1); engine-side linear=(0,0,60), angular=(0,120,0); "
+                    + "StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "spike_angular_cuts " + rig.Car.SpikeAngularCuts.ToString(CultureInfo.InvariantCulture),
+                    "spike_linear_cuts " + rig.Car.SpikeLinearCuts.ToString(CultureInfo.InvariantCulture),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                    "final_angular_y " + Fx(rig.Body.ViewAngularVelocity.Y),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
@@ -699,6 +796,18 @@ static class VehicleStepOracle
         => state is MotorRunningState m
             ? "1 " + Fx(m.Age) + " " + Fx3(m.Direction) + " " + Fx3(m.Target)
             : "0";
+
+    // The motor-height rule's private measurements, read through reflection the
+    // way the torque case reads the controller's internal members.
+    static float FieldHeightAbove(VehicleController car)
+        => (float)typeof(VehicleController)
+            .GetField("_heightAbove", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(car)!;
+
+    static bool FieldMotorsOffByHeight(VehicleController car)
+        => (bool)typeof(VehicleController)
+            .GetField("_motorsOffByHeight", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(car)!;
 
     // The wind rig the split tests use: an InWorldz car that reacts to wind, with a
     // steady 5 m/s wind along x at 0.5 efficiency on x and y.
@@ -862,6 +971,14 @@ static class VehicleStepOracle
         {
             get => _boundsHalfSize;
             set => _boundsHalfSize = value;
+        }
+
+        // The motor-height rule's ray floor, set by the cases that need it; a NaN
+        // floor is no floor at all.
+        public float RayFloorZ
+        {
+            get => _rayFloorZ;
+            set => _rayFloorZ = value;
         }
 
         public Vector3 Position

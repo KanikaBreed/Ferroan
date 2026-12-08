@@ -40,8 +40,10 @@ flag words (`RestoreFlags` and `RestoreFlagsOverPreset`, read back through the
 private `_props`), and the hover spring and its up-only crossing and
 fall-through, InWorldz's hover law, the vertical attractor with banking, both
 mouselook paths, the rest rule and the hold, the linear motor's offset turn,
-the motors carried across a region border, the boat ground drag and the sled's
-slope assist, and writes `fixtures/jolt-file/vehicle-step`. The provider path
+the motors carried across a region border, the boat ground drag, the sled's
+slope assist, InWorldz's motor-height rule with its rays hitting and missing,
+and Halcyon's cut of an engine-side velocity spike, and writes
+`fixtures/jolt-file/vehicle-step`. The provider path
 is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
 not built; the `vehicle_body.rs` unit tests log the ordered reads and the
 write-back of one whole collision step instead.

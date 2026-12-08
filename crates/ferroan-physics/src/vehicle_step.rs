@@ -3926,6 +3926,8 @@ mod step_oracle {
     const P_ATTRACTION_TIMESCALE: i32 = 37;
     const P_BANKING_EFFICIENCY: i32 = 38;
     const P_BANKING_MIX: i32 = 39;
+    const P_DISABLE_ABOVE: i32 = 11_004;
+    const P_DISABLE_AFTER: i32 = 11_005;
     const P_LINEAR_WIND: i32 = 12_001;
     const TYPE_SLED: i32 = 1;
     const TYPE_CAR: i32 = 2;
@@ -5248,6 +5250,130 @@ mod step_oracle {
         )
     }
 
+    /// InWorldz's motor-height rule with the ray hitting: a moving car with a box
+    /// and a floor 2.5 m below the left ray's start measures its height as the ray
+    /// distance less the vehicle's own metre (1.5 m), over the 1 m limit. The
+    /// rule's clock runs eight steps' time on every step, so the 0.5 s delay runs
+    /// out on the third step above the limit and the linear motor is switched off:
+    /// the car can no longer be driven.
+    fn motor_height_ray_hit() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            false,
+        );
+        rig.car
+            .process_float_param(P_DISABLE_ABOVE, 1.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_DISABLE_AFTER, 0.5, &mut rig.body);
+        rig.body.bounds_half_size = [1.0, 2.0, 0.5];
+        rig.body.ray_floor_z = 0.0;
+        rig.body.position = [128.0, 128.0, 2.0];
+        rig.body.linear = [2.0, 0.0, 0.0];
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..10 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "rays_cast".to_string(),
+                    rig.body.rays_cast.get().to_string(),
+                ),
+                ("height_above".to_string(), fx(rig.car.height_above)),
+                ("motors_off".to_string(), bit1(rig.car.motors_off_by_height)),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// The same rule with both rays missing: the floor is 12.5 m below the ray
+    /// start, past three times the limit, so the height stands at the
+    /// limit-plus-one fallback, over the limit all the same, and the motors go
+    /// off on the same clock.
+    fn motor_height_ray_miss() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            false,
+        );
+        rig.car
+            .process_float_param(P_DISABLE_ABOVE, 1.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_DISABLE_AFTER, 0.5, &mut rig.body);
+        rig.body.bounds_half_size = [1.0, 2.0, 0.5];
+        rig.body.ray_floor_z = -10.0;
+        rig.body.position = [128.0, 128.0, 2.0];
+        rig.body.linear = [2.0, 0.0, 0.0];
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..10 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "rays_cast".to_string(),
+                    rig.body.rays_cast.get().to_string(),
+                ),
+                ("height_above".to_string(), fx(rig.car.height_above)),
+                ("motors_off".to_string(), bit1(rig.car.motors_off_by_height)),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// Halcyon's spike cut: an InWorldz vehicle whose engine-side velocity changed
+    /// past both limits between two collision steps (60 m/s upward over the 50,
+    /// 120 rad/s of pitch over the 100) has the change cut from its velocities in
+    /// the next step, and the two counters say so.
+    fn physx_spike_cut() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            false,
+        );
+        rig.body.log_on = true;
+        rig.step_update(f64::from(UPDATE), 1);
+        // The engine's contacts move the velocity between the steps, through the
+        // body's interface as the engine's own write would.
+        rig.body.set_linear_velocity([0.0, 0.0, 60.0]);
+        rig.body.set_angular_velocity([0.0, 120.0, 0.0]);
+        rig.step_update(f64::from(UPDATE), 1);
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "spike_angular_cuts".to_string(),
+                    rig.car.spike_angular_cuts.to_string(),
+                ),
+                (
+                    "spike_linear_cuts".to_string(),
+                    rig.car.spike_linear_cuts.to_string(),
+                ),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+                ("final_angular_y".to_string(), fx(rig.body.angular[1])),
+            ],
+        )
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -5355,6 +5481,9 @@ mod step_oracle {
         results.push(motors_across_border());
         results.push(boat_ground_drag());
         results.push(sled_slope());
+        results.push(motor_height_ray_hit());
+        results.push(motor_height_ray_miss());
+        results.push(physx_spike_cut());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
