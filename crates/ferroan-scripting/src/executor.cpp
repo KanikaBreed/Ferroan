@@ -2304,9 +2304,17 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, i
             break;
         case FERROAN_CONFORMANCE_CASE_VALUE:
         case FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE:
-        default:
             callbacks.populateEnvironment = populate_conformance;
             break;
+        default:
+            // Every in-range value is listed above. A value landing here
+            // means the case defines and this switch have drifted apart,
+            // and running the script under another case's environment is
+            // worse than refusing it: the OoM environment is a superset of
+            // the values one, so a script can return its expected result
+            // under the wrong environment and the drift stays silent.
+            write_cstr(err, err_cap, "unknown conformance case");
+            return 1;
         }
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = provisioner->createEnvironment(false, 0);

@@ -1936,4 +1936,99 @@ seen = 1
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+
+    /// The `FERROAN_CONFORMANCE_CASE_*` defines of `ferroan_executor.h`,
+    /// read from the source so the two copies of the case contract are
+    /// compared as they ship.
+    #[cfg(feature = "conformance")]
+    fn header_case_defines() -> std::collections::HashMap<String, i32> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ferroan_executor.h");
+        let header = std::fs::read_to_string(path).expect("the header reads");
+        let mut cases = std::collections::HashMap::new();
+        for line in header.lines() {
+            let line = line.trim_start();
+            let Some(rest) = line.strip_prefix("#define FERROAN_CONFORMANCE_CASE_") else {
+                continue;
+            };
+            let mut parts = rest.split_whitespace();
+            if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+                if let Ok(value) = value.parse() {
+                    cases.insert(name.to_owned(), value);
+                }
+            }
+        }
+        cases
+    }
+
+    /// The `ConformanceCase` values and the header's defines are two copies
+    /// of one contract, and nothing else binds them: a renumber on one side
+    /// alone would run a case under another case's registrations, and the
+    /// OoM environment is a superset of the values one, so a script can
+    /// return its expected result under the wrong environment and the drift
+    /// stays silent. This compares the two copies.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn the_case_values_match_the_header() {
+        let cases = header_case_defines();
+        for (name, case) in [
+            ("VALUE", ConformanceCase::Value),
+            ("MEMORY_HYGIENE", ConformanceCase::MemoryHygiene),
+            ("TABLE_CLONE_OOM", ConformanceCase::TableCloneOom),
+            ("WEAK_TABLE_OOM", ConformanceCase::WeakTableOom),
+            (
+                "RULESET_BUILDER_COLLECTION",
+                ConformanceCase::RulesetBuilderCollection,
+            ),
+        ] {
+            assert_eq!(
+                cases.get(name).copied(),
+                Some(case.as_i32()),
+                "FERROAN_CONFORMANCE_CASE_{name} has drifted from ConformanceCase::{name}"
+            );
+        }
+    }
+
+    /// The entry refuses a case outside the header's range before it reads
+    /// the source. The refusal returns before `init_builtins`, the
+    /// environment and any VM call, so this test's thread reaches no engine
+    /// state; the ordinary path stays on the script thread through
+    /// `run_conformance`.
+    #[cfg(feature = "conformance")]
+    #[test]
+    fn an_out_of_range_case_is_refused() {
+        let source = b"return 1\n";
+        let mut result = [0u8; 16];
+        let mut result_len = 0usize;
+        let mut err = [0u8; 128];
+        for case in [5, 99, -1, i32::MIN] {
+            // SAFETY:
+            // Ownership: the buffers are this call's locals and live until
+            // the call returns; the refusal writes only `err` and
+            // `*result_len`.
+            // Lifetime: `source` is borrowed for the call, and the refusal
+            // path does not read it.
+            // Threading: the refusal returns before the engine's builtins,
+            // environment or VM, so no thread affinity is touched here.
+            // Bounds: `source.len()` is below FERROAN_EXECUTOR_CHUNK_BYTES;
+            // `result` and `err` are the capacities the entry writes.
+            let code = unsafe {
+                super::ferroan_executor_conformance(
+                    source.as_ptr(),
+                    source.len(),
+                    case,
+                    result.as_mut_ptr(),
+                    result.len(),
+                    &mut result_len,
+                    err.as_mut_ptr().cast::<std::os::raw::c_char>(),
+                    err.len(),
+                )
+            };
+            assert_eq!(code, 1, "case {case} must be refused");
+            let text = String::from_utf8_lossy(&err);
+            assert!(
+                text.contains("unknown conformance case"),
+                "the refusal of case {case} names it: {text}"
+            );
+        }
+    }
 }
