@@ -4035,7 +4035,7 @@ mod derez_collect_tests {
 }
 
 /// A viewer seated before `UseCircuitCode`, so object chat is this circuit's
-/// first reliable datagram. The seat is created immediately. [`SeatedSend::datagram`]
+/// first reliable datagram. The seat is created immediately. [`SeatedSend::datagrams`]
 /// moves that seat into the serve loop, which sends `ViewerBound::Chat` with
 /// [`State::send_message`].
 #[cfg(test)]
@@ -4087,11 +4087,16 @@ impl SeatedSend {
         }
     }
 
-    /// Run the serve until it sends `ChatFromSimulator`, and return those bytes.
-    pub(crate) async fn datagram(mut self) -> Vec<u8> {
+    /// Run the serve until it has sent a `ChatFromSimulator` for every message
+    /// already queued on the seat, and return every `ChatFromSimulator`
+    /// datagram it sent, in send order. The queue length is read before the
+    /// seat moves into the serve, so the count is the whole delivery. A short
+    /// settle after that count still collects anything the serve adds.
+    pub(crate) async fn datagrams(mut self) -> Vec<Vec<u8>> {
         let Some(seat) = self.seat.take() else {
             panic!("the seated viewer was already taken");
         };
+        let queued = seat.rx.len();
         let io = Arc::clone(&self.io);
         let peer = self.peer;
         let viewer = self.viewer;
@@ -4124,32 +4129,34 @@ impl SeatedSend {
             .await;
         });
         let start = Instant::now();
-        loop {
-            if let Some(bytes) = self.io.chat_bytes() {
-                task.abort();
-                return bytes;
-            }
+        while self.io.chat_bytes().len() < queued {
             if start.elapsed() > Duration::from_secs(2) {
                 task.abort();
-                panic!("the circuit did not send ChatFromSimulator");
+                panic!("the circuit did not send ChatFromSimulator for every queued message");
             }
             tokio::task::yield_now().await;
         }
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        task.abort();
+        self.io.chat_bytes()
     }
 }
 
 #[cfg(test)]
 impl ChatIo {
-    fn chat_bytes(&self) -> Option<Vec<u8>> {
+    fn chat_bytes(&self) -> Vec<Vec<u8>> {
         self.sent
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
-            .find(|bytes| {
+            .filter(|bytes| {
                 ferroan_protocol::parse_packet(bytes)
                     .is_ok_and(|packet| packet.id == ferroan_protocol::msgs::ChatFromSimulator::ID)
             })
             .cloned()
+            .collect()
     }
 }
 

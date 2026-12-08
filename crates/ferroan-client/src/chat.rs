@@ -693,9 +693,10 @@ mod tests {
         assert_eq!(packet.chat_data.source_type, 2);
         assert!(skipped.unwrap().is_none());
         assert!(take(&mut far.rx).is_empty());
-        let raw = seated.datagram().await;
+        let sent = seated.datagrams().await;
         let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
-        assert_eq!(raw, expected);
+        assert_eq!(sent, [expected.to_vec()]);
+        let raw = &sent[0];
         const {
             assert!(!ChatFromSimulator::ZEROCODED);
         };
@@ -828,7 +829,8 @@ mod tests {
     /// `LLClientView.SendChatMessage` turns that call into a datagram. The
     /// prim, its owner and the viewers come from that file. The Rust path runs
     /// the same source and delivers the say. The viewer that heard it must get
-    /// the pin's datagram byte for byte, and every other viewer nothing.
+    /// the pin's whole delivery, the same number of datagrams in the same
+    /// order and each byte for byte, and every other viewer nothing.
     #[tokio::test]
     async fn the_default_script_matches_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -913,8 +915,21 @@ mod tests {
         assert_eq!(recording.said, [(said.channel, said.message.clone())]);
         assert_eq!(call.message, said.message);
 
-        let raw = seated.datagram().await;
-        assert_eq!(hex(&raw), hex(&recording.packets[0].1), "viewer {heard_by}");
+        // The whole near-viewer delivery: as many datagrams as the pin sent
+        // that viewer, each byte for byte, in order.
+        let got: Vec<String> = seated
+            .datagrams()
+            .await
+            .iter()
+            .map(|raw| hex(raw))
+            .collect();
+        let want: Vec<String> = recording
+            .packets
+            .iter()
+            .filter(|(to, _)| to == heard_by)
+            .map(|(_, raw)| hex(raw))
+            .collect();
+        assert_eq!(got, want, "viewer {heard_by}");
         for (which, seat) in &mut quiet {
             assert!(take(&mut seat.rx).is_empty(), "viewer {which}");
         }
