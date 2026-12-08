@@ -86,6 +86,8 @@ The region contact listener reads the gravity factor of each dynamic body throug
 
 The physics worker exposes closest and all-hit scene rays over its persistent region. Each hit carries the retained body handle and the caller's user data. Ray collection removes coincident hits before applying the caller's output length.
 
+P3.3e ports the backend's shape table and its five cook methods — `CreateConvexHullShape`, `CreateMeshShape`, `CreateCompoundShape`, `CreateHullCompoundShape` and `GetShapeVolume` — with `AddShapeRef` and `ReleaseShape`'s reference count in `native/shapes.rs`. The table confines everything to the physics thread (D6): `ShapeStore` holds raw pointers, is neither `Send` nor `Sync`, and `new` checks the thread. The Q135 candidate-cell volumes of the box, the cut box and the hollow box, the unit-cube mesh and a two-hull linkset compound match the Pin9 recording bit for bit; the cells are regenerated from the recorded parameters and checked against the recorded digest before the cook. The region scene wires them into prim placement in the cook rows (P3.71).
+
 ## Camera rays
 
 P3.17 queues the viewer camera ray (origin, direction, length) on the physics thread. Each heartbeat casts the queued rays against the worker's region scene with the AllPrims filter before the step, keeps the closest hit, and leaves requests past the configured budget for the next heartbeat. A request past 256 is a miss and is not queued. The scene frame runs `checkCameraCollision` after each kept `AgentUpdate` half, hands the ray to the worker, and after each heartbeat runs the presence callback and sends a changed constraint plane to that viewer.

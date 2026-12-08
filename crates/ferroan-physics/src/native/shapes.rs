@@ -1,0 +1,1270 @@
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported from JoltPhysicsBackend.cs (CreateConvexHullShape 1743-1756,
+// CreateMeshShape 1758-1790, CreateCompoundShape 1792-1834,
+// CreateHullCompoundShape 1836-1864, AddShapeRef 1991-1995, ReleaseShape
+// 1997-2014, RequireCooked 2016-2027, IsLive 2029-2031, RegisterShape
+// 2047-2052, GetShapeVolume 2693-2701, HandleTable 5388-5486 and
+// JoltShapeRecord 5517-5528), IPhysicsBackend.cs (ShapeId 64-76 and
+// CompoundChild 236-243) and PrimHullCells.cs (CookCompound 445-473, the
+// release order the cell tests follow), KanikaBreed/OpenSim-Tranquillity
+// at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// GPL-3.0-or-later work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MPL-2.0
+
+//! The shape table and the backend's cook methods:
+//! [`ShapeStore::create_convex_hull_shape`], [`ShapeStore::create_mesh_shape`],
+//! [`ShapeStore::create_compound_shape`] (the compound a linkset builds),
+//! [`ShapeStore::create_hull_compound_shape`] and
+//! [`ShapeStore::get_shape_volume`], with `AddShapeRef` and
+//! `ReleaseShape`'s reference count (P3.3e, Q391). The region scene wires
+//! them into prim placement in the cook rows (P3.71, Q134, Q142); this
+//! module ports them and proves the cooked volume bits against
+//! `fixtures/jolt-record/hull-cells.txt`.
+//!
+//! Pin9 cooks without the step's lock and locks only its table
+//! (`JoltScene.cs` 1875-1878: the native hull builds take no lock the step
+//! holds, and `GetShapeVolume` is a read that waits for the step). Ferroan
+//! keeps every Jolt call on the physics thread (D6), so the table and the
+//! cooks share that one thread and need no lock of their own.
+//! [`ShapeStore::new`] checks the thread, and the value holds raw pointers,
+//! so it is neither `Send` nor `Sync`.
+//!
+//! `HandleTable` (5388-5486) packs a generation into the high 8 bits of a
+//! 24-bit slot index; generation 0 is reserved so a zeroed handle is never
+//! valid, and a removed slot's generation bumps (255 wraps to 1). The
+//! record's `InnerShape` and `BaseShape` belong to the heightfield wrapper
+//! and `CreateScaledShape`, which no method here cooks; they stay with
+//! those rows, as does the table's `Clear` and `TakeAll`, which the scene
+//! teardown rows use. C# `CreateMeshShape` reads `_settings.TwoSidedMeshes`
+//! (1777); the store holds no settings, so the flag is a parameter.
+
+use std::collections::VecDeque;
+use std::ptr::NonNull;
+
+use oxijolt_sys::{
+    JPH_CompoundShapeSettings_AddShape2, JPH_ConvexHullShapeSettings_Create,
+    JPH_ConvexHullShapeSettings_CreateShape, JPH_IndexedTriangle, JPH_MeshShapeSettings_Create2,
+    JPH_MeshShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy, JPH_Shape_GetType,
+    JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_ShapeType_Convex,
+    JPH_StaticCompoundShape_Create, JPH_StaticCompoundShapeSettings_Create,
+};
+
+use super::{NativeError, ensure_foundation, quat_of, vec3_of};
+
+/// `DefaultConvexRadius` (`JoltPhysicsBackend.cs` 718): the convex radius of
+/// a cooked hull, the same 0.05 the profile cook in [`super::ellipsoid`]
+/// passes.
+const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
+
+/// `HandleTable.IndexBits` (5390): the low bits of a handle are the slot.
+const INDEX_BITS: u32 = 24;
+const INDEX_MASK: u32 = (1 << INDEX_BITS) - 1;
+/// `HandleTable._slots` starts at 1024 and doubles (5394, 5414-5419).
+const INITIAL_SLOTS: usize = 1024;
+
+/// `ShapeId` (`IPhysicsBackend.cs` 64-76): an opaque handle into the shape
+/// table. `Invalid` is zero and never live.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ShapeId(u32);
+
+impl ShapeId {
+    /// `ShapeId.Invalid`.
+    pub const INVALID: Self = Self(0);
+
+    /// `ShapeId.IsValid`.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.0 != 0
+    }
+}
+
+/// `CompoundChild` (`IPhysicsBackend.cs` 236-243): one child of a compound
+/// shape, in parent-local space. The user data is copied into contact
+/// reports so a linkset hit knows which prim.
+#[derive(Clone, Copy, Debug)]
+pub struct CompoundChild {
+    /// The child's registered shape.
+    pub shape: ShapeId,
+    /// The child's position in the parent's frame.
+    pub position: [f32; 3],
+    /// The child's rotation in the parent's frame.
+    pub orientation: [f32; 4],
+    /// The child's local id, reported with a hit on it.
+    pub user_data: u32,
+}
+
+/// `JoltShapeRecord` (5517-5528) for the five cook methods. One native
+/// reference per record: the store's, dropped by `ReleaseShape` at a count
+/// of zero or less. A body or a compound that `Create`d with the shape holds
+/// its own native reference, so the native survives the store's release
+/// (2003-2006).
+struct ShapeRecord {
+    /// The registered native shape. Live for as long as the record is in
+    /// the table: a failed cook is never registered (`RequireCooked`
+    /// 2016-2027, `IsLive` 2029-2031).
+    shape: NonNull<JPH_Shape>,
+    /// `RefCount`: the creator's reference is 1 (`RegisterShape`
+    /// 2047-2052).
+    ref_count: i32,
+    /// `IsWrapper`: a compound over other shapes (1829, 1860). The contact
+    /// and density rows read it; this row's tests check it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    is_wrapper: bool,
+    /// `CompoundChildUserData`: the ordered child user data of a
+    /// `StaticCompound`, in child order (1807, 1818, 1830). The contact row
+    /// (Q392) reads it through `ResolveChildUserData`; this row's tests
+    /// check it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    child_user_data: Option<Vec<u32>>,
+    /// `CompoundIndexBits` (1821-1823, 1831): the smallest `b` with
+    /// `(1 << b) >= childCount`. C# keeps it an `int`; the formula never
+    /// goes negative, so it is stored unsigned. The contact row (Q392)
+    /// reads it; this row's tests check it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    index_bits: u32,
+    /// `HullHandles` (1844, 1853, 1861): the native hulls of a hull
+    /// compound, for `SetShapeDensity`. They stay live while the compound
+    /// holds its own reference to each; the density row reads them, and this
+    /// row's tests check the count.
+    #[cfg_attr(not(test), allow(dead_code))]
+    hull_handles: Option<Vec<NonNull<JPH_Shape>>>,
+}
+
+/// The shape table (`HandleTable<JoltShapeRecord>`, 5388-5486) and the five
+/// cook methods that register into it.
+///
+/// C# locks the table only (`_gate`) and cooks without the step's lock.
+/// Ferroan confines the whole table to the physics thread: every method runs
+/// there (D6), between steps or inside one on that thread, and no lock is
+/// taken. The table grows by doubling like C#'s; nothing here bounds the
+/// number of shapes, because nothing outside the physics thread creates one.
+/// When the scene wires these methods, the point and index counts arrive
+/// from the mesher and the asset hull list, already bounded by
+/// `physics.prim-points`, `physics.mesh-points` and
+/// `physics.asset-hull-limit`, and the cell count by `physics.prim-cells`.
+pub struct ShapeStore {
+    slots: Vec<Option<ShapeRecord>>,
+    generations: Vec<u8>,
+    free: VecDeque<usize>,
+    high_water: usize,
+}
+
+impl ShapeStore {
+    /// Opens a table on the physics thread. `JPH_Init` runs once, as for
+    /// [`super::PhysicsSystem`]. C# reaches the same state through
+    /// `new JoltPhysicsBackend()` and `Initialize`; no setting changes a
+    /// cook here.
+    ///
+    /// # Errors
+    /// [`NativeError::OffThread`] away from the physics thread,
+    /// [`NativeError::Init`] when `JPH_Init` fails.
+    pub fn new() -> Result<Self, NativeError> {
+        if !crate::thread::on_physics_thread() {
+            return Err(NativeError::OffThread);
+        }
+        ensure_foundation()?;
+        let mut slots: Vec<Option<ShapeRecord>> = Vec::with_capacity(INITIAL_SLOTS);
+        slots.resize_with(INITIAL_SLOTS, || None);
+        Ok(Self {
+            slots,
+            generations: vec![0; INITIAL_SLOTS],
+            free: VecDeque::new(),
+            high_water: 0,
+        })
+    }
+
+    /// `CreateConvexHullShape` (1743-1756): at least four points, every
+    /// component finite, cooked with `DefaultConvexRadius`. A non-finite
+    /// point never reaches the native hull builder (1747-1750).
+    ///
+    /// # Errors
+    /// [`NativeError::Invalid`] for fewer than four points or a non-finite
+    /// point, as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc
+    /// returns no shape, which `RequireCooked` turns into the same
+    /// exception. The cook itself refuses too few, coplanar, collinear or
+    /// coincident points, or a point error above 4x tolerance (1753-1754).
+    pub fn create_convex_hull_shape(
+        &mut self,
+        points: &[[f32; 3]],
+    ) -> Result<ShapeId, NativeError> {
+        if points.len() < 4 {
+            return Err(NativeError::Invalid);
+        }
+        if !points.iter().flatten().all(|value| value.is_finite()) {
+            return Err(NativeError::Invalid);
+        }
+        let count = u32::try_from(points.len()).map_err(|_| NativeError::Invalid)?;
+        let vertices: Vec<oxijolt_sys::JPH_Vec3> = points.iter().copied().map(vec3_of).collect();
+        // SAFETY:
+        // Ownership: the settings object is this block's one reference; it is
+        // destroyed before the call returns and the cooked shape is handed
+        // on as the store's one reference. A null from either create owns
+        // nothing and is destroyed by nothing.
+        // Lifetime: `vertices` is a local the settings copy out of while it
+        // lives. The shape pointer outlives this block only through the
+        // store.
+        // Threading: the caller is the physics thread; joltc's cook takes no
+        // lock the step holds (Pin9 cooks outside `_simLock`).
+        // Bounds: `count` is the checked vector length, so it equals the
+        // buffer; the radius is the constant above.
+        let shape = unsafe {
+            let settings = match NonNull::new(JPH_ConvexHullShapeSettings_Create(
+                vertices.as_ptr(),
+                count,
+                DEFAULT_CONVEX_RADIUS,
+            )) {
+                Some(settings) => settings,
+                None => return Err(NativeError::Cook),
+            };
+            let cooked = JPH_ConvexHullShapeSettings_CreateShape(settings.as_ptr());
+            JPH_ShapeSettings_Destroy(settings.as_ptr().cast());
+            NonNull::new(cooked.cast())
+        };
+        let Some(shape) = shape else {
+            return Err(NativeError::Cook);
+        };
+        Ok(self.register(shape))
+    }
+
+    /// `CreateMeshShape` (1758-1790): the mesh is cooked as given and no
+    /// cache is kept (1760-1761). The index count is a multiple of three,
+    /// every vertex is finite and every index is inside the vertex list,
+    /// because Sanitize's `IndexedTriangle::IsDegenerate` indexes the vertex
+    /// list with no bounds check (1766-1767). Each triangle is followed by
+    /// its reverse, the same corners in the opposite order, when
+    /// `two_sided` (1775-1784).
+    ///
+    /// A mesh shape reports volume 0 (1762-1763): Jolt does not integrate
+    /// triangle-soup volume.
+    ///
+    /// # Errors
+    /// [`NativeError::Invalid`] for an index count past a triangle, a
+    /// non-finite vertex or an index outside `[0, vertices.len())`, as
+    /// C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns no
+    /// shape, which includes an empty triangle list after Sanitize (1788).
+    pub fn create_mesh_shape(
+        &mut self,
+        vertices: &[[f32; 3]],
+        indices: &[i32],
+        two_sided: bool,
+    ) -> Result<ShapeId, NativeError> {
+        if !indices.len().is_multiple_of(3) {
+            return Err(NativeError::Invalid);
+        }
+        if !vertices.iter().flatten().all(|value| value.is_finite()) {
+            return Err(NativeError::Invalid);
+        }
+        let count = u32::try_from(vertices.len()).map_err(|_| NativeError::Invalid)?;
+        // The C# order validates every index before the settings are built
+        // (1771-1773). A negative index is outside the list, as C#'s
+        // unsigned comparison reads it.
+        let mut checked = Vec::with_capacity(indices.len());
+        for &index in indices {
+            let Ok(slot) = u32::try_from(index) else {
+                return Err(NativeError::Invalid);
+            };
+            if slot >= count {
+                return Err(NativeError::Invalid);
+            }
+            checked.push(slot);
+        }
+        let copies = if two_sided { 2 } else { 1 };
+        let mut triangles: Vec<JPH_IndexedTriangle> =
+            Vec::with_capacity(checked.len().div_ceil(3) * copies);
+        // The count is a multiple of three, so each step's three indices
+        // exist.
+        for step in (0..checked.len()).step_by(3) {
+            let (a, b, c) = (checked[step], checked[step + 1], checked[step + 2]);
+            triangles.push(JPH_IndexedTriangle {
+                i1: a,
+                i2: b,
+                i3: c,
+                materialIndex: 0,
+                userData: 0,
+            });
+            if two_sided {
+                triangles.push(JPH_IndexedTriangle {
+                    i1: a,
+                    i2: c,
+                    i3: b,
+                    materialIndex: 0,
+                    userData: 0,
+                });
+            }
+        }
+        let vertex_list: Vec<oxijolt_sys::JPH_Vec3> =
+            vertices.iter().copied().map(vec3_of).collect();
+        let triangle_count = u32::try_from(triangles.len()).map_err(|_| NativeError::Invalid)?;
+        // SAFETY:
+        // Ownership: the settings object is this block's one reference; it is
+        // destroyed before the call returns and the cooked shape is handed
+        // on as the store's one reference. A null from either create owns
+        // nothing.
+        // Lifetime: `vertex_list` and `triangles` are locals the settings
+        // copy out of while they live.
+        // Threading: the caller is the physics thread; the cook takes no
+        // lock the step holds.
+        // Bounds: both counts are the checked buffer lengths. Every triangle
+        // index was checked against `count` above, so Sanitize's unchecked
+        // indexing stays inside the vertex list. Jolt sanitizes degenerate
+        // triangles.
+        let shape = unsafe {
+            let settings = match NonNull::new(JPH_MeshShapeSettings_Create2(
+                vertex_list.as_ptr(),
+                count,
+                triangles.as_ptr(),
+                triangle_count,
+            )) {
+                Some(settings) => settings,
+                None => return Err(NativeError::Cook),
+            };
+            let cooked = JPH_MeshShapeSettings_CreateShape(settings.as_ptr());
+            JPH_ShapeSettings_Destroy(settings.as_ptr().cast());
+            NonNull::new(cooked.cast())
+        };
+        let Some(shape) = shape else {
+            return Err(NativeError::Cook);
+        };
+        Ok(self.register(shape))
+    }
+
+    /// `CreateCompoundShape` (1792-1834): the compound a linkset builds. A
+    /// `StaticCompoundShape` access-violates with fewer than two sub-shapes,
+    /// so the call is refused (1799-1805); a single member keeps its own
+    /// shape. Every child must be a live registered shape (1813-1814).
+    /// `Create` AddRefs each child, so a child native survives the compound
+    /// after the caller releases the child's handle (1815-1816). The child
+    /// user data is kept in order (1807, 1818) and the compound's own index
+    /// bits are the smallest `b` with `(1 << b) >= childCount` (1821-1823).
+    ///
+    /// # Errors
+    /// [`NativeError::Invalid`] for fewer than two children or a child that
+    /// is not a live registered shape, as C#'s `ArgumentException`;
+    /// [`NativeError::Cook`] when joltc returns no shape.
+    pub fn create_compound_shape(
+        &mut self,
+        children: &[CompoundChild],
+    ) -> Result<ShapeId, NativeError> {
+        if children.len() < 2 {
+            return Err(NativeError::Invalid);
+        }
+        // C# checks each child as it adds it; a later refusal discards the
+        // settings with everything added so far and registers nothing.
+        // Resolving every child first is the same observable refusal.
+        let mut natives = Vec::with_capacity(children.len());
+        for child in children {
+            natives.push(self.live_shape(child.shape)?);
+        }
+        // SAFETY:
+        // Ownership: joltc returns one heap settings object this block owns;
+        // it is destroyed before the call returns whatever the cook gives,
+        // and the cooked compound is handed on as the store's one reference.
+        // A null from either create owns nothing and is destroyed by
+        // nothing. Each child's native is AddRef'd by the create, so the
+        // children survive the store's later releases.
+        // Lifetime: the positions, rotations and user data are stack values
+        // the settings copy before the call returns. The child pointers come
+        // from this store's live records and stay live through the create.
+        // Threading: the caller is the physics thread; the cook takes no lock
+        // the step holds.
+        // Bounds: every child is a resolved live handle; there are at least
+        // two of them, which `StaticCompoundShape` needs (1799-1805). The
+        // settings call takes no buffer and no index.
+        let compound = unsafe {
+            let settings = match NonNull::new(JPH_StaticCompoundShapeSettings_Create()) {
+                Some(settings) => settings,
+                None => return Err(NativeError::Cook),
+            };
+            for (child, native) in children.iter().zip(&natives) {
+                JPH_CompoundShapeSettings_AddShape2(
+                    settings.as_ptr().cast(),
+                    &vec3_of(child.position),
+                    &quat_of(child.orientation),
+                    native.as_ptr(),
+                    child.user_data,
+                );
+            }
+            let created = JPH_StaticCompoundShape_Create(settings.as_ptr());
+            JPH_ShapeSettings_Destroy(settings.as_ptr().cast());
+            NonNull::new(created.cast())
+        };
+        let Some(compound) = compound else {
+            return Err(NativeError::Cook);
+        };
+        Ok(self.add(ShapeRecord {
+            shape: compound,
+            ref_count: 1,
+            is_wrapper: true,
+            child_user_data: Some(children.iter().map(|child| child.user_data).collect()),
+            index_bits: compound_index_bits(children.len()),
+            hull_handles: None,
+        }))
+    }
+
+    /// `CreateHullCompoundShape` (1836-1864): one shape made of convex hulls
+    /// that already exist, each at the shape's origin with identity rotation
+    /// and zero user data (1852) — how a mesh asset's hull list and a prim's
+    /// cell compound are cooked (`PrimHullCells.CookCompound` 445-473). Fewer
+    /// than two hulls access-violate and are refused (1838-1840). Every hull
+    /// must be a live registered convex shape (1847-1850). `Create` AddRefs
+    /// each hull, so it lives on in the compound after the caller releases
+    /// its handle (1851); the record keeps the hull handles for
+    /// `SetShapeDensity` (1861). A hit on any hull is a hit on the body: the
+    /// record carries no child user data (1861).
+    ///
+    /// # Errors
+    /// [`NativeError::Invalid`] for fewer than two hulls, a hull that is not
+    /// a live registered shape, or a hull whose native type is not convex,
+    /// as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns
+    /// no shape.
+    pub fn create_hull_compound_shape(
+        &mut self,
+        hulls: &[ShapeId],
+    ) -> Result<ShapeId, NativeError> {
+        if hulls.len() < 2 {
+            return Err(NativeError::Invalid);
+        }
+        let mut natives = Vec::with_capacity(hulls.len());
+        for &hull in hulls {
+            let native = self.live_shape(hull)?;
+            // SAFETY:
+            // Ownership: the type read takes no reference.
+            // Lifetime: the pointer is this store's live record's shape.
+            // Threading: the physics thread owns the store and no step runs
+            // against this shape.
+            // Bounds: the id was resolved through the table above.
+            if unsafe { JPH_Shape_GetType(native.as_ptr()) } != JPH_ShapeType_Convex {
+                return Err(NativeError::Invalid);
+            }
+            natives.push(native);
+        }
+        let origin = vec3_of([0.0; 3]);
+        let identity = quat_of([0.0, 0.0, 0.0, 1.0]);
+        // SAFETY:
+        // Ownership: joltc returns one heap settings object this block owns;
+        // it is destroyed before the call returns whatever the cook gives,
+        // and the cooked compound is handed on as the store's one reference.
+        // A null from either create owns nothing and is destroyed by
+        // nothing. Each hull's native is AddRef'd by the create, so the hulls
+        // survive the store's later releases; the `hull_handles` record field
+        // points at those natives while the compound lives.
+        // Lifetime: the origin, the identity rotation and the zero user data
+        // are stack values the settings copy before the call returns.
+        // Threading: the caller is the physics thread; the cook takes no lock
+        // the step holds.
+        // Bounds: every hull is a resolved live convex handle; there are at
+        // least two of them, which `StaticCompoundShape` needs (1838-1840).
+        // The settings call takes no buffer and no index.
+        let compound = unsafe {
+            let settings = match NonNull::new(JPH_StaticCompoundShapeSettings_Create()) {
+                Some(settings) => settings,
+                None => return Err(NativeError::Cook),
+            };
+            for native in &natives {
+                JPH_CompoundShapeSettings_AddShape2(
+                    settings.as_ptr().cast(),
+                    &origin,
+                    &identity,
+                    native.as_ptr(),
+                    0,
+                );
+            }
+            let created = JPH_StaticCompoundShape_Create(settings.as_ptr());
+            JPH_ShapeSettings_Destroy(settings.as_ptr().cast());
+            NonNull::new(created.cast())
+        };
+        let Some(compound) = compound else {
+            return Err(NativeError::Cook);
+        };
+        Ok(self.add(ShapeRecord {
+            shape: compound,
+            ref_count: 1,
+            is_wrapper: true,
+            child_user_data: None,
+            index_bits: 0,
+            hull_handles: Some(natives),
+        }))
+    }
+
+    /// `GetShapeVolume` (2693-2701): 0 for a disposed backend, a handle the
+    /// table does not know, or a dead record; otherwise the native shape's
+    /// volume. C# takes `_simLock` for the read; on the physics thread the
+    /// read happens between steps or inside one on that thread, and the
+    /// record cannot die under it.
+    #[must_use]
+    pub fn get_shape_volume(&self, shape: ShapeId) -> f32 {
+        let Some(record) = self.try_get(shape) else {
+            return 0.0;
+        };
+        // SAFETY:
+        // Ownership: the read takes no reference.
+        // Lifetime: the record is live in the table for the duration of the
+        // call; nothing on this thread releases it inside the read.
+        // Threading: the physics thread owns the store.
+        // Bounds: the read is one scalar of the native shape.
+        unsafe { JPH_Shape_GetVolume(record.shape.as_ptr()) }
+    }
+
+    /// `AddShapeRef` (1991-1995): one more caller reference on a live
+    /// handle. A handle the table does not know is ignored. C# increments
+    /// without a check; the count saturates, which no reachable count
+    /// notices.
+    pub fn add_shape_ref(&mut self, shape: ShapeId) {
+        if let Some(record) = self.try_get_mut(shape) {
+            record.ref_count = record.ref_count.saturating_add(1);
+        }
+    }
+
+    /// `ReleaseShape` (1997-2014): one caller reference off. At a count of
+    /// zero or less the native shape is destroyed — the store's one
+    /// reference — and the handle removed, its generation bumped so a stale
+    /// handle never resolves. A body or a compound holding its own native
+    /// reference keeps the native alive; the store's destroy does not free
+    /// it early (2003-2006).
+    pub fn release_shape(&mut self, shape: ShapeId) {
+        let Some(index) = self.index_of(shape) else {
+            return;
+        };
+        let spent = {
+            let Some(record) = self.slots[index].as_mut() else {
+                return;
+            };
+            record.ref_count = record.ref_count.saturating_sub(1);
+            record.ref_count <= 0
+        };
+        if !spent {
+            return;
+        }
+        // The count reached zero: this is the one destroy of the store's
+        // reference, and the entry leaves the table in the same step, as
+        // C#'s `Dispose` plus `Remove` do under the table's gate.
+        if let Some(record) = self.slots[index].take() {
+            // SAFETY:
+            // Ownership: the record owned the one native reference this
+            // store held; a compound or body that AddRef'd the native at
+            // Create holds its own, so the native survives until they
+            // release it. The hull handles of a hull compound die with it.
+            // Lifetime: the pointer is not used again after this call, and
+            // the entry is removed below, so no read can reach it.
+            // Threading: the physics thread owns the store; no step runs
+            // against a shape this release just gave up.
+            // Bounds: the call takes that one pointer.
+            unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
+        }
+        self.remove_at(index);
+    }
+
+    /// `RegisterShape` (2047-2052): a freshly created shape, `RefCount` 1,
+    /// the creator's reference, not a wrapper.
+    fn register(&mut self, shape: NonNull<JPH_Shape>) -> ShapeId {
+        self.add(ShapeRecord {
+            shape,
+            ref_count: 1,
+            is_wrapper: false,
+            child_user_data: None,
+            index_bits: 0,
+            hull_handles: None,
+        })
+    }
+
+    /// The native shape of a live registered handle, or
+    /// [`NativeError::Invalid`]. Every record in the table is live: a failed
+    /// cook is never registered and a released record is removed, so the
+    /// `IsLive` check (2029-2031) has nothing left to refuse here.
+    fn live_shape(&self, shape: ShapeId) -> Result<NonNull<JPH_Shape>, NativeError> {
+        self.try_get(shape)
+            .map(|record| record.shape)
+            .ok_or(NativeError::Invalid)
+    }
+
+    /// `HandleTable.Add` (5402-5424): a free slot when one exists, else the
+    /// next slot, doubling the arrays at the end. Generation 0 is reserved
+    /// so a zeroed handle is never valid (5421).
+    fn add(&mut self, record: ShapeRecord) -> ShapeId {
+        let slot = match self.free.pop_front() {
+            Some(slot) => slot,
+            None => {
+                if self.high_water == self.slots.len() {
+                    self.slots.resize_with(self.slots.len() * 2, || None);
+                    self.generations.resize(self.generations.len() * 2, 0);
+                }
+                let slot = self.high_water;
+                self.high_water += 1;
+                slot
+            }
+        };
+        // C# packs the slot into 24 bits with no check (5423); the table
+        // would need 16 million live shapes to reach that, and a region's
+        // shape count stops at its body and cell caps long before.
+        debug_assert!(slot < 1usize << INDEX_BITS);
+        self.slots[slot] = Some(record);
+        if self.generations[slot] == 0 {
+            self.generations[slot] = 1;
+        }
+        let generation = u32::from(self.generations[slot]);
+        ShapeId((generation << INDEX_BITS) | (slot as u32))
+    }
+
+    /// `HandleTable.TryGet` (5426-5440): the generation must match and the
+    /// slot must hold a record.
+    fn try_get(&self, shape: ShapeId) -> Option<&ShapeRecord> {
+        let index = self.index_of(shape)?;
+        self.slots[index].as_ref()
+    }
+
+    fn try_get_mut(&mut self, shape: ShapeId) -> Option<&mut ShapeRecord> {
+        let index = self.index_of(shape)?;
+        self.slots[index].as_mut()
+    }
+
+    /// The slot a handle resolves to, or `None` for a zero generation, an
+    /// out-of-range slot, a bumped generation or an empty slot (5426-5440).
+    fn index_of(&self, shape: ShapeId) -> Option<usize> {
+        let slot = shape.0 & INDEX_MASK;
+        let generation = (shape.0 >> INDEX_BITS) as u8;
+        if generation == 0 {
+            return None;
+        }
+        let index = slot as usize;
+        if index >= self.generations.len() || self.generations[index] != generation {
+            return None;
+        }
+        self.slots[index].as_ref().map(|_| index)
+    }
+
+    /// `HandleTable.Remove` (5442-5458): the slot empties, its generation
+    /// bumps (255 wraps to 1) and it joins the free list.
+    fn remove_at(&mut self, index: usize) {
+        self.slots[index] = None;
+        self.generations[index] = if self.generations[index] == 255 {
+            1
+        } else {
+            self.generations[index] + 1
+        };
+        self.free.push_back(index);
+    }
+}
+
+/// The compound's own index bits (1821-1823): the smallest `b` with
+/// `(1 << b) >= childCount`. The C# `int` shift cannot overflow at a count
+/// the mesher or an asset hull list produces; the 64-bit shift here cannot
+/// overflow at any `usize`.
+fn compound_index_bits(count: usize) -> u32 {
+    let mut bits = 0u32;
+    while (1u64 << bits) < count as u64 {
+        bits += 1;
+    }
+    bits
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use crate::hull_cells::{build_candidates, materialize_cells};
+    use crate::prim_rings::{PrimRings, StraightPrim, straight_rings};
+
+    use super::{CompoundChild, NativeError, ShapeId, ShapeStore};
+
+    /// The C# recording of the five cook methods at Pin9: the box, cut box
+    /// and hollow box cells, one unit-cube mesh and a two-hull linkset
+    /// compound (`tools/jolt-config-oracle/HullCellsOracle.cs`).
+    const FIXTURE: &str = include_str!("../../../../fixtures/jolt-record/hull-cells.txt");
+
+    /// Held on the calling thread for a whole cook test, like the native
+    /// tests' lock. The physics thread does not take it.
+    fn hold_cooks() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens a store on the physics thread and runs `work` against it.
+    fn run_on_physics<T: Send + 'static>(
+        work: impl FnOnce(&mut ShapeStore) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        physics
+            .on_thread(move || {
+                let mut store = ShapeStore::new()?;
+                work(&mut store)
+            })
+            .expect("physics thread")
+            .expect("shape store")
+    }
+
+    /// One case's lines, from its `case <name>` line to the next.
+    fn case_text(name: &str) -> String {
+        let mut out = String::new();
+        let mut inside = false;
+        for line in FIXTURE.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == name;
+                continue;
+            }
+            if inside {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        assert!(!out.is_empty(), "the recording has no case {name}");
+        out
+    }
+
+    /// The first `key value` line's value. A key never matches a longer key
+    /// that starts with it, because the space is required.
+    fn field(text: &str, key: &str) -> String {
+        for line in text.lines() {
+            if let Some(value) = line
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                return value.to_string();
+            }
+        }
+        panic!("{key} is missing from the recording");
+    }
+
+    /// Every `key value` line's value, in file order.
+    fn fields(text: &str, key: &str) -> Vec<String> {
+        text.lines()
+            .filter_map(|line| {
+                line.strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix(' '))
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn hex(value: &str) -> u32 {
+        u32::from_str_radix(value, 16).unwrap_or_else(|error| panic!("{value}: {error}"))
+    }
+
+    fn bits(value: &str) -> f32 {
+        f32::from_bits(hex(value))
+    }
+
+    /// The fine build candidate's cells of one recorded cell case, and the
+    /// digest of every build candidate's cells.
+    fn recorded_cells(text: &str, name: &str) -> (Vec<Vec<[f32; 3]>>, String) {
+        let rings = rings_for(text);
+        let build = build_candidates(&rings);
+        assert!(!build.is_empty(), "{name} has no build candidate");
+        let groups: Vec<Vec<Vec<[f32; 3]>>> = build
+            .iter()
+            .map(|candidate| materialize_cells(&rings, candidate).expect("cells"))
+            .collect();
+        let digest = cells_digest(&groups);
+        assert_eq!(
+            digest,
+            field(text, "cells_digest"),
+            "{name} cells differ from the recording"
+        );
+        let cells = groups.first().expect("fine candidate").clone();
+        assert_eq!(
+            cells.len(),
+            field(text, "cells").parse::<usize>().expect("cell count"),
+            "{name} cell count"
+        );
+        (cells, digest)
+    }
+
+    /// The rings the recorded parameters name. Every recorded case is a
+    /// straight sweep (path curve 16), the shape `CreateBox` and its cut and
+    /// hollow variants give.
+    fn rings_for(text: &str) -> PrimRings {
+        let size = field(text, "size");
+        let size: Vec<u32> = size.split_whitespace().map(hex).collect();
+        assert_eq!(size.len(), 3, "the recorded size is not three words");
+        let lod = field(text, "lod");
+        straight_rings(&StraightPrim {
+            profile_begin: field(text, "profile_begin").parse().expect("profile_begin"),
+            profile_end: field(text, "profile_end").parse().expect("profile_end"),
+            path_begin: field(text, "path_begin").parse().expect("path_begin"),
+            path_end: field(text, "path_end").parse().expect("path_end"),
+            profile_curve: field(text, "profile_curve").parse().expect("profile_curve"),
+            path_curve: field(text, "path_curve").parse().expect("path_curve"),
+            profile_hollow: field(text, "hollow").parse().expect("hollow"),
+            path_scale_x: field(text, "path_scale_x").parse().expect("path_scale_x"),
+            path_scale_y: field(text, "path_scale_y").parse().expect("path_scale_y"),
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            size: [
+                bits_size(&size, 0),
+                bits_size(&size, 1),
+                bits_size(&size, 2),
+            ],
+            lod: lod.parse::<i32>().expect("lod") as f32,
+        })
+        .expect("straight rings")
+    }
+
+    fn bits_size(size: &[u32], index: usize) -> f32 {
+        f32::from_bits(size[index])
+    }
+
+    /// The same digest scheme the recorder writes (`RingsOracle`'s cells
+    /// digest, which `hull_cells`'s test proves equal on both sides).
+    fn cells_digest(candidates: &[Vec<Vec<[f32; 3]>>]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for cells in candidates {
+            put_i32(&mut hasher, cells.len());
+            for cell in cells {
+                put_i32(&mut hasher, cell.len());
+                for point in cell {
+                    for value in point {
+                        hasher.update(value.to_le_bytes());
+                    }
+                }
+            }
+        }
+        format!("{:X}", hasher.finalize())
+    }
+
+    fn put_i32(hasher: &mut impl sha2::Digest, value: usize) {
+        let value = i32::try_from(value).expect("len");
+        hasher.update(value.to_le_bytes());
+    }
+
+    /// The close test: the Q135 candidate cells of the box, the cut box and
+    /// the hollow box, cooked the way `PrimHullCells` cooks them. The cells
+    /// are regenerated from the recorded parameters and checked against the
+    /// recorded digest first, so a divergence in the cells is named before
+    /// the cook. Then every cell is cooked on its own and measured, and the
+    /// cells go through `CookCompound`'s exact path (445-473): one hull per
+    /// cell, the lone hull returned as is, otherwise a hull compound with
+    /// the hulls released into it, then the compound measured and released.
+    /// Every volume is compared bit for bit; the first differing call is the
+    /// first failing assert.
+    #[test]
+    fn hull_cell_cooks_match_the_recording() {
+        let _hold = hold_cooks();
+        let mut expected = Vec::new();
+        for name in ["box", "cut-box", "box-hollow"] {
+            let text = case_text(name);
+            let (cells, _digest) = recorded_cells(&text, name);
+            let mut hull_bits = Vec::new();
+            for (index, cell) in cells.iter().enumerate() {
+                assert_eq!(
+                    field(&text, &format!("hull {index} points"))
+                        .parse::<usize>()
+                        .expect("points"),
+                    cell.len(),
+                    "{name} hull {index} points differ from the recording"
+                );
+                hull_bits.push(hex(&field(&text, &format!("hull {index} volume"))));
+            }
+            assert_eq!(
+                field(&text, "failed"),
+                "0",
+                "{name} recorded a failed cell cook"
+            );
+            expected.push((
+                name,
+                cells,
+                hull_bits,
+                hex(&field(&text, "compound_volume")),
+            ));
+        }
+        run_on_physics(move |store| {
+            for (name, cells, hull_bits, compound_want) in expected {
+                // The recorder's per-cell loop: cook one cell, measure, release.
+                for (index, cell) in cells.iter().enumerate() {
+                    let hull = store
+                        .create_convex_hull_shape(cell)
+                        .unwrap_or_else(|error| {
+                            panic!("{name} hull {index} did not cook: {error}")
+                        });
+                    assert_eq!(
+                        store.get_shape_volume(hull).to_bits(),
+                        hull_bits[index],
+                        "{name} hull {index} volume differs from the recording"
+                    );
+                    store.release_shape(hull);
+                    assert_eq!(
+                        store.get_shape_volume(hull),
+                        0.0,
+                        "{name} hull {index} survived its release"
+                    );
+                }
+                // `CookCompound` (PrimHullCells.cs 445-473), with its release
+                // order: the hulls into the compound, then the compound.
+                let mut hulls = Vec::new();
+                let mut failed = 0usize;
+                for cell in &cells {
+                    match store.create_convex_hull_shape(cell) {
+                        Ok(hull) => hulls.push(hull),
+                        Err(_) => failed += 1,
+                    }
+                }
+                assert_eq!(failed, 0, "{name} a cell did not cook");
+                assert!(!hulls.is_empty(), "{name} no cell cooked");
+                let compound = if hulls.len() == 1 {
+                    hulls[0]
+                } else {
+                    let compound = store
+                        .create_hull_compound_shape(&hulls)
+                        .unwrap_or_else(|error| panic!("{name} compound did not cook: {error}"));
+                    for hull in hulls {
+                        store.release_shape(hull);
+                    }
+                    compound
+                };
+                assert_eq!(
+                    store.get_shape_volume(compound).to_bits(),
+                    compound_want,
+                    "{name} compound volume differs from the recording"
+                );
+                store.release_shape(compound);
+                assert_eq!(
+                    store.get_shape_volume(compound),
+                    0.0,
+                    "{name} compound survived its release"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// The unit-cube mesh and the two-hull linkset compound. The mesh is
+    /// cooked from the recorded vertices and triangles with the recorded
+    /// two-sided flag; a mesh shape reports volume 0. The linkset compound
+    /// is cooked from the recorded child points, positions, orientations and
+    /// user data; the registry state the recorder read back through the C#
+    /// handle table (index bits, wrapper flag, reference count, ordered
+    /// child user data) is checked against the record, then the recorded
+    /// volume, then the release order CookCompound's callers use.
+    #[test]
+    fn mesh_and_linkset_compound_match_the_recording() {
+        let _hold = hold_cooks();
+        let header: String = FIXTURE
+            .lines()
+            .take_while(|line| !line.starts_with("case "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let two_sided = field(&header, "two_sided") == "1";
+
+        let mesh = case_text("mesh");
+        let vertex_rows = fields(&mesh, "vertex");
+        let mut vertices = Vec::with_capacity(vertex_rows.len());
+        for (index, row) in vertex_rows.iter().enumerate() {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(words.len(), 4, "vertex {index} is not four words");
+            assert_eq!(words[0].parse::<usize>().expect("index"), index);
+            vertices.push([bits(words[1]), bits(words[2]), bits(words[3])]);
+        }
+        let mut indices = Vec::new();
+        for (index, row) in fields(&mesh, "triangle").iter().enumerate() {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(words.len(), 4, "triangle {index} is not four words");
+            assert_eq!(words[0].parse::<usize>().expect("index"), index);
+            indices.push(words[1].parse::<i32>().expect("index"));
+            indices.push(words[2].parse::<i32>().expect("index"));
+            indices.push(words[3].parse::<i32>().expect("index"));
+        }
+        let mesh_volume = hex(&field(&mesh, "volume"));
+        assert_eq!(
+            field(&mesh, "vertices").parse::<usize>().expect("vertices"),
+            vertices.len()
+        );
+        assert_eq!(
+            field(&mesh, "triangles")
+                .parse::<usize>()
+                .expect("triangles"),
+            indices.len() / 3
+        );
+
+        let linkset = case_text("linkset-compound");
+        let point_rows = fields(&linkset, "point");
+        assert_eq!(point_rows.len(), 8, "the recording has eight child points");
+        let child_points: Vec<[f32; 3]> = point_rows
+            .iter()
+            .map(|row| {
+                let words: Vec<&str> = row.split_whitespace().collect();
+                assert_eq!(words.len(), 3, "a child point is not three words");
+                [bits(words[0]), bits(words[1]), bits(words[2])]
+            })
+            .collect();
+        let position_rows = fields(&linkset, "position");
+        let orientation_rows = fields(&linkset, "orientation");
+        let user_data_rows = fields(&linkset, "user_data");
+        assert_eq!(position_rows.len(), 2);
+        assert_eq!(orientation_rows.len(), 2);
+        assert_eq!(user_data_rows.len(), 2);
+        let words3 = |row: &str| -> [f32; 3] {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(words.len(), 3, "a position is not three words");
+            [bits(words[0]), bits(words[1]), bits(words[2])]
+        };
+        let words4 = |row: &str| -> [f32; 4] {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            assert_eq!(words.len(), 4, "an orientation is not four words");
+            [
+                bits(words[0]),
+                bits(words[1]),
+                bits(words[2]),
+                bits(words[3]),
+            ]
+        };
+        let children = [
+            CompoundChild {
+                shape: ShapeId::INVALID,
+                position: words3(&position_rows[0]),
+                orientation: words4(&orientation_rows[0]),
+                user_data: user_data_rows[0].parse().expect("user data"),
+            },
+            CompoundChild {
+                shape: ShapeId::INVALID,
+                position: words3(&position_rows[1]),
+                orientation: words4(&orientation_rows[1]),
+                user_data: user_data_rows[1].parse().expect("user data"),
+            },
+        ];
+        let recorded_user_data: Vec<u32> = field(&linkset, "child_user_data")
+            .split_whitespace()
+            .map(|value| value.parse().expect("child user data"))
+            .collect();
+        let index_bits = field(&linkset, "index_bits")
+            .parse::<u32>()
+            .expect("index bits");
+        let wrapper = field(&linkset, "wrapper");
+        let ref_count = field(&linkset, "ref_count")
+            .parse::<i32>()
+            .expect("ref count");
+        let linkset_volume = hex(&field(&linkset, "volume"));
+        assert_eq!(field(&linkset, "child 0 points").trim(), "4");
+        assert_eq!(field(&linkset, "child 1 points").trim(), "4");
+
+        run_on_physics(move |store| {
+            let mesh_shape = store
+                .create_mesh_shape(&vertices, &indices, two_sided)
+                .expect("the cube mesh did not cook");
+            assert_eq!(
+                store.get_shape_volume(mesh_shape).to_bits(),
+                mesh_volume,
+                "mesh volume differs from the recording"
+            );
+            store.release_shape(mesh_shape);
+
+            let mut kids = children;
+            kids[0].shape = store
+                .create_convex_hull_shape(&child_points[0..4])
+                .expect("the root hull did not cook");
+            kids[1].shape = store
+                .create_convex_hull_shape(&child_points[4..8])
+                .expect("the child hull did not cook");
+            let root = kids[0].shape;
+            let child = kids[1].shape;
+            let compound = store
+                .create_compound_shape(&kids)
+                .expect("the linkset compound did not cook");
+            let record = store.try_get(compound).expect("the compound record");
+            assert_eq!(
+                record.index_bits, index_bits,
+                "the compound's index bits differ from the recording"
+            );
+            assert_eq!(
+                record.is_wrapper,
+                wrapper == "true",
+                "the compound's wrapper flag differs from the recording"
+            );
+            assert_eq!(
+                record.ref_count, ref_count,
+                "the compound's reference count differs from the recording"
+            );
+            assert_eq!(
+                record.child_user_data.as_deref(),
+                Some(recorded_user_data.as_slice()),
+                "the compound's child user data differs from the recording"
+            );
+            assert!(
+                record.hull_handles.is_none(),
+                "a linkset compound carries no hull handles"
+            );
+            assert_eq!(
+                store.get_shape_volume(compound).to_bits(),
+                linkset_volume,
+                "linkset compound volume differs from the recording"
+            );
+            // The release order the recorder uses: the hulls, then the
+            // compound. The compound holds its own reference to each hull,
+            // so it stays live and readable after the hull handles die.
+            store.release_shape(root);
+            store.release_shape(child);
+            store.release_shape(compound);
+            assert_eq!(store.get_shape_volume(root), 0.0, "the root hull survived");
+            assert_eq!(
+                store.get_shape_volume(child),
+                0.0,
+                "the child hull survived"
+            );
+            assert_eq!(
+                store.get_shape_volume(compound),
+                0.0,
+                "the compound survived its release"
+            );
+            Ok(())
+        });
+    }
+
+    /// The refusals and the table semantics the C# code gives: fewer points
+    /// than a hull needs, a non-finite point, an index count past a
+    /// triangle, an index outside the vertex list, a negative index, fewer
+    /// children than a compound needs, a child that is not a live registered
+    /// shape, a hull that is not convex, a volume of 0 for a handle the
+    /// table does not know or that is dead, a stale handle that never
+    /// resolves after its generation bumps, `AddShapeRef` keeping a shape
+    /// alive one more release, and the two-sided mesh branch cooking.
+    #[test]
+    fn shape_table_refuses_what_csharp_refuses() {
+        let _hold = hold_cooks();
+        // Away from the physics thread the store does not open (D6).
+        assert!(matches!(ShapeStore::new(), Err(NativeError::OffThread)));
+        run_on_physics(|store| {
+            let tetra = [
+                [0.0f32, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ];
+            let kid = |shape: ShapeId| CompoundChild {
+                shape,
+                position: [0.0; 3],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                user_data: 0,
+            };
+
+            // Hull refusals: fewer than four points, a NaN and an infinity.
+            assert!(matches!(
+                store.create_convex_hull_shape(&tetra[..3]),
+                Err(NativeError::Invalid)
+            ));
+            let mut nan = tetra;
+            nan[1][0] = f32::NAN;
+            assert!(matches!(
+                store.create_convex_hull_shape(&nan),
+                Err(NativeError::Invalid)
+            ));
+            let mut infinite = tetra;
+            infinite[2][1] = f32::INFINITY;
+            assert!(matches!(
+                store.create_convex_hull_shape(&infinite),
+                Err(NativeError::Invalid)
+            ));
+
+            // Mesh refusals: an index count past a triangle, an index past
+            // the vertex list and a negative index, as C#'s unsigned read of
+            // it.
+            let verts = [
+                [0.0f32, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ];
+            assert!(matches!(
+                store.create_mesh_shape(&verts, &[0, 1, 2, 0], false),
+                Err(NativeError::Invalid)
+            ));
+            assert!(matches!(
+                store.create_mesh_shape(&verts, &[0, 1, 2, 0, 0, 4], false),
+                Err(NativeError::Invalid)
+            ));
+            assert!(matches!(
+                store.create_mesh_shape(&verts, &[0, 1, 2, -1, 0, 0], false),
+                Err(NativeError::Invalid)
+            ));
+
+            // Compound refusals: one child, an invalid child, a dead child.
+            let hull = store.create_convex_hull_shape(&tetra).expect("hull");
+            assert!(matches!(
+                store.create_compound_shape(&[kid(hull)]),
+                Err(NativeError::Invalid)
+            ));
+            assert!(matches!(
+                store.create_compound_shape(&[kid(hull), kid(ShapeId::INVALID)]),
+                Err(NativeError::Invalid)
+            ));
+            store.release_shape(hull);
+            assert!(matches!(
+                store.create_compound_shape(&[kid(hull), kid(hull)]),
+                Err(NativeError::Invalid)
+            ));
+
+            // Hull compound refusals: one hull, a non-convex member, an
+            // invalid member.
+            let first = store.create_convex_hull_shape(&tetra).expect("hull");
+            let second = store.create_convex_hull_shape(&tetra).expect("hull");
+            assert!(matches!(
+                store.create_hull_compound_shape(&[first]),
+                Err(NativeError::Invalid)
+            ));
+            let mesh = store
+                .create_mesh_shape(&verts, &[0, 1, 2, 0, 1, 3, 0, 3, 2, 0, 2, 1], false)
+                .expect("mesh");
+            assert!(matches!(
+                store.create_hull_compound_shape(&[first, mesh]),
+                Err(NativeError::Invalid)
+            ));
+            assert!(matches!(
+                store.create_hull_compound_shape(&[first, ShapeId::INVALID]),
+                Err(NativeError::Invalid)
+            ));
+
+            // Volumes: 0 for an unknown handle and for a dead one.
+            assert_eq!(store.get_shape_volume(ShapeId::INVALID), 0.0);
+            assert!(store.get_shape_volume(first) > 0.0);
+            store.release_shape(second);
+            assert_eq!(store.get_shape_volume(second), 0.0);
+            store.release_shape(mesh);
+
+            // The two-sided branch cooks as well. The pin's setting is
+            // false, so no recording carries it, and a mesh reports volume
+            // 0 either way (1762-1763); the duplication itself would be
+            // closed by a ray row, not a volume bit.
+            let two_sided = store
+                .create_mesh_shape(&verts, &[0, 1, 2, 0, 1, 3, 0, 3, 2, 0, 2, 1], true)
+                .expect("the two-sided mesh did not cook");
+            assert_eq!(store.get_shape_volume(two_sided), 0.0);
+            store.release_shape(two_sided);
+
+            // A stale handle never resolves: the slot's generation bumped
+            // when the shape died, and a new shape in that slot gets the new
+            // generation.
+            let stale = store.create_convex_hull_shape(&tetra).expect("hull");
+            store.release_shape(stale);
+            let fresh = store.create_convex_hull_shape(&tetra).expect("hull");
+            assert_ne!(stale, fresh, "the handle did not change generation");
+            assert_eq!(
+                store.get_shape_volume(stale),
+                0.0,
+                "the stale handle resolved"
+            );
+            assert!(store.get_shape_volume(fresh) > 0.0);
+
+            // `AddShapeRef` keeps a shape alive one more release, and a
+            // handle the table does not know is ignored.
+            store.add_shape_ref(fresh);
+            store.release_shape(fresh);
+            assert!(
+                store.get_shape_volume(fresh) > 0.0,
+                "the extra ref ended the shape"
+            );
+            store.release_shape(fresh);
+            assert_eq!(store.get_shape_volume(fresh), 0.0);
+            store.add_shape_ref(ShapeId::INVALID);
+            store.add_shape_ref(fresh);
+            store.add_shape_ref(stale);
+            store.release_shape(first);
+            Ok(())
+        });
+    }
+}

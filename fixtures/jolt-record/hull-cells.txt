@@ -1,0 +1,119 @@
+format 1
+method hull JoltPhysicsBackend.cs 1743-1756
+method mesh JoltPhysicsBackend.cs 1758-1790
+method linkset-compound JoltPhysicsBackend.cs 1792-1834
+method hull-compound JoltPhysicsBackend.cs 1836-1864
+method volume JoltPhysicsBackend.cs 2693-2701
+source PrimHullCells.cs 393-413 445-473
+source rings Meshmerizer.cs 786-814
+byte_order little-endian
+two_sided 0
+cases 5
+case box
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+cells 1
+cells_digest 118527BF396F60C4FDE40429A2C6A87D9EE274612ABA2AD22739073FD69580EF
+hull 0 points 8
+hull 0 volume 41C00008
+compound_volume 41C00008
+failed 0
+case cut-box
+profile_curve 1
+profile_begin 9375
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+cells 2
+cells_digest F81CB63E6B49EF60C36687CE45CDBBE0172215E73D2F0BE6EB44BEF5D41EA63A
+hull 0 points 8
+hull 0 volume 40F00009
+hull 1 points 8
+hull 1 volume 41400008
+compound_volume 419C0006
+failed 0
+case box-hollow
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+cells 4
+cells_digest 8F9261A0C481850E32D35625538B639447E6D1D27F800949772D995060D90158
+hull 0 points 8
+hull 0 volume 4085EB8A
+hull 1 points 8
+hull 1 volume 4085EB8B
+hull 2 points 8
+hull 2 volume 4085EB8A
+hull 3 points 8
+hull 3 volume 4085EB8B
+compound_volume 4185EB8A
+failed 0
+case mesh
+vertices 8
+vertex 0 00000000 00000000 00000000
+vertex 1 3F800000 00000000 00000000
+vertex 2 3F800000 3F800000 00000000
+vertex 3 00000000 3F800000 00000000
+vertex 4 00000000 00000000 3F800000
+vertex 5 3F800000 00000000 3F800000
+vertex 6 3F800000 3F800000 3F800000
+vertex 7 00000000 3F800000 3F800000
+triangles 12
+triangle 0 0 1 2
+triangle 1 0 2 3
+triangle 2 4 6 5
+triangle 3 4 7 6
+triangle 4 0 5 1
+triangle 5 0 4 5
+triangle 6 1 6 2
+triangle 7 1 5 6
+triangle 8 2 7 3
+triangle 9 2 6 7
+triangle 10 3 4 0
+triangle 11 3 7 4
+volume 00000000
+case linkset-compound
+child 0 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 00000000 00000000 00000000
+orientation 00000000 00000000 00000000 3F800000
+user_data 1001
+child 1 points 4
+point 00000000 00000000 00000000
+point 3F800000 00000000 00000000
+point 00000000 3F800000 00000000
+point 00000000 00000000 3F800000
+position 40000000 00000000 00000000
+orientation 00000000 00000000 00000000 3F800000
+user_data 1002
+index_bits 1
+wrapper true
+ref_count 1
+child_user_data 1001 1002
+volume 3EAAAAAB

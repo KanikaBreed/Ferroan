@@ -43,7 +43,8 @@
 //! [`RegionScene`] is the harness drop and the harness rays: the region layer
 //! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`,
 //! `RayCastAll` and `RayCastLimited`. [`FlagWorld`] is the same ten-layer matrix, used by the
-//! create-time body step.
+//! create-time body step. [`shapes`] is the backend's shape table and its
+//! five cook methods (P3.3e).
 //!
 //! joltc keeps one contact-procs table for the whole process. This module
 //! installs it once, in [`new_contact_listener`], which is the only place a
@@ -56,6 +57,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 mod ellipsoid;
+mod shapes;
+
+pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
 use std::cell::Cell;
 use std::error::Error;
@@ -183,6 +187,10 @@ pub enum NativeError {
     Refused(crate::thread::Refusal),
     /// A shape cook returned no native shape.
     Cook,
+    /// A shape create was refused before the native call: the points,
+    /// indices, children or handles are not what the backend accepts. C#
+    /// throws `ArgumentException` for the same refusals.
+    Invalid,
     /// `CreateAndAddBody` returned the invalid body id.
     Body,
     /// The heightfield or the box was refused before a native call.
@@ -198,6 +206,9 @@ impl fmt::Display for NativeError {
             Self::OffThread => f.write_str("Jolt was called off the physics thread"),
             Self::Refused(refusal) => write!(f, "physics system create was refused: {refusal}"),
             Self::Cook => f.write_str("Jolt shape cook returned no shape"),
+            Self::Invalid => {
+                f.write_str("shape create was refused: the input is not what the backend accepts")
+            }
             Self::Body => f.write_str("Jolt returned no body"),
             Self::Bounds => f.write_str("heightfield or box was outside the region bounds"),
         }
