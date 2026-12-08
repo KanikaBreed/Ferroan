@@ -553,9 +553,7 @@ fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
         };
         return match declared_encoding(&name) {
             Some(Declared::KeepCurrent) => Ok(text),
-            Some(Declared::Native16)
-                if matches!(current, XmlText::Utf16Le | XmlText::Utf16Be) =>
-            {
+            Some(Declared::Native16) if matches!(current, XmlText::Utf16Le | XmlText::Utf16Be) => {
                 Ok(text)
             }
             Some(Declared::Utf16Le) if current == XmlText::Utf16Le => Ok(text),
@@ -704,7 +702,11 @@ fn declared_in_text(text: &str) -> Result<Option<String>, LibraryError> {
     }
     // The target must end at `xml`, by the name table; see
     // [`declared_in_bytes`].
-    if text[5..].chars().next().is_some_and(|ch| is_name_char(ch) || ch == ':') {
+    if text[5..]
+        .chars()
+        .next()
+        .is_some_and(|ch| is_name_char(ch) || ch == ':')
+    {
         return Ok(None);
     }
     let Some(end) = text.find("?>") else {
@@ -983,7 +985,9 @@ fn spend(ctx: &mut Ctx<'_>, count: usize) -> bool {
             ctx,
             LIBRARY_ENTITY_BYTES,
             MAX_ENTITY_EXPANSION,
-            MAX_ENTITY_EXPANSION.saturating_sub(ctx.left).saturating_add(count),
+            MAX_ENTITY_EXPANSION
+                .saturating_sub(ctx.left)
+                .saturating_add(count),
         );
         ctx.left = 0;
         return false;
@@ -1024,10 +1028,7 @@ struct Tag<'a> {
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-fn parse_document<'a>(
-    text: &'a str,
-    ctx: &mut Ctx<'a>,
-) -> Option<Vec<HashMap<String, String>>> {
+fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<String, String>>> {
     let mut state = State::Prolog;
     let mut saw_doctype = false;
     let mut stack: Vec<Open<'_>> = Vec::new();
@@ -1466,6 +1467,7 @@ fn part_starts(part: &str) -> bool {
 /// U+FFFF carries no name property in the table, so no name character is
 /// outside the BMP; a colon is no table character and the name scanners
 /// allow it as a continuation only.
+#[rustfmt::skip]
 const NAME_START_RANGES: &[(u32, u32)] = &[
    (0x0041,0x005A), (0x005F,0x005F), (0x0061,0x007A), (0x00C0,0x00D6), (0x00D8,0x00F6), (0x00F8,0x0131),
    (0x0134,0x013E), (0x0141,0x0148), (0x014A,0x017E), (0x0180,0x01C3), (0x01CD,0x01F0), (0x01F4,0x01F5),
@@ -1504,6 +1506,7 @@ const NAME_START_RANGES: &[(u32, u32)] = &[
    (0xAC00,0xD7A3),
 ];
 
+#[rustfmt::skip]
 const NAME_CHAR_RANGES: &[(u32, u32)] = &[
    (0x002D,0x002E), (0x0030,0x0039), (0x0041,0x005A), (0x005F,0x005F), (0x0061,0x007A), (0x00B7,0x00B7),
    (0x00C0,0x00D6), (0x00D8,0x00F6), (0x00F8,0x0131), (0x0134,0x013E), (0x0141,0x0148), (0x014A,0x017E),
@@ -1747,12 +1750,7 @@ fn reference_name(name: &str) -> bool {
 /// [`MAX_ENTITY_DEPTH`] refuses the file: the pin has neither bound — a
 /// cycle never ends and a wide expansion loads (probes: dtd-chain-1000 and
 /// the 2 MB expansion) — so Ferroan bounds the work.
-fn expand_value(
-    ctx: &mut Ctx<'_>,
-    value: &str,
-    depth: usize,
-    in_attr: bool,
-) -> Option<String> {
+fn expand_value(ctx: &mut Ctx<'_>, value: &str, depth: usize, in_attr: bool) -> Option<String> {
     if depth > MAX_ENTITY_DEPTH {
         limit_hit(
             ctx,
@@ -2011,7 +2009,7 @@ fn scan_subset_declaration<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<usize
     }
     let (_, next) = scan_name(&text[index..])?;
     index += next;
-    Some(skip_to_close(text, index)?)
+    skip_to_close(text, index)
 }
 
 /// One `ENTITY` declaration from just past the keyword. A general internal
@@ -2034,7 +2032,7 @@ fn scan_entity_declaration<'a>(
         index = skip_space(text, index);
         let (_, next) = scan_name(&text[index..])?;
         index += next;
-        return Some(skip_to_close(text, index)?);
+        return skip_to_close(text, index);
     }
     let (name, next) = scan_name(&text[index..])?;
     index += next;
@@ -2076,7 +2074,7 @@ fn scan_entity_declaration<'a>(
 /// dtd-entity-control-value, colon-ref-*, dtd-entity-digit-name-ref). A `>`
 /// inside the value is an ordinary character (probe: dtd-entity-value-gt),
 /// and so is the other quote character (probe: dtd-entity-nested-quote).
-fn scan_entity_value<'a>(text: &'a str, from: usize) -> Option<(&'a str, usize)> {
+fn scan_entity_value(text: &str, from: usize) -> Option<(&str, usize)> {
     let quote = text.as_bytes()[from];
     let quote_char = char::from(quote);
     let start = from + 1;
@@ -2994,6 +2992,3 @@ mod tests {
         }
     }
 }
-
-
-

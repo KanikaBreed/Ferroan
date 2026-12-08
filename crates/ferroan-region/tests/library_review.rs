@@ -94,7 +94,8 @@ fn an_element_named_times_is_refused_wherever_it_sits() {
     for doc in [
         format!("<Nini>{SEC429}<×/></Nini>"),
         "<Nini><×/></Nini>".to_owned(),
-        format!(r#"<Nini><Section Name="S" ×="1"><Key Name="RootVersion" Value="429"/></Section></Nini>"#),
+        r#"<Nini><Section Name="S" ×="1"><Key Name="RootVersion" Value="429"/></Section></Nini>"#
+            .to_owned(),
         format!("<Nini>{SEC429}<Key× Name=\"k\" Value=\"1\"/></Nini>"),
         format!("<Nini><?× x >{SEC429}</Nini>"),
         format!("<!DOCTYPE ×><Nini>{SEC429}</Nini>"),
@@ -113,7 +114,10 @@ fn an_element_named_times_is_refused_wherever_it_sits() {
 fn names_the_pins_table_allows_load() {
     for doc in ["<Nini><a·b/></Nini>", "<Nini><aéb/></Nini>"] {
         let result = control(doc.as_bytes());
-        assert!(result.is_ok(), "the pin's table allows this name; got {result:?}");
+        assert!(
+            result.is_ok(),
+            "the pin's table allows this name; got {result:?}"
+        );
     }
     refused(control("<Nini><a¶b/></Nini>".as_bytes()));
 }
@@ -137,12 +141,12 @@ fn duplicate_attributes_by_expanded_name_are_refused() {
 /// or no namespace against a namespace, are not duplicates.
 #[test]
 fn attributes_with_different_expanded_names_are_not_duplicates() {
-    let other_uri = r#"<Nini xmlns:p="urn:a" xmlns:q="urn:b" p:x="1" q:x="2">"#.to_owned() + SEC429 + "</Nini>";
+    let other_uri =
+        r#"<Nini xmlns:p="urn:a" xmlns:q="urn:b" p:x="1" q:x="2">"#.to_owned() + SEC429 + "</Nini>";
     loaded(&control(other_uri.as_bytes()), 429);
     let none_uri = r#"<Nini xmlns:p="urn:a" x="1" p:x="2">"#.to_owned() + SEC429 + "</Nini>";
     loaded(&control(none_uri.as_bytes()), 429);
-    let xml_versus_plain =
-        r#"<Nini xml:x="1" x="2">"#.to_owned() + SEC429 + "</Nini>";
+    let xml_versus_plain = r#"<Nini xml:x="1" x="2">"#.to_owned() + SEC429 + "</Nini>";
     loaded(&control(xml_versus_plain.as_bytes()), 429);
 }
 
@@ -204,17 +208,28 @@ fn key_doc(value: &str) -> String {
 /// refused by the pin too (fix2-pi-xsl-then-decl).
 #[test]
 fn processing_instructions_are_not_encoding_declarations() {
-    let xsl_then_doc = "<?xml-stylesheet type=\"text/xsl\" href=\"library.xsl\"?><Nini>".to_owned() + SEC429 + "</Nini>";
+    let xsl_then_doc = "<?xml-stylesheet type=\"text/xsl\" href=\"library.xsl\"?><Nini>".to_owned()
+        + SEC429
+        + "</Nini>";
     loaded(&control(xsl_then_doc.as_bytes()), 429);
     let bare = "<?xml-stylesheet?><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(bare.as_bytes()), 429);
     let xmlfoo = "<?xmlfoo x ?><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(xmlfoo.as_bytes()), 429);
-    let decl_then_xsl = r#"<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="library.xsl"?><Nini>"#.to_owned() + SEC429 + "</Nini>";
+    let decl_then_xsl =
+        r#"<?xml version="1.0"?><?xml-stylesheet type="text/xsl" href="library.xsl"?><Nini>"#
+            .to_owned()
+            + SEC429
+            + "</Nini>";
     loaded(&control(decl_then_xsl.as_bytes()), 429);
-    let encoding_attr = r#"<?xml-stylesheet encoding="windows-1252" ?><Nini>"#.to_owned() + SEC429 + "</Nini>";
+    let encoding_attr =
+        r#"<?xml-stylesheet encoding="windows-1252" ?><Nini>"#.to_owned() + SEC429 + "</Nini>";
     loaded(&control(encoding_attr.as_bytes()), 429);
-    let xsl_then_decl = "<?xml-stylesheet type=\"text/xsl\" href=\"library.xsl\"?><?xml version=\"1.0\"?><Nini>".to_owned() + SEC429 + "</Nini>";
+    let xsl_then_decl =
+        "<?xml-stylesheet type=\"text/xsl\" href=\"library.xsl\"?><?xml version=\"1.0\"?><Nini>"
+            .to_owned()
+            + SEC429
+            + "</Nini>";
     refused(control(xsl_then_decl.as_bytes()));
 }
 
@@ -227,13 +242,19 @@ fn the_iana_encoding_aliases_load() {
     // iso-ir-100 over Latin-1 content with a high byte.
     let mut latin1 = Vec::new();
     latin1.extend_from_slice(decl("iso-ir-100").as_bytes());
-    for ch in "<Nini><Section Name=\"Café\"><Key Name=\"RootVersion\" Value=\"429\"/></Section></Nini>".chars() {
+    for ch in
+        "<Nini><Section Name=\"Café\"><Key Name=\"RootVersion\" Value=\"429\"/></Section></Nini>"
+            .chars()
+    {
         latin1.push(u8::try_from(ch as u32).unwrap_or(b'?'));
     }
     let result = control(&latin1);
     loaded(&result, 429);
     // iso-ir-6 over UTF-8 content with a high byte: the pin replaces.
-    let ascii = format!(r#"{}<Nini><Section Name="Café"><Key Name="RootVersion" Value="429"/></Section></Nini>"#, decl("iso-ir-6"));
+    let ascii = format!(
+        r#"{}<Nini><Section Name="Café"><Key Name="RootVersion" Value="429"/></Section></Nini>"#,
+        decl("iso-ir-6")
+    );
     loaded(&control(ascii.as_bytes()), 429);
 }
 
@@ -275,22 +296,79 @@ fn the_ucs4_declaration_is_ignored() {
 fn the_encoding_alias_table_matches_the_registry() {
     // 8-bit documents under the 8-bit families.
     for name in [
-        "utf-8", "UTF-8", "Utf-8", "unicode-1-1-utf-8", "us-ascii", "ascii", "ANSI_X3.4-1968",
-        "ansi_x3.4-1986", "iso-ir-6", "iso646-us", "csascii", "us", "iso-8859-1", "iso8859-1",
-        "latin1", "Latin1", "l1", "cp819", "ibm819", "csisolatin1", "iso-ir-100", "iso_8859-1",
+        "utf-8",
+        "UTF-8",
+        "Utf-8",
+        "unicode-1-1-utf-8",
+        "us-ascii",
+        "ascii",
+        "ANSI_X3.4-1968",
+        "ansi_x3.4-1986",
+        "iso-ir-6",
+        "iso646-us",
+        "csascii",
+        "us",
+        "iso-8859-1",
+        "iso8859-1",
+        "latin1",
+        "Latin1",
+        "l1",
+        "cp819",
+        "ibm819",
+        "csisolatin1",
+        "iso-ir-100",
+        "iso_8859-1",
         "iso_8859-1:1987",
     ] {
         let doc = format!(r#"{}{}"#, decl(name), key_doc("v"));
-        assert!(control(doc.as_bytes()).is_ok(), "the pin carries {name}; got refusal");
+        assert!(
+            control(doc.as_bytes()).is_ok(),
+            "the pin carries {name}; got refusal"
+        );
     }
     // The names the registry does not carry.
     for name in [
-        "utf8", "csutf8", "u-t-f-8", "utf_8", "utf 8", "utf8 ", " utf-8", "us_ascii",
-        "ansix341968", "ansi_x3.4_1968", "iso646irv6", "iso88591", "latin", "iso8859", "utf16",
-        "utf_16", "csunicode", "unicodefeff", "utf32", "ucs-3", "ucs-5", "ucs", "ucs_4", "ucs4",
-        "us-3", "utf-0", "utf-9", "utf-128", "utf-4", "csucs4", "iso-ir-1", "unicode-1-1-utf-16",
-        "utf-16-8", "unicodefffe-1", "ochar", "iso-10646-UCS-4", "windows-1252", "cp1252",
-        "utf-7", "unicode-1-1-utf-7", "x",
+        "utf8",
+        "csutf8",
+        "u-t-f-8",
+        "utf_8",
+        "utf 8",
+        "utf8 ",
+        " utf-8",
+        "us_ascii",
+        "ansix341968",
+        "ansi_x3.4_1968",
+        "iso646irv6",
+        "iso88591",
+        "latin",
+        "iso8859",
+        "utf16",
+        "utf_16",
+        "csunicode",
+        "unicodefeff",
+        "utf32",
+        "ucs-3",
+        "ucs-5",
+        "ucs",
+        "ucs_4",
+        "ucs4",
+        "us-3",
+        "utf-0",
+        "utf-9",
+        "utf-128",
+        "utf-4",
+        "csucs4",
+        "iso-ir-1",
+        "unicode-1-1-utf-16",
+        "utf-16-8",
+        "unicodefffe-1",
+        "ochar",
+        "iso-10646-UCS-4",
+        "windows-1252",
+        "cp1252",
+        "utf-7",
+        "unicode-1-1-utf-7",
+        "x",
     ] {
         let doc = format!(r#"{}{}"#, decl(name), key_doc("v"));
         refused(control(doc.as_bytes()));
@@ -304,8 +382,14 @@ fn the_encoding_alias_table_matches_the_registry() {
 fn wide_encodings_need_the_bom_or_their_own_endianness() {
     // Native names over a UTF-16 BOM document, both endiannesses.
     for name in ["utf-16", "ucs-2", "iso-10646-UCS-2"] {
-        assert!(control(&utf16(&(decl(name) + &key_doc("v")), true, true)).is_ok(), "{name} le");
-        assert!(control(&utf16(&(decl(name) + &key_doc("v")), false, true)).is_ok(), "{name} be");
+        assert!(
+            control(&utf16(&(decl(name) + &key_doc("v")), true, true)).is_ok(),
+            "{name} le"
+        );
+        assert!(
+            control(&utf16(&(decl(name) + &key_doc("v")), false, true)).is_ok(),
+            "{name} be"
+        );
     }
     // Native names over 8-bit content: "There is no Unicode byte order mark".
     for name in ["utf-16", "ucs-2", "iso-10646-UCS-2"] {
@@ -319,7 +403,11 @@ fn wide_encodings_need_the_bom_or_their_own_endianness() {
     assert!(control(&utf16(&(decl("unicodefffe") + &key_doc("v")), false, true)).is_ok());
     // A utf-32 declaration over a UTF-16LE BOM document is refused: the
     // declaration names the endianness and the bytes are not that.
-    refused(control(&utf16(&(decl("utf-32") + &key_doc("v")), true, true)));
+    refused(control(&utf16(
+        &(decl("utf-32") + &key_doc("v")),
+        true,
+        true,
+    )));
     // A utf-16 declaration over a UTF-32 BOM document is refused.
     let mut utf32le = vec![0xFF, 0xFE, 0x00, 0x00];
     for ch in (decl("utf-16") + &key_doc("v")).chars() {
@@ -384,7 +472,9 @@ fn entities_resolve_in_names_text_and_ignored_elements() {
     loaded(&control(in_text.as_bytes()), 429);
     let empty = "<!DOCTYPE Nini [<!ENTITY e \"\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/><Key Name=\"e\" Value=\"&e;\"/></Section></Nini>";
     loaded(&control(empty.as_bytes()), 429);
-    let ignored = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Foo a=\"&v;\"/>".to_owned() + SEC429 + "</Nini>";
+    let ignored = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Foo a=\"&v;\"/>".to_owned()
+        + SEC429
+        + "</Nini>";
     loaded(&control(ignored.as_bytes()), 429);
 }
 
@@ -417,7 +507,8 @@ fn external_entities_are_refused_in_attributes_but_not_in_text() {
     refused(control(in_attr.as_bytes()));
     let in_text = "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini><Section Name=\"S\">&e;<Key Name=\"k\" Value=\"v\"/></Section></Nini>";
     assert!(control(in_text.as_bytes()).is_ok());
-    let unreferenced = "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini>".to_owned() + SEC429 + "</Nini>";
+    let unreferenced =
+        "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(unreferenced.as_bytes()), 429);
 }
 
@@ -441,7 +532,8 @@ fn an_entity_value_may_reference_a_later_declaration() {
         dtd.push_str(&format!("<!ENTITY e{i} \"&e{};\">", i + 1));
     }
     dtd.push_str("<!ENTITY e10 \"429\">]>");
-    let doc = dtd + &format!("<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>");
+    let doc = dtd
+        + "<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>";
     loaded(&control(doc.as_bytes()), 429);
 }
 
@@ -477,7 +569,8 @@ fn well_formed_subset_declarations_load() {
         control(comment.as_bytes()).is_ok(),
         "a comment beside an entity loads"
     );
-    let element = "<!DOCTYPE Nini [<!ELEMENT Nini (Section+)>]><Nini>".to_owned() + SEC429 + "</Nini>";
+    let element =
+        "<!DOCTYPE Nini [<!ELEMENT Nini (Section+)>]><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(element.as_bytes()), 429);
 }
 
@@ -491,18 +584,30 @@ fn well_formed_subset_declarations_load() {
 fn doctype_shapes_follow_the_pin() {
     let system = "<!DOCTYPE Nini SYSTEM \"library.dtd\"><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(system.as_bytes()), 429);
-    let public = "<!DOCTYPE Nini PUBLIC \"-//OpenSim//DTD Nini//EN\" \"library.dtd\"><Nini>".to_owned() + SEC429 + "</Nini>";
+    let public = "<!DOCTYPE Nini PUBLIC \"-//OpenSim//DTD Nini//EN\" \"library.dtd\"><Nini>"
+        .to_owned()
+        + SEC429
+        + "</Nini>";
     loaded(&control(public.as_bytes()), 429);
     let both = "<!DOCTYPE Nini SYSTEM \"library.dtd\" [<!ENTITY e \"429\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
-    assert!(control(both.as_bytes()).is_ok(), "the external id beside a subset loads");
+    assert!(
+        control(both.as_bytes()).is_ok(),
+        "the external id beside a subset loads"
+    );
     let empty_subset = "<!DOCTYPE Nini []><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(empty_subset.as_bytes()), 429);
     let comment_only = "<!DOCTYPE Nini [<!-- c -->]><Nini>".to_owned() + SEC429 + "</Nini>";
     loaded(&control(comment_only.as_bytes()), 429);
     let gt_in_value = "<!DOCTYPE Nini [<!ENTITY e \"a>b\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
-    assert!(control(gt_in_value.as_bytes()).is_ok(), "a `>` inside a value is ordinary");
+    assert!(
+        control(gt_in_value.as_bytes()).is_ok(),
+        "a `>` inside a value is ordinary"
+    );
     let hex_refs = "<!DOCTYPE Nini [<!ENTITY e \"&#x34;&#x32;&#x39;\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
-    assert!(control(hex_refs.as_bytes()).is_ok(), "hex references inside a value resolve");
+    assert!(
+        control(hex_refs.as_bytes()).is_ok(),
+        "hex references inside a value resolve"
+    );
     // "Expecting external ID, '[' or '>': the legacy quoted form is not one.
     for bad in [
         "<!DOCTYPE Nini \"library.dtd\"><Nini/>".to_owned(),
@@ -538,7 +643,7 @@ fn the_entity_depth_bound_holds() {
             dtd.push_str(&format!("<!ENTITY e{i} \"&e{};\">", i + 1));
         }
         dtd.push_str(&format!("<!ENTITY e{depth} \"429\">]>"));
-        dtd + &format!("<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>")
+        dtd + "<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>"
     };
     loaded(&control(chain(64).as_bytes()), 429);
     oversized(control(chain(65).as_bytes()));
@@ -601,7 +706,10 @@ fn a_repeated_section_name_keeps_the_first_section() {
 fn a_discarded_section_loads_nothing() {
     let doc = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"library\"><Key Name=\"foldersFile\" Value=\"folders.xml\"/></Section></Nini>";
     let folders = "<Nini><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"Texture Library\"/></Section></Nini>";
-    let result = load(&[("Libraries.xml", doc.as_bytes()), ("folders.xml", folders.as_bytes())]);
+    let result = load(&[
+        ("Libraries.xml", doc.as_bytes()),
+        ("folders.xml", folders.as_bytes()),
+    ]);
     match &result {
         Ok(library) => {
             assert_eq!(version_of(library), 429);
@@ -646,12 +754,19 @@ fn a_discarded_section_is_still_validated() {
 fn repeated_names_are_deduplicated_per_file() {
     let folders = "<Nini><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"first\"/></Section><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba002\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"second\"/></Section></Nini>";
     let control_doc = "<Nini><Section Name=\"Textures Library\"><Key Name=\"foldersFile\" Value=\"folders.xml\"/></Section></Nini>";
-    let result = load(&[("Libraries.xml", control_doc.as_bytes()), ("folders.xml", folders.as_bytes())]);
+    let result = load(&[
+        ("Libraries.xml", control_doc.as_bytes()),
+        ("folders.xml", folders.as_bytes()),
+    ]);
     match result {
         Ok(library) => {
             let root = library.root_id();
             let folders = library.child_folders(root);
-            assert_eq!(folders.len(), 1, "the second section of one name is discarded");
+            assert_eq!(
+                folders.len(),
+                1,
+                "the second section of one name is discarded"
+            );
             assert_eq!(folders[0].name, "first");
         }
         Err(error) => panic!("the pinned reader loads this file; got {error}"),
@@ -717,7 +832,9 @@ fn a_named_pipe_control_file_is_missing_at_once() {
         });
         let result = rx
             .recv_timeout(Duration::from_secs(10))
-            .unwrap_or_else(|_| panic!("blocked: Library::open on {name} did not return within 10 s"));
+            .unwrap_or_else(|_| {
+                panic!("blocked: Library::open on {name} did not return within 10 s")
+            });
         assert!(
             matches!(result, Err(LibraryError::Missing)),
             "a nonregular control file is Missing; got {result:?}"
