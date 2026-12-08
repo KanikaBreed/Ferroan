@@ -595,6 +595,66 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
     worker.stop().unwrap();
 }
 
+/// The copied yieldable helpers refuse arithmetic the pinned test code
+/// leaves undefined (P4.28a4 third re-review): `lua_Integer` is `int` at
+/// this pin (`lua.h` 188), so the pin's plain `+=` on the accumulator and
+/// `start + count` on the chained helper's range end are undefined behavior
+/// once a script value leaves the int32 range. The port keeps the pinned
+/// shape and refuses an unrepresentable value as a script error instead.
+/// Each probe runs on its own, so a failure names the expression; the last
+/// probe proves the in-range path still returns the pinned sum.
+#[test]
+fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
+    let mut worker = ScriptThread::start().unwrap();
+    // (source, the error text the refusal must carry)
+    let probes: &[(&str, &str)] = &[
+        // test_yieldable_sum: 2^30 + 2^30 leaves the int32 accumulator.
+        (
+            "return yieldable_sum(function() return 1073741824 end, 2)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // test_yieldable_inner: the parent's pre-call banks 2^30, and the
+        // helper's first accumulation leaves the range with it.
+        (
+            "return yieldable_chained(function() return 1073741824 end, 1, 3)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // test_yieldable_recursive: the same accumulation down the
+        // recursion.
+        (
+            "return yieldable_recursive(function() return 1073741824 end, 3)",
+            "yieldable sum overflowed 32 bits",
+        ),
+        // The helper's range end: start + count leaves the int32 range
+        // before the first iteration.
+        (
+            "return yieldable_chained(function(i) return i end, 2000000000, 2000000000)",
+            "yieldable range end overflowed 32 bits",
+        ),
+    ];
+    for (source, want) in probes {
+        let error = worker
+            .run_conformance(source.as_bytes(), "arith.lua", ConformanceCase::Lyieldable)
+            .expect_err("the unrepresentable value must be refused");
+        let text = error.to_string();
+        assert!(
+            text.contains(want),
+            "probe {source}: the refusal names the overflow: {text}"
+        );
+    }
+    // The pinned path still passes: the same helper with in-range values
+    // returns the pinned sum (the corpus's own assertion, 1381).
+    let run = worker
+        .run_conformance(
+            b"return tostring(yieldable_sum(function(i) return i end, 5))\n",
+            "arith.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the in-range sum runs");
+    assert_eq!(run.result, b"15");
+    worker.stop().unwrap();
+}
+
 /// The integer helper refuses what the pin's straight `int64` cast leaves
 /// undefined, and keeps the pinned result for representable inputs. Each
 /// probe runs on its own, so a failure names the expression.

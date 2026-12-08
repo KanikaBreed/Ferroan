@@ -2280,10 +2280,39 @@ void conformance_timer_event(lua_State *, double interval) {
 // it to 0 before registering (1742).
 thread_local uint8_t conformance_test_abi_version = 0;
 
+// Checked 32-bit arithmetic for the copied yieldable helpers (P4.28a4
+// third re-review). The pinned test code adds script values with plain `+=`
+// and `+` on int32_t (SLConformance.test.cpp 1378-1431 and 1433-1470):
+// lua_Integer is `int` at this pin (lua.h 188), so a callback result that
+// pushes the accumulator past the int32 range, or a start/count pair whose
+// sum leaves it, is undefined behavior in C++ — and the helpers run on
+// Ferroan's script thread, where UB is not acceptable. The port keeps the
+// pinned shape and refuses an unrepresentable value as a script error
+// instead, through the same path the section's own helpers use
+// (conformance_integer's luaL_error). The loop increments are guarded for
+// the same reason: `++i` past INT32_MAX is undefined even when the range
+// itself is representable.
+int32_t conformance_checked_add(lua_State *L, int32_t a, int32_t b) {
+    int64_t sum = static_cast<int64_t>(a) + static_cast<int64_t>(b);
+    if (sum < INT32_MIN || sum > INT32_MAX) {
+        luaL_error(L, "yieldable sum overflowed 32 bits");
+    }
+    return static_cast<int32_t>(sum);
+}
+
+int32_t conformance_checked_range_end(lua_State *L, int32_t start, int32_t count) {
+    int64_t end = static_cast<int64_t>(start) + static_cast<int64_t>(count);
+    if (end < INT32_MIN || end > INT32_MAX) {
+        luaL_error(L, "yieldable range end overflowed 32 bits");
+    }
+    return static_cast<int32_t>(end);
+}
+
 // Yieldable C function test using lyieldable.h framework.
 // Takes a callback and a count n, calls callback(i) for i=1..n,
 // accumulates return values and returns the sum, 1378-1431, copied as
-// shipped.
+// shipped except the accumulation and the loop increment, which the
+// checked helpers above make defined (P4.28a4 third re-review).
 DEFINE_YIELDABLE(test_yieldable_sum, conformance_test_abi_version)
 {
     YIELDABLE_RETURNS_DEFAULT;
@@ -2320,15 +2349,23 @@ DEFINE_YIELDABLE(test_yieldable_sum, conformance_test_abi_version)
     YIELD_DISPATCH(CALL_CALLBACK);
     YIELD_DISPATCH_END();
 
-    for (; i <= n; ++i)
+    for (; i <= n;)
     {
         // Push callback and argument
         lua_pushvalue(L, 2);
         lua_pushinteger(L, i);
         YIELD_CALL(L, 1, 1, CALL_CALLBACK);
         // Accumulate the return value
-        accumulator += lua_tointeger(L, -1);
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
         lua_pop(L, 1);
+        // The increment past the last iteration overflows at n ==
+        // INT32_MAX; the loop ends there with the whole range run
+        // (P4.28a4 third re-review).
+        if (i == INT32_MAX)
+        {
+            break;
+        }
+        ++i;
     }
 
     lua_pushinteger(L, accumulator);
@@ -2337,7 +2374,10 @@ DEFINE_YIELDABLE(test_yieldable_sum, conformance_test_abi_version)
 
 // Helper function with chained SlotManager. Calls callback(i) for
 // i=start..start+count-1, accumulates results into the parent's accumulator
-// slot (passed by reference), 1433-1470, copied as shipped.
+// slot (passed by reference), 1433-1470, copied as shipped except the range
+// end and the accumulation, which the checked helpers make defined (P4.28a4
+// third re-review). The loop increment cannot overflow once the range end is
+// checked: i < end <= INT32_MAX keeps ++i inside the type.
 static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
     YIELDABLE_RETURNS_VOID;
     enum class Phase : uint8_t {
@@ -2354,7 +2394,7 @@ static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t
     if (slots.isInit()) {
         // Args: [2: callback] [3: start] [4: count]
         i = luaL_checkinteger(L, 3);
-        end = i + luaL_checkinteger(L, 4);
+        end = conformance_checked_range_end(L, i, luaL_checkinteger(L, 4));
     }
 
     YIELD_DISPATCH_BEGIN(phase, slots);
@@ -2365,7 +2405,7 @@ static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t
         lua_pushvalue(L, 2);
         lua_pushinteger(L, i);
         YIELD_CALL(L, 1, 1, CALL_CALLBACK);
-        accumulator += lua_tointeger(L, -1);
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
         lua_pop(L, 1);
     }
 }
@@ -2401,7 +2441,7 @@ DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
     lua_pushvalue(L, 2);
     lua_pushinteger(L, 0);
     YIELD_CALL(L, 1, 1, PRE_CALL);
-    accumulator += lua_tointeger(L, -1);
+    accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
     lua_pop(L, 1);
 
     YIELD_HELPER(L, HELPER_CALL, test_yieldable_inner(L, slots, accumulator));
@@ -2440,7 +2480,7 @@ static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots,
         lua_pushvalue(L, 2);
         lua_pushinteger(L, n);
         YIELD_CALL(L, 1, 1, CALL_CALLBACK);
-        accumulator += lua_tointeger(L, -1);
+        accumulator = conformance_checked_add(L, accumulator, lua_tointeger(L, -1));
         lua_pop(L, 1);
 
         // Recurse with n-1
