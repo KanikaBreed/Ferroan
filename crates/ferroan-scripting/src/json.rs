@@ -83,11 +83,14 @@
 //! parser's allocations stay bounded; a larger document is a failed parse and
 //! reports `script.json-bytes` (FIX 5).
 //!
-//! A specifier list the host hands a null, and a nested-list element, are
-//! what the C# null arm and the `Other` arm do when a host builds them; an
-//! LSL script cannot build either (PHASE4-FUNCTIONS-PURE section 1). The
-//! engine wiring that passes LSL lists here is a later row.
+//! The script boundary hands the getters what a script can actually build:
+//! an LSL string arrives as the bytes the engine holds, and a string a script
+//! built from raw UTF-16 carries the invalid UTF-8 its unpaired or paired
+//! surrogates encode to. [`transcode`] decodes those bytes back the way the
+//! runtime's transcode does before a getter sees the text, and stops the
+//! script with the runtime's exact message when a unit is unpaired (FIX 4).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use ferroan_diag::{Kind, SCRIPT_JSON_BYTES, SCRIPT_JSON_DEPTH, refuse};
@@ -167,6 +170,137 @@ impl fmt::Display for JsonThrow {
 }
 
 impl std::error::Error for JsonThrow {}
+
+/// The stop the script boundary raises for text the runtime cannot transcode.
+///
+/// A script can hand a getter a string holding raw UTF-16: in Phlox,
+/// `llGetSubString(llChar(128512), 0, 0)` produces one high surrogate, and
+/// `JsonDocument.Parse` on that string stops the script with an
+/// `ArgumentException` whose message is the one below (FIX 4, probe on .NET
+/// 10). The engine hands the same string to Rust as the invalid UTF-8 its
+/// code units encode to, so [`transcode`] decodes the units back before the
+/// getters run and raises this stop for the arrangement the runtime refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TranscodeError;
+
+impl fmt::Display for TranscodeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Cannot transcode invalid UTF-16 string to UTF-8 JSON text.")
+    }
+}
+
+impl std::error::Error for TranscodeError {}
+
+/// Measure the UTF-8 sequence at `index`, or refuse it.
+///
+/// Every form strict UTF-8 refuses comes back as [`TranscodeError`]: the
+/// overlong leads `C0` and `C1`, a stray continuation, a truncated sequence,
+/// the overlong second bytes at the `E0`, `F0` and `F4` range edges, and code
+/// points past U+10FFFF. The three-byte form of a UTF-16 surrogate — the one
+/// range strict UTF-8 refuses for a well-formed sequence, and the only invalid
+/// UTF-8 the engine's own string conversions produce — comes back as its unit
+/// instead of its bytes.
+fn sequence_at(text: &[u8], index: usize) -> Result<(usize, Option<u16>), TranscodeError> {
+    let rest = text.get(index..).ok_or(TranscodeError)?;
+    let byte = rest[0];
+    // The width and the second byte's allowed range per lead-byte class.
+    let (width, second_min, second_max) = match byte {
+        lead if lead < 0x80 => (1, 0x00u8, 0x00),
+        0xC2..=0xDF => (2, 0x80, 0xBF),
+        0xE0 => (3, 0xA0, 0xBF),
+        0xE1..=0xEC => (3, 0x80, 0xBF),
+        0xED => (3, 0x80, 0xBF),
+        0xEE..=0xEF => (3, 0x80, 0xBF),
+        0xF0 => (4, 0x90, 0xBF),
+        0xF1..=0xF3 => (4, 0x80, 0xBF),
+        0xF4 => (4, 0x80, 0x8F),
+        // C0, C1 (overlong leads), 80..=BF (stray continuations) and
+        // F5..=FF (past U+10FFFF) are refused here.
+        _ => return Err(TranscodeError),
+    };
+    let sequence = rest.get(..width).ok_or(TranscodeError)?;
+    if width >= 2 {
+        let second = sequence[1];
+        if second < second_min || second > second_max {
+            return Err(TranscodeError);
+        }
+    }
+    for &tail in sequence.iter().skip(width.saturating_sub(2).max(1)) {
+        if tail & 0xC0 != 0x80 {
+            return Err(TranscodeError);
+        }
+    }
+    if byte == 0xED && (0xA0..=0xBF).contains(&sequence[1]) {
+        // U+D800 through U+DFFF: the surrogate code points. ED sets the top
+        // four bits to 1101, so the unit is 0xD000 and the two continuation
+        // bytes carry the rest.
+        let unit = 0xD000u16 | (((sequence[1] & 0x3F) as u16) << 6) | ((sequence[2] & 0x3F) as u16);
+        return Ok((3, Some(unit)));
+    }
+    Ok((width, None))
+}
+
+/// Transcode script-supplied text at the boundary, the way the runtime's
+/// transcode does before `JsonDocument.Parse` (FIX 4).
+///
+/// Valid UTF-8 passes through borrowed. A surrogate-range three-byte encoding
+/// — the only invalid UTF-8 the engine's string conversions produce — becomes
+/// the UTF-16 unit it names: a high unit takes the low unit right after it and
+/// the pair transcodes to the character it names in the four-byte form, and
+/// any other arrangement (a high unit with no low unit after it, a low unit
+/// with no high unit before it, or the text ending on a waiting high unit) is
+/// [`TranscodeError`], as is any other invalid byte — a string the engine
+/// should not hand out, where stopping is the safe reading.
+pub fn transcode(text: &[u8]) -> Result<Cow<'_, str>, TranscodeError> {
+    if let Ok(valid) = std::str::from_utf8(text) {
+        return Ok(Cow::Borrowed(valid));
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(text.len());
+    let mut index = 0;
+    // The high unit waiting for the low unit after it, if any.
+    let mut pending: Option<u16> = None;
+    while index < text.len() {
+        let (width, surrogate) = sequence_at(text, index)?;
+        match surrogate {
+            Some(unit) if (0xD800..=0xDBFF).contains(&unit) => {
+                if pending.is_some() {
+                    // A high unit already waits. The runtime pairs each high
+                    // unit with the low unit right after it, so this one is
+                    // unpaired.
+                    return Err(TranscodeError);
+                }
+                pending = Some(unit);
+            }
+            Some(unit) => match pending.take() {
+                Some(high) => {
+                    let code =
+                        0x10000 + (((high as u32) - 0xD800) << 10) + ((unit as u32) - 0xDC00);
+                    out.push(0xF0 | ((code >> 18) as u8));
+                    out.push(0x80 | (((code >> 12) & 0x3F) as u8));
+                    out.push(0x80 | (((code >> 6) & 0x3F) as u8));
+                    out.push(0x80 | ((code & 0x3F) as u8));
+                }
+                None => return Err(TranscodeError),
+            },
+            None => {
+                if pending.is_some() {
+                    // The waiting high unit is followed by a character that is
+                    // not a low surrogate: it is unpaired.
+                    return Err(TranscodeError);
+                }
+                out.extend_from_slice(&text[index..index + width]);
+            }
+        }
+        index += width;
+    }
+    if pending.is_some() {
+        // The text ends on a high unit with no low unit after it.
+        return Err(TranscodeError);
+    }
+    String::from_utf8(out)
+        .map(Cow::Owned)
+        .map_err(|_| TranscodeError)
+}
 
 /// One element of the list [`json_2_list`] returns.
 #[derive(Clone, Debug, PartialEq)]
@@ -1261,6 +1395,96 @@ mod tests {
         assert_eq!(json_get_value(&over, &[]).unwrap(), JSON_INVALID);
         assert_eq!(json_value_type(&over, &[]).unwrap(), JSON_INVALID);
         assert_eq!(json_2_list(&over).unwrap(), [Element::Str(over.clone())]);
+    }
+
+    // ── the boundary transcode (FIX 4) ─────────────────────────────────────
+
+    #[test]
+    fn valid_text_passes_through_the_boundary() {
+        assert_eq!(transcode(b"").unwrap(), "");
+        assert_eq!(transcode(b"{\"a\": 1}").unwrap(), "{\"a\": 1}");
+        // A four-byte character is valid UTF-8 and passes as it is.
+        assert_eq!(transcode("\u{1F600}".as_bytes()).unwrap(), "\u{1F600}");
+        // U+D7C0 is the three-byte form of a non-surrogate code point: the
+        // ED lead with a second byte below A0 is plain UTF-8, not a surrogate.
+        assert_eq!(transcode(&[0xED, 0x9F, 0x80]).unwrap(), "\u{D7C0}");
+        // The edges of the refused ranges are accepted below them.
+        assert_eq!(transcode(&[0xE0, 0xA0, 0x80]).unwrap(), "\u{800}");
+        assert_eq!(transcode(&[0xF0, 0x90, 0x80, 0x80]).unwrap(), "\u{10000}");
+        assert_eq!(transcode(&[0xF4, 0x8F, 0xBF, 0xBF]).unwrap(), "\u{10FFFF}");
+    }
+
+    #[test]
+    fn a_raw_surrogate_pair_transcodes_to_its_character() {
+        // The engine encodes each unit of an astral character as the
+        // three-byte surrogate form; the boundary pairs them back, and a
+        // getter reads the document the pair names.
+        let mut document = b"[\"".to_vec();
+        document.extend_from_slice(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]);
+        document.extend_from_slice(b"\"]");
+        let text = transcode(&document).unwrap();
+        assert_eq!(text, "[\"\u{10000}\"]");
+        assert_eq!(
+            json_get_value(&text, &[Specifier::Index(0)]).unwrap(),
+            "\u{10000}"
+        );
+        // A key that arrives as a pair matches the member name the escapes
+        // spell, because both are the same units: ED A0 80 ED B0 80 is the
+        // pair U+10000, and \\ud800\\udc00 is that pair's spelling.
+        let text = transcode(&[0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80]).unwrap();
+        assert_eq!(text, "\u{10000}");
+        assert_eq!(
+            json_get_value("{\"\\ud800\\udc00\": 1}", &[Specifier::Key(&text)]).unwrap(),
+            "1"
+        );
+    }
+
+    #[test]
+    fn an_unpaired_unit_stops_the_script() {
+        // One high surrogate, alone: the Phlox reproduction of FIX 4.
+        assert_eq!(transcode(&[0xED, 0xA0, 0x80]).unwrap_err(), TranscodeError);
+        // A high surrogate followed by a literal character.
+        assert_eq!(
+            transcode(&[0xED, 0xA0, 0x80, b'a']).unwrap_err(),
+            TranscodeError
+        );
+        // A high surrogate followed by another high surrogate.
+        assert_eq!(
+            transcode(&[0xED, 0xA0, 0x80, 0xED, 0xA1, 0x80]).unwrap_err(),
+            TranscodeError
+        );
+        // A low surrogate with no high surrogate before it.
+        assert_eq!(transcode(&[0xED, 0xB0, 0x80]).unwrap_err(), TranscodeError);
+        // The text ends on a waiting high surrogate after valid text.
+        assert_eq!(transcode(b"ok\xED\xA0\x80").unwrap_err(), TranscodeError);
+        // The message is the runtime's exact text.
+        assert_eq!(
+            TranscodeError.to_string(),
+            "Cannot transcode invalid UTF-16 string to UTF-8 JSON text."
+        );
+    }
+
+    #[test]
+    fn broken_bytes_stop_the_script_too() {
+        // A truncated sequence, overlong leads and forms, and a code point
+        // past U+10FFFF: strings the engine should not hand out, where
+        // stopping is the safe reading.
+        assert_eq!(transcode(&[0xED, 0xA0]).unwrap_err(), TranscodeError);
+        assert_eq!(transcode(&[0xC0, 0x80]).unwrap_err(), TranscodeError);
+        assert_eq!(transcode(&[0xE0, 0x80, 0x80]).unwrap_err(), TranscodeError);
+        assert_eq!(
+            transcode(&[0xF0, 0x80, 0x80, 0x80]).unwrap_err(),
+            TranscodeError
+        );
+        assert_eq!(
+            transcode(&[0xF4, 0x90, 0x80, 0x80]).unwrap_err(),
+            TranscodeError
+        );
+        assert_eq!(
+            transcode(&[0xF5, 0x80, 0x80, 0x80]).unwrap_err(),
+            TranscodeError
+        );
+        assert_eq!(transcode(&[0x80]).unwrap_err(), TranscodeError);
     }
 
     // ── the parser's edges ──────────────────────────────────────────────────
