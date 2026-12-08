@@ -119,7 +119,7 @@ use crate::executor::{
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 #[cfg(feature = "conformance")]
-use crate::executor::{ConformanceCase, ConformanceRun, run_conformance};
+use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -1102,9 +1102,12 @@ impl ScriptThread {
     /// the pinned suite checks the last value on the stack. `name` is the
     /// case's script file name, which the shim loads the chunk under
     /// (P4.28a4); `case` carries the pinned case whose registrations the run
-    /// adds (P4.28a4). This is the test-only part of the shim: it exists only
-    /// under the crate's `conformance` feature, and the default library does
-    /// not carry it.
+    /// adds (P4.28a4). An overlong name is refused on
+    /// `script.conformance-name` before the queued command copies it, as the
+    /// source is refused before `submit_source` copies it (P4.28a4
+    /// re-review); the worker refuses it again before the native call. This
+    /// is the test-only part of the shim: it exists only under the crate's
+    /// `conformance` feature, and the default library does not carry it.
     #[cfg(feature = "conformance")]
     pub fn run_conformance(
         &self,
@@ -1112,6 +1115,7 @@ impl ScriptThread {
         name: &str,
         case: ConformanceCase,
     ) -> Result<ConformanceRun, ExecError> {
+        admit_conformance_name(name)?;
         self.submit_source(source, |source, reply| Command::Conformance {
             source,
             name: name.to_owned(),

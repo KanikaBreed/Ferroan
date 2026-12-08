@@ -1139,6 +1139,31 @@ const CONFORMANCE_RESULT_BYTES: usize = 4096;
 #[cfg(feature = "conformance")]
 const CONFORMANCE_NAME_BYTES: usize = 256;
 
+/// Refuse an overlong conformance script name on `script.conformance-name`,
+/// before the name is copied anywhere (P4.28a4 re-review). The script
+/// thread's queued command copies the caller's name into the command before
+/// the worker's own check runs, so the bound fires at the ownership boundary
+/// too: [`ScriptThread::run_conformance`](crate::ScriptThread::run_conformance)
+/// refuses a longer name before it builds the command, and this stays as the
+/// worker-side bound before the native call.
+#[cfg(feature = "conformance")]
+pub(crate) fn admit_conformance_name(name: &str) -> Result<(), ExecError> {
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > CONFORMANCE_NAME_BYTES as u64 {
+        refuse(
+            SCRIPT_CONFORMANCE_NAME,
+            Kind::Hard,
+            CONFORMANCE_NAME_BYTES as u64,
+            name_len,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "the conformance script name is too long".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Wall milliseconds the conformance resume loop may take (P4.28a4 review
 /// fix). The bare VM's loop has no interrupt and no bound; the windowed host
 /// this entry replaced ran each slice under a one-second window and cut a
@@ -1267,19 +1292,7 @@ pub(crate) fn run_conformance(
     case: ConformanceCase,
 ) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
-    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
-    if name_len > CONFORMANCE_NAME_BYTES as u64 {
-        refuse(
-            SCRIPT_CONFORMANCE_NAME,
-            Kind::Hard,
-            CONFORMANCE_NAME_BYTES as u64,
-            name_len,
-            "script.conformance",
-        );
-        return Err(ExecError::Engine(
-            "the conformance script name is too long".to_owned(),
-        ));
-    }
+    admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
     let mut err = [0u8; 512];

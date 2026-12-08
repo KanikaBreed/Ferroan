@@ -452,7 +452,10 @@ fn an_overlong_result_is_refused_before_the_copy() {
 }
 
 /// The name cap is enforced before the call: an overlong name is refused on
-/// `script.conformance-name`, and the source is not read (P4.28a4).
+/// `script.conformance-name`, and the source is not read (P4.28a4). Since the
+/// re-review round the refusal fires at the ownership boundary — before the
+/// queued command copies the name — so a refused caller keeps no copy of an
+/// overlong name.
 #[test]
 fn an_overlong_name_is_refused_before_the_call() {
     let mut worker = ScriptThread::start().unwrap();
@@ -466,10 +469,20 @@ fn an_overlong_name_is_refused_before_the_call() {
         "the refusal names the cap: {text}"
     );
     // A NUL inside the name is refused too, by the shim, without reading the
-    // source; an empty name is refused the same way.
+    // source.
     let error = worker
         .run_conformance(b"return \"OK\"\n", "nul\0byte.lua", ConformanceCase::Value)
         .expect_err("the NUL-bearing name is invalid");
+    assert!(
+        error.to_string().contains("name is invalid"),
+        "the refusal names the problem: {error}"
+    );
+    // An empty name is refused the same way, by the shim's zero-length
+    // branch, without reading the source (P4.28a4 re-review: the branch the
+    // shim documents needs its own case).
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", "", ConformanceCase::Value)
+        .expect_err("the empty name is invalid");
     assert!(
         error.to_string().contains("name is invalid"),
         "the refusal names the problem: {error}"
