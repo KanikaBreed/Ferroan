@@ -8933,7 +8933,10 @@ mod tests {
     /// impulse (C#'s `TryResolveDynamic` resolves nothing there), and the locks
     /// on a static body record and change nothing else: the byte is recorded,
     /// the body stays static and massless, and the mass-property surgery never
-    /// runs.
+    /// runs. The contract holds across both held tables: a placed part's body
+    /// resolves through the `prims` record, the part with dynamics takes the
+    /// force and the impulse and the part without refuses them, and the locks
+    /// record on either.
     #[test]
     fn the_force_guards_refuse_what_the_recording_never_sends() {
         let _hold = hold_jolt();
@@ -9035,6 +9038,91 @@ mod tests {
             assert_eq!(
                 scene.more_bodies[stat_index].mass, 0.0,
                 "the static body gained a mass the surgery never set"
+            );
+            // The same contract across the prims table: a placed part's body
+            // resolves through its record, the part with dynamics takes the
+            // force and the impulse, the part without refuses them, and the
+            // locks record on either. The surgery's mass is the part's
+            // recorded one — the unit box at `Density` 1000 weighs 10, the
+            // setter's clamp-and-scale (`JoltPrim.cs` 1291–1311) — but
+            // nothing on the test surface reads the mass properties the
+            // surgery leaves, so this pins the record's mass and the recorded
+            // byte, not the surgery's result; the push-box locks case pins
+            // the surgery's bits.
+            let placed = |local: u32, dynamics: Option<crate::PrimDynamics>| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: dynamics.is_some(),
+                convex: false,
+                dynamics,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[placed(
+                        7301,
+                        Some(crate::PrimDynamics {
+                            density: 1000.0,
+                            gravity_modifier: 0.0,
+                            buoyancy: 0.0,
+                        })
+                    )]
+                ),
+                1
+            );
+            assert_eq!(scene.sync_prims(&[], &[placed(7302, None)]), 1);
+            let dyn_prim = scene.prims[&7301].id;
+            let stat_prim = scene.prims[&7302].id;
+            assert!(
+                scene.apply_force(dyn_prim, [1.0, 0.0, 0.0]).is_ok(),
+                "a placed part's force was refused"
+            );
+            assert!(
+                scene.apply_impulse(dyn_prim, [1.0, 0.0, 0.0]).is_ok(),
+                "a placed part's impulse was refused"
+            );
+            assert_eq!(
+                scene.apply_force(stat_prim, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "a placed part without dynamics took the force"
+            );
+            assert_eq!(
+                scene.apply_impulse(stat_prim, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "a placed part without dynamics took the impulse"
+            );
+            assert_eq!(
+                scene.prims[&7301].mass, 10.0,
+                "the placed part's recorded mass is not the scaled density times its volume"
+            );
+            assert!(
+                scene
+                    .set_body_rotation_locks(dyn_prim, true, false, true)
+                    .is_ok(),
+                "the locks on a placed part were refused"
+            );
+            assert_eq!(
+                scene.prims[&7301].rotation_locks, 5,
+                "the placed part's locks were not recorded"
+            );
+            assert!(
+                scene
+                    .set_body_rotation_locks(stat_prim, true, true, false)
+                    .is_ok(),
+                "the locks on a placed part without dynamics were refused"
+            );
+            assert_eq!(
+                scene.prims[&7302].rotation_locks, 3,
+                "the placed part without dynamics did not record its locks"
             );
             Ok(())
         })
