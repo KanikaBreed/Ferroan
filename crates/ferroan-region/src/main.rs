@@ -274,12 +274,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     )
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
+    let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
-        Some(fetch.service()),
+        Some(ferroan_region::viewer_bakes::compose(
+            bakes.service(),
+            fetch.service(),
+        )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
+    bakes.bind_routes(caps.uploader_routes());
+    fetch.bind_local_assets(Arc::clone(&bakes));
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
@@ -1638,6 +1644,9 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 .map_or(1, TerrainFrame::allocate_local_id)
         });
         arrival.avatar = Some(avatar);
+        if let Some(appearance) = &agent.appearance {
+            arrival.bake = Some(ferroan_region::simulation_client::seated_bake(appearance));
+        }
         // TeleportAgentWithinRegion. Godlike needs a cached user level, so it
         // stays off. The frame owns the landing and IsFlying. A handle this
         // grid does not know gets the not-found packet and one offline map

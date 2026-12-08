@@ -108,6 +108,7 @@ async fn login_through_loss(target: MsgId) {
         source_hop: None,
         return_slot: None,
         updates: None,
+        bake: None,
     };
     let server = CircuitServer::bind().await.unwrap();
     let server_address = server.local_addr().unwrap();
@@ -312,6 +313,7 @@ async fn login_through_burst(mode: Burst, budget: Duration) -> Vec<Observed> {
         source_hop: None,
         return_slot: None,
         updates: None,
+        bake: None,
     };
     let server = CircuitServer::bind().await.unwrap();
     let server_address = server.local_addr().unwrap();

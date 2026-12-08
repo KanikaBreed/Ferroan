@@ -119,6 +119,69 @@ pub struct WearableItem {
     pub asset: Uuid,
 }
 
+/// `AvatarAppearance.Unpack`: wearables replace the constructor list only when
+/// the packed array is non-empty. Each slot then follows `AvatarWearable.Add`
+/// (`AvatarWearable.cs` 151–165): a zero item id is dropped, a repeated item
+/// keeps its first place and takes the last asset, and a slot keeps at most
+/// five items. `bakedcache` fills `WearableCacheItems` by texture index. No
+/// baked list leaves that cache null.
+pub fn seated_bake(appearance: &Appearance) -> ferroan_client::BakeSnapshot {
+    let slots = if appearance.wearables.is_empty() {
+        ferroan_client::BakeSnapshot::constructor().slots
+    } else {
+        appearance
+            .wearables
+            .iter()
+            .map(|layers| worn_slot(layers))
+            .collect()
+    };
+    let cache = if appearance.baked.is_empty() {
+        None
+    } else {
+        let mut items = vec![ferroan_client::CacheItem::default(); ferroan_client::TEXTURE_COUNT];
+        for baked in &appearance.baked {
+            let Ok(index) = usize::try_from(baked.texture_index) else {
+                continue;
+            };
+            if index >= items.len() {
+                continue;
+            }
+            items[index] = ferroan_client::CacheItem {
+                cache_id: baked.cache_id,
+                texture_id: baked.texture_id,
+            };
+        }
+        Some(items)
+    };
+    ferroan_client::BakeSnapshot {
+        serial: appearance.serial,
+        slots,
+        cache,
+    }
+}
+
+/// `AvatarWearable.Add`. Five is the per-slot cap in that method.
+fn worn_slot(layers: &[WearableItem]) -> Vec<ferroan_client::WornLayer> {
+    let mut out: Vec<ferroan_client::WornLayer> = Vec::new();
+    for layer in layers {
+        if layer.item.is_nil() {
+            continue;
+        }
+        if let Some(found) = out.iter_mut().find(|worn| worn.item == layer.item) {
+            found.asset = layer.asset;
+            continue;
+        }
+        if out.len() >= 5 {
+            continue;
+        }
+        out.push(ferroan_client::WornLayer {
+            item: layer.item,
+            asset: layer.asset,
+        });
+    }
+    out
+}
+
 /// One baked texture. A nil id is left off the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BakedCache {
@@ -1478,6 +1541,119 @@ mod tests {
             "../../../fixtures/http-status/simulation-transfer.json"
         ))
         .unwrap()
+    }
+
+    fn appearance(
+        serial: i32,
+        wearables: Vec<Vec<WearableItem>>,
+        baked: Vec<BakedCache>,
+    ) -> Appearance {
+        Appearance {
+            serial,
+            height: 1.9,
+            aphz: 0.0,
+            has_texture: false,
+            wearables,
+            te8: Vec::new(),
+            textures: Vec::new(),
+            baked,
+            visual_params: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn seated_bake_uses_the_login_wearables_and_places_baked_textures() {
+        let item = Uuid::from_u128(0x10);
+        let asset = Uuid::from_u128(0x11);
+        let cache_id = Uuid::from_u128(0xc8);
+        let texture_id = Uuid::from_u128(0xd8);
+        let bake = seated_bake(&appearance(
+            -3,
+            vec![vec![WearableItem { item, asset }]],
+            vec![
+                BakedCache {
+                    texture_index: 8,
+                    cache_id,
+                    texture_id,
+                },
+                BakedCache {
+                    texture_index: 99,
+                    cache_id: Uuid::from_u128(0x99),
+                    texture_id: Uuid::from_u128(0x9a),
+                },
+            ],
+        ));
+        assert_eq!(bake.serial, -3);
+        assert_eq!(bake.slots.len(), 1);
+        assert_eq!(bake.slots[0].len(), 1);
+        assert_eq!(bake.slots[0][0].item, item);
+        assert_eq!(bake.slots[0][0].asset, asset);
+        let cache = bake.cache.expect("baked list fills the cache");
+        assert_eq!(cache.len(), ferroan_client::TEXTURE_COUNT);
+        assert_eq!(cache[8].cache_id, cache_id);
+        assert_eq!(cache[8].texture_id, texture_id);
+        assert!(cache[0].cache_id.is_nil());
+        assert!(
+            cache
+                .iter()
+                .all(|item| item.cache_id != Uuid::from_u128(0x99))
+        );
+    }
+
+    #[test]
+    fn seated_bake_applies_avatar_wearable_add() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        for name in ["nil-item", "duplicate-item", "sixth-layer"] {
+            let case = document["wearables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            let mut slots = vec![Vec::new(); 15];
+            for layer in case["offered"].as_array().unwrap() {
+                let slot = layer["type"].as_u64().unwrap() as usize;
+                slots[slot].push(WearableItem {
+                    item: Uuid::parse_str(layer["item"].as_str().unwrap()).unwrap(),
+                    asset: Uuid::parse_str(layer["asset"].as_str().unwrap()).unwrap(),
+                });
+            }
+            let bake = seated_bake(&appearance(0, slots, Vec::new()));
+            let got: Vec<(usize, Uuid, Uuid)> = bake
+                .slots
+                .iter()
+                .enumerate()
+                .flat_map(|(slot, worn)| {
+                    worn.iter()
+                        .map(move |layer| (slot, layer.item, layer.asset))
+                })
+                .collect();
+            let expected: Vec<(usize, Uuid, Uuid)> = case["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|layer| {
+                    (
+                        layer["type"].as_u64().unwrap() as usize,
+                        Uuid::parse_str(layer["item"].as_str().unwrap()).unwrap(),
+                        Uuid::parse_str(layer["asset"].as_str().unwrap()).unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn seated_bake_keeps_the_constructor_outfit_when_login_sends_no_wearables() {
+        let bake = seated_bake(&appearance(7, Vec::new(), Vec::new()));
+        let constructor = ferroan_client::BakeSnapshot::constructor();
+        assert_eq!(bake.serial, 7);
+        assert!(bake.cache.is_none());
+        assert_eq!(bake.slots, constructor.slots);
     }
 
     #[test]

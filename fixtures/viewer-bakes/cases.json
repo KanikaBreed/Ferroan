@@ -1,0 +1,3537 @@
+{
+  "default_texture": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97",
+  "max_bytes": 6000000,
+  "wearables": [
+    {
+      "name": "defaults",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [
+        {
+          "type": 0,
+          "item": "66c41e39-38f9-f75a-024e-585989bfaba9",
+          "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "type": 1,
+          "item": "77c41e39-38f9-f75a-024e-585989bfabc9",
+          "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "type": 2,
+          "item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66",
+          "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "type": 3,
+          "item": "cdc31054-eed8-4021-994f-4e0c6e861b50",
+          "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "type": 4,
+          "item": "77c41e39-38f9-f75a-0000-585989bf0000",
+          "asset": "00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "type": 5,
+          "item": "77c41e39-38f9-f75a-0000-5859892f1111",
+          "asset": "00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "datagram": "c00000000100ffff017e000f01000f0200040666c41e3938f9f75a024e585989bfaba966c41e3938f9f75a024e585989bfab73000177c41e3938f9f75a024e585989bfabc977c41e3938f9f75a024e585989bbabbb01d342e6c1b9d211dc95ff080001200c9a66d342e6c0b9d211dc95ff080001200c9a6602cdc31054eed84021994f4e0c6e861b504bb6fa4d1cd2498aa84c95c1a0e745a70377c41e3938f9f75a0002585989bf000638f91111024e2222221111100477c41e3938f9f75a00025859892f1111000438f91111024e22222211112005"
+    },
+    {
+      "name": "two-layer-shirt",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [
+        {
+          "type": 0,
+          "item": "66c41e39-38f9-f75a-024e-585989bfaba9",
+          "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "type": 1,
+          "item": "77c41e39-38f9-f75a-024e-585989bfabc9",
+          "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "type": 2,
+          "item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66",
+          "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "type": 3,
+          "item": "cdc31054-eed8-4021-994f-4e0c6e861b50",
+          "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "type": 4,
+          "item": "77c41e39-38f9-f75a-0000-585989bf0000",
+          "asset": "00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-0000-0000-000000000010",
+          "asset": "00000000-0000-0000-0000-000000000011"
+        },
+        {
+          "type": 5,
+          "item": "77c41e39-38f9-f75a-0000-5859892f1111",
+          "asset": "00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "datagram": "c00000000100ffff017e000f01000f0200040766c41e3938f9f75a024e585989bfaba966c41e3938f9f75a024e585989bfab73000177c41e3938f9f75a024e585989bfabc977c41e3938f9f75a024e585989bbabbb01d342e6c1b9d211dc95ff080001200c9a66d342e6c0b9d211dc95ff080001200c9a6602cdc31054eed84021994f4e0c6e861b504bb6fa4d1cd2498aa84c95c1a0e745a70377c41e3938f9f75a0002585989bf000638f91111024e22222211111004000f10000f110477c41e3938f9f75a00025859892f1111000438f91111024e22222211112005"
+    },
+    {
+      "name": "empty",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [],
+      "datagram": "c00000000100ffff017e000f01000f020005"
+    },
+    {
+      "name": "serial-minus-one",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": -1,
+      "layers": [
+        {
+          "type": 0,
+          "item": "66c41e39-38f9-f75a-024e-585989bfaba9",
+          "asset": "66c41e39-38f9-f75a-024e-585989bfab73"
+        },
+        {
+          "type": 1,
+          "item": "77c41e39-38f9-f75a-024e-585989bfabc9",
+          "asset": "77c41e39-38f9-f75a-024e-585989bbabbb"
+        },
+        {
+          "type": 2,
+          "item": "d342e6c1-b9d2-11dc-95ff-0800200c9a66",
+          "asset": "d342e6c0-b9d2-11dc-95ff-0800200c9a66"
+        },
+        {
+          "type": 3,
+          "item": "cdc31054-eed8-4021-994f-4e0c6e861b50",
+          "asset": "4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7"
+        },
+        {
+          "type": 4,
+          "item": "77c41e39-38f9-f75a-0000-585989bf0000",
+          "asset": "00000000-38f9-1111-024e-222222111110"
+        },
+        {
+          "type": 5,
+          "item": "77c41e39-38f9-f75a-0000-5859892f1111",
+          "asset": "00000000-38f9-1111-024e-222222111120"
+        }
+      ],
+      "datagram": "c00000000100ffff017e000f01000f02ffffffff0666c41e3938f9f75a024e585989bfaba966c41e3938f9f75a024e585989bfab73000177c41e3938f9f75a024e585989bfabc977c41e3938f9f75a024e585989bbabbb01d342e6c1b9d211dc95ff080001200c9a66d342e6c0b9d211dc95ff080001200c9a6602cdc31054eed84021994f4e0c6e861b504bb6fa4d1cd2498aa84c95c1a0e745a70377c41e3938f9f75a0002585989bf000638f91111024e2222221111100477c41e3938f9f75a00025859892f1111000438f91111024e22222211112005"
+    },
+    {
+      "name": "nil-item",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [],
+      "datagram": "c00000000100ffff017e000f01000f020005",
+      "offered": [
+        {
+          "type": 4,
+          "item": "00000000-0000-0000-0000-000000000000",
+          "asset": "00000000-0000-4000-8000-000000000001"
+        }
+      ]
+    },
+    {
+      "name": "duplicate-item",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000001",
+          "asset": "00000000-0000-4000-8000-000000000003"
+        }
+      ],
+      "datagram": "c00000000100ffff017e000f01000f0200040100064000018000060100064000018000060304",
+      "offered": [
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000001",
+          "asset": "00000000-0000-4000-8000-000000000002"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000001",
+          "asset": "00000000-0000-4000-8000-000000000003"
+        }
+      ]
+    },
+    {
+      "name": "sixth-layer",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "layers": [
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000001",
+          "asset": "00000000-0000-4000-8000-000000000011"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000002",
+          "asset": "00000000-0000-4000-8000-000000000012"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000003",
+          "asset": "00000000-0000-4000-8000-000000000013"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000004",
+          "asset": "00000000-0000-4000-8000-000000000014"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000005",
+          "asset": "00000000-0000-4000-8000-000000000015"
+        }
+      ],
+      "datagram": "c00000000100ffff017e000f01000f020004050006400001800006010006400001800006110400064000018000060200064000018000061204000640000180000603000640000180000613040006400001800006040006400001800006140400064000018000060500064000018000061504",
+      "offered": [
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000001",
+          "asset": "00000000-0000-4000-8000-000000000011"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000002",
+          "asset": "00000000-0000-4000-8000-000000000012"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000003",
+          "asset": "00000000-0000-4000-8000-000000000013"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000004",
+          "asset": "00000000-0000-4000-8000-000000000014"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000005",
+          "asset": "00000000-0000-4000-8000-000000000015"
+        },
+        {
+          "type": 4,
+          "item": "00000000-0000-4000-8000-000000000006",
+          "asset": "00000000-0000-4000-8000-000000000016"
+        }
+      ]
+    }
+  ],
+  "cached": [
+    {
+      "name": "null-cache",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "present": true,
+      "queries": [
+        {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "index": 8
+        }
+      ],
+      "cache": null,
+      "datagram": "c00000000100ffff0181000f01000f020004010010080001"
+    },
+    {
+      "name": "match",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "present": true,
+      "queries": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000c8",
+          "index": 8
+        }
+      ],
+      "cache_len": 45,
+      "cache_items": [
+        {
+          "index": 8,
+          "cache_id": "00000000-0000-4000-8000-0000000000c8",
+          "texture_id": "00000000-0000-4000-8000-0000000000d8"
+        }
+      ],
+      "datagram": "c00000000100ffff0181000f01000f020004010006400001800006d8080001"
+    },
+    {
+      "name": "mismatch",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "present": true,
+      "queries": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000e8",
+          "index": 8
+        }
+      ],
+      "cache_len": 45,
+      "cache_items": [
+        {
+          "index": 8,
+          "cache_id": "00000000-0000-4000-8000-0000000000c8",
+          "texture_id": "00000000-0000-4000-8000-0000000000d8"
+        }
+      ],
+      "datagram": "c00000000100ffff0181000f01000f020004010010080001"
+    },
+    {
+      "name": "out-of-range",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "present": true,
+      "queries": [
+        {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "index": 255
+        }
+      ],
+      "cache_len": 45,
+      "cache_items": [
+        {
+          "index": 8,
+          "cache_id": "00000000-0000-4000-8000-0000000000c8",
+          "texture_id": "00000000-0000-4000-8000-0000000000d8"
+        }
+      ],
+      "datagram": "c00000000100ffff0181000f01000f020004010010ff0001"
+    },
+    {
+      "name": "absent",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": 0,
+      "present": false,
+      "queries": [
+        {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "index": 8
+        }
+      ],
+      "cache": null,
+      "datagram": null
+    },
+    {
+      "name": "serial-minus-four",
+      "agent": "00000000-0000-0000-0000-000000000001",
+      "session": "00000000-0000-0000-0000-000000000002",
+      "serial": -4,
+      "present": true,
+      "queries": [
+        {
+          "id": "00000000-0000-0000-0000-000000000000",
+          "index": 8
+        }
+      ],
+      "cache": null,
+      "datagram": "c00000000100ffff0181000f01000f02fcffffff010010080001"
+    }
+  ],
+  "upload": {
+    "registration": [
+      {
+        "setting": "localhost",
+        "local": true,
+        "local_path_is_uuid": true,
+        "listener_has_path": true,
+        "external": null
+      },
+      {
+        "setting": "",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": null
+      },
+      {
+        "setting": "   ",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": null
+      },
+      {
+        "setting": "http://bakes.example:8002/bake",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": "http://bakes.example:8002/bake"
+      }
+    ],
+    "cases": [
+      {
+        "name": "same-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 1,
+        "asset": {
+          "name": "Baked Texture",
+          "description": "",
+          "type": 0,
+          "temporary": true,
+          "local": true,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+          "replace": false
+        },
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003E00000000-0000-0000-0000-00000000ba4e\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E"
+      },
+      {
+        "name": "other-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.2",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 401,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "mapped-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "::ffff:127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 401,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "empty-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 400,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "oversized-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 6000001,
+        "body_sha256": "e51b3593b4f2eb59cf304c4a9143e77296b37cb05340cc96021bf916c6f22ba6",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 413,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "limit-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 6000000,
+        "body_sha256": "a973958be9796e1828804c04894509fdf6b70d2c77b62b49bd2cef25674c032b",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 1,
+        "asset": {
+          "name": "Baked Texture",
+          "description": "",
+          "type": 0,
+          "temporary": true,
+          "local": true,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_sha256": "a973958be9796e1828804c04894509fdf6b70d2c77b62b49bd2cef25674c032b",
+          "replace": false
+        },
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003E00000000-0000-0000-0000-00000000ba4e\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E"
+      },
+      {
+        "name": "get-uploader",
+        "offer_method": "POST",
+        "upload_method": "GET",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 404,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "get-offer",
+        "offer_method": "GET",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 404,
+        "offer_content_type": null,
+        "offer_body": null,
+        "uploaders_added": 0
+      }
+    ],
+    "addresses": [
+      {
+        "stored": "127.0.0.1",
+        "request": "127.0.0.1",
+        "equal": true
+      },
+      {
+        "stored": "127.0.0.1",
+        "request": "127.0.0.2",
+        "equal": false
+      },
+      {
+        "stored": "10.0.0.1",
+        "request": "10.0.0.1",
+        "equal": true
+      },
+      {
+        "stored": "::1",
+        "request": "::1",
+        "equal": true
+      },
+      {
+        "stored": "127.0.0.1",
+        "request": "::1",
+        "equal": false
+      },
+      {
+        "stored": "127.0.0.1",
+        "request": "::ffff:127.0.0.1",
+        "equal": false
+      }
+    ],
+    "max_bytes": 6000000
+  },
+  "validate": [
+    {
+      "name": "npc",
+      "npc": true,
+      "region_bakes": true,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": null,
+      "cache_items": [],
+      "faces": {
+        "8": "00000000-0000-4000-8000-000000000081",
+        "42": "00000000-0000-4000-8000-000000000421"
+      },
+      "external": null,
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000081",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000421",
+        null,
+        null
+      ],
+      "cache_after": null,
+      "stored": []
+    },
+    {
+      "name": "region-bakes",
+      "npc": false,
+      "region_bakes": true,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "8": "00000000-0000-4000-8000-000000000081",
+        "42": "00000000-0000-4000-8000-000000000421"
+      },
+      "external": null,
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000081",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000421",
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "no-cache",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": false,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "8": "00000000-0000-4000-8000-000000000081"
+      },
+      "external": null,
+      "result": false,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000081",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "null-wearable-cache",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": null,
+      "cache_items": [],
+      "faces": {},
+      "external": null,
+      "result": false,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "default-face",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "8": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+      },
+      "external": null,
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "c228d1cf-4b5d-4ba8-84f4-899a0796aa97",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "fs-junk",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "42": "00000000-0000-4000-8000-000000000421"
+      },
+      "external": null,
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "cache-hit",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [
+        "00000000-0000-4000-8000-0000000000a1"
+      ],
+      "wearable_cache": "zeros",
+      "cache_items": [
+        {
+          "index": 8,
+          "cache_id": "00000000-0000-4000-8000-0000000000a1",
+          "texture_id": "00000000-0000-4000-8000-0000000000a1"
+        }
+      ],
+      "faces": {
+        "8": "00000000-0000-4000-8000-0000000000a1"
+      },
+      "external": null,
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-0000000000a1",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-4000-8000-0000000000a1",
+          "texture_id": "00000000-0000-4000-8000-0000000000a1"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "cache-miss",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [
+        {
+          "index": 8,
+          "cache_id": "00000000-0000-4000-8000-0000000000b1",
+          "texture_id": "00000000-0000-4000-8000-0000000000b1"
+        }
+      ],
+      "faces": {
+        "8": "00000000-0000-4000-8000-0000000000b1"
+      },
+      "external": null,
+      "result": false,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-0000000000b1",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": []
+    },
+    {
+      "name": "external",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "8": "00000000-0000-4000-8000-0000000000b1"
+      },
+      "external": [
+        {
+          "index": 8,
+          "texture_id": "00000000-0000-4000-8000-0000000000c1",
+          "cache_id": "00000000-0000-4000-8000-0000000000c2",
+          "has_asset": true
+        }
+      ],
+      "result": true,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-0000000000c1",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-4000-8000-0000000000c2",
+          "texture_id": "00000000-0000-4000-8000-0000000000c1"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": [
+        "00000000-0000-4000-8000-0000000000c1"
+      ]
+    },
+    {
+      "name": "skirt",
+      "npc": false,
+      "region_bakes": false,
+      "has_cache": true,
+      "cached_assets": [],
+      "wearable_cache": "zeros",
+      "cache_items": [],
+      "faces": {
+        "8": "00000000-0000-4000-8000-0000000000b1",
+        "19": "00000000-0000-4000-8000-000000000132"
+      },
+      "external": [
+        {
+          "index": 19,
+          "texture_id": "00000000-0000-4000-8000-000000000131",
+          "cache_id": "00000000-0000-4000-8000-000000000133",
+          "has_asset": false
+        }
+      ],
+      "result": false,
+      "faces_after": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-0000000000b1",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "00000000-0000-4000-8000-000000000132",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "cache_after": [
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "00000000-0000-0000-0000-000000000000"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        },
+        {
+          "cache_id": "00000000-0000-0000-0000-000000000000",
+          "texture_id": "c228d1cf-4b5d-4ba8-84f4-899a0796aa97"
+        }
+      ],
+      "stored": []
+    }
+  ],
+  "json_rpc_root": [
+    {
+      "name": "empty",
+      "body": "",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "whitespace",
+      "body": " \r\n\t",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "line-comment-only",
+      "body": "// c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "open-block-comment",
+      "body": "/* c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "slash",
+      "body": "/",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "empty-object",
+      "body": "{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unknown-method",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022no_such_method\u0022,\u0022params\u0022:{}}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00221\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "no-method",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:7}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00227\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for \u0022}}"
+    },
+    {
+      "name": "version-1",
+      "body": "{\u0022jsonrpc\u0022:\u00221.0\u0022,\u0022method\u0022:\u0022m\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "duplicate-key",
+      "body": "{\u0022a\u0022:1,\u0022a\u0022:2}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "empty-key",
+      "body": "{\u0022\u0022:1}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "object-trailing",
+      "body": "{} x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "leading-space-object",
+      "body": "  {}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "comment-object",
+      "body": "/* c */ {}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "bad-member",
+      "body": "{\u0022a\u0022 1}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Number\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "object-with-array-value",
+      "body": "{\u0022a\u0022:[1,{\u0022b\u0022:null}]}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "open-object",
+      "body": "{",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "empty-array",
+      "body": "[]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-of-object",
+      "body": "[{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022method\u0022:\u0022m\u0022}]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-of-values",
+      "body": "[true,false,null,-0.5e\u002B3,0,1E2,\u0022s\u0022,\u0027q\u0027,[],{}]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-escapes",
+      "body": "[\u0022\\u00e9\\n\\/\\\u0027\u0022]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-short-unicode",
+      "body": "[\u0022\\u12\u0022]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\\u0022\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-bad-escape",
+      "body": "[\u0022\\x\u0022]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-non-ascii",
+      "body": "[\u0022\u00E9\u0022]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-comments",
+      "body": "[ /* a */ 1 // b\n ]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-comma",
+      "body": "[1,]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-leading-comma",
+      "body": "[,]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002744\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-colon",
+      "body": "[1:2]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-number-colon",
+      "body": "[1 :2]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002758\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-zero-colon",
+      "body": "[0:]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-exponent-sign-only",
+      "body": "[1e\u002B]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-dot",
+      "body": "[1.]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027]\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-minus",
+      "body": "[-]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027]\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-huge-number",
+      "body": "[99999999999999999999999]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "unsigned-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:9223372036854775808,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "ulong-max-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:18446744073709551615,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "unsigned-in-params",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022no_such_method\u0022,\u0022params\u0022:{\u0022a\u0022:[18446744073709551615]}}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "long-max-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:9223372036854775807,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00229223372036854775807\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "past-ulong-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:18446744073709551616,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00220\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "negative-past-long",
+      "body": "{\u0022a\u0022:-9223372036854775809}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-real",
+      "body": "{\u0022a\u0022:9223372036854775808.0}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-exponent",
+      "body": "{\u0022a\u0022:9223372036854775808e0}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-then-bad-char",
+      "body": "{\u0022a\u0022:9223372036854775808 x}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "unsigned-then-number",
+      "body": "{\u0022a\u0022:9223372036854775808 1 }",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "unsigned-eof",
+      "body": "{\u0022a\u0022:9223372036854775808",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "unsigned-space-eof",
+      "body": "{\u0022a\u0022:9223372036854775808 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "unsigned-then-bad-member",
+      "body": "{\u0022a\u0022:9223372036854775808,\u0022b\u0022:}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "bad-member-then-unsigned",
+      "body": "{\u0022a\u0022:,\u0022b\u0022:9223372036854775808}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002744\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "object-trailing-unsigned",
+      "body": "{} 9223372036854775808 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "array-unclosed-object",
+      "body": "[{]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-key-number",
+      "body": "[{1:2}]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing",
+      "body": "[] x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-object",
+      "body": "[] {",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-number-eof",
+      "body": "[] 1",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-number-space",
+      "body": "[] 1 ",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-zero",
+      "body": "[] 0",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-partial-literal",
+      "body": "[] tr",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-open-string",
+      "body": "[] \u0022abc",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-open-comment",
+      "body": "[] /* c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-close",
+      "body": "[]]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-then-garbage",
+      "body": "[] ] x",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "open-array",
+      "body": "[",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "array-eof-in-number",
+      "body": "[1",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "nested-arrays",
+      "body": "[[[]],[[1]]]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "string",
+      "body": "\u0022x\u0022",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "empty-string",
+      "body": "\u0022\u0022",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "number",
+      "body": "1",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "number-space",
+      "body": "1 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Number\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "zero",
+      "body": "0",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "negative",
+      "body": "-2",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "real",
+      "body": "1.5",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "exponent",
+      "body": "2e5",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "big-number",
+      "body": "99999999999999999999999",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "number-then-object",
+      "body": "1{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027{\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "true",
+      "body": "true",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027True\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "false",
+      "body": "false",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027False\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "null",
+      "body": "null",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Null\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "unterminated-string",
+      "body": "\u0022x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bad-literal",
+      "body": "tru",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bare-word",
+      "body": "x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "close-bracket",
+      "body": "]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "xml",
+      "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall/\u003E",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\u003C\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "single-quoted",
+      "body": "\u0027x\u0027",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bom-object",
+      "body": "\uFEFF{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "bom-array",
+      "body": "\uFEFF[]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16le-bom-array",
+      "body_hex": "fffe5b005d00",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16be-bom-array",
+      "body_hex": "feff005b005d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16le-bom-odd-byte",
+      "body_hex": "fffe5b005d0020",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFD\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "utf32le-bom-array",
+      "body_hex": "fffe00005b0000005d000000",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf32be-bom-array",
+      "body_hex": "0000feff0000005b0000005d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "invalid-utf8-in-string",
+      "body_hex": "5b22c3225d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "invalid-utf8-outside",
+      "body_hex": "5b5d20ff",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFD\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "nul-after-array",
+      "body_hex": "5b5d00",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\u0000\u0027 in input string\u0022}}"
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}

@@ -1361,6 +1361,7 @@ async fn complete_movement_send_path_matches_captured_csharp_arrival() {
         source_hop: None,
         return_slot: None,
         updates: None,
+        bake: None,
     };
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), config);
@@ -4066,4 +4067,367 @@ fn throttle_fixture_blob(text: &str) -> [u8; 28] {
         *byte = (nibble(bytes[index * 2]) << 4) | nibble(bytes[index * 2 + 1]);
     }
     out
+}
+
+fn wearables_request(expect: CircuitExpect, sequence: u32) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentWearablesRequest::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    wire(&message, sequence, &[])
+}
+
+fn cached_query(expect: CircuitExpect, sequence: u32, serial: i32, id: Uuid, index: u8) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentCachedTexture::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_data.serial_num = serial;
+    message
+        .wearable_data
+        .push(ferroan_protocol::msgs::agent_cached_texture::WearableData {
+            id,
+            texture_index: index,
+        });
+    wire(&message, sequence, &[])
+}
+
+fn task_ids(state: &State) -> Vec<ferroan_protocol::MsgId> {
+    state
+        .pending_task
+        .iter()
+        .map(|payload| ferroan_protocol::MsgId::decode(&payload.bytes).unwrap().0)
+        .collect()
+}
+
+fn decode_wearables(payload: &Payload) -> ferroan_protocol::msgs::AgentWearablesUpdate {
+    let (id, len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::AgentWearablesUpdate::ID);
+    ferroan_protocol::msgs::AgentWearablesUpdate::decode(&payload.bytes[len..]).unwrap()
+}
+
+fn decode_cached(payload: &Payload) -> ferroan_protocol::msgs::AgentCachedTextureResponse {
+    let (id, len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::AgentCachedTextureResponse::ID);
+    ferroan_protocol::msgs::AgentCachedTextureResponse::decode(&payload.bytes[len..]).unwrap()
+}
+
+fn hold_task(state: &mut State) {
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+}
+
+async fn open_viewer(state: &mut State, io: &FakeIo, expect: CircuitExpect) {
+    let bytes = use_circuit(expect);
+    handle_packet(state, io, &expect, &bytes).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn wearables_wait_four_seconds_and_then_list_the_seated_layers() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    assert!(state.bake.is_some());
+    assert_eq!(state.bake.as_ref().unwrap().serial, 0);
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    assert_eq!(state.wearables_due.len(), 1);
+    state.maintain(&io).await.unwrap();
+    assert!(task_ids(&state).is_empty());
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        task_ids(&state),
+        vec![ferroan_protocol::msgs::AgentWearablesUpdate::ID]
+    );
+    let update = decode_wearables(&state.pending_task[0]);
+    assert_eq!(update.agent_data.agent_id, expect.agent_id);
+    assert_eq!(update.agent_data.session_id, expect.session_id);
+    assert_eq!(update.agent_data.serial_num, 0);
+    assert_eq!(update.wearable_data.len(), 6);
+    assert_eq!(update.wearable_data[0].wearable_type, 0);
+    assert_eq!(update.wearable_data[1].wearable_type, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_shirt_layer_and_a_negative_serial_are_sent() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut snapshot = crate::viewer_bakes::BakeSnapshot::constructor();
+    snapshot.serial = -1;
+    snapshot.slots[4].push(crate::viewer_bakes::WornLayer {
+        item: Uuid::from_u128(0x10),
+        asset: Uuid::from_u128(0x11),
+    });
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            bake: Some(snapshot),
+            ..ArrivalConfig::default()
+        },
+    );
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    let update = decode_wearables(&state.pending_task[0]);
+    assert_eq!(update.agent_data.serial_num, u32::MAX);
+    assert_eq!(update.wearable_data.len(), 7);
+    assert_eq!(update.wearable_data[4].wearable_type, 4);
+    assert_eq!(update.wearable_data[5].item_id, Uuid::from_u128(0x10));
+    assert_eq!(update.wearable_data[5].asset_id, Uuid::from_u128(0x11));
+    assert_eq!(update.wearable_data[5].wearable_type, 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_oversized_wearables_reply_is_refused_and_the_circuit_stays_up() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut snapshot = crate::viewer_bakes::BakeSnapshot::constructor();
+    snapshot.slots[4] = (0..130)
+        .map(|index| crate::viewer_bakes::WornLayer {
+            item: Uuid::from_u128(0x1000 + index),
+            asset: Uuid::from_u128(0x2000 + index),
+        })
+        .collect();
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            bake: Some(snapshot),
+            ..ArrivalConfig::default()
+        },
+    );
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    assert!(
+        task_ids(&state)
+            .iter()
+            .all(|id| *id != ferroan_protocol::msgs::AgentWearablesUpdate::ID)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_far_hop_drops_the_wearables_reply_and_settle_does_not_restore_it() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    assert_eq!(state.wearables_due.len(), 1);
+    let region = state.arrival.teleport.clone().unwrap();
+    let bytes = teleport_request(expect, 256, [10.0, 10.0, 30.0], 3);
+    let request = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportLocationRequest>()
+        .unwrap();
+    state.begin_hop(&expect, &request, peer(), &region);
+    assert!(state.bake.is_none());
+    assert_eq!(state.wearables_due.len(), 1);
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    assert!(task_ids(&state).is_empty());
+    assert!(state.wearables_due.is_empty());
+    state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+    assert!(state.bake.is_none());
+    assert!(!state.in_transit);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_circuit_drops_a_waiting_wearables_reply() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    let closed = state.finish_close(&io, &expect, CircuitStop::Quiet).await;
+    assert!(closed.is_err());
+    assert!(state.bake.is_none());
+    assert!(state.wearables_due.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ninth_wearables_request_is_dropped() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    let before = limit_hits(UDP_WEARABLES_PENDING, "drop");
+    for sequence in 2..11 {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &wearables_request(expect, sequence),
+        )
+        .await;
+    }
+    assert_eq!(state.wearables_due.len(), 8);
+    assert_eq!(limit_hits(UDP_WEARABLES_PENDING, "drop"), before + 1);
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(task_ids(&state).len(), 8);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wearables_due_is_visible_before_a_peer_exists() {
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state
+        .wearables_due
+        .push_back(Instant::now() + crate::viewer_bakes::WEARABLES_DELAY);
+    state.resend_at = Instant::now() + Duration::from_secs(60);
+    assert_eq!(
+        state.time_until_work(),
+        crate::viewer_bakes::WEARABLES_DELAY
+    );
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    assert_eq!(state.wearables_due.len(), 1);
+}
+
+#[tokio::test]
+async fn cached_textures_echo_the_serial_and_stay_quiet_without_a_presence() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    let cache_id = Uuid::from_u128(0xc8);
+    let texture_id = Uuid::from_u128(0xd8);
+    let mut items = vec![crate::viewer_bakes::CacheItem::default(); 45];
+    items[8] = crate::viewer_bakes::CacheItem {
+        cache_id,
+        texture_id,
+    };
+    state.bake.as_mut().unwrap().cache = Some(items);
+    hold_task(&mut state);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 2, -4, cache_id, 8),
+    )
+    .await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 3, 0, Uuid::from_u128(0xe8), 8),
+    )
+    .await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 4, 0, Uuid::nil(), 255),
+    )
+    .await;
+    assert_eq!(task_ids(&state).len(), 3);
+    let matched = decode_cached(&state.pending_task[0]);
+    assert_eq!(matched.agent_data.serial_num, -4);
+    assert_eq!(matched.agent_data.agent_id, expect.agent_id);
+    assert_eq!(matched.wearable_data.len(), 1);
+    assert_eq!(matched.wearable_data[0].texture_id, texture_id);
+    assert_eq!(matched.wearable_data[0].texture_index, 8);
+    assert!(matched.wearable_data[0].host_name.is_empty());
+    assert!(matches!(state.pending_task[0].coding, Coding::Zero));
+    let missed = decode_cached(&state.pending_task[1]);
+    assert!(missed.wearable_data[0].texture_id.is_nil());
+    let wide = decode_cached(&state.pending_task[2]);
+    assert_eq!(wide.wearable_data[0].texture_index, 255);
+    assert!(wide.wearable_data[0].texture_id.is_nil());
+    state.bake = None;
+    let before = state.pending_task.len();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 5, 0, Uuid::nil(), 8),
+    )
+    .await;
+    assert_eq!(state.pending_task.len(), before);
+}
+
+/// A viewer-sized `AgentCachedTexture` whose reply does not fit `udp.datagram`
+/// is refused and the circuit stays up. `OutPacket` would split that reply.
+#[tokio::test]
+async fn an_oversized_cached_texture_reply_does_not_close_the_circuit() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    hold_task(&mut state);
+    let count = viewer_query_whose_reply_passes_the_datagram(&expect);
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    let queued = state.pending_task.len();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query_blocks(expect, 6, count),
+    )
+    .await;
+    assert_eq!(state.pending_task.len(), queued);
+    assert!(limit_hits(UDP_DATAGRAM, "refuse") > before);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 7, 0, Uuid::nil(), 8),
+    )
+    .await;
+    assert_eq!(state.pending_task.len(), queued + 1);
+}
+
+/// The largest request that still fits one datagram, once its reply does not.
+fn viewer_query_whose_reply_passes_the_datagram(expect: &CircuitExpect) -> usize {
+    for count in 1..=255 {
+        let mut queries = Vec::with_capacity(count);
+        for _ in 0..count {
+            queries.push((Uuid::nil(), 0u8));
+        }
+        let reply = crate::viewer_bakes::cached_texture_response(
+            expect.agent_id,
+            expect.session_id,
+            0,
+            None,
+            &queries,
+        );
+        let reply_len = crate::viewer_bakes::message_bytes(&reply).len()
+            + ferroan_protocol::packet::HEADER_SIZE;
+        let request_len = cached_query_blocks(*expect, 1, count).len();
+        if reply_len > ferroan_protocol::packet::MAX_DATAGRAM
+            && request_len <= ferroan_protocol::packet::MAX_DATAGRAM
+        {
+            return count;
+        }
+    }
+    panic!("no viewer-sized AgentCachedTexture overflows udp.datagram");
+}
+
+fn cached_query_blocks(expect: CircuitExpect, sequence: u32, count: usize) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentCachedTexture::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_data.serial_num = 0;
+    for _ in 0..count {
+        message
+            .wearable_data
+            .push(ferroan_protocol::msgs::agent_cached_texture::WearableData {
+                id: Uuid::nil(),
+                texture_index: 0,
+            });
+    }
+    wire(&message, sequence, &[])
 }

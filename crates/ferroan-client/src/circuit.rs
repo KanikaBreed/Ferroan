@@ -80,21 +80,24 @@ use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, V
 use crate::throttle::{
     CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare,
 };
+use crate::viewer_bakes::{
+    MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
+};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
-    UDP_PENDING_LOGINS, UDP_UNACKED,
+    UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
-    CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
-    ObjectDescription, ObjectDeselect, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
-    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentThrottle, AgentUpdate,
+    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
+    DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest, MultipleObjectUpdate,
+    ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
+    ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
+    ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -882,6 +885,14 @@ struct State {
     derez: HashMap<Uuid, DeRezCollect>,
     /// `HandleObjectImage`'s per-local-id sequence, cleared after 30 seconds.
     image_seq: ImageSequences,
+    /// Wearables and wearable cache for this viewer. Seated on `UseCircuitCode`.
+    /// A far hop clears it. Closing the circuit clears it.
+    bake: Option<crate::viewer_bakes::BakeSnapshot>,
+    /// Agent and session named by the wearables reply.
+    viewer_agent: Uuid,
+    viewer_session: Uuid,
+    /// One `Client_OnRequestWearables` fire per request, oldest first.
+    wearables_due: VecDeque<Instant>,
 }
 impl State {
     #[cfg(test)]
@@ -987,6 +998,10 @@ impl State {
             names: None,
             derez: HashMap::new(),
             image_seq: ImageSequences::default(),
+            bake: None,
+            viewer_agent: Uuid::nil(),
+            viewer_session: Uuid::nil(),
+            wearables_due: VecDeque::new(),
         })
     }
 
@@ -1015,6 +1030,9 @@ impl State {
     fn time_until_work(&self) -> Duration {
         let now = Instant::now();
         let mut wait = self.resend_at.saturating_duration_since(now);
+        if let Some(due) = self.wearables_due.front() {
+            wait = wait.min(due.saturating_duration_since(now));
+        }
         if self.peer.is_some() {
             wait = wait.min(self.ping_at.saturating_duration_since(now));
             if !self.pending_acks.is_empty() {
@@ -1114,6 +1132,7 @@ impl State {
         self.take_initial_land();
         self.drain_land(sock, peer).await?;
         self.take_avatar_packets()?;
+        self.release_wearables(now)?;
         self.drain_task(sock, peer).await?;
         if self.take_entity_updates()? {
             self.drain_task(sock, peer).await?;
@@ -1348,6 +1367,127 @@ impl State {
         Ok(())
     }
 
+    /// `UseCircuitCode` seats the constructor wearables unless arrival supplied
+    /// a snapshot, and never replaces one already seated.
+    fn seat_bake(&mut self, expect: &CircuitExpect) {
+        self.viewer_agent = expect.agent_id;
+        self.viewer_session = expect.session_id;
+        if self.bake.is_none() {
+            self.bake = Some(
+                self.arrival
+                    .bake
+                    .clone()
+                    .unwrap_or_else(crate::viewer_bakes::BakeSnapshot::constructor),
+            );
+        }
+    }
+
+    /// `Client_OnRequestWearables` starts one delayed reply. Past eight waiting
+    /// fires the newest request is dropped.
+    fn note_wearables(&mut self, expect: &CircuitExpect) {
+        self.viewer_agent = expect.agent_id;
+        self.viewer_session = expect.session_id;
+        if self.wearables_due.len() >= MAX_PENDING_WEARABLES {
+            ferroan_diag::drop_bound(
+                UDP_WEARABLES_PENDING,
+                Kind::Hard,
+                MAX_PENDING_WEARABLES as u64,
+                self.wearables_due.len() as u64 + 1,
+                "wearables",
+            );
+            return;
+        }
+        self.wearables_due
+            .push_back(Instant::now() + WEARABLES_DELAY);
+    }
+
+    /// Send the seated wearables once the four second delay has passed.
+    /// A missing snapshot, including a far hop, sends nothing.
+    fn release_wearables(&mut self, now: Instant) -> Result<(), CircuitError> {
+        while self.wearables_due.front().is_some_and(|due| *due <= now) {
+            self.wearables_due.pop_front();
+            let Some(snapshot) = self.bake.clone() else {
+                continue;
+            };
+            // The login list is still unbounded across slots. A reply past
+            // `udp.datagram` is refused and the circuit stays up.
+            if let Err(error) = self.enqueue_task(&wearables_update(
+                self.viewer_agent,
+                self.viewer_session,
+                &snapshot,
+            )) && !matches!(error, CircuitError::TooLarge)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// `HandleAgentTextureCached` forces zerocode. `SendPacketData` keeps the
+    /// coded form only when it is not larger, so a larger body stays plain.
+    fn enqueue_forced_zerocode<M: Msg>(&mut self, message: &M) -> Result<(), CircuitError> {
+        let mut writer = Writer::new();
+        M::ID.encode(&mut writer.buf);
+        message.encode_body(&mut writer);
+        if writer.buf.len() + packet::HEADER_SIZE > MAX_DATAGRAM {
+            ferroan_diag::refuse(
+                UDP_DATAGRAM,
+                Kind::Hard,
+                MAX_DATAGRAM as u64,
+                (writer.buf.len() + packet::HEADER_SIZE) as u64,
+                "udp",
+            );
+            return Err(CircuitError::TooLarge);
+        }
+        let mut probe = Vec::new();
+        packet::build_raw(&writer.buf, true, 0, true, false, &[], &mut probe);
+        let coding = if probe
+            .first()
+            .is_some_and(|flags| flags & ferroan_protocol::PacketFlags::ZEROCODED != 0)
+        {
+            Coding::Zero
+        } else {
+            Coding::Plain
+        };
+        self.pending_task.push_back(Payload {
+            bytes: writer.buf,
+            coding,
+            reliable: true,
+        });
+        Ok(())
+    }
+
+    fn answer_cached_texture(
+        &mut self,
+        expect: &CircuitExpect,
+        packet: &IncomingPacket,
+    ) -> Result<(), CircuitError> {
+        let Some(snapshot) = self.bake.clone() else {
+            return Ok(());
+        };
+        let Ok(request) = packet.decode::<AgentCachedTexture>() else {
+            return Ok(());
+        };
+        let queries: Vec<(Uuid, u8)> = request
+            .wearable_data
+            .iter()
+            .map(|block| (block.id, block.texture_index))
+            .collect();
+        let message = cached_texture_response(
+            expect.agent_id,
+            expect.session_id,
+            request.agent_data.serial_num,
+            snapshot.cache.as_deref(),
+            &queries,
+        );
+        // `OutPacket` splits a variable-block reply that does not fit one
+        // datagram. A reply past `udp.datagram` is refused and the circuit stays up.
+        match self.enqueue_forced_zerocode(&message) {
+            Err(CircuitError::TooLarge) => Ok(()),
+            other => other,
+        }
+    }
+
     /// `SendNameReply` queues on the task category. Past
     /// `region.name-replies` waiting task packets the reply is dropped.
     fn enqueue_name(&mut self, id: Uuid, name: &UserName) -> Result<(), CircuitError> {
@@ -1484,6 +1624,8 @@ impl State {
         expect: &CircuitExpect,
         kind: CircuitStop,
     ) -> Result<(), CircuitError> {
+        self.wearables_due.clear();
+        self.bake = None;
         if let Some(peer) = self.peer {
             match kind {
                 CircuitStop::Shutdown => {
@@ -1550,6 +1692,7 @@ impl State {
                 return Ok(false);
             }
             self.peer = Some(from);
+            self.seat_bake(expect);
             if let Some((hub, name)) = self.pending_chat.take() {
                 self.chat = Some(hub.seat(expect.agent_id, name));
             }
@@ -1963,6 +2106,19 @@ impl State {
                     })
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
+            }
+        } else if packet.id == AgentWearablesRequest::ID {
+            if packet.decode::<AgentWearablesRequest>().is_ok() {
+                self.note_wearables(expect);
+            }
+        } else if packet.id == AgentCachedTexture::ID {
+            self.answer_cached_texture(expect, packet)?;
+        } else if packet.id == UseCircuitCode::ID {
+            if let Ok(code) = packet.decode::<UseCircuitCode>()
+                && code.circuit_code.code == expect.circuit_code
+                && same_agent(code.circuit_code.id, code.circuit_code.session_id, expect)
+            {
+                self.seat_bake(expect);
             }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
@@ -2437,6 +2593,7 @@ impl State {
             throttle: self.throttle.clone(),
         };
         self.in_transit = true;
+        self.bake = None;
         self.note_slot_transit(true);
         self.hop_agent = expect.agent_id;
         let out = HopOut::new(tx);
@@ -2578,6 +2735,7 @@ impl State {
             return Ok(true);
         }
         self.peer = Some(from);
+        self.seat_bake(expect);
         self.last_received = Instant::now();
         let handshake = self
             .handshake

@@ -22,11 +22,13 @@ pub use material::{Face, packet as material_packet};
 pub use task_batch::{TaskBatch, TaskPackets, object_animation_payload, object_property_packets};
 mod event_queue;
 mod handshake;
+mod json_rpc_root;
 mod names;
 mod return_hop;
 mod source_hop;
 mod teleport;
 mod throttle;
+mod viewer_bakes;
 
 pub use agent_animations::{AgentAnimations, Anim};
 pub use appearance::{
@@ -67,3 +69,4 @@ pub use throttle::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CircuitThrottle, LEGACY_REGION_SIZE, SCENE_MAX_BPS,
     ThrottleShare, child_throttle_factor,
 };
+pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};
