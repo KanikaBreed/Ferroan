@@ -310,32 +310,71 @@ mod tests {
         assert_eq!(left, kept);
     }
 
-    /// One recorded section of `reset.txt`: its key-value facts and its ordered
-    /// `said`, `event` and `queue` lines.
-    #[derive(Default)]
-    struct Recording {
-        facts: Vec<(String, String)>,
-        said: Vec<String>,
-        events: Vec<String>,
-        queue: Vec<String>,
-    }
-
-    impl Recording {
-        fn fact(&self, key: &str) -> Option<&str> {
-            self.facts
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_str())
+    /// Replays one section's queued posts into the Rust event queue. Every `queue`
+    /// line is a post the recording says Phlox queued and the Rust queue must accept,
+    /// in that order; the `queued` count must be the number of those posts; and the
+    /// queue the Rust path is left with must hold the same posts. The recorded lines
+    /// it matched go to `matched`.
+    fn replay_queued_posts(section: &str, lines: &[String], matched: &mut Vec<String>) {
+        let mut queue = EventQueue::new();
+        let mut posts = 0;
+        let mut recorded_count = None;
+        for line in lines {
+            if let Some(rest) = line.strip_prefix("queued ") {
+                recorded_count = Some(rest.parse::<usize>().expect("a count"));
+                matched.push(format!("{section}|{line}"));
+            } else if let Some(rest) = line
+                .strip_prefix("queue ")
+                .filter(|rest| !rest.starts_with("after "))
+            {
+                let (number, kind) = rest.split_once(' ').expect("a number and a kind");
+                assert_eq!(number.parse::<usize>().expect("a number"), posts + 1);
+                assert_eq!(kind, "TOUCH_START");
+                assert!(
+                    queue.push(Posted::Ordinary),
+                    "{section}: Phlox queued touch {}, the Rust queue refused it",
+                    posts + 1
+                );
+                posts += 1;
+                matched.push(format!("{section}|{line}"));
+            }
         }
+        assert_eq!(
+            recorded_count,
+            Some(posts),
+            "{section}: the run counted {posts} queued posts, its line says {recorded_count:?}"
+        );
+        let mut left = Vec::new();
+        while let Some(event) = queue.pop() {
+            left.push(event);
+        }
+        assert_eq!(
+            left,
+            vec![Posted::Ordinary; posts],
+            "{section}: the Rust queue left a different queue"
+        );
     }
 
     /// P4.19g's reset and state change against the Phlox recording
     /// (`tools/script-oracle`, P4.19g). The four scripts the recording names are
-    /// the four in `reset.lsl`, byte for byte. The state-change and reset queue
-    /// facts replay into `EventQueue`: the touches Phlox queued behind the sleep
-    /// are accepted here too, the clear signals every waiting event completed,
-    /// and the state events the pin posted next are accepted and come out in the
-    /// recorded order, `state_exit` before `state_entry`.
+    /// the four in `reset.lsl`, byte for byte. The Rust execution path makes one
+    /// class of observation from this recording: `EventQueue`'s admission of the
+    /// posts that queued behind a sleep. Those replay here and the answers are
+    /// compared.
+    ///
+    /// Every other observation is a behavior the Rust scheduler does not have yet:
+    /// the clear that drops the waiting touches and signals them completed,
+    /// `state_exit` before `state_entry`, the says, the listens gone, the timer
+    /// carried into the state that has `timer()` and dropped from the one that
+    /// has none, the global that does not survive a reset, and the throttle's
+    /// 5 s sleep. Those await P4.11/Q245, the row that implements the reset and
+    /// the state change; this recording is that row's pass rule, and TASKS.md
+    /// P4.19g ("Rust matches that file") and docs/plans/PHASE4-SCRIPTING.md
+    /// P4.19g name the match it owes. Each such line is listed in `pending`
+    /// below by its recorded line. The coverage checks fail when a recorded line
+    /// is neither matched nor pending, or when a pending line is no longer
+    /// recorded, so nothing is claimed as matched that the Rust path did not
+    /// produce and nothing unclassified is left.
     #[test]
     fn the_reset_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -348,46 +387,30 @@ mod tests {
             digest.trim()
         );
 
-        // The recording: pin and engine lines, the four script hashes, then the sections.
+        // The recording: pin and engine lines, the four script hashes, then the
+        // sections. Every line inside a section is kept, tagged with its section,
+        // for the coverage check at the end.
         let mut engine = String::new();
         let mut scripts: Vec<(String, String)> = Vec::new();
-        let mut sections: Vec<(String, Recording)> = Vec::new();
+        let mut sections: Vec<String> = Vec::new();
+        let mut recorded: Vec<String> = Vec::new();
+        let mut section = String::new();
         for line in text.lines() {
             if let Some(rest) = line.strip_prefix("script ") {
                 let (name, sha) = rest.split_once(' ').expect("script line has a hash");
                 scripts.push((name.to_owned(), sha.to_owned()));
             } else if let Some(name) = line.strip_prefix("section ") {
-                sections.push((name.to_owned(), Recording::default()));
-            } else if line.starts_with("pin ") || line.starts_with("engine ") {
-                if let Some(rest) = line.strip_prefix("engine ") {
-                    engine = rest.to_owned();
-                }
-            } else if let Some(said) = line.strip_prefix("said ") {
-                let rec = &mut sections.last_mut().expect("a section").1;
-                rec.said.push(said.to_owned());
-            } else if let Some(event) = line.strip_prefix("event ") {
-                let rec = &mut sections.last_mut().expect("a section").1;
-                rec.events.push(event.to_owned());
-            } else if let Some(rest) = line.strip_prefix("queue after ") {
-                let rec = &mut sections.last_mut().expect("a section").1;
-                rec.facts.push(("queue after".to_owned(), rest.to_owned()));
-            } else if let Some(entry) = line.strip_prefix("queue ") {
-                let rec = &mut sections.last_mut().expect("a section").1;
-                rec.queue.push(entry.to_owned());
-            } else {
-                // The key is every token but the last: "ticks after arm 1" is the
-                // key "ticks after arm" with the value "1".
-                let (key, value) = line.rsplit_once(' ').expect("a key and a value");
-                let rec = &mut sections.last_mut().expect("a section").1;
-                rec.facts.push((key.to_owned(), value.to_owned()));
+                sections.push(name.to_owned());
+                section = name.to_owned();
+            } else if let Some(rest) = line.strip_prefix("engine ") {
+                engine = rest.to_owned();
+            } else if !section.is_empty() {
+                recorded.push(format!("{section}|{line}"));
             }
         }
         assert_eq!(engine, "InWorldz.Phlox");
         assert_eq!(
-            sections
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>(),
+            sections.iter().map(String::as_str).collect::<Vec<_>>(),
             ["state-change", "timer", "globals-reset", "reset-storm"]
         );
 
@@ -418,132 +441,113 @@ mod tests {
             assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {name}");
         }
 
-        // The state change: three touches queued behind the sleep, the change
-        // clearing the queue with two of them still waiting, and state_exit then
-        // state_entry running next, in that order.
-        let state = &sections[0].1;
-        assert_eq!(state.fact("listens armed"), Some("1"));
-        assert_eq!(state.fact("queued"), Some("3"));
-        assert_eq!(state.fact("listens after"), Some("0"));
-        assert_eq!(state.fact("queue after"), Some("0"));
-        assert_eq!(state.said.join(","), "entry,touched,exit,quiet");
-        let mut queue = EventQueue::new();
-        for (index, entry) in state.queue.iter().enumerate() {
-            let (number, kind) = entry.split_once(' ').expect("a number and a kind");
-            assert_eq!(number.parse::<usize>().expect("a number"), index + 1);
-            assert_eq!(kind, "TOUCH_START");
-            assert!(
-                queue.push(Posted::Ordinary),
-                "Phlox queued touch {}",
-                index + 1
-            );
-        }
-        let dropped = state
-            .events
-            .iter()
-            .filter(|e| *e == "TOUCH_START dropped")
-            .count();
-        let ran = state
-            .events
-            .iter()
-            .filter(|e| *e == "TOUCH_START ran")
-            .count();
-        assert_eq!(
-            (dropped, ran),
-            (2, 1),
-            "the clear drops the two waiting touches"
-        );
-        let exit = state
-            .events
-            .iter()
-            .position(|e| e == "STATE_EXIT ran")
-            .expect("state_exit ran");
-        let entry = state
-            .events
-            .iter()
-            .rposition(|e| e == "STATE_ENTRY ran")
-            .expect("state_entry ran");
-        assert!(exit < entry, "state_exit ran after state_entry");
-        // The clear signals every waiting event completed: the queue holds none of them.
-        let mut drained = 0;
-        while queue.pop().is_some() {
-            drained += 1;
-        }
-        assert_eq!(drained, 3);
-        // The two state events the pin posted next are kept and come out in order.
-        let mut after = EventQueue::new();
-        assert!(after.push(Posted::StateExit));
-        assert!(after.push(Posted::StateEntry));
-        assert_eq!(after.pop(), Some(Posted::StateExit));
-        assert_eq!(after.pop(), Some(Posted::StateEntry));
-        assert!(after.is_empty());
-
-        // The timer: armed and ticking, carried into a state that has timer(),
-        // and not re-armed into one that has none.
-        let timer = &sections[1].1;
-        assert_eq!(timer.fact("timers armed"), Some("1"));
-        assert_eq!(timer.fact("ticks after arm"), Some("1"));
-        assert_eq!(timer.fact("timers kept"), Some("1"));
-        assert_eq!(timer.fact("ticks after keep"), Some("2"));
-        assert_eq!(timer.fact("timers dropped"), Some("0"));
-        assert_eq!(timer.fact("ticks after drop"), Some("2"));
-
-        // The reset: a global does not survive it, and the queue is cleared with it.
-        let reset = &sections[2].1;
-        assert_eq!(reset.said.join(","), "entry g 0,set 42,busy,entry g 0");
-        assert_eq!(reset.fact("queued"), Some("2"));
-        assert_eq!(reset.fact("cleared"), Some("2"));
-        assert_eq!(reset.fact("touched"), Some("0"));
-        assert_eq!(reset.fact("reset-sleeps"), Some("0"));
-        let mut queue = EventQueue::new();
-        for (index, entry) in reset.queue.iter().enumerate() {
-            let (number, kind) = entry.split_once(' ').expect("a number and a kind");
-            assert_eq!(number.parse::<usize>().expect("a number"), index + 1);
-            assert_eq!(kind, "TOUCH_START");
-            assert!(
-                queue.push(Posted::Ordinary),
-                "Phlox queued touch {}",
-                index + 1
-            );
-        }
-        assert_eq!(
-            reset
-                .events
+        // What the Rust execution path produces: the admission of the posts that
+        // queued behind a sleep. In the state change three touches queue behind the
+        // 30 s sleep; in the reset two touches queue behind the 1 s sleep. The Rust
+        // queue takes the same posts, in the same order, and is left with them.
+        let mut matched: Vec<String> = Vec::new();
+        let section_lines = |name: &str| -> Vec<String> {
+            recorded
                 .iter()
-                .filter(|e| *e == "TOUCH_START dropped")
-                .count(),
-            2,
-            "the reset drops both waiting touches"
+                .filter(|line| line.starts_with(&format!("{name}|")))
+                .map(|line| line[name.len() + 1..].to_owned())
+                .collect()
+        };
+        replay_queued_posts("state-change", &section_lines("state-change"), &mut matched);
+        replay_queued_posts(
+            "globals-reset",
+            &section_lines("globals-reset"),
+            &mut matched,
         );
-        assert!(
-            !reset.events.iter().any(|e| *e == "TOUCH_START ran"),
-            "a cleared touch ran"
-        );
-        let mut drained = 0;
-        while queue.pop().is_some() {
-            drained += 1;
-        }
-        assert_eq!(drained, 2);
 
-        // The storm: the sixth reset in one clock second sleeps 5 s, once warned.
-        let storm = &sections[3].1;
-        assert_eq!(storm.fact("reset-sleeps before"), Some("0"));
-        assert_eq!(storm.fact("resets"), Some("6"));
-        let throttled_at: usize = storm
-            .fact("throttled-at")
-            .expect("throttled-at")
-            .parse()
-            .expect("a count");
-        assert!(
-            throttled_at > 5,
-            "the throttle tripped at reset {throttled_at}, not past five in one second"
+        // What awaits P4.11/Q245, by its recorded line. The groups are the
+        // behaviors the row names: the clear and the state order of the state
+        // change, the timer across the two state changes, the global that does
+        // not survive, and the storm's throttle. The recording carries the
+        // values; the Rust scheduler does not have the behaviors yet, and this
+        // row does not claim them. Each TIMER ran line is a handler the recorder
+        // captured as it ran, between the two state changes.
+        let pending: &[&str] = &[
+            // state-change: the listens of the state that left are released, the
+            // two waiting touches are dropped with the queue and the waking touch
+            // runs, state_exit then state_entry, and the four says.
+            "state-change|listens armed 1",
+            "state-change|event STATE_ENTRY ran",
+            "state-change|event TOUCH_START dropped",
+            "state-change|event TOUCH_START dropped",
+            "state-change|event TOUCH_START ran",
+            "state-change|event STATE_EXIT ran",
+            "state-change|event STATE_ENTRY ran",
+            "state-change|said entry",
+            "state-change|said touched",
+            "state-change|said exit",
+            "state-change|said quiet",
+            "state-change|listens after 0",
+            "state-change|queue after 0",
+            // timer: armed, ticked, carried into the state that has timer() and
+            // dropped from the one that has none.
+            "timer|timers armed 1",
+            "timer|ticks after arm 1",
+            "timer|timers kept 1",
+            "timer|ticks after keep 2",
+            "timer|timers dropped 0",
+            "timer|ticks after drop 2",
+            "timer|event STATE_ENTRY ran",
+            "timer|event TIMER ran",
+            "timer|event LISTEN ran",
+            "timer|event STATE_EXIT dropped",
+            "timer|event STATE_ENTRY ran",
+            "timer|event TIMER ran",
+            "timer|event LISTEN ran",
+            "timer|event STATE_EXIT dropped",
+            "timer|event STATE_ENTRY ran",
+            // globals-reset: the global set to 42 is back at 0, the two touches
+            // waiting on the queue are cleared without running, and no reset was
+            // throttled.
+            "globals-reset|said entry g 0",
+            "globals-reset|said set 42",
+            "globals-reset|said busy",
+            "globals-reset|cleared 2",
+            "globals-reset|said entry g 0",
+            "globals-reset|touched 0",
+            "globals-reset|reset-sleeps 0",
+            "globals-reset|event STATE_ENTRY ran",
+            "globals-reset|event LISTEN ran",
+            "globals-reset|event TOUCH_START dropped",
+            "globals-reset|event TOUCH_START dropped",
+            "globals-reset|event STATE_ENTRY ran",
+            // reset-storm: the sixth reset in one frozen clock second sleeps 5 s,
+            // once warned, and its fresh state_entry waits for the sleep.
+            "reset-storm|reset-sleeps before 0",
+            "reset-storm|resets 6",
+            "reset-storm|throttled-at 6",
+            "reset-storm|reset-sleeps 1",
+            "reset-storm|runstate Sleeping",
+            "reset-storm|wake 5000",
+            "reset-storm|warned yes",
+            "reset-storm|warned-count 1",
+            "reset-storm|entries 6",
+            "reset-storm|entries after wake 7",
+        ];
+
+        // Coverage: every recorded observation is matched by the Rust path or
+        // pending Q245, once each, and nothing else is claimed.
+        let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in pending {
+            *want.entry(*line).or_default() += 1;
+        }
+        for line in &matched {
+            *want.entry(line.as_str()).or_default() += 1;
+        }
+        let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in &recorded {
+            *got.entry(line.as_str()).or_default() += 1;
+        }
+        assert_eq!(
+            got, want,
+            "a recorded observation is neither matched by the Rust path nor pending Q245, \
+             or a pending line is no longer recorded"
         );
-        assert_eq!(storm.fact("reset-sleeps"), Some("1"));
-        assert_eq!(storm.fact("runstate"), Some("Sleeping"));
-        assert_eq!(storm.fact("wake"), Some("5000"));
-        assert_eq!(storm.fact("warned"), Some("yes"));
-        assert_eq!(storm.fact("entries"), Some("6"));
-        assert_eq!(storm.fact("entries after wake"), Some("7"));
     }
 
     struct Fixture {
