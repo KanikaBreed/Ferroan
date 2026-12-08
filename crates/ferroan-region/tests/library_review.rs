@@ -675,6 +675,29 @@ fn the_element_depth_bound_holds() {
     oversized(control(nested(63).as_bytes()));
 }
 
+/// The attribute count bound of one start tag: a tag holding exactly the
+/// bound loads, and one holding one attribute more is refused
+/// (docs/LIMITS.md, `library.element-attrs`). The pin's reader has no
+/// cap — it loads a tag with 300 distinct attributes (probe:
+/// attrs-300-distinct) — so the refusal past the bound is Ferroan's
+/// documented divergence. The names are distinct because a repeated name
+/// is refused as malformed however few the tag carries (probe: dup-attr).
+#[test]
+fn the_element_attribute_bound_holds() {
+    let tagged = |attrs: usize| {
+        let mut doc = String::from("<Nini");
+        for i in 0..attrs {
+            doc.push_str(&format!(" a{i}=\"\""));
+        }
+        doc.push('>');
+        doc.push_str(SEC429);
+        doc.push_str("</Nini>");
+        doc
+    };
+    loaded(&control(tagged(256).as_bytes()), 429);
+    oversized(control(tagged(257).as_bytes()));
+}
+
 /// The expansion bound counts the characters an entity contributes: a wide
 /// expansion inside the bound loads, and one past it is refused.
 #[test]

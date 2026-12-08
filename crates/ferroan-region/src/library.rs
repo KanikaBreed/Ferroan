@@ -52,8 +52,9 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ferroan_diag::{
-    self, Kind, LIBRARY_ELEMENT_DEPTH, LIBRARY_ENTITIES, LIBRARY_ENTITY_BYTES,
-    LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES, LIBRARY_FILES, LIBRARY_TOTAL_BYTES,
+    self, Kind, LIBRARY_ELEMENT_ATTRS, LIBRARY_ELEMENT_DEPTH, LIBRARY_ENTITIES,
+    LIBRARY_ENTITY_BYTES, LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES, LIBRARY_FILES,
+    LIBRARY_TOTAL_BYTES,
 };
 use uuid::Uuid;
 
@@ -87,6 +88,17 @@ const MAX_ENTITY_EXPANSION: u64 = 2 * 1024 * 1024;
 // (docs/LIMITS.md, `library.element-depth`), the same shape as the OAR
 // reader's `oar.xml-depth`.
 const MAX_ELEMENT_DEPTH: usize = 64;
+// The attribute count of one start tag, xmlns declarations included. The
+// pin's reader has no cap either: the file-byte allowance bounds the file
+// but not the count, and a second-pass review reproduced the shape it
+// leaves — 260,000 distinct four-character-named attributes on the root
+// tag of a 2.08 MB file took 127.6 s to read on the debug build, with the
+// walk growing as the square of the count (32k attributes 2.0 s, 65k
+// 8.1 s, 131k 32.6 s). A tag holding more than this many attributes is
+// refused (docs/LIMITS.md, `library.element-attrs`), where the pin loads
+// it (probe: attrs-300-distinct). The shipped library files of the pin
+// carry at most two attributes per tag.
+const MAX_ELEMENT_ATTRS: usize = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -1298,6 +1310,7 @@ fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<St
 /// their attributes one name, which a second one duplicates.
 fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<(&'a str, String)>> {
     let mut decls: Vec<(&str, String)> = Vec::new();
+    let mut prefixes: HashSet<&str> = HashSet::new();
     let mut saw_default = false;
     for attr in attrs {
         if attr.name == "xmlns" {
@@ -1312,7 +1325,11 @@ fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<(&'a str, String)>> {
             if local == "xml" && attr.value != XML_NAMESPACE {
                 return None;
             }
-            if decls.iter().any(|(prefix, _)| *prefix == local) {
+            // The repeated-prefix check is a set insert, not a walk of the
+            // declarations: the count bound
+            // ([`MAX_ELEMENT_ATTRS`]) keeps either small, and the set keeps
+            // the shape linear (the second-pass review).
+            if !prefixes.insert(local) {
                 return None;
             }
             decls.push((local, attr.value.clone()));
@@ -1418,7 +1435,20 @@ fn scan_start_tag<'a>(
         index += 1;
         let (value_end, value) = scan_attr_value(&rest[index..], char::from(quote), ctx)?;
         index += value_end;
-        if attrs.iter().any(|attr| attr.name == attr_name) {
+        // The pin's reader has no attribute bound, and the duplicate check
+        // this loop used to carry walked every stored attribute per
+        // attribute: a few hundred thousand tiny attributes on one element
+        // turned a startup read into a square-law stall (the second-pass
+        // review reproduced it). The count bound stops the scan at the
+        // bound; the duplicate rule below keeps the refusal, on the
+        // expanded-name set alone.
+        if attrs.len() >= MAX_ELEMENT_ATTRS {
+            limit_hit(
+                ctx,
+                LIBRARY_ELEMENT_ATTRS,
+                MAX_ELEMENT_ATTRS as u64,
+                (attrs.len() + 1) as u64,
+            );
             return None;
         }
         attrs.push(Attr {
@@ -1438,6 +1468,13 @@ fn scan_start_tag<'a>(
     // fix1-dup-attr-other-uri, fix1-dup-attr-none-uri). Every prefixed
     // attribute must also resolve: an undeclared prefix is refused (probe:
     // undeclared-prefix).
+    //
+    // This set is the only duplicate check. It subsumes the exact-name
+    // walk the scan loop used to carry: two byte-identical names expand to
+    // one name and fail this insert, and the two `xmlns` spellings the set
+    // skips are refused by [`declarations`] — a second default `xmlns`
+    // there, and a repeated `xmlns:p` prefix there (probes: dup-attr,
+    // fix1-dup-attr-ns).
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for attr in &attrs {
         if attr.name == "xmlns" || attr.name.starts_with("xmlns:") {
