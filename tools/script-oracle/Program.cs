@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records two runs:
+// pumped by hand. It records three runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -12,10 +12,18 @@
 //   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
 //                mixed with timer and on_rez): which posts were queued, which
 //                were dropped, and the queue the script is left with.
+//   random.txt   The P4.F1.6 random numbers and keys (Q340): a verdict
+//                script (random.lsl, with random.slua its SLua twin, which the
+//                Rust consumer runs) that says one verdict line per case, and
+//                a throw script whose iwIntRandRange(0, 2147483647) stops it:
+//                the say before, the shout on DEBUG_CHANNEL, the killed state,
+//                and the say that never comes. The random values behind the
+//                verdicts are not recorded; the row compares their range,
+//                type and equal-bound results, not bits.
 //
-// digest.txt is SHA-256 of default.txt and flood.txt joined. --yengine stands
-// YEngine up first, as a region running both engines does; the files must not
-// change.
+// digest.txt is SHA-256 of default.txt and flood.txt joined; random.txt is
+// checked on its own lines. --yengine stands YEngine up first, as a region
+// running both engines does; the files must not change.
 
 using System.Collections;
 using System.Globalization;
@@ -57,6 +65,244 @@ internal static class Program
         + "    timer()\n    {\n    }\n"
         + "    on_rez(integer p)\n    {\n    }\n}\n";
 
+    // The random run (P4.F1.6, Q340). The verdict script and its SLua twin say
+    // one line per case: the case name, the engine's type word for the result
+    // (llGetListEntryType and the SLua engine's own answer share the numbering
+    // 1 int, 2 float, 4 key), and the range or equal-bound verdict. Every line
+    // is deterministic even though the values behind it are not: llFrand(0) is
+    // zero, the equal-bound forms return the bound, iwIntRandRange with
+    // int.MinValue below and int.MaxValue above returns int.MinValue (Random.Next
+    // takes equal bounds), and every range check is inclusive, so a float that
+    // rounds up to its upper bound still says "in". The LSL form follows the
+    // pin's grammar in two places where it differs from the SL dialect: a user
+    // function is a top-level funcDef (a state block takes eventDefs only, and
+    // an untyped in-block name compiles to nothing), and a for loop's init is
+    // an expression, so the counter is declared before it. Neither grammar has
+    // a ternary, so the lines are built with if/else.
+    private const string RandomScript =
+        """
+        string typeName(integer t)
+        {
+            if (t == 1) return "int";
+            if (t == 2) return "float";
+            if (t == 4) return "key";
+            return "type" + (string)t;
+        }
+
+        integer keyShape(string s)
+        {
+            if (llStringLength(s) != 36) return 0;
+            list hex = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"];
+            integer i = 0;
+            for (; i < 36; i = i + 1)
+            {
+                string c = llGetSubString(s, i, i);
+                if (i == 8 || i == 13 || i == 18 || i == 23)
+                {
+                    if (c != "-") return 0;
+                }
+                else if (llListFindList(hex, [c]) < 0)
+                {
+                    return 0;
+                }
+            }
+            return 1;
+        }
+
+        default
+        {
+            state_entry()
+            {
+                string verdicts = "";
+                float f0 = llFrand(0.0);
+                string v0 = "nonzero";
+                if (f0 == 0.0) v0 = "zero";
+                verdicts = verdicts + "frand0 " + typeName(llGetListEntryType([f0], 0)) + " " + v0 + "\n";
+                float f1 = llFrand(5.0);
+                string v1 = "out";
+                if (f1 >= 0.0 && f1 <= 5.0) v1 = "in";
+                verdicts = verdicts + "frandpos " + typeName(llGetListEntryType([f1], 0)) + " " + v1 + "\n";
+                float f2 = llFrand(-5.0);
+                string v2 = "out";
+                if (f2 <= 0.0 && f2 >= -5.0) v2 = "in";
+                verdicts = verdicts + "frandneg " + typeName(llGetListEntryType([f2], 0)) + " " + v2 + "\n";
+                key k = llGenerateKey();
+                string v3 = "bad";
+                if (keyShape((string)k)) v3 = "ok";
+                verdicts = verdicts + "key " + typeName(llGetListEntryType([k], 0)) + " " + v3 + "\n";
+                integer i0 = iwIntRand(0);
+                string v4 = "nonzero";
+                if (i0 == 0) v4 = "zero";
+                verdicts = verdicts + "intrand0 " + typeName(llGetListEntryType([i0], 0)) + " " + v4 + "\n";
+                integer i1 = iwIntRand(100);
+                string v5 = "out";
+                if (i1 >= 0 && i1 <= 100) v5 = "in";
+                verdicts = verdicts + "intrandpos " + typeName(llGetListEntryType([i1], 0)) + " " + v5 + "\n";
+                integer i2 = iwIntRand(-100);
+                string v6 = "out";
+                if (i2 <= 0 && i2 >= -100) v6 = "in";
+                verdicts = verdicts + "intrandneg " + typeName(llGetListEntryType([i2], 0)) + " " + v6 + "\n";
+                integer e1 = iwIntRandRange(7, 7);
+                string v7 = "ne";
+                if (e1 == 7) v7 = "eq";
+                verdicts = verdicts + "intrandequal " + typeName(llGetListEntryType([e1], 0)) + " " + v7 + "\n";
+                integer r1 = iwIntRandRange(9, 3);
+                string v8 = "out";
+                if (r1 >= 3 && r1 <= 9) v8 = "in";
+                verdicts = verdicts + "intrandrev " + typeName(llGetListEntryType([r1], 0)) + " " + v8 + "\n";
+                integer n1 = iwIntRandRange(-5, 5);
+                string v9 = "out";
+                if (n1 >= -5 && n1 <= 5) v9 = "in";
+                verdicts = verdicts + "intrandnorm " + typeName(llGetListEntryType([n1], 0)) + " " + v9 + "\n";
+                integer w = iwIntRandRange(-2147483648, 2147483647);
+                string v10 = "ne";
+                if (w == -2147483648) v10 = "eq";
+                verdicts = verdicts + "intrandwrap " + typeName(llGetListEntryType([w], 0)) + " " + v10 + "\n";
+                float e2 = iwFrandRange(2.5, 2.5);
+                string v11 = "ne";
+                if (e2 == 2.5) v11 = "eq";
+                verdicts = verdicts + "frangequal " + typeName(llGetListEntryType([e2], 0)) + " " + v11 + "\n";
+                float r2 = iwFrandRange(4.5, 1.5);
+                string v12 = "out";
+                if (r2 >= 1.5 && r2 <= 4.5) v12 = "in";
+                verdicts = verdicts + "frangerev " + typeName(llGetListEntryType([r2], 0)) + " " + v12 + "\n";
+                float n2 = iwFrandRange(-1.5, 2.5);
+                string v13 = "out";
+                if (n2 >= -1.5 && n2 <= 2.5) v13 = "in";
+                // The last line carries no "\n", so the message is the fourteen
+                // lines joined exactly as the SLua twin's table.concat makes it.
+                verdicts = verdicts + "franorm " + typeName(llGetListEntryType([n2], 0)) + " " + v13;
+                llSay(0, verdicts);
+            }
+        }
+        """;
+
+    // The SLua twin of the verdict script, which the Rust consumer runs on the
+    // Ferroan engine: an LSL script cannot call an `iw*` name (the engine's
+    // builtins table declares only the `ll` family), so the Ferroan side of
+    // this row runs as SLua. The engine's VM keeps integer and double values
+    // apart and refuses to compare or mix them, so each integer result is read
+    // through tonumber() before its range check; the type word comes from the
+    // raw value. The key is checked as the lowercase 8-4-4-4-12 hex the
+    // recording's UUID form is.
+    private const string RandomSluaScript =
+        """
+        local function typeName(t)
+            if t == 1 then return "int" end
+            if t == 2 then return "float" end
+            if t == 4 then return "key" end
+            return "type" .. tostring(t)
+        end
+
+        local function entryType(v)
+            return llcompat.GetListEntryType({ v }, 0)
+        end
+
+        local lines = {}
+
+        local f0 = ll.Frand(0)
+        lines[#lines + 1] = "frand0 " .. typeName(entryType(f0)) .. " " .. (f0 == 0 and "zero" or "nonzero")
+
+        local f1 = ll.Frand(5)
+        lines[#lines + 1] = "frandpos " .. typeName(entryType(f1)) .. " " .. (f1 >= 0 and f1 <= 5 and "in" or "out")
+
+        local f2 = ll.Frand(-5)
+        lines[#lines + 1] = "frandneg " .. typeName(entryType(f2)) .. " " .. (f2 <= 0 and f2 >= -5 and "in" or "out")
+
+        local k = ll.GenerateKey()
+        local s = tostring(k)
+        local hex = "0123456789abcdef-"
+        local shape = #s == 36
+        for i = 1, 36 do
+            local c = string.sub(s, i, i)
+            if i == 9 or i == 14 or i == 19 or i == 24 then
+                if c ~= "-" then shape = false end
+            elseif string.find(hex, c, 1, true) == nil then
+                shape = false
+            end
+        end
+        lines[#lines + 1] = "key " .. typeName(entryType(k)) .. " " .. (shape and "ok" or "bad")
+
+        local i0 = iw.IntRand(0)
+        local t0 = tonumber(i0)
+        lines[#lines + 1] = "intrand0 " .. typeName(entryType(i0)) .. " " .. (t0 == 0 and "zero" or "nonzero")
+
+        local i1 = iw.IntRand(100)
+        local t1 = tonumber(i1)
+        lines[#lines + 1] = "intrandpos " .. typeName(entryType(i1)) .. " " .. (t1 >= 0 and t1 <= 100 and "in" or "out")
+
+        local i2 = iw.IntRand(-100)
+        local t2 = tonumber(i2)
+        lines[#lines + 1] = "intrandneg " .. typeName(entryType(i2)) .. " " .. (t2 <= 0 and t2 >= -100 and "in" or "out")
+
+        local e1 = iw.IntRandRange(7, 7)
+        local te1 = tonumber(e1)
+        lines[#lines + 1] = "intrandequal " .. typeName(entryType(e1)) .. " " .. (te1 == 7 and "eq" or "ne")
+
+        local r1 = iw.IntRandRange(9, 3)
+        local tr1 = tonumber(r1)
+        lines[#lines + 1] = "intrandrev " .. typeName(entryType(r1)) .. " " .. (tr1 >= 3 and tr1 <= 9 and "in" or "out")
+
+        local n1 = iw.IntRandRange(-5, 5)
+        local tn1 = tonumber(n1)
+        lines[#lines + 1] = "intrandnorm " .. typeName(entryType(n1)) .. " " .. (tn1 >= -5 and tn1 <= 5 and "in" or "out")
+
+        local w = iw.IntRandRange(-2147483648, 2147483647)
+        local tw = tonumber(w)
+        lines[#lines + 1] = "intrandwrap " .. typeName(entryType(w)) .. " " .. (tw == -2147483648 and "eq" or "ne")
+
+        local e2 = iw.FrandRange(2.5, 2.5)
+        lines[#lines + 1] = "frangequal " .. typeName(entryType(e2)) .. " " .. (e2 == 2.5 and "eq" or "ne")
+
+        local r2 = iw.FrandRange(4.5, 1.5)
+        lines[#lines + 1] = "frangerev " .. typeName(entryType(r2)) .. " " .. (r2 >= 1.5 and r2 <= 4.5 and "in" or "out")
+
+        local n2 = iw.FrandRange(-1.5, 2.5)
+        lines[#lines + 1] = "franorm " .. typeName(entryType(n2)) .. " " .. (n2 >= -1.5 and n2 <= 2.5 and "in" or "out")
+
+        ll.Say(0, table.concat(lines, "\n"))
+        """;
+
+    // The throw script: iwIntRandRange(0, 2147483647) reaches Random.Next with
+    // max + 1 wrapped to int.MinValue, which throws ArgumentOutOfRangeException
+    // and stops the script. Both ids are pinned, so the shout's asset id and
+    // the whole text are fixed.
+    private const string RandomThrowScript =
+        """
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "before");
+                integer w = iwIntRandRange(0, 2147483647);
+                llSay(0, "after");
+            }
+        }
+        """;
+
+    private static readonly UUID ThrowAsset = new("00000000-0000-0000-0000-000000005555");
+    private static readonly UUID ThrowItem = new("00000000-0000-0000-0000-000000006666");
+
+    // The fourteen deterministic verdict lines the verdict script must say, in
+    // order. A run that disagrees is a finding, not a recording.
+    private static readonly string[] ExpectedVerdicts =
+    {
+        "frand0 float zero",
+        "frandpos float in",
+        "frandneg float in",
+        "key key ok",
+        "intrand0 int zero",
+        "intrandpos int in",
+        "intrandneg int in",
+        "intrandequal int eq",
+        "intrandrev int in",
+        "intrandnorm int in",
+        "intrandwrap int eq",
+        "frangequal float eq",
+        "frangerev float in",
+        "franorm float in",
+    };
+
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
     // exactly 64; then on_rez, touch_start and timer go on past it.
@@ -93,10 +339,12 @@ internal static class Program
 
         string defaults;
         string flood;
+        string random;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
+            random = RunRandom(revision, yengine);
         }
         catch (Exception e)
         {
@@ -107,12 +355,17 @@ internal static class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
+        byte[] randomBytes = utf8.GetBytes(random);
         string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
             ("flood.txt", floodBytes),
             ("flood.lsl", utf8.GetBytes(FloodScript)),
+            ("random.txt", randomBytes),
+            ("random.lsl", utf8.GetBytes(RandomScript)),
+            ("random.slua", utf8.GetBytes(RandomSluaScript)),
+            ("random-throw.lsl", utf8.GetBytes(RandomThrowScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -374,7 +627,174 @@ internal static class Program
         return sb.ToString();
     }
 
+    // ── Random numbers and keys (P4.F1.6) ────────────────────────────────────
+
+    /// <summary>
+    /// The two random runs. The verdict run says the fourteen deterministic
+    /// lines, each checked against <see cref="ExpectedVerdicts"/>; the throw run
+    /// stops on iwIntRandRange(0, 2147483647) and is recorded as its say, shout,
+    /// channel and killed state. The harness captures every chat a script says
+    /// through Scene.EventManager.OnChatFromWorld, so the shout on DEBUG_CHANNEL
+    /// and the say before it are both observed on the real path.
+    /// </summary>
+    private static string RunRandom(string revision, bool yengine)
+    {
+        // A source that does not compile is a finding about this row's scripts
+        // themselves, and the probe answers it in a second instead of a harness
+        // run: the loader's bookkeeping shows a failed compile only as "nothing
+        // loaded" until its own log is read.
+        string verdictCompile = CompileProbe(RandomScript);
+        if (verdictCompile != "compiled")
+            throw new InvalidOperationException("the random verdict script does not compile: " + verdictCompile);
+        string throwCompile = CompileProbe(RandomThrowScript);
+        if (throwCompile != "compiled")
+            throw new InvalidOperationException("the throw script does not compile: " + throwCompile);
+
+        string verdictMessage;
+        string engine;
+        using (var h = new SchedulerHarness(withYEngine: yengine))
+        {
+            RequireEngines(h, yengine);
+            engine = h.Engine.Name;
+            UUID item = h.RezScript(RandomScript);
+            var tap = new EventTap(h, item);
+            // A compile that fails answers here at once, in the editor's form,
+            // instead of a pump that never sees the script start.
+            tap.PumpFor(TimeSpan.FromMilliseconds(300));
+            string compileErrors = CompileErrors(h, item);
+            if (compileErrors.Length > 0)
+                throw new InvalidOperationException("the random verdict script did not compile: " + compileErrors);
+            if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.Said.Count > 0, Cap))
+                throw new InvalidOperationException(
+                    "the random verdict script did not finish state_entry: " + h.Diagnose(item)
+                    + ", compile: " + CompileErrors(h, item));
+            // A fixed window after it, so a line that comes later is seen too.
+            tap.PumpFor(TimeSpan.FromMilliseconds(500));
+            if (h.RunStateOf(item) != "Waiting")
+                throw new InvalidOperationException("the random verdict script is " + h.RunStateOf(item) + ": " + h.Diagnose(item));
+            var said = h.SaidOn;
+            if (said.Count != 1 || said[0].Channel != 0)
+                throw new InvalidOperationException(
+                    "the random verdict script said " + said.Count + " chat(s), first on channel "
+                    + (said.Count > 0 ? said[0].Channel.ToString() : "none"));
+            verdictMessage = said[0].Message;
+        }
+
+        string[] lines = verdictMessage.Split('\n');
+        if (lines.Length != ExpectedVerdicts.Length)
+            throw new InvalidOperationException(
+                "the verdict script said " + lines.Length + " lines, expected " + ExpectedVerdicts.Length);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i] != ExpectedVerdicts[i])
+                throw new InvalidOperationException(
+                    "verdict line " + (i + 1) + " is \"" + lines[i] + "\", expected \"" + ExpectedVerdicts[i] + "\"");
+        }
+
+        string shout;
+        using (var h = new SchedulerHarness(withYEngine: yengine))
+        {
+            RequireEngines(h, yengine);
+            UUID item = h.RezScript(RandomThrowScript, ThrowAsset, ThrowItem);
+            var tap = new EventTap(h, item);
+            tap.PumpFor(TimeSpan.FromMilliseconds(300));
+            string compileErrors = CompileErrors(h, item);
+            if (compileErrors.Length > 0)
+                throw new InvalidOperationException("the throw script did not compile: " + compileErrors);
+            if (!tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap))
+                throw new InvalidOperationException(
+                    "the throw script was not killed: " + h.RunStateOf(item) + ": " + h.Diagnose(item)
+                    + ", compile: " + CompileErrors(h, item));
+            tap.PumpFor(TimeSpan.FromMilliseconds(200));
+            var said = h.SaidOn;
+            if (said.Count != 2)
+                throw new InvalidOperationException(
+                    "the throw script scene said " + said.Count + " chats, expected the say before the throw and the shout");
+            if (said[0].Channel != 0 || said[0].Message != "before")
+                throw new InvalidOperationException(
+                    "the throw script's first chat is channel " + said[0].Channel + " \"" + said[0].Message
+                    + "\", expected channel 0 \"before\"");
+            if (said[1].Channel != 2147483647)
+                throw new InvalidOperationException(
+                    "the throw shout is on channel " + said[1].Channel + ", not DEBUG_CHANNEL 2147483647");
+            string head = "Script error: Script " + ThrowAsset + " encountered a problem and was stopped: ";
+            if (!said[1].Message.StartsWith(head, StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "the throw shout is \"" + said[1].Message + "\", expected it to start \"" + head + "\"");
+            if (!said[1].Message.Contains("cannot be greater than maxValue", StringComparison.Ordinal))
+                throw new InvalidOperationException(
+                    "the throw shout does not carry Random.Next's message: \"" + said[1].Message + "\"");
+            shout = said[1].Message;
+        }
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + engine);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(RandomScript))));
+        Line(sb, "slua " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(RandomSluaScript))));
+        foreach (string line in ExpectedVerdicts) Line(sb, "verdict " + line);
+        Line(sb, "throw script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(RandomThrowScript))));
+        Line(sb, "throw asset " + ThrowAsset);
+        Line(sb, "throw said 0 " + Hex(Encoding.UTF8.GetBytes("before")));
+        Line(sb, "throw state Killed");
+        Line(sb, "throw shout 2147483647 " + Hex(Encoding.UTF8.GetBytes(shout)));
+        return sb.ToString();
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The compile errors of one rezzed item, in the engine's "(line,col) Error:"
+    /// form, joined. Empty when the compile succeeded. The query blocks until the
+    /// item's compile has posted its errors, bounded by the region's own wait.
+    /// </summary>
+    private static string CompileErrors(SchedulerHarness h, UUID item)
+    {
+        var texts = new List<string>();
+        foreach (var e in h.Engine.GetScriptErrors(item)) texts.Add((string)e);
+        return string.Join(" | ", texts);
+    }
+
+    /// <summary>
+    /// Compiles one LSL source through the same ANTLR front end the loader's
+    /// compile thread uses — no Phlox header, and the source is not an `--`
+    /// script, so the loader takes its LSL branch. "compiled" when the front end
+    /// returned a script and the listener heard no error; otherwise the
+    /// compiler's own lines, or what it threw.
+    /// </summary>
+    private static string CompileProbe(string source)
+    {
+        var listener = new ErrorCollector();
+        try
+        {
+            var frontend = new InWorldz.Phlox.Glue.CompilerFrontend(listener, ".");
+            InWorldz.Phlox.VM.CompiledScript compiled = frontend.Compile(source);
+            if (compiled != null && !listener.HasErrors()) return "compiled";
+        }
+        catch (Exception e)
+        {
+            return "the compiler threw: " + e;
+        }
+        return listener.Errors.Count > 0
+            ? string.Join(" | ", listener.Errors)
+            : "the compiler returned no script and reported no error";
+    }
+
+    /// <summary>The compiler listener of <see cref="CompileProbe"/>: keeps the errors, drops the info.</summary>
+    private sealed class ErrorCollector : InWorldz.Phlox.Types.ILSLListener
+    {
+        private readonly List<string> m_errors = new();
+
+        public IReadOnlyList<string> Errors => m_errors;
+
+        public void Info(string message) { }
+
+        public void Error(string message) => m_errors.Add(message);
+
+        public bool HasErrors() => m_errors.Count > 0;
+
+        public void CompilationFinished() { }
+    }
 
     private static void RequireEngines(SchedulerHarness h, bool yengine)
     {
