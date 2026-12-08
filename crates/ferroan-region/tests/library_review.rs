@@ -339,3 +339,235 @@ fn wide_encodings_need_the_bom_or_their_own_endianness() {
     let full = utf16(&(decl("utf-16le") + &key_doc("v")), true, false);
     assert!(control(&full).is_ok());
 }
+
+fn oversized(result: Result<Library, LibraryError>) {
+    assert!(
+        matches!(result, Err(LibraryError::TooLarge)),
+        "the entity bound must refuse this file; got {result:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// FIX 2: valid files the old reader discarded (the entity half).
+// ---------------------------------------------------------------------------
+
+/// probe: fix2-entity-literal. One internal entity whose literal value is
+/// 429: the pin resolves `&v;` in the attribute and loads.
+#[test]
+fn an_internal_entity_loads() {
+    let doc = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&v;\"/></Section></Nini>";
+    loaded(&control(doc.as_bytes()), 429);
+}
+
+/// probe: fix2-entity-charrefs, fix2-entity-nested, edge-entity-in-subset.
+/// Character references inside an entity value resolve, and an entity whose
+/// value references two earlier entities expands to both.
+#[test]
+fn entity_values_resolve_references_and_nesting() {
+    let charrefs = "<!DOCTYPE Nini [<!ENTITY v \"&#52;&#50;&#57;\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&v;\"/></Section></Nini>";
+    loaded(&control(charrefs.as_bytes()), 429);
+    let nested = "<!DOCTYPE Nini [<!ENTITY a \"2\"><!ENTITY b \"&a;&a;\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&b;\"/></Section></Nini>";
+    loaded(&control(nested.as_bytes()), 22);
+}
+
+/// probe: fix2-entity-key-name, fix2-entity-text, fix2-entity-empty,
+/// fix2-entity-in-ignored. Entities resolve in a Key's Name, in ignored
+/// character data and in an ignored element's attribute; an empty value is
+/// an ordinary value.
+#[test]
+fn entities_resolve_in_names_text_and_ignored_elements() {
+    let in_name = "<!DOCTYPE Nini [<!ENTITY n \"RootVersion\">]><Nini><Section Name=\"S\"><Key Name=\"&n;\" Value=\"429\"/></Section></Nini>";
+    loaded(&control(in_name.as_bytes()), 429);
+    let in_text = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Section Name=\"S\">&v;<Key Name=\"RootVersion\" Value=\"429\"/></Section></Nini>";
+    loaded(&control(in_text.as_bytes()), 429);
+    let empty = "<!DOCTYPE Nini [<!ENTITY e \"\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/><Key Name=\"e\" Value=\"&e;\"/></Section></Nini>";
+    loaded(&control(empty.as_bytes()), 429);
+    let ignored = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Foo a=\"&v;\"/>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(ignored.as_bytes()), 429);
+}
+
+/// probe: fix2-entity-redef. A repeated entity declaration is ignored: the
+/// first value wins, and the file loads.
+#[test]
+fn a_repeated_entity_declaration_keeps_the_first_value() {
+    let doc = "<!DOCTYPE Nini [<!ENTITY v \"1\"><!ENTITY v \"429\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&v;\"/></Section></Nini>";
+    loaded(&control(doc.as_bytes()), 1);
+}
+
+/// probe: fix2-entity-amp, fix2-entity-lt. A character reference inside an
+/// entity value resolves at the reference, and the literal `<` an entity
+/// contributes to an attribute value is ordinary text to the pin.
+#[test]
+fn entity_values_keep_resolved_references() {
+    let amp = "<!DOCTYPE Nini [<!ENTITY e \"a&amp;b\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/><Key Name=\"e\" Value=\"&e;\"/></Section></Nini>";
+    loaded(&control(amp.as_bytes()), 429);
+    let lt = "<!DOCTYPE Nini [<!ENTITY e \"a&lt;b\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/><Key Name=\"e\" Value=\"&e;\"/></Section></Nini>";
+    loaded(&control(lt.as_bytes()), 429);
+}
+
+/// probe: fix2-entity-external, dtd-external-text, dtd-external-unreferenced.
+/// An external entity reference in an attribute value is refused; the same
+/// reference in ignored character data loads, and an unreferenced external
+/// declaration loads.
+#[test]
+fn external_entities_are_refused_in_attributes_but_not_in_text() {
+    let in_attr = "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e;\"/></Section></Nini>";
+    refused(control(in_attr.as_bytes()));
+    let in_text = "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini><Section Name=\"S\">&e;<Key Name=\"k\" Value=\"v\"/></Section></Nini>";
+    assert!(control(in_text.as_bytes()).is_ok());
+    let unreferenced = "<!DOCTYPE Nini [<!ENTITY e SYSTEM \"ext.txt\">]><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(unreferenced.as_bytes()), 429);
+}
+
+/// probe: fix2-entity-param, fix2-entity-undeclared-in-subset-use. A
+/// parameter entity is not a general entity: `&pe;` is an undeclared
+/// reference, and so is a name the subset never declared.
+#[test]
+fn parameter_entities_are_not_general_entities() {
+    let param = "<!DOCTYPE Nini [<!ENTITY % pe \"429\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&pe;\"/></Section></Nini>";
+    refused(control(param.as_bytes()));
+    let undeclared = "<!DOCTYPE Nini [<!ENTITY v \"429\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&w;\"/></Section></Nini>";
+    refused(control(undeclared.as_bytes()));
+}
+
+/// probe: dtd-chain-10. An entity value may reference an entity declared
+/// after it: the pin resolves at use, and the chain loads.
+#[test]
+fn an_entity_value_may_reference_a_later_declaration() {
+    let mut dtd = String::from("<!DOCTYPE Nini [");
+    for i in 0..10 {
+        dtd.push_str(&format!("<!ENTITY e{i} \"&e{};\">", i + 1));
+    }
+    dtd.push_str("<!ENTITY e10 \"429\">]>");
+    let doc = dtd + &format!("<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>");
+    loaded(&control(doc.as_bytes()), 429);
+}
+
+/// probe: dtd-junk, dtd-element-times, dtd-notation-times,
+/// dtd-bare-amp-value, dtd-lt-value, dtd-param-ref, dtd-unterminated-subset,
+/// dtd-comment-bad-in-subset, edge-entity-times. The subset holds only
+/// comments and well-named declarations; junk, a bad name, a bare `&`, a
+/// `<`, a `%` reference and an unterminated subset are all refused.
+#[test]
+fn malformed_subsets_are_refused() {
+    let cases = [
+        "<!DOCTYPE Nini [garbage garbage]><Nini><Section Name=\"S\"/></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!ELEMENT × (a)>]><Nini/>".to_owned(),
+        "<!DOCTYPE Nini [<!NOTATION × SYSTEM \"x\">]><Nini/>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY × \"429\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&×;\"/></Section></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e \"a&b\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e \"a<b\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY % pe \"429\">%pe;]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e \"429\"><Nini><Section Name=\"S\"/></Nini>".to_owned(),
+        "<!DOCTYPE Nini [<!-- a--b --><!ENTITY e \"429\">]><Nini><Section Name=\"S\"/></Nini>".to_owned(),
+    ];
+    for doc in cases {
+        refused(control(doc.as_bytes()));
+    }
+}
+
+/// probe: dtd-comment-in-subset, dtd-element-ok. A comment and an ELEMENT
+/// declaration with a good name load beside an entity.
+#[test]
+fn well_formed_subset_declarations_load() {
+    let comment = "<!DOCTYPE Nini [<!-- c --><!ENTITY e \"429\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
+    assert!(
+        control(comment.as_bytes()).is_ok(),
+        "a comment beside an entity loads"
+    );
+    let element = "<!DOCTYPE Nini [<!ELEMENT Nini (Section+)>]><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(element.as_bytes()), 429);
+}
+
+/// probe: dtd-external-system, dtd-external-public, dtd-external-legacy,
+/// dtd-ext-and-subset, dtd-empty-subset, dtd-comment-only-subset,
+/// dtd-unknown-kw, dtd-entity-lower, dtd-element-lower,
+/// dtd-entity-system-unquoted, dtd-entity-public-one-id,
+/// dtd-entity-value-gt, dtd-numeric-ref-in-value, dtd-entity-then-junk.
+/// The declaration shapes around the subset, each as the probe printed it.
+#[test]
+fn doctype_shapes_follow_the_pin() {
+    let system = "<!DOCTYPE Nini SYSTEM \"library.dtd\"><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(system.as_bytes()), 429);
+    let public = "<!DOCTYPE Nini PUBLIC \"-//OpenSim//DTD Nini//EN\" \"library.dtd\"><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(public.as_bytes()), 429);
+    let both = "<!DOCTYPE Nini SYSTEM \"library.dtd\" [<!ENTITY e \"429\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
+    assert!(control(both.as_bytes()).is_ok(), "the external id beside a subset loads");
+    let empty_subset = "<!DOCTYPE Nini []><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(empty_subset.as_bytes()), 429);
+    let comment_only = "<!DOCTYPE Nini [<!-- c -->]><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(comment_only.as_bytes()), 429);
+    let gt_in_value = "<!DOCTYPE Nini [<!ENTITY e \"a>b\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
+    assert!(control(gt_in_value.as_bytes()).is_ok(), "a `>` inside a value is ordinary");
+    let hex_refs = "<!DOCTYPE Nini [<!ENTITY e \"&#x34;&#x32;&#x39;\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&e;\"/></Section></Nini>";
+    assert!(control(hex_refs.as_bytes()).is_ok(), "hex references inside a value resolve");
+    // "Expecting external ID, '[' or '>': the legacy quoted form is not one.
+    for bad in [
+        "<!DOCTYPE Nini \"library.dtd\"><Nini/>".to_owned(),
+        "<!DOCTYPE Nini [<!FOO bar>]>".to_owned(),
+        "<!DOCTYPE Nini [<!entity e \"429\">]>".to_owned(),
+        "<!DOCTYPE Nini [<!element Nini (Section+)>]>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e SYSTEM x>]>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e PUBLIC \"pub\">]>".to_owned(),
+        "<!DOCTYPE Nini [<!ENTITY e \"429\">junk]>".to_owned(),
+    ] {
+        refused(control((bad + "<Nini/>").as_bytes()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The entity bounds the review asked for.
+// ---------------------------------------------------------------------------
+
+/// The pin has no entity bound; Ferroan keeps the expanded data bounded.
+/// A cycle never ends, so the depth bound refuses it.
+#[test]
+fn an_entity_cycle_is_refused_by_the_depth_bound() {
+    let doc = "<!DOCTYPE Nini [<!ENTITY a \"&a;\">]><Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&a;\"/></Section></Nini>";
+    oversized(control(doc.as_bytes()));
+}
+
+/// A deep chain loads to the bound and is refused past it.
+#[test]
+fn the_entity_depth_bound_holds() {
+    let chain = |depth: usize| {
+        let mut dtd = String::from("<!DOCTYPE Nini [");
+        for i in 0..depth {
+            dtd.push_str(&format!("<!ENTITY e{i} \"&e{};\">", i + 1));
+        }
+        dtd.push_str(&format!("<!ENTITY e{depth} \"429\">]>"));
+        dtd + &format!("<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"&e0;\"/></Section></Nini>")
+    };
+    loaded(&control(chain(64).as_bytes()), 429);
+    oversized(control(chain(65).as_bytes()));
+}
+
+/// The expansion bound counts the characters an entity contributes: a wide
+/// expansion inside the bound loads, and one past it is refused.
+#[test]
+fn the_entity_expansion_bound_holds() {
+    let wide = |references: usize| {
+        format!(
+            "<!DOCTYPE Nini [<!ENTITY e \"{}\">]><Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/><Key Name=\"k\" Value=\"{}\"/></Section></Nini>",
+            "x".repeat(1000),
+            "&e;".repeat(references)
+        )
+    };
+    loaded(&control(wide(2000).as_bytes()), 429);
+    oversized(control(wide(3000).as_bytes()));
+}
+
+/// The stored-entity bound counts the declarations a subset holds.
+#[test]
+fn the_entity_count_bound_holds() {
+    let declarations = |count: usize| {
+        let mut dtd = String::from("<!DOCTYPE Nini [");
+        for i in 0..count {
+            dtd.push_str(&format!("<!ENTITY e{i} \"{i}\">"));
+        }
+        dtd.push_str("]>");
+        dtd + "<Nini>" + SEC429 + "</Nini>"
+    };
+    loaded(&control(declarations(1024).as_bytes()), 429);
+    oversized(control(declarations(1025).as_bytes()));
+}

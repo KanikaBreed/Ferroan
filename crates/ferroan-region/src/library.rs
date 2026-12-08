@@ -51,7 +51,10 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use ferroan_diag::{self, Kind, LIBRARY_FILE_BYTES, LIBRARY_FILES, LIBRARY_TOTAL_BYTES};
+use ferroan_diag::{
+    self, Kind, LIBRARY_ENTITIES, LIBRARY_ENTITY_BYTES, LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES,
+    LIBRARY_FILES, LIBRARY_TOTAL_BYTES,
+};
 use uuid::Uuid;
 
 const OWNER_TEXT: &str = "11111111-1111-0000-0000-000100bba000";
@@ -67,6 +70,14 @@ const EVERYONE_PERMISSIONS: u32 = 0x9a000;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILES: usize = 64;
 const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+// The entity bounds of one document's DOCTYPE subset. The pin's reader has
+// none: a reference cycle exhausts its stack, and a wide expansion loads
+// (probes: dtd-chain-1000 and the 2 MB expansion). Ferroan bounds what a
+// subset may store, what a value may nest, and what an expansion may
+// contribute (docs/LIMITS.md).
+const MAX_ENTITIES: usize = 1024;
+const MAX_ENTITY_DEPTH: usize = 64;
+const MAX_ENTITY_EXPANSION: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -819,6 +830,12 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
 /// - the DOCTYPE declaration appears at most once, and two attributes of one
 ///   element do not share an expanded name — the same local name under the
 ///   same namespace URI, whatever the prefix spelling;
+/// - the DOCTYPE subset holds comments and declarations only, and the
+///   document's entities resolve where it uses them: a general internal
+///   entity contributes its value with the value's own references resolved
+///   at use, the first declaration of a name wins, a parameter entity is no
+///   general entity, and an external entity is refused in an attribute value
+///   and contributes nothing in character data;
 /// - the root element must be exactly `Nini`; its direct `Section` children
 ///   (exact case) become configs and must carry a `Name` attribute, and the
 ///   direct `Key` children of a config must carry `Name` and `Value`;
@@ -829,7 +846,14 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
 ///   children — but its contents must still be well-formed and its prefixes
 ///   declared.
 fn parse_nini(text: &str) -> Result<Vec<HashMap<String, String>>, LibraryError> {
-    parse_document(text).ok_or(LibraryError::Malformed)
+    let mut ctx = Ctx::new();
+    match parse_document(text, &mut ctx) {
+        Some(sections) => Ok(sections),
+        // A bound the file broke reports through ferroan-diag at the point
+        // it was seen; the walk stops at the first one.
+        None if ctx.limited => Err(LibraryError::TooLarge),
+        None => Err(LibraryError::Malformed),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -852,6 +876,102 @@ enum Role {
     Section,
     /// Any other element. It is validated, and nothing inside it is read.
     Ignored,
+}
+
+/// The document-scoped state the walker shares: the entities the DOCTYPE
+/// subset declares, the characters an expansion may still contribute, and
+/// whether a bound has refused the file.
+struct Ctx<'a> {
+    entities: Entities<'a>,
+    /// The characters entity expansion may still contribute to this
+    /// document (`library.entity-bytes`).
+    left: u64,
+    /// Set when a bound refuses the file, so `parse_nini` reports
+    /// [`LibraryError::TooLarge`] instead of [`LibraryError::Malformed`].
+    limited: bool,
+}
+
+impl<'a> Ctx<'a> {
+    fn new() -> Self {
+        Self {
+            entities: Entities::new(),
+            left: MAX_ENTITY_EXPANSION,
+            limited: false,
+        }
+    }
+}
+
+/// The entities one document's DOCTYPE subset declares. The pin resolves a
+/// reference when the document uses it, so a value keeps its references and
+/// expands at use; the first declaration of a name wins (probe:
+/// fix2-entity-redef), and an external entity is recorded by name and never
+/// read (probes: fix2-entity-external, dtd-external-text).
+struct Entities<'a> {
+    internal: HashMap<&'a str, &'a str>,
+    external: HashSet<&'a str>,
+}
+
+impl<'a> Entities<'a> {
+    fn new() -> Self {
+        Self {
+            internal: HashMap::new(),
+            external: HashSet::new(),
+        }
+    }
+}
+
+/// Store one declared entity under `name`, the first declaration of a name
+/// winning. An internal entry carries the raw value; an external entry
+/// records a name whose file is never read. Returns `None` when the subset
+/// has stored the [`MAX_ENTITIES`] entries it may hold.
+fn store_entity<'a>(ctx: &mut Ctx<'a>, name: &'a str, value: Option<&'a str>) -> Option<()> {
+    if ctx.entities.internal.contains_key(name) || ctx.entities.external.contains(name) {
+        return Some(());
+    }
+    let stored = ctx.entities.internal.len() + ctx.entities.external.len();
+    if stored >= MAX_ENTITIES {
+        limit_hit(
+            ctx,
+            LIBRARY_ENTITIES,
+            MAX_ENTITIES as u64,
+            (stored + 1) as u64,
+        );
+        return None;
+    }
+    match value {
+        Some(value) => {
+            ctx.entities.internal.insert(name, value);
+        }
+        None => {
+            ctx.entities.external.insert(name);
+        }
+    }
+    Some(())
+}
+
+/// Report the bound a file broke and mark the refusal, so the walk stops
+/// and `parse_nini` reports [`LibraryError::TooLarge`].
+fn limit_hit(ctx: &mut Ctx<'_>, id: &'static str, configured: u64, observed: u64) {
+    ferroan_diag::refuse(id, Kind::Hard, configured, observed, "library");
+    ctx.limited = true;
+}
+
+/// Take `count` characters from the expansion allowance, reporting the
+/// bound when the document has none left.
+fn spend(ctx: &mut Ctx<'_>, count: usize) -> bool {
+    let count = count as u64;
+    if count > ctx.left {
+        limit_hit(
+            ctx,
+            LIBRARY_ENTITY_BYTES,
+            MAX_ENTITY_EXPANSION,
+            MAX_ENTITY_EXPANSION.saturating_sub(ctx.left).saturating_add(count),
+        );
+        ctx.left = 0;
+        return false;
+    }
+    ctx.left -= count;
+    true
 }
 
 struct Open<'a> {
@@ -886,7 +1006,10 @@ struct Tag<'a> {
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
+fn parse_document<'a>(
+    text: &'a str,
+    ctx: &mut Ctx<'a>,
+) -> Option<Vec<HashMap<String, String>>> {
     let mut state = State::Prolog;
     let mut saw_doctype = false;
     let mut stack: Vec<Open<'_>> = Vec::new();
@@ -895,7 +1018,7 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
     let mut index = 0usize;
     while index < text.len() {
         if text.as_bytes()[index] != b'<' {
-            let end = scan_text(text, index)?;
+            let end = scan_text(text, index, ctx)?;
             if state != State::Open && !text[index..end].bytes().all(is_xml_space) {
                 // Character data outside the root: only whitespace is misc.
                 return None;
@@ -931,7 +1054,7 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
                     return None;
                 }
                 saw_doctype = true;
-                index += scan_doctype(rest)?;
+                index += scan_doctype(rest, ctx)?;
                 continue;
             }
             // `<!ENTITY`, `<!ELEMENT` and friends only appear inside a
@@ -948,7 +1071,7 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
                 if index != 0 || state != State::Prolog {
                     return None;
                 }
-                index += scan_declaration(rest)?;
+                index += scan_declaration(rest, ctx)?;
                 continue;
             }
             if target.eq_ignore_ascii_case("xml") {
@@ -993,7 +1116,7 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
             decls,
             self_closing,
             end,
-        } = scan_start_tag(text, index, &stack)?;
+        } = scan_start_tag(text, index, &stack, ctx)?;
         match state {
             State::Prolog => {
                 if name != "Nini" {
@@ -1149,7 +1272,12 @@ fn attr_value<'a>(attrs: &'a [Attr<'a>], name: &str) -> Option<&'a str> {
 /// value, and a prefix nothing declares, wherever the element sits (probes:
 /// unquoted-attr, dup-attr, attr-no-value, lt-in-attr,
 /// undefined-entity-attr, undeclared-prefix).
-fn scan_start_tag<'a>(text: &'a str, start: usize, stack: &[Open<'_>]) -> Option<Tag<'a>> {
+fn scan_start_tag<'a>(
+    text: &'a str,
+    start: usize,
+    stack: &[Open<'a>],
+    ctx: &mut Ctx<'a>,
+) -> Option<Tag<'a>> {
     debug_assert_eq!(text.as_bytes()[start], b'<');
     let rest = &text[start + 1..];
     let (name, mut index) = scan_name(rest)?;
@@ -1202,7 +1330,7 @@ fn scan_start_tag<'a>(text: &'a str, start: usize, stack: &[Open<'_>]) -> Option
             return None;
         }
         index += 1;
-        let (value_end, value) = scan_attr_value(&rest[index..], char::from(quote))?;
+        let (value_end, value) = scan_attr_value(&rest[index..], char::from(quote), ctx)?;
         index += value_end;
         if attrs.iter().any(|attr| attr.name == attr_name) {
             return None;
@@ -1436,7 +1564,7 @@ fn is_xml_char(ch: char) -> bool {
 /// reader refuses each (probes: stray-close-brackets, bare-amp,
 /// undefined-entity-text, nul-in-text, control-byte). The run's text is not
 /// read: Nini ignores character data (probe: text-nodes).
-fn scan_text(text: &str, from: usize) -> Option<usize> {
+fn scan_text(text: &str, from: usize, ctx: &mut Ctx<'_>) -> Option<usize> {
     let mut index = from;
     while index < text.len() {
         let ch = text[index..].chars().next()?;
@@ -1451,7 +1579,7 @@ fn scan_text(text: &str, from: usize) -> Option<usize> {
             return None;
         }
         if ch == '&' {
-            index = scan_reference(text, index)?.0;
+            index = scan_reference(text, index, ctx, false, 0, false)?.0;
             continue;
         }
         index += width;
@@ -1463,11 +1591,30 @@ fn scan_text(text: &str, from: usize) -> Option<usize> {
 /// index past it. A predefined entity contributes its character; a numeric
 /// reference contributes its scalar, and one XML does not allow contributes
 /// U+FFFD, the way the pin's reader replaces it (probes: numref-attr,
-/// numref-zero, numref-surrogate, numref-huge). Any other name is an
-/// undeclared entity, which the pin's reader refuses (undefined-entity-attr,
-/// undefined-entity-text), and a reference that does not end at `;` is not a
-/// reference at all (bare-amp).
-fn scan_reference(text: &str, from: usize) -> Option<(usize, String)> {
+/// numref-zero, numref-surrogate, numref-huge). A declared internal entity
+/// contributes its value with the value's own references resolved at the
+/// use, not at the declaration, so a forward reference and a chain below
+/// the depth bound load (probes: dtd-chain-10, fix2-entity-literal). An
+/// external entity cannot appear in an attribute value and contributes
+/// nothing in character data (probes: fix2-entity-external,
+/// dtd-external-text, dtd-entity-external-text-nested). Any other name is
+/// an undeclared entity, which the pin's reader refuses
+/// (undefined-entity-attr, undefined-entity-text, fix2-entity-param), and a
+/// reference that does not end at `;` is not a reference at all (bare-amp).
+///
+/// `depth` is the nesting level of the value being expanded (0 at the
+/// document). `spend_chars` takes the characters a flat reference
+/// contributes from the expansion allowance; inside an entity value it is
+/// on, at the document it is off, because the document's own characters are
+/// not expansion.
+fn scan_reference(
+    text: &str,
+    from: usize,
+    ctx: &mut Ctx<'_>,
+    in_attr: bool,
+    depth: usize,
+    spend_chars: bool,
+) -> Option<(usize, String)> {
     debug_assert_eq!(text.as_bytes()[from], b'&');
     let rest = &text[from + 1..];
     let mut offset = from + 1;
@@ -1495,21 +1642,105 @@ fn scan_reference(text: &str, from: usize) -> Option<(usize, String)> {
         let scalar = u32::from_str_radix(body, radix)
             .ok()
             .and_then(char::from_u32);
+        if spend_chars && !spend(ctx, 1) {
+            return None;
+        }
         return Some((
             offset + semicolon + 1,
             scalar.unwrap_or('\u{FFFD}').to_string(),
         ));
     }
     let semicolon = rest.find(';')?;
-    let decoded = match &rest[..semicolon] {
+    let name = &rest[..semicolon];
+    if !reference_name(name) {
+        return None;
+    }
+    let decoded = match name {
         "amp" => "&",
         "lt" => "<",
         "gt" => ">",
         "quot" => "\"",
         "apos" => "'",
-        _ => return None,
+        _ => {
+            if let Some(value) = ctx.entities.internal.get(name).copied() {
+                let expanded = expand_value(ctx, value, depth, in_attr)?;
+                return Some((offset + semicolon + 1, expanded));
+            }
+            if ctx.entities.external.contains(name) {
+                if in_attr {
+                    // "An external entity cannot appear in the attribute
+                    // value" (probe: fix2-entity-external).
+                    return None;
+                }
+                // In character data the pin's reader contributes nothing
+                // (probe: dtd-external-text); Nini ignores the text either
+                // way.
+                return Some((offset + semicolon + 1, String::new()));
+            }
+            return None;
+        }
     };
+    if spend_chars && !spend(ctx, 1) {
+        return None;
+    }
     Some((offset + semicolon + 1, decoded.to_owned()))
+}
+
+/// A named reference's name: a name-start character and name characters. A
+/// colon is no name character here — the pin's parser refuses it in a
+/// reference whether or not the subset declared it (probes:
+/// colon-ref-undeclared-attr, colon-ref-declared-attr-simple,
+/// colon-ref-declared-text) — and neither is a leading digit (probe:
+/// dtd-entity-digit-name-ref).
+fn reference_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if is_name_start(first) => {}
+        _ => return false,
+    }
+    chars.all(is_name_char)
+}
+
+/// The text an entity's value contributes with the value's own references
+/// resolved, at nesting level `depth`. Every character the value
+/// contributes counts against the expansion allowance, and a level past
+/// [`MAX_ENTITY_DEPTH`] refuses the file: the pin has neither bound — a
+/// cycle never ends and a wide expansion loads (probes: dtd-chain-1000 and
+/// the 2 MB expansion) — so Ferroan bounds the work.
+fn expand_value(
+    ctx: &mut Ctx<'_>,
+    value: &str,
+    depth: usize,
+    in_attr: bool,
+) -> Option<String> {
+    if depth > MAX_ENTITY_DEPTH {
+        limit_hit(
+            ctx,
+            LIBRARY_ENTITY_DEPTH,
+            MAX_ENTITY_DEPTH as u64,
+            depth as u64,
+        );
+        return None;
+    }
+    let mut out = String::new();
+    let mut index = 0;
+    while index < value.len() {
+        let ch = value[index..].chars().next()?;
+        if ch == '&' {
+            // A nested entity's expansion spends its own characters as it
+            // produces them; the flat references spend here.
+            let (end, decoded) = scan_reference(value, index, ctx, in_attr, depth + 1, true)?;
+            out.push_str(&decoded);
+            index = end;
+            continue;
+        }
+        if !spend(ctx, 1) {
+            return None;
+        }
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    Some(out)
 }
 
 /// One quoted attribute value, character references decoded. The literal
@@ -1518,7 +1749,7 @@ fn scan_reference(text: &str, from: usize) -> Option<(usize, String)> {
 /// norm numref-tab). A `<`, a NUL, a character XML does not allow or an
 /// unterminated value is refused (probes: lt-in-attr, nul-in-text); a `>`
 /// inside the quotes is an ordinary character (probe: gt-in-attr).
-fn scan_attr_value(text: &str, quote: char) -> Option<(usize, String)> {
+fn scan_attr_value(text: &str, quote: char, ctx: &mut Ctx<'_>) -> Option<(usize, String)> {
     let mut out = String::new();
     let mut index = 0;
     while index < text.len() {
@@ -1531,7 +1762,7 @@ fn scan_attr_value(text: &str, quote: char) -> Option<(usize, String)> {
             return None;
         }
         if ch == '&' {
-            let (end, decoded) = scan_reference(text, index)?;
+            let (end, decoded) = scan_reference(text, index, ctx, true, 0, false)?;
             out.push_str(&decoded);
             index = end;
             continue;
@@ -1571,7 +1802,7 @@ fn scan_pi_target(text: &str) -> Option<(&str, usize)> {
 /// an unquoted value is refused, as the pin's reader refuses them (probes:
 /// decl-no-version, decl-version-11, version-2, decl-unknown-attr,
 /// decl-standalone-maybe, decl-standalone).
-fn scan_declaration(text: &str) -> Option<usize> {
+fn scan_declaration(text: &str, ctx: &mut Ctx<'_>) -> Option<usize> {
     debug_assert!(text.starts_with("<?xml"));
     let end = text.find("?>")?;
     let inner = &text[5..end];
@@ -1603,7 +1834,7 @@ fn scan_declaration(text: &str) -> Option<usize> {
             return None;
         }
         index += 1;
-        let (value_end, value) = scan_attr_value(&inner[index..], char::from(quote))?;
+        let (value_end, value) = scan_attr_value(&inner[index..], char::from(quote), ctx)?;
         index += value_end;
         match name {
             "version" => {
@@ -1651,84 +1882,261 @@ fn scan_end_tag(text: &str) -> Option<(&str, usize)> {
     Some((name, index + 3))
 }
 
-/// A document type declaration, only before the root. The internal subset is
-/// skipped, bracket- and quote-aware. Ferroan does not process the
-/// declarations inside it, so an entity defined there is still an undeclared
-/// reference below; the pin's reader that resolves it is the residual
-/// difference, on a file shape no library file uses. The name is required
-/// (probe: doctype-no-name; the subset shape is probe: doctype-subset). The
-/// returned index is the whole declaration's length, `<!DOCTYPE` included.
-fn scan_doctype(text: &str) -> Option<usize> {
+/// A document type declaration, only before the root and at most once (the
+/// caller tracks the second; probe: fix1-two-doctype). The name is required
+/// (probe: doctype-no-name). After it the pin's reader accepts an external
+/// identifier — which it never reads (probes: dtd-external-system,
+/// dtd-external-public) — an internal subset, or nothing; the legacy
+/// `<!DOCTYPE name "file">` form is not accepted (probe:
+/// dtd-external-legacy). The returned index is the whole declaration's
+/// length, `<!DOCTYPE` included.
+fn scan_doctype<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<usize> {
     debug_assert!(text.starts_with("<!DOCTYPE"));
     let rest = &text[9..];
-    let mut index = 0;
-    while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
-        index += 1;
-    }
+    let mut index = skip_space(rest, 0);
     let (_, next) = scan_name(&rest[index..])?;
     index += next;
-    // Between the name and the subset or the close: anything, quoted or not.
-    let mut quote: Option<u8> = None;
-    while index < rest.len() {
-        let byte = rest.as_bytes()[index];
-        if let Some(open) = quote {
-            if byte == open {
-                quote = None;
-            }
-            index += 1;
-            continue;
-        }
-        if byte == b'"' || byte == b'\'' {
-            quote = Some(byte);
-            index += 1;
-            continue;
-        }
+    loop {
+        index = skip_space(rest, index);
+        let byte = *rest.as_bytes().get(index)?;
         if byte == b'>' {
             return Some(index + 10);
         }
         if byte == b'[' {
-            index += 1;
-            break;
+            index = scan_subset(rest, index + 1, ctx)?;
+            index = skip_space(rest, index);
+            if *rest.as_bytes().get(index)? != b'>' {
+                return None;
+            }
+            return Some(index + 10);
+        }
+        // An external identifier: SYSTEM with one quoted id, PUBLIC with a
+        // public and a system id. The pin never reads the file.
+        let (keyword, next) = scan_name(&rest[index..])?;
+        if keyword != "SYSTEM" && keyword != "PUBLIC" {
+            return None;
+        }
+        index += next;
+        index = skip_space(rest, index);
+        index = skip_quoted(rest, index)?;
+        if keyword == "PUBLIC" {
+            index = skip_space(rest, index);
+            index = skip_quoted(rest, index)?;
+        }
+    }
+}
+
+/// The internal subset from just past its `[`: comments and declarations,
+/// and nothing else, up to and including the closing `]`. Junk, a `%`
+/// reference and a conditional section are refused — "Expected DTD markup
+/// was not found" and "A conditional section is not allowed in an internal
+/// subset" (probes: dtd-junk, dtd-param-ref, dtd-conditional). The returned
+/// index is past the `]`.
+fn scan_subset<'a>(text: &'a str, mut index: usize, ctx: &mut Ctx<'a>) -> Option<usize> {
+    loop {
+        index = skip_space(text, index);
+        if text[index..].starts_with("<!--") {
+            index += scan_comment(&text[index..])?;
+            continue;
+        }
+        if text[index..].starts_with("<!") {
+            index += scan_subset_declaration(&text[index..], ctx)?;
+            continue;
+        }
+        if text.as_bytes().get(index) == Some(&b']') {
+            return Some(index + 1);
+        }
+        return None;
+    }
+}
+
+/// One declaration inside the subset, from its `<!`. The pin's reader takes
+/// the four declaration keywords, in its own case, and refuses anything
+/// else — "Expected DTD markup was not found" (probes: dtd-unknown-kw,
+/// dtd-entity-lower, dtd-element-lower). `ENTITY` is stored; the others are
+/// checked for a declared name the pin's table allows and skipped to their
+/// close (probes: dtd-attlist-ok, dtd-element-ok, dtd-element-times,
+/// dtd-notation-times). A conditional section starts with `<![`, whose `[`
+/// is no name character, and is refused.
+fn scan_subset_declaration<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<usize> {
+    debug_assert!(text.starts_with("<!"));
+    let (keyword, mut index) = scan_name(&text[2..])?;
+    index += 2;
+    if !matches!(keyword, "ENTITY" | "ELEMENT" | "ATTLIST" | "NOTATION") {
+        return None;
+    }
+    index = skip_space(text, index);
+    if keyword == "ENTITY" {
+        return scan_entity_declaration(text, index, ctx);
+    }
+    let (_, next) = scan_name(&text[index..])?;
+    index += next;
+    Some(skip_to_close(text, index)?)
+}
+
+/// One `ENTITY` declaration from just past the keyword. A general internal
+/// entity is stored with its raw value, whose references are validated
+/// here and resolved at use (probes: fix2-entity-literal, dtd-chain-10);
+/// the first declaration of a name wins and a repeat is still validated
+/// (probe: fix2-entity-redef). A parameter entity is not a general entity
+/// and is skipped (probe: fix2-entity-param). An external entity is
+/// recorded by name and never read (probes: fix2-entity-external,
+/// dtd-external-text); its identifier must be quoted (probes:
+/// dtd-entity-system-unquoted, dtd-entity-public-one-id). An unquoted value
+/// is refused (probe: dtd-entity-unquoted).
+fn scan_entity_declaration<'a>(
+    text: &'a str,
+    mut index: usize,
+    ctx: &mut Ctx<'a>,
+) -> Option<usize> {
+    if text.as_bytes().get(index) == Some(&b'%') {
+        index += 1;
+        index = skip_space(text, index);
+        let (_, next) = scan_name(&text[index..])?;
+        index += next;
+        return Some(skip_to_close(text, index)?);
+    }
+    let (name, next) = scan_name(&text[index..])?;
+    index += next;
+    index = skip_space(text, index);
+    let byte = *text.as_bytes().get(index)?;
+    if byte == b'"' || byte == b'\'' {
+        let (value, end) = scan_entity_value(text, index)?;
+        index = skip_space(text, end);
+        store_entity(ctx, name, Some(value))?;
+        if *text.as_bytes().get(index)? != b'>' {
+            return None;
+        }
+        return Some(index + 1);
+    }
+    let (keyword, next) = scan_name(&text[index..])?;
+    if keyword != "SYSTEM" && keyword != "PUBLIC" {
+        return None;
+    }
+    index += next;
+    index = skip_space(text, index);
+    index = skip_quoted(text, index)?;
+    if keyword == "PUBLIC" {
+        index = skip_space(text, index);
+        index = skip_quoted(text, index)?;
+    }
+    index = skip_space(text, index);
+    store_entity(ctx, name, None)?;
+    if *text.as_bytes().get(index)? != b'>' {
+        return None;
+    }
+    Some(index + 1)
+}
+
+/// One quoted entity value, with the index past its close quote. The value
+/// keeps its references for the use below to resolve; its literals may not
+/// carry `<`, a character XML does not allow, or a reference the pin's
+/// parser would not read — a bare `&`, a name with a colon or a leading
+/// digit, an unclosed `;` (probes: dtd-lt-value, dtd-bare-amp-value,
+/// dtd-entity-control-value, colon-ref-*, dtd-entity-digit-name-ref). A `>`
+/// inside the value is an ordinary character (probe: dtd-entity-value-gt),
+/// and so is the other quote character (probe: dtd-entity-nested-quote).
+fn scan_entity_value<'a>(text: &'a str, from: usize) -> Option<(&'a str, usize)> {
+    let quote = text.as_bytes()[from];
+    let quote_char = char::from(quote);
+    let start = from + 1;
+    let mut index = start;
+    while index < text.len() {
+        let ch = text[index..].chars().next()?;
+        if ch == quote_char {
+            return Some((&text[start..index], index + ch.len_utf8()));
+        }
+        if ch == '<' || !is_xml_char(ch) {
+            return None;
+        }
+        if ch == '&' {
+            index += scan_reference_syntax(&text[index..])?;
+            continue;
+        }
+        index += ch.len_utf8();
+    }
+    None
+}
+
+/// The length of one reference's syntax at the start of `text`, without
+/// resolving it: the form the pin's parser reads. A named reference carries
+/// no colon and does not start with a digit (probes: colon-ref-*,
+/// dtd-entity-digit-name-ref); a numeric reference is digits, or `x` hex
+/// (probe: dtd-numeric-ref-in-value).
+fn scan_reference_syntax(text: &str) -> Option<usize> {
+    debug_assert!(text.starts_with('&'));
+    let rest = &text[1..];
+    let mut offset = 1;
+    if let Some(digit_part) = rest.strip_prefix('#') {
+        offset += 1;
+        let (radix, digits) = if digit_part.starts_with('x') || digit_part.starts_with('X') {
+            offset += 1;
+            (16, &digit_part[1..])
+        } else {
+            (10, digit_part)
+        };
+        let semicolon = digits.find(';')?;
+        let body = &digits[..semicolon];
+        if body.is_empty()
+            || !body.bytes().all(|byte| {
+                if radix == 16 {
+                    byte.is_ascii_hexdigit()
+                } else {
+                    byte.is_ascii_digit()
+                }
+            })
+        {
+            return None;
+        }
+        return Some(offset + semicolon + 1);
+    }
+    let semicolon = rest.find(';')?;
+    if !reference_name(&rest[..semicolon]) {
+        return None;
+    }
+    Some(offset + semicolon + 1)
+}
+
+fn skip_space(text: &str, mut index: usize) -> usize {
+    while index < text.len() && is_xml_space(text.as_bytes()[index]) {
+        index += 1;
+    }
+    index
+}
+
+/// A quoted identifier, with the index past its close quote.
+fn skip_quoted(text: &str, mut index: usize) -> Option<usize> {
+    let quote = *text.as_bytes().get(index)?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    index += 1;
+    while index < text.len() {
+        if text.as_bytes()[index] == quote {
+            return Some(index + 1);
         }
         index += 1;
     }
-    if index >= rest.len() {
-        return None;
-    }
-    // The internal subset: brackets nest, quoted strings hide theirs.
-    let mut depth = 1u32;
+    None
+}
+
+/// The index past the `>` that closes a declaration, quoted strings intact.
+fn skip_to_close(text: &str, mut index: usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
-    while index < rest.len() && depth > 0 {
-        let byte = rest.as_bytes()[index];
+    while index < text.len() {
+        let byte = text.as_bytes()[index];
         if let Some(open) = quote {
             if byte == open {
                 quote = None;
             }
-            index += 1;
-            continue;
-        }
-        if byte == b'"' || byte == b'\'' {
+        } else if byte == b'"' || byte == b'\'' {
             quote = Some(byte);
-            index += 1;
-            continue;
-        }
-        match byte {
-            b'[' => depth += 1,
-            b']' => depth -= 1,
-            _ => {}
+        } else if byte == b'>' {
+            return Some(index + 1);
         }
         index += 1;
     }
-    if depth > 0 {
-        return None;
-    }
-    while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
-        index += 1;
-    }
-    if rest.as_bytes().get(index) != Some(&b'>') {
-        return None;
-    }
-    Some(index + 10)
+    None
 }
 
 fn text_value(value: Option<&String>, default: &str) -> String {
@@ -2546,5 +2954,6 @@ mod tests {
         }
     }
 }
+
 
 
