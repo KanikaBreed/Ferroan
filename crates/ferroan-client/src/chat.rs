@@ -893,10 +893,12 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
-                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{min_delay}").as_bytes()
+                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{min_delay}{timers}")
+                    .as_bytes()
             ),
             digest.trim()
         );

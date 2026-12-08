@@ -95,13 +95,15 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let text = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/mindelay.lsl");
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
+                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}{timers}")
+                    .as_bytes()
             ),
             digest.trim()
         );

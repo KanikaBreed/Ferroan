@@ -90,6 +90,7 @@ mod permissions;
 mod slots;
 mod stats;
 mod thread;
+mod timers;
 mod tokenize;
 mod write;
 
