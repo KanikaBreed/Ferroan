@@ -223,15 +223,17 @@ pub struct Flight {
 /// `PhysicsSystem.cpp` 1613–1682). `collision_steps` slices one heartbeat.
 /// A body that is not dynamic stays where it is: pass `heartbeats` 0.
 ///
-/// The loop runs `heartbeats * collision_steps` solver steps. The callers
-/// are the jolt-record checks: a recorded beat count (single digits in
-/// `fixtures/jolt-record`) and the recorded `CollisionStepRate` 6. This is
-/// a verification helper, not an integrator for arbitrary counts: a caller
-/// that passed raw `u32` counts from outside could ask for up to
-/// `(2^32 - 1)^2` steps, which never finishes. Findings F005, F063, F070,
-/// F076, F077, F082, F085, F090, F091, F092 and F102 fed it those counts;
-/// no packet, HTTP body, LLSD value, database row, archive, configuration
-/// file or script call reaches it. Keep the counts recorded.
+/// The loop runs `heartbeats * collision_steps` solver steps, the `u32`
+/// product saturating at `u32::MAX`: 4,294,967,295 steps at most. The
+/// callers are the jolt-record checks: a recorded beat count (single digits
+/// in `fixtures/jolt-record`) and the recorded `CollisionStepRate` 6. This
+/// is a verification helper, not an integrator for arbitrary counts: a
+/// caller that passed raw `u32` counts from outside could ask for the
+/// saturated `u32::MAX` steps, which ran past the fuzzer's 20 s budget.
+/// Findings F005, F063, F070, F076, F077, F082, F085, F090, F091, F092 and
+/// F102 fed it those counts; no packet, HTTP body, LLSD value, database
+/// row, archive, configuration file or script call reaches it. Keep the
+/// counts recorded.
 #[must_use]
 pub fn free_flight(
     mut position: [f32; 3],
@@ -1005,12 +1007,14 @@ mod tests {
     /// F005: 74 stored bytes; the first 52 are the free-flight sample the
     /// harness decoded — start, velocity, gravity, damping, heartbeat, then
     /// `collision_steps` and `heartbeats` as little-endian `u32`s. The steps
-    /// (3,460,990,402) times the heartbeats (492,642,377) is 1.7×10^18
-    /// solver steps, the loop that ran past 20 s. The heartbeat (1.78×10^19)
-    /// is finite and positive, so the guards let the sample through. The
-    /// callers are the jolt-record checks: recorded beats (single digits) at
-    /// the recorded rate 6. No packet, HTTP body, LLSD value, database row,
-    /// archive, configuration file or script call reaches `free_flight`.
+    /// (3,460,990,402) times the heartbeats (492,642,377) is 1.7×10^18 in
+    /// `u64` — the harness's count. The loop runs the implementation's
+    /// saturating `u32` product, 4,294,967,295 steps, which ran past the
+    /// fuzzer's 20 s budget. The heartbeat (1.78×10^19) is finite and
+    /// positive, so the guards let the sample through. The callers are the
+    /// jolt-record checks: recorded beats (single digits) at the recorded
+    /// rate 6. No packet, HTTP body, LLSD value, database row, archive,
+    /// configuration file or script call reaches `free_flight`.
     #[test]
     fn f005_free_flight() {
         let bytes = include_bytes!("../tests/findings/F005.bin");
@@ -1022,10 +1026,11 @@ mod tests {
         assert!(heartbeat.is_finite() && heartbeat > 0.0);
         assert_eq!(steps, 3_460_990_402);
         assert_eq!(heartbeats, 492_642_377);
-        // The loop count of the hang. Running it is the finding; the count
-        // is the reproduction.
-        let total = u64::from(heartbeats).saturating_mul(u64::from(steps));
-        assert!(total > 1_000_000_000_000_000_000, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        // The decoded counts multiply to 1.7×10^18 in `u64`, but the loop
+        // runs the saturated product.
+        let total = heartbeats.saturating_mul(steps);
+        assert_eq!(total, u32::MAX);
         // The recorded shape stays bounded: nine beats at rate 6 is 54 steps
         // and the drop lands below its start.
         let flight = free_flight(

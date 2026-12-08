@@ -70,10 +70,11 @@ pub struct PhantomFall {
 /// A verification helper for the jolt-record toggle: `heartbeats` is the
 /// recorded beat count between the phantom and the through phase, and
 /// `collision_steps` the recorded rate 6. The free-flight loop runs their
-/// product. Finding F082 fed it raw `u32` counts (about 10^18 steps) that
-/// never finish; no packet, HTTP body, LLSD value, database row, archive,
-/// configuration file or script call reaches this helper. See
-/// [`free_flight`].
+/// `u32` product, saturating at `u32::MAX`. Finding F082 fed it raw `u32`
+/// counts whose product saturates the loop at 4,294,967,295 steps, past
+/// the fuzzer's 20 s budget; no packet, HTTP body, LLSD value, database
+/// row, archive, configuration file or script call reaches this helper.
+/// See [`free_flight`].
 #[must_use]
 pub fn phantom_fall_matches(sample: &PhantomFall) -> bool {
     if !sample.gravity_z.is_finite() {
@@ -473,9 +474,11 @@ mod tests {
     /// F082: 68 stored bytes decoded as the `PhantomFall` layout the harness
     /// used — heartbeats, start, start velocity, position, velocity, then
     /// `gravity_z`, `damping`, `heartbeat` and `collision_steps`. Heartbeats
-    /// 2,620,094,152 times collision steps 379,257,685 is 9.9×10^17 steps,
-    /// the hang. The gravity (3.03×10^18) is finite, so the guard lets the
-    /// sample through, and the heartbeat (1.83×10^19) is finite and
+    /// 2,620,094,152 times collision steps 379,257,685 is 9.9×10^17 in
+    /// `u64` — the decoded count. The loop runs the implementation's
+    /// saturating `u32` product, 4,294,967,295 steps, past the fuzzer's
+    /// 20 s budget. The gravity (3.03×10^18) is finite, so the guard lets
+    /// the sample through, and the heartbeat (1.83×10^19) is finite and
     /// positive. The recorded toggle is a few beats at rate 6, and the
     /// helper is reached only from this crate's fixture tests.
     #[test]
@@ -492,8 +495,9 @@ mod tests {
         assert!(gravity_z.is_finite());
         assert!(heartbeat.is_finite() && heartbeat > 0.0);
         assert_eq!(steps, 379_257_685);
-        let total = u64::from(heartbeats).saturating_mul(u64::from(steps));
-        assert!(total > 1_000_000_000_000_000_000 / 2, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        let total = heartbeats.saturating_mul(steps);
+        assert_eq!(total, u32::MAX);
         // The recorded shape completes: three beats at rate 6 are 18 steps
         // and the phantom drops.
         let sample = PhantomFall {

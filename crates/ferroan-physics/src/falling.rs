@@ -43,9 +43,10 @@ pub struct FallingSample {
 /// A verification helper for the jolt-record boxes: `heartbeats` is the
 /// recorded beat count (0 to 2 in `fixtures/jolt-record/falling.txt`) and
 /// `collision_steps` the recorded rate 6. The free-flight loop runs their
-/// product. Findings F063, F070, F076, F077, F085, F090, F091, F092 and
-/// F102 fed it raw `u32` counts (up to `(2^32 - 1)^2` steps) that never
-/// finish; no packet, HTTP body, LLSD value, database row, archive,
+/// `u32` product, saturating at `u32::MAX`. Findings F063, F070, F076,
+/// F077, F085, F090, F091, F092 and F102 fed it raw `u32` counts whose
+/// product saturates the loop at 4,294,967,295 steps, past the fuzzer's
+/// 20 s budget; no packet, HTTP body, LLSD value, database row, archive,
 /// configuration file or script call reaches this helper. See
 /// [`free_flight`].
 #[must_use]
@@ -216,14 +217,18 @@ mod tests {
 
     /// F063: the finding saved no bytes; its harness called
     /// `falling_sample_matches` with heartbeats 1,000,000 and collision
-    /// steps 1,000,000 — 10^12 solver steps, the hang. The recorded boxes
-    /// are 0 to 2 beats at rate 6, and the helper is reached only from this
-    /// crate's fixture tests.
+    /// steps 1,000,000 — 10^12 in `u64`, the harness's count. The loop runs
+    /// the implementation's saturating `u32` product, 4,294,967,295 steps,
+    /// past the fuzzer's 20 s budget. The recorded boxes are 0 to 2 beats
+    /// at rate 6, and the helper is reached only from this crate's fixture
+    /// tests.
     #[test]
     fn f063_falling_sample_matches() {
-        let total = u64::from(1_000_000u32).saturating_mul(u64::from(1_000_000u32));
-        assert_eq!(total, 1_000_000_000_000);
-        assert!(total > 1_000_000_000);
+        // The loop count: the implementation's saturating `u32` product.
+        // The harness's counts multiply to 10^12 in `u64`; the loop runs
+        // the saturated product.
+        let total = 1_000_000u32.saturating_mul(1_000_000u32);
+        assert_eq!(total, u32::MAX);
         // The recorded shape completes: two beats at rate 6 are 12 steps.
         let gravity_z = -9.80665f32;
         let sample = FallingSample {
@@ -251,14 +256,16 @@ mod tests {
     }
 
     /// F070: the finding saved no bytes; its extreme sample is `u32::MAX`
-    /// heartbeats times `u32::MAX` collision steps — 1.8×10^19 steps, the
-    /// hang. The heartbeat (`f32::MAX`) is finite and positive, so the
-    /// guards let it through.
+    /// heartbeats times `u32::MAX` collision steps — 1.8×10^19 in `u64`,
+    /// the harness's count. The loop runs the implementation's saturating
+    /// `u32` product, `u32::MAX` steps, past the fuzzer's 20 s budget. The
+    /// heartbeat (`f32::MAX`) is finite and positive, so the guards let it
+    /// through.
     #[test]
     fn f070_falling_sample_matches() {
-        let total = u64::from(u32::MAX).saturating_mul(u64::from(u32::MAX));
-        assert_eq!(total, 18_446_744_065_119_617_025);
-        assert!(total > 1_000_000_000_000_000_000);
+        // The loop count: the implementation's saturating `u32` product.
+        let total = u32::MAX.saturating_mul(u32::MAX);
+        assert_eq!(total, u32::MAX);
         let heartbeat = f32::MAX;
         assert!(heartbeat.is_finite() && heartbeat > 0.0);
         let dt = heartbeat / u32::MAX as f32;
@@ -266,9 +273,11 @@ mod tests {
     }
 
     /// F076: 60 stored bytes decoded as a `FallingSample`. Heartbeats
-    /// 1,392,508,928 times collision steps 32,767 is 4.6×10^13 steps, the
-    /// hang. The heartbeat (1.17×10^-38) is finite and positive and its dt
-    /// is a positive subnormal, so the guards let the sample through.
+    /// 1,392,508,928 times collision steps 32,767 is 4.6×10^13 in `u64` —
+    /// the decoded count. The loop runs the implementation's saturating
+    /// `u32` product, 4,294,967,295 steps, past the fuzzer's 20 s budget.
+    /// The heartbeat (1.17×10^-38) is finite and positive and its dt is a
+    /// positive subnormal, so the guards let the sample through.
     #[test]
     fn f076_falling_sample_matches() {
         let bytes = include_bytes!("../tests/findings/F076.bin");
@@ -279,13 +288,16 @@ mod tests {
         assert!(sample.heartbeat.is_finite() && sample.heartbeat > 0.0);
         let dt = sample.heartbeat / sample.collision_steps as f32;
         assert!(dt.is_finite() && dt > 0.0);
-        let total = u64::from(sample.heartbeats).saturating_mul(u64::from(sample.collision_steps));
-        assert!(total > 1_000_000_000_000, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        let total = sample.heartbeats.saturating_mul(sample.collision_steps);
+        assert_eq!(total, u32::MAX);
     }
 
     /// F077: 60 stored bytes decoded as a `FallingSample`. Heartbeats
-    /// 2,738,586,871 times collision steps 2,722,398,487 is 7.5×10^18
-    /// steps, the hang. The heartbeat (1.97×10^19) is finite and positive.
+    /// 2,738,586,871 times collision steps 2,722,398,487 is 7.5×10^18 in
+    /// `u64` — the decoded count. The loop runs the implementation's
+    /// saturating `u32` product, 4,294,967,295 steps, past the fuzzer's
+    /// 20 s budget. The heartbeat (1.97×10^19) is finite and positive.
     #[test]
     fn f077_falling_sample_matches() {
         let bytes = include_bytes!("../tests/findings/F077.bin");
@@ -294,15 +306,18 @@ mod tests {
         assert_eq!(sample.heartbeats, 2_738_586_871);
         assert_eq!(sample.collision_steps, 2_722_398_487);
         assert!(sample.heartbeat.is_finite() && sample.heartbeat > 0.0);
-        let total = u64::from(sample.heartbeats).saturating_mul(u64::from(sample.collision_steps));
-        assert!(total > 1_000_000_000_000_000_000, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        let total = sample.heartbeats.saturating_mul(sample.collision_steps);
+        assert_eq!(total, u32::MAX);
     }
 
     /// F085: 100 stored zero bytes. They decode to a bounded sample —
     /// factor 0, zero heartbeats, zero collision steps — and the guard
     /// returns the start pose at once. The finding's max-steps harness used
     /// its own literal: 10 heartbeats times `u32::MAX` steps is 4.3×10^10
-    /// steps, the hang.
+    /// in `u64`, the harness's count. The loop runs the implementation's
+    /// saturating `u32` product, `u32::MAX` steps, past the fuzzer's 20 s
+    /// budget.
     #[test]
     fn f085_falling_sample_matches() {
         let bytes = include_bytes!("../tests/findings/F085.bin");
@@ -320,14 +335,16 @@ mod tests {
             collision_steps: 0,
         };
         assert!(falling_sample_matches(&sample));
-        let total = u64::from(10u32).saturating_mul(u64::from(u32::MAX));
-        assert_eq!(total, 42_949_672_950);
-        assert!(total > 1_000_000_000);
+        // The loop count: the implementation's saturating `u32` product.
+        let total = 10u32.saturating_mul(u32::MAX);
+        assert_eq!(total, u32::MAX);
     }
 
     /// F091: 131 stored bytes; the first 60 decode as a `FallingSample`
     /// (the harness read them with a 64-byte base). Heartbeats 815,860,636
-    /// times collision steps 987,300,645 is 8.1×10^17 steps, the hang. The
+    /// times collision steps 987,300,645 is 8.1×10^17 in `u64` — the
+    /// decoded count. The loop runs the implementation's saturating `u32`
+    /// product, 4,294,967,295 steps, past the fuzzer's 20 s budget. The
     /// factor (−7.9×10^15), gravity (3.7×10^37) and heartbeat (4.9×10^15)
     /// are finite, so the guards let the sample through.
     #[test]
@@ -340,19 +357,22 @@ mod tests {
         assert!(sample.heartbeat.is_finite() && sample.heartbeat > 0.0);
         assert_eq!(sample.heartbeats, 815_860_636);
         assert_eq!(sample.collision_steps, 987_300_645);
-        let total = u64::from(sample.heartbeats).saturating_mul(u64::from(sample.collision_steps));
-        assert!(total > 1_000_000_000_000_000_000 / 2, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        let total = sample.heartbeats.saturating_mul(sample.collision_steps);
+        assert_eq!(total, u32::MAX);
     }
 
     /// F092: the finding saved no bytes; its max sample is `f32::MAX`
     /// factor, `u32::MAX` heartbeats and `u32::MAX` collision steps —
-    /// 1.8×10^19 steps, the hang. `f32::MAX` is finite, so the guards let
+    /// 1.8×10^19 in `u64`, the harness's count. The loop runs the
+    /// implementation's saturating `u32` product, `u32::MAX` steps, past
+    /// the fuzzer's 20 s budget. `f32::MAX` is finite, so the guards let
     /// the sample through and the dt (7.9×10^28) is finite and positive.
     #[test]
     fn f092_falling_sample_matches() {
-        let total = u64::from(u32::MAX).saturating_mul(u64::from(u32::MAX));
-        assert_eq!(total, 18_446_744_065_119_617_025);
-        assert!(total > 1_000_000_000_000_000_000);
+        // The loop count: the implementation's saturating `u32` product.
+        let total = u32::MAX.saturating_mul(u32::MAX);
+        assert_eq!(total, u32::MAX);
         let factor = f32::MAX;
         assert!(factor.is_finite());
         let dt = f32::MAX / u32::MAX as f32;
@@ -360,14 +380,16 @@ mod tests {
     }
 
     /// F102: the finding saved no bytes; its large sample is `1e38` factor,
-    /// `u32::MAX` heartbeats and `u32::MAX` collision steps — 1.8×10^19
-    /// steps, the hang. The guards pass: `1e38` is finite and the dt
-    /// (2.3×10^28) is finite and positive.
+    /// `u32::MAX` heartbeats and `u32::MAX` collision steps — 1.8×10^19 in
+    /// `u64`, the harness's count. The loop runs the implementation's
+    /// saturating `u32` product, `u32::MAX` steps, past the fuzzer's 20 s
+    /// budget. The guards pass: `1e38` is finite and the dt (2.3×10^28) is
+    /// finite and positive.
     #[test]
     fn f102_falling_sample_matches() {
-        let total = u64::from(u32::MAX).saturating_mul(u64::from(u32::MAX));
-        assert_eq!(total, 18_446_744_065_119_617_025);
-        assert!(total > 1_000_000_000_000_000_000);
+        // The loop count: the implementation's saturating `u32` product.
+        let total = u32::MAX.saturating_mul(u32::MAX);
+        assert_eq!(total, u32::MAX);
         let heartbeat = 1e38f32;
         assert!(heartbeat.is_finite() && heartbeat > 0.0);
         let dt = heartbeat / u32::MAX as f32;
@@ -377,8 +399,10 @@ mod tests {
     /// F090: 52 stored bytes decoded as the free-flight sample (the target
     /// file is this one; the hung call is `free_flight`, which
     /// `falling_sample_matches` feeds). Steps 690,698,718 times heartbeats
-    /// 2,807,385,353 is 1.9×10^18 steps, the hang. The heartbeat
-    /// (5.58×10^-22) is finite and positive.
+    /// 2,807,385,353 is 1.9×10^18 in `u64` — the decoded count. The loop
+    /// runs the implementation's saturating `u32` product, 4,294,967,295
+    /// steps, past the fuzzer's 20 s budget. The heartbeat (5.58×10^-22)
+    /// is finite and positive.
     #[test]
     fn f090_free_flight() {
         let bytes = include_bytes!("../tests/findings/F090.bin");
@@ -390,8 +414,9 @@ mod tests {
         assert!(heartbeat.is_finite() && heartbeat > 0.0);
         assert_eq!(steps, 690_698_718);
         assert_eq!(heartbeats, 2_807_385_353);
-        let total = u64::from(heartbeats).saturating_mul(u64::from(steps));
-        assert!(total > 1_000_000_000_000_000_000, "{total}");
+        // The loop count: the implementation's saturating `u32` product.
+        let total = heartbeats.saturating_mul(steps);
+        assert_eq!(total, u32::MAX);
         // The recorded shape stays bounded.
         let flight = free_flight(
             [0.0, 0.0, 0.0],

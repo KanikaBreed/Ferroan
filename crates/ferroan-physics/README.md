@@ -38,7 +38,7 @@ P3.5 creates a body asleep. A physical body wakes on the next simulate unless it
 
 P3.65 records three boxes falling under the gravity law before contact. Buoyancy 0, 0.5 and 0.977 store 0, 0.5 and 1.
 
-The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight. The free-flight checks run the recorded beat counts at the recorded rate; the Q402 findings fed them raw `u32` counts, which no packet, asset, row or script call reaches.
+The stored-1 box stays on its start pose. The other two stay inside 1 mm and 0.01 m/s of free flight. The free-flight checks run the recorded beat counts at the recorded rate; the Q402 findings fed them raw `u32` counts whose product saturates the loop at `u32::MAX` steps, and no packet, asset, row or script call reaches them.
 
 P3.40 runs that toggle on one body. Physical off and on allocate a new id at the same index. Phantom and volume detect keep the id and change the layer. The same body reads the backend sensor bit: clear, then set, then clear again when volume detect is turned off. A recreate copies that body's orientation and its angular velocity. Turning physical on again puts that spin on the new dynamic body. The phantom steps through the slab. Handles, layers and stepped positions match the recording. The sample below the slab stays inside 1 mm and 0.01 m/s of free flight from the phantom snapshot.
 
