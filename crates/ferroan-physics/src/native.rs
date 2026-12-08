@@ -6534,6 +6534,176 @@ mod tests {
         }
     }
 
+    /// P3.2e (Q114): the refusal of `set_height_map`'s `add_static_body`,
+    /// driven on a real scene. The Pin9 recording
+    /// `fixtures/jolt-record/terrain-refusal.txt` (`case filled`) pins the
+    /// engine policy the branch follows: a table already at `MaxBodies`
+    /// refuses the terrain body — `failures_first` 1, `missing_first` true,
+    /// the live count unchanged at `filled` — and the next `SetTerrain` is
+    /// refused the same way (`failures_swap` 2), because a refused attempt
+    /// leaves no terrain body behind. The oracle fills the backend's table
+    /// with `CreateBody` boxes past any terrain slot (`RecordOracle.cs`
+    /// `AppendTerrainCase`); this test fills the scene's table the same way,
+    /// because the scene's own box admission reserves the terrain slot
+    /// (`physics.scene-bodies`) and can never fill it.
+    ///
+    /// The branch's guarantees here: both attempts report the engine's
+    /// refusal, the scene is left with `terrain_body == INVALID_BODY`, no
+    /// shape pair and no handle for the refused body — C# records nothing
+    /// against the invalid id either (`JoltPhysicsBackend.cs` 4573-4582) —
+    /// and the retained water and field are untouched. A refusal with a
+    /// previous pair cannot be driven: a held terrain body's slot is freed
+    /// before the new body is created and the new body always takes it — the
+    /// swap recording's `body_slot_reused 1` pins that reuse — so the
+    /// previous-pair release the branch carries (`JoltScene.cs` 3596-3600)
+    /// is the C# order's defense, reached only when the engine refuses a
+    /// create the freed slot should have covered. In the reachable state the
+    /// previous pair is null and the refused attempt's pair is destroyed
+    /// inside the branch; a pure leak is not observable in a process, and a
+    /// double destroy aborts under glibc's double-free detection (the
+    /// vendored Jolt builds without asserts), so the refusals running to
+    /// completion and the scene recovering afterwards are the observable
+    /// checks.
+    #[test]
+    fn a_refused_terrain_body_leaves_no_terrain_and_touches_nothing_else() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-refusal.txt");
+        let max_bodies: u32 = fixture_word(recording, "max_bodies")
+            .parse()
+            .expect("max bodies");
+        let filled: usize = fixture_word(recording, "filled").parse().expect("filled");
+        // The recording's shape: both attempts refuse, the terrain stays
+        // missing, and the fill bodies stay live through both.
+        assert_eq!(fixture_word(recording, "missing_first"), "true");
+        assert_eq!(fixture_word(recording, "missing_swap"), "true");
+        assert_eq!(
+            fixture_word(recording, "filled"),
+            fixture_word(recording, "live_swap")
+        );
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        let (first, second, state, recovery) = physics
+            .on_thread(move || -> Result<_, NativeError> {
+                let mut scene =
+                    RegionScene::new(SceneSettings::new(GRAVITY_Z, max_bodies as i32)?)?;
+                // The water the scene keeps, the swap recording's
+                // `water_value`: the refusals must not touch it.
+                scene.set_water_height(21.5)?;
+                // Fill the table the way the oracle fills the backend's:
+                // static boxes past the terrain slot, so the first
+                // `set_height_map` meets the full table.
+                let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(filled);
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each box shape is cooked here with one owner
+                    // ref and each body is created here with
+                    // `CreateAndAddBody`; the body holds its own ref to its
+                    // shape. This test removes each body and destroys each
+                    // shape exactly once below, before the scene drops.
+                    // Lifetime: the pointers live until that cleanup; the
+                    // lock is held across the fill.
+                    // Threading: the physics thread holds `system_lock`, so
+                    // no step, create or destroy runs during the fill.
+                    // Bounds: `filled` is the recording's count and the
+                    // table's capacity; every position is a finite offset.
+                    unsafe {
+                        for index in 0..filled {
+                            let (shape, _rotation) = cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                            let id = add_static_body(
+                                scene.bodies,
+                                shape,
+                                JPH_Vec3 {
+                                    x: 10.0 + 2.0 * index as f32,
+                                    y: 10.0,
+                                    z: 10.0,
+                                },
+                                BOX_FRICTION,
+                                BOX_RESTITUTION,
+                                LAYER_STATIC,
+                            )?;
+                            fill.push((id, shape));
+                        }
+                    }
+                }
+                // The first create and the next attempt: both refused, as the
+                // recording counts `failures_first` and `failures_swap`.
+                let first = scene.set_height_map(&level_map(25.0));
+                let second = scene.set_height_map(&level_map(22.0));
+                // The scene the refusals left: no terrain body, no shape
+                // pair, no handle, and the retained water and field exactly
+                // as the refusals found them.
+                let state = (
+                    scene.terrain_body == INVALID_BODY,
+                    scene.terrain_shape.is_null() && scene.terrain_inner.is_null(),
+                    scene.handles.is_empty(),
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                // Recovery: the fill leaves the table, and the swap the two
+                // refusals could not place lands — the refused attempt's
+                // destroyed pair left the scene and the allocator intact.
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each id and shape came from the fill above
+                    // and has not been removed; this is the one destroy of
+                    // each. The body is removed before its shape, as `Drop`
+                    // orders them.
+                    // Lifetime: the pointers live until this block; the lock
+                    // is held across it.
+                    // Threading: the physics thread holds `system_lock`.
+                    // Bounds: every id is one this system issued during the
+                    // fill.
+                    unsafe {
+                        for (id, shape) in fill.drain(..) {
+                            JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
+                            JPH_Shape_Destroy(shape);
+                        }
+                    }
+                }
+                scene.set_height_map(&level_map(22.0))?;
+                let recovery = (
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                Ok((first, second, state, recovery))
+            })
+            .expect("physics thread")
+            .expect("scene");
+        // Both attempts report the engine's refusal, one per attempt, as the
+        // recording's `failures_first` and `failures_swap` count.
+        assert_eq!(first, Err(NativeError::Body));
+        assert_eq!(second, Err(NativeError::Body));
+        // The refused scene: no terrain body, no shapes, no handle, and the
+        // water and the retained field untouched.
+        let (body_invalid, shapes_null, handles_empty, water, field_len, height) = state;
+        assert!(body_invalid, "the refused scene holds no terrain body");
+        assert!(shapes_null, "the refused scene holds no shape pair");
+        assert!(handles_empty, "a refused body records no handle");
+        assert_eq!(water.to_bits(), 21.5f32.to_bits(), "the water stayed");
+        assert_eq!(field_len, 0, "the refused attempts retained no field");
+        assert_eq!(height.to_bits(), 0.0f32.to_bits(), "no field reads zero");
+        // The recovered scene: the swap the refusals could not place lands.
+        let (water, field_len, height) = recovery;
+        assert_eq!(
+            water.to_bits(),
+            21.5f32.to_bits(),
+            "the recovery kept the water"
+        );
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the recovered field is the padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the recovered height reads the new field"
+        );
+    }
+
     /// The hilltest rays (`JoltTestCommands.cs` 161-220) on the region scene.
     /// Each cooked `RayCast` with `QueryFilter.Terrain` hits at the recorded
     /// Z, including the cells where the closed form and the hit differ, and
