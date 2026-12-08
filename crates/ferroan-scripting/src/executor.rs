@@ -29,7 +29,8 @@ use std::ptr;
 
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
-    SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT,
+    SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
 };
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
@@ -1150,6 +1151,18 @@ const CONFORMANCE_NAME_BYTES: usize = 256;
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 
+/// Bytes of script heap a conformance run may retain (P4.28a4 re-review).
+/// The bare VM ran the conformance scripts with no limit, so the host
+/// configures the script's limit at instantiation; the engine's allocation
+/// callback enforces it only inside the engine's own execution scopes, which
+/// the direct resume does not enter, so the shim installs its own allocation
+/// callback around the resume loop and re-implements the engine's accounting
+/// against the public used-memory API. A growth past this bound is refused at
+/// the allocating instruction, on `script.conformance-memory-bytes`.
+/// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
+
 /// One conformance script's run (P4.28a1).
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
@@ -1242,9 +1255,11 @@ impl ConformanceCase {
 /// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
 /// on `script.conformance-name`, a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it, and a run whose resume loop passes
+/// before the shim copies it, a run whose resume loop passes
 /// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
-/// refused on `script.conformance-run-milliseconds`.
+/// refused on `script.conformance-run-milliseconds`, and a growth past
+/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap is refused at the
+/// allocating instruction on `script.conformance-memory-bytes`.
 #[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(
     source: &[u8],
@@ -1275,16 +1290,16 @@ pub(crate) fn run_conformance(
     // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
     // The conformance record it writes lives in its frame for this call.
     // Threading: the script thread is the caller and the resume runs on it.
-    // The shim installs a deadline interrupt callback around the resume loop
-    // and puts the VM's own callback back before returning; the callback
-    // table is per-VM, this call's VM belongs to it alone, and the deadline
-    // state is thread-local like the case's clock and ABI state, so no other
-    // thread reaches it and no watchdog thread starts. The engine's
-    // allocation callback enforces the script's memory limit only inside the
-    // engine's own execution scopes; the direct resume runs outside them, so
-    // during the conformance resume the limit does not refuse allocations
-    // and the run's wall-time bound is what caps a script that only
-    // allocates.
+    // The shim installs a deadline interrupt callback and an allocation
+    // callback around the resume loop and puts the VM's own callbacks back
+    // before returning; the callback table is per-VM, this call's VM belongs
+    // to it alone, and both bounds' state is thread-local like the case's
+    // clock and ABI state, so no other thread reaches it and no watchdog
+    // thread starts. The engine's own allocation callback enforces the
+    // script's memory limit only inside the engine's execution scopes, which
+    // the direct resume does not enter; the shim's callback re-implements
+    // that accounting against the public used-memory API and is what bounds
+    // the run's retained heap, beside the wall-time bound.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
     // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
@@ -1294,8 +1309,10 @@ pub(crate) fn run_conformance(
     // are the capacities the shim writes, including the trailing NUL in
     // `err`. The shim writes at most `result.len()` bytes into `result`; on
     // the cap refusal it writes nothing and reports the full length in
-    // `result_len`, and on the time-bound refusal it writes nothing into
-    // `result` and reports the elapsed milliseconds in `result_len`. `case`
+    // `result_len`, on the time-bound refusal it writes nothing into
+    // `result` and reports the elapsed milliseconds in `result_len`, and on
+    // the memory-bound refusal it writes nothing into `result` and reports
+    // the bytes that crossed the bound in `result_len`. `case`
     // is one of the six values the shim accepts; it validates the range and
     // refuses anything else without reading the source.
     let code = unsafe {
@@ -1341,6 +1358,24 @@ pub(crate) fn run_conformance(
         );
         return Err(ExecError::Engine(
             "conformance script exceeded its time bound".to_owned(),
+        ));
+    }
+    if code == 4 {
+        // The shim's allocation callback refused a growth past the script's
+        // memory bound: the bytes that crossed the bound are the observed
+        // value. This runs before the result_len sanity check below, which
+        // the observed size (524,288+) does not satisfy against the
+        // 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_MEMORY_BYTES,
+            Kind::Hard,
+            CONFORMANCE_MEMORY_BYTES as u64,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its memory bound".to_owned(),
         ));
     }
     if result_len > result.len() {

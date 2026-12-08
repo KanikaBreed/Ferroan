@@ -381,15 +381,15 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
 // The fixes below are regression tests the seventeen cases above cannot show
 // on their own: each pinned script returns one `OK`, so none of them tells
 // the first value from the last, and none reaches the result cap, the name
-// cap, the run bound or the integer helper's conversion. The scripts are
-// test literals. `the_record_is_the_last_returned_value` and
+// cap, the run bound, the memory bound or the integer helper's conversion.
+// The scripts are test literals. `the_record_is_the_last_returned_value` and
 // `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
 // `tests/SLConformance.test.cpp` at the same pin: the compare reads
 // `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
-// helper the fix hardens. The three bound tests prove Ferroan's own bounds
-// (`script.conformance-result` from P4.28a1, `script.conformance-name` and
-// `script.conformance-run-milliseconds` from the P4.28a4 review fix), which
-// the bare VM does not have.
+// helper the fix hardens. The four bound tests prove Ferroan's own bounds
+// (`script.conformance-result` from P4.28a1, `script.conformance-name`,
+// `script.conformance-run-milliseconds` and `script.conformance-memory-bytes`
+// from the P4.28a4 review fixes), which the bare VM does not have.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -510,6 +510,70 @@ fn a_nonterminating_script_is_cut_off_on_its_bound() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
         .expect("the thread runs after the cutoff");
+    assert_eq!(run.result, b"OK");
+    worker.stop().unwrap();
+}
+
+/// The memory bound is enforced from inside the resume (P4.28a4 re-review):
+/// `docs/found/Q291.md`'s own probe — about 3 MiB retained, six times the
+/// 512 KiB bound — is refused at the allocating growth instead of completing,
+/// and the refusal names the bound (`script.conformance-memory-bytes`). A
+/// single allocation larger than the whole limit is refused without a walk,
+/// and a script that catches the engine's memory error and completes still
+/// leaves the readout: a limit hit always leaves one. The refusal comes from
+/// the allocation callback, not the wall-time bound, so it beats the bound's
+/// eight seconds; the follow-up run proves the script thread and a fresh VM
+/// survive the refusal.
+#[test]
+fn a_retaining_script_is_refused_on_its_memory_bound() {
+    let mut worker = ScriptThread::start().unwrap();
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(
+            b"local t = {}\nfor i = 1, 40000 do t[i] = {} end\nreturn \"OK\"\n",
+            "retain.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the retained heap is past the 512 KiB bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("memory bound"),
+        "the refusal names the bound: {text}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "the refusal came from the allocation callback, not the time bound: {elapsed:?}"
+    );
+    // One allocation larger than the whole limit: refused at the allocation,
+    // with no walk to anchor.
+    let error = worker
+        .run_conformance(
+            b"return string.rep(\"x\", 600000)\n",
+            "huge.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the single 600,000-byte allocation is past the 512 KiB bound");
+    assert!(
+        error.to_string().contains("memory bound"),
+        "the refusal names the bound: {error}"
+    );
+    // The caught breach still reports: the script completes with OK, and the
+    // bound was still hit.
+    let error = worker
+        .run_conformance(
+            b"pcall(function() local t = {} for i = 1, 40000 do t[i] = {} end end)\nreturn \"OK\"\n",
+            "caught.lua",
+            ConformanceCase::Value,
+        )
+        .expect_err("the caught breach still leaves the readout");
+    assert!(
+        error.to_string().contains("memory bound"),
+        "the refusal names the bound: {error}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the refusals");
     assert_eq!(run.result, b"OK");
     worker.stop().unwrap();
 }

@@ -224,14 +224,17 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * early outside a handler scope, so the entry installs its own deadline
  * interrupt callback around the resume loop and a script that never
  * completes is cut at the next safepoint (return 3, the elapsed milliseconds
- * in *result_len, refused on script.conformance-run-milliseconds). The
- * Lyieldable and LLTimers cases restore ares
- * strict mode to the engine's default (false) before the image is built,
- * because both persist stacks that hold closures the serializer must write by
- * value, which strict mode refuses. The
- * test-only part of the shim registers integer, collectgarbage, give_uuid and
- * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * in *result_len, refused on script.conformance-run-milliseconds); the
+ * engine's allocation callback is inert outside those scopes too, so the
+ * entry installs an allocation callback beside it that enforces the
+ * script's memory limit with the engine's own accounting against the public
+ * used-memory API (return 4, below). The Lyieldable and LLTimers cases
+ * restore ares strict mode to the engine's default (false) before the image
+ * is built, because both persist stacks that hold closures the serializer
+ * must write by value, which strict mode refuses. The test-only part of the
+ * shim registers integer, collectgarbage, give_uuid and give_quaternion, and
+ * the environment carries the constant globals and the luaopen_ll testing
+ * helpers. It also re-opens the base and ares libraries,
  * which the Executor's safe subset withholds (getfenv and setfenv, the
  * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
  * stay with the Executor.
@@ -253,10 +256,15 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * case nothing was written into result. The return is 3 when the resume loop
  * passed its time bound: the elapsed milliseconds are in *result_len,
  * nothing was written into result, and the caller refuses the run on
- * script.conformance-run-milliseconds. Returns 0 when the script completed,
- * and 1 when it faulted, did not finish, or the source or environment was
- * refused, with the text in err when err is non-null and err_cap is at least
- * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * script.conformance-run-milliseconds. The return is 4 when the script's
+ * memory bound refused an allocation during the run: the bytes that crossed
+ * the bound are in *result_len, nothing was written into result, and the
+ * caller refuses the run on script.conformance-memory-bytes. A breach
+ * reports even when the script caught the engine's memory error and
+ * completed. Returns 0 when the script completed, and 1 when it faulted,
+ * did not finish, or the source or environment was refused, with the text in
+ * err when err is non-null and err_cap is at least 1. The source is not read
+ * when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  *
  * `name`/`name_len` is the case's script file name (the TEST_CASE's
  * argument, e.g. "lltimers.lua"). The bare VM loads each chunk under

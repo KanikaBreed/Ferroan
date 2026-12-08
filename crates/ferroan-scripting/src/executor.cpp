@@ -2070,8 +2070,12 @@ struct ConformanceRecord {
 // host-configured one: instantiateScript keeps whatever ScriptConfig carries,
 // and a first load keeps it. Measured on this host: slfunctions.lua, the
 // largest of the corpus, returns OK at 320 KiB and faults at 256 KiB, so 512
-// KiB is the next power of two above the peak with room over it. A script
-// past the limit faults, and the row sees the fault.
+// KiB is the next power of two above the peak with room over it. The engine's
+// allocation callback enforces this limit only inside the engine's execution
+// scopes, which the direct resume does not enter, so the shim enforces it
+// itself around the resume loop with ConformanceMemoryGuard below: a script
+// past the limit is refused at the allocating growth, and the row sees the
+// refusal on its limit id.
 const int kConformanceMemoryLimit = 512 * 1024;
 
 // lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
@@ -2803,6 +2807,137 @@ private:
     void (*m_saved)(lua_State *, int);
 };
 
+// The memory bound of the run (P4.28a4 re-review). The engine enforces a
+// script's memory limit through its `beforeallocate` callback
+// (Script::memoryLimitCallback, installed per VM by Script::installVMCallbacks,
+// Script.cpp 173-181), which returns early unless `mInExecution` (Script.cpp
+// 985-987) — a flag only the private ExecutionScope/HandlerScope set, and the
+// direct resume enters neither, so the engine's callback refuses nothing
+// during a conformance run. The engine's execution scopes are not reachable
+// from the host, and the pinned tree is fingerprinted and read-only, so this
+// section re-implements the callback's accounting against the engine's public
+// API instead: `Script::getMemoryLimit` is the live limit field the engine's
+// callback compares against (Script.cpp 1005, 1012, 1032), and the exact-size
+// walk is the engine's own — `lua_userthreadgc` (lua.h 606, the walk
+// GetUsedMemory's stub runs at lll.cpp 968-972) over the image's
+// pristine-pre-fork free-object set (`IImage::getFreeObjects`, Executor.h
+// 373) plus the image's full asset charge (`IImage::getChargedBytecodeSize`,
+// Executor.h 370), the same two inputs Script.cpp 1025 sums. The accounting
+// mirrors Script.cpp 981-1041 line for line: a net shrink is not the
+// script's growth and is ignored (995-999); a single allocation larger than
+// the whole limit is refused without a walk (1003-1006); the running
+// max-possible estimate is re-anchored by the walk when there is no anchor
+// yet or the estimate passes the limit (1008-1035); the re-anchored usage
+// plus the gain past the limit is refused (1031-1033).
+// A refusal fails the allocation the way the engine's does — the VM throws
+// LUA_ERRMEM at the refusing site (lmem.cpp 658-661). What the engine does
+// here and this does not: the window-allocation count and the walk-time
+// exclusion are quanta billing, and this run carries no window.
+//
+// The guard installs the callback around the resume loop and puts the VM's
+// own back when it goes out of scope, including on the exception paths the
+// entry catches, for the same reasons the deadline guard's swap is safe: the
+// callback table is per-VM, the entry owns this VM exclusively on this thread
+// for the run, and the engine's own callback is inert outside a handler
+// scope, so nothing is lost by the swap for the length of the loop. The
+// captured pointers belong to the entry's frame — the script, the image and
+// their instance and handler threads outlive the guard — and the state is
+// thread-local like the deadline's and the section's other conformance
+// statics: the callback fires on the thread resuming this VM, which is the
+// script thread calling the entry, and two script threads can run a case at
+// once, each with its own VM, guard and state.
+const char kConformanceMemoryBoundMessage[] = "conformance script exceeded its memory bound";
+
+struct ConformanceMemory {
+    bool armed = false;
+    bool breached = false;
+    // The bytes that crossed the bound at the refusal, for the limit
+    // readout's observed value.
+    size_t observed = 0;
+    // The engine's running estimate and anchor (mMaxPossibleSize,
+    // mExactSize); exact == 0 is the engine's "no anchor yet".
+    size_t max_possible = 0;
+    size_t exact = 0;
+    // The accounting inputs, captured at the guard's construction.
+    Script *script = nullptr;
+    lua_State *walk_root = nullptr;
+    const lua_OpaqueGCObjectSet *free_objects = nullptr;
+    size_t charged_bytecode = 0;
+};
+thread_local ConformanceMemory conformance_memory;
+
+int conformance_before_allocate(lua_State *L, size_t osize, size_t nsize) {
+    ConformanceMemory &m = conformance_memory;
+    if (!m.armed) {
+        return 0;
+    }
+    // A net shrink is not the script's growth; the engine ignores it for the
+    // same reason (Script.cpp 995-999): freed memory may belong to anything.
+    if (osize >= nsize) {
+        return 0;
+    }
+    size_t net_gain = nsize - osize;
+    // The limit the engine reads live: a script that lowers it through its
+    // limit setter is held to the lowered one, as the engine's callback
+    // holds it (Script.cpp 1005).
+    size_t limit = static_cast<size_t>(m.script->getMemoryLimit());
+    // A single allocation larger than the whole limit can never fit; the
+    // engine refuses it here so its int-typed accounting cannot overflow
+    // (Script.cpp 1003-1006). This port keeps size_t, the refusal is the
+    // same, and the observed value is the refused allocation's size.
+    if (net_gain > limit) {
+        m.breached = true;
+        m.observed = net_gain;
+        return 1;
+    }
+    m.max_possible += net_gain;
+    if (m.exact == 0 || m.max_possible > limit) {
+        // The engine's walk (Script.cpp 1008-1035), anchored before the
+        // comparison exactly as the engine anchors it.
+        size_t current = lua_userthreadgc(m.walk_root, m.free_objects) + m.charged_bytecode;
+        m.exact = m.max_possible = current;
+        size_t new_size = current + net_gain;
+        if (new_size > limit) {
+            m.breached = true;
+            m.observed = new_size;
+            return 1;
+        }
+        m.max_possible = m.exact = new_size;
+    }
+    return 0;
+}
+
+class ConformanceMemoryGuard {
+public:
+    ConformanceMemoryGuard(lua_State *handler, Script *script, const IImage &image)
+        : m_callbacks(lua_callbacks(handler)) {
+        m_saved = Luau::opaque_load(&m_callbacks->beforeallocate);
+        m_callbacks->beforeallocate = conformance_before_allocate;
+        conformance_memory = ConformanceMemory {};
+        conformance_memory.armed = true;
+        conformance_memory.script = script;
+        conformance_memory.walk_root = script->getInstanceState();
+        conformance_memory.free_objects = &image.getFreeObjects();
+        conformance_memory.charged_bytecode = image.getChargedBytecodeSize();
+    }
+    ~ConformanceMemoryGuard() {
+        conformance_memory.armed = false;
+        m_callbacks->beforeallocate = m_saved;
+    }
+    ConformanceMemoryGuard(const ConformanceMemoryGuard &) = delete;
+    ConformanceMemoryGuard &operator=(const ConformanceMemoryGuard &) = delete;
+
+    // True when the callback refused a growth past the bound.
+    bool breached() const { return conformance_memory.breached; }
+    // The bytes that crossed the bound at the refusal, for the limit
+    // readout's observed value.
+    size_t observed() const { return conformance_memory.observed; }
+
+private:
+    lua_Callbacks *m_callbacks;
+    int (*m_saved)(lua_State *, size_t, size_t);
+};
+
 } // namespace
 
 // The pinned suite runs dangerouslyexecuterequiredmodule.lua under both
@@ -3022,11 +3157,18 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         // is not there to fire. The deadline guard bounds the loop's wall
         // time instead: the hook ends a run that never completes at the next
         // safepoint, and the entry reports the cutoff through its own limit
-        // id. The run carries no quanta window, as the bare VM's has none.
+        // id. The memory guard bounds what the loop retains: its allocation
+        // callback enforces the script's memory limit with the engine's own
+        // accounting, and the entry reports a refused growth through its own
+        // limit id. The run carries no quanta window, as the bare VM's has
+        // none.
         int status = 0;
         bool cut = false;
         uint64_t elapsed_millis = 0;
+        bool memory_breached = false;
+        size_t memory_observed = 0;
         {
+            ConformanceMemoryGuard memory_guard(handler, script.get(), *image);
             ConformanceDeadlineGuard guard(handler);
             for (int slice = 0; slice < 8; slice += 1) {
                 status = lua_resume(handler, nullptr, 0);
@@ -3042,6 +3184,23 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             }
             cut = guard.cut();
             elapsed_millis = guard.elapsed_millis();
+            memory_breached = memory_guard.breached();
+            memory_observed = memory_guard.observed();
+        }
+        if (memory_breached) {
+            // The allocation callback refused a growth past the script's
+            // memory bound. The breach reports through
+            // script.conformance-memory-bytes: the observed bytes go out in
+            // result_len, as the record cap and the time bound put their
+            // observed values there, and the return code tells the caller to
+            // refuse the run on that id. A breach reports even when the
+            // script caught the engine's memory error and completed: a limit
+            // hit always leaves a readout. It reports ahead of the time
+            // cutoff, which a caught breach looping to the deadline can also
+            // set.
+            *result_len = memory_observed;
+            write_cstr(err, err_cap, kConformanceMemoryBoundMessage);
+            return 4;
         }
         if (cut) {
             // The cutoff reports through script.conformance-run-milliseconds:
