@@ -219,6 +219,10 @@ internal static class Program
         // A boolean Allow_ line is honoured and the Creators_ line is not parsed.
         yield return BoolBeatsCreators("allow-true-ignores-creators", "true");
         yield return BoolBeatsCreators("allow-false-ignores-creators", "false");
+        // A boolean value with spaces around it: what the pin's Nini hands
+        // to bool.TryParse and GetBoolean decides the answer.
+        yield return PaddedAllowBoolean();
+        yield return PaddedMasterBoolean();
         // A blank Allow_ line falls to the threat test.
         yield return BlankLineThreat();
         // Owner UUID grants read the host owner, not the item owner.
@@ -359,6 +363,26 @@ internal static class Program
         ItemGroup = ZeroId,
         ItemPerms = 0,
         Calls = { new("test", "Severe", "osX") },
+    };
+
+    // Spaces around a per-function boolean. The pin hands the parsed value
+    // to bool.TryParse (OsslGate.cs 146), which does not trim; whether the
+    // padding survives depends on the config parser, and this records the
+    // pin's end-to-end answer through the real Nini.
+    private static Case PaddedAllowBoolean() => new()
+    {
+        Id = "padded-allow-boolean",
+        Ini = "[OSSL]\nAllow_osX =  true \n",
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // The same question for the master switch, which the pin reads through
+    // Nini's GetBoolean (OsslGate.cs 94) rather than bool.TryParse.
+    private static Case PaddedMasterBoolean() => new()
+    {
+        Id = "padded-master-boolean",
+        Ini = "[OSSL]\nAllowOSFunctions = false \n",
+        Calls = { new("master"), new("test", "VeryLow", "osX") },
     };
 
     private static Case BlankLineThreat() => new()
@@ -710,7 +734,12 @@ internal static class Program
             + $"Allow_osInner = 11f8aa9c b071 4242 836b 13b7abe0d489\n"
             + $"Allow_osLong = 11f8aa9cb0714242836b13b7abe0d489x\n"
             + $"Allow_osNonHex = 11f8aa9cb0714242836b13b7abe0d48z\n"
-            + $"Allow_osOther = 11f8aa9c-b071-4242-836b-13b7abe0d489\n",
+            + $"Allow_osOther = 11f8aa9c-b071-4242-836b-13b7abe0d489\n"
+            // The bare 32-hex-digit form and a dashed value with a trailing
+            // space: the two shapes `parse_openmetaverse_uuid` accepts that
+            // the cases above never send through the pin's UUID.TryParse.
+            + $"Allow_osBare32 = 11f8aa9cb0714242836b13b7abe0d489\n"
+            + $"Allow_osTrailSpace = 11f8aa9c-b071-4242-836b-13b7abe0d489 \n",
         HostOwner = HostId,
         Calls =
         {
@@ -721,6 +750,8 @@ internal static class Program
             new("test", "VeryLow", "osLong"),
             new("test", "VeryLow", "osNonHex"),
             new("test", "VeryLow", "osOther"),
+            new("test", "VeryLow", "osBare32"),
+            new("test", "VeryLow", "osTrailSpace"),
         },
     };
 

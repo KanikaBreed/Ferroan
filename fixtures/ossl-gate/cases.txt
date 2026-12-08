@@ -205,6 +205,31 @@ presence none
 gate true VeryLow
 test Severe osX denied osX disabled in region configuration
 end
+case padded-allow-boolean
+ini [OSSL]\nAllow_osX =  true \n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item none
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX ok
+end
+case padded-master-boolean
+ini [OSSL]\nAllowOSFunctions = false \n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item none
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins none
+presence none
+gate false VeryLow
+master denied OSSL Permission Error: All unsafe OSSL funtions disabled
+test VeryLow osX ok
+end
 case blank-line-threat
 ini [OSSL]\nAllow_osX =   \n
 host 00000000-0000-0000-0000-000000000001 12.5 40 23
@@ -700,7 +725,7 @@ gate true VeryLow
 check VeryLow osX denied (OWNER)OSSL Permission Error: osX disabled in region configuration
 end
 case uuid-boundaries
-ini [OSSL]\nAllow_osShort = 11f8aa9c-b071-4242-836b-13b7abe0d48\nAllow_osBrace = {11f8aa9c-b071-4242-836b-13b7abe0d489}\nAllow_osUrn = urn:uuid:11f8aa9c-b071-4242-836b-13b7abe0d489\nAllow_osInner = 11f8aa9c b071 4242 836b 13b7abe0d489\nAllow_osLong = 11f8aa9cb0714242836b13b7abe0d489x\nAllow_osNonHex = 11f8aa9cb0714242836b13b7abe0d48z\nAllow_osOther = 11f8aa9c-b071-4242-836b-13b7abe0d489\n
+ini [OSSL]\nAllow_osShort = 11f8aa9c-b071-4242-836b-13b7abe0d48\nAllow_osBrace = {11f8aa9c-b071-4242-836b-13b7abe0d489}\nAllow_osUrn = urn:uuid:11f8aa9c-b071-4242-836b-13b7abe0d489\nAllow_osInner = 11f8aa9c b071 4242 836b 13b7abe0d489\nAllow_osLong = 11f8aa9cb0714242836b13b7abe0d489x\nAllow_osNonHex = 11f8aa9cb0714242836b13b7abe0d48z\nAllow_osOther = 11f8aa9c-b071-4242-836b-13b7abe0d489\nAllow_osBare32 = 11f8aa9cb0714242836b13b7abe0d489\nAllow_osTrailSpace = 11f8aa9c-b071-4242-836b-13b7abe0d489 \n
 host 00000000-0000-0000-0000-000000000001 12.5 40 23
 item none
 land none
@@ -716,6 +741,8 @@ test VeryLow osInner denied osInner disabled in region configuration
 test VeryLow osLong denied osLong disabled in region configuration
 test VeryLow osNonHex denied osNonHex disabled in region configuration
 test VeryLow osOther denied osOther permission denied
+test VeryLow osBare32 denied osBare32 permission denied
+test VeryLow osTrailSpace denied osTrailSpace permission denied
 warn [OSSLENABLE]: error parsing line Allow_osShort = 11f8aa9c-b071-4242-836b-13b7abe0d48
 warn [OSSLENABLE]: error parsing line Allow_osBrace = {11f8aa9c-b071-4242-836b-13b7abe0d489}
 warn [OSSLENABLE]: error parsing line Allow_osUrn = urn:uuid:11f8aa9c-b071-4242-836b-13b7abe0d489

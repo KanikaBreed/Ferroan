@@ -1304,6 +1304,11 @@ mod tests {
 
     #[test]
     fn uuid_forms_match_the_pin_parser() {
+        // The unit-level grammar; the pin's own UUID.TryParse answers for
+        // the bare 32-hex-digit form and the trailing-space form are now
+        // recorded and compared by the `uuid-boundaries` fixture case
+        // (osBare32 and osTrailSpace: both a plain refusal, no parse
+        // warning), so a divergence between the two would fail there.
         let canonical = id("11f8aa9c-b071-4242-836b-13b7abe0d489");
         // The dashed and bare forms, upper and lower hex.
         assert_eq!(
@@ -1374,6 +1379,12 @@ mod tests {
 
     #[test]
     fn dotnet_bool_trims_and_folds_case() {
+        // The trim here is defensive: the pin's Nini trims a value when it
+        // reads it, so `bool.TryParse` (OsslGate.cs 146) and `GetBoolean`
+        // (94) never see the padding. The end-to-end behaviour is what the
+        // fixtures record: `padded-allow-boolean` (Allow_osX = " true " is
+        // answered ok) and `padded-master-boolean` (AllowOSFunctions =
+        // " false " disables the gate), compared through the real Nini.
         assert_eq!(dotnet_bool(" true "), Some(true));
         assert_eq!(dotnet_bool("FALSE"), Some(false));
         assert_eq!(dotnet_bool("yes"), None);

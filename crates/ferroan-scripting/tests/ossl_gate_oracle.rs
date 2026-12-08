@@ -69,11 +69,11 @@ fn the_fixtures_are_intact() {
 #[test]
 fn the_gate_answers_every_recorded_case() {
     let cases = parse_cases();
-    // The three docs count the matrix at 60 cases, and `generate` rewrites
+    // The three docs count the matrix at 62 cases, and `generate` rewrites
     // digest.txt in the same run, so the digest cannot catch a regenerated
     // fixture that lost cases — the exact count and the IDs this item's
     // review rounds added are asserted here instead of a loose floor.
-    assert_eq!(cases.len(), 60, "the oracle matrix carries 60 cases");
+    assert_eq!(cases.len(), 62, "the oracle matrix carries 62 cases");
     let ids: Vec<&str> = cases.iter().map(|case| case.id.as_str()).collect();
     for expected in [
         "creator-not-owner-no-modify",
@@ -87,6 +87,8 @@ fn the_gate_answers_every_recorded_case() {
         "god-refuses-the-host-owner",
         "active-god-grants-the-item-owner",
         "active-god-refuses-the-host-owner",
+        "padded-allow-boolean",
+        "padded-master-boolean",
     ] {
         assert!(ids.contains(&expected), "the matrix lost {expected}");
     }
