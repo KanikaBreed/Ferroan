@@ -290,19 +290,19 @@ static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names,
 // the refusal it threw. A row marked refusal must be refused and one not
 // marked must be accepted; either mismatch fails the run, the way capture
 // mode does.
-//
-// The input is bounded before the allocation: the manifest at 64 MiB, the
-// case count at 64, and each case's hex at twice the 8 MiB snapshot cap
-// (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
-// byte. Both file bounds are yengine.values-file-bytes. A row that is null
-// or has no name or no hex field fails the run before it is measured or
-// decoded, the way an empty manifest does.
-const long MaxManifestBytes = 64 * 1024 * 1024;
-const int MaxCases = 64;
-const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
 
 static int ReceiveFiles(string writtenDir, string outputDir, string[] names, string[] fields)
 {
+    // The input is bounded before the allocation: the manifest at 64 MiB, the
+    // case count at 64, and each case's hex at twice the 8 MiB snapshot cap
+    // (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
+    // byte. Both file bounds are yengine.values-file-bytes. A row that is null
+    // or has no name or no hex field fails the run before it is measured or
+    // decoded, the way an empty manifest does.
+    const long MaxManifestBytes = 64 * 1024 * 1024;
+    const int MaxCases = 64;
+    const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
+
     string manifestPath = Path.Combine(writtenDir, "written.json");
     long manifestBytes = new FileInfo(manifestPath).Length;
     if (manifestBytes > MaxManifestBytes)
