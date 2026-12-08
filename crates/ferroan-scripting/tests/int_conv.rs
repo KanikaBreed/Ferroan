@@ -228,8 +228,7 @@ fn the_int_cases_match_the_phlox_recording() {
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{reset}{permissions}{text}{int_kill}{min_delay}")
-                .as_bytes()
+            format!("{defaults}{flood}{reset}{permissions}{text}{int_kill}{min_delay}").as_bytes()
         ),
         digest.trim(),
         "the digest does not cover the recordings"

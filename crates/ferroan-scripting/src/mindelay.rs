@@ -97,8 +97,7 @@ mod tests {
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}")
-                    .as_bytes()
+                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
             ),
             digest.trim()
         );
