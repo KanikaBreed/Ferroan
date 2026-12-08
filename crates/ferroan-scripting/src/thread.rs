@@ -2484,6 +2484,18 @@ mod tests {
         let mut thread = ScriptThread::start().unwrap();
         let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // A failed assert below unwinds while the body still spins, and
+        // `ScriptThread`'s drop joins the lane workers, so the guard releases
+        // the body first: declared after `thread`, it drops before it. A
+        // regression then fails red instead of hanging the join — the match
+        // harness's `GateGuard` (events.rs) is the same pattern.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
         let body_entered = Arc::clone(&entered);
         let body_released = Arc::clone(&released);
         thread
