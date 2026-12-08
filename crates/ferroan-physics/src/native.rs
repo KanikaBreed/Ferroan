@@ -2999,7 +2999,7 @@ impl RegionScene {
         install_step_procs();
         if self.step_hub.is_none() {
             // The no-lock body interface, the one C#'s `RunStepProviders`
-            // gives its `StepBody` (`StepProviders.cs` 205): OnStep runs
+            // gives its `StepBody` (`StepProviders.cs` 200): OnStep runs
             // inside a step with every body mutex held, so the locking
             // interface would wait on the step that holds it. Jolt keeps one
             // of these per system, the same the contact law reads.
@@ -7293,10 +7293,19 @@ mod tests {
     fn run_scene<T: Send + 'static>(
         work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
     ) -> T {
+        run_scene_with(SceneSettings::SHIPPED, work)
+    }
+
+    /// [`run_scene`] on a scene built from `settings`, for the tests that need
+    /// a body table the shipped defaults do not give.
+    fn run_scene_with<T: Send + 'static>(
+        settings: SceneSettings,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
         let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
         physics
             .on_thread(move || {
-                let mut scene = RegionScene::new(SceneSettings::SHIPPED)?;
+                let mut scene = RegionScene::new(settings)?;
                 work(&mut scene)
             })
             .expect("physics thread")
@@ -8748,6 +8757,159 @@ mod tests {
                 "the body did not survive the provider API"
             );
         }
+    }
+
+    /// The provider list stops at the box slots: the configured `MaxBodies`
+    /// less the terrain's. C#'s list does not cap (`StepProviders.cs` 57, the
+    /// array grows by one per attach); Ferroan bounds it before it grows and
+    /// reports the refusal through `physics.step-providers`. The providers
+    /// already attached stay and keep running.
+    #[test]
+    fn the_provider_list_stops_at_the_box_slots() {
+        let _hold = hold_jolt();
+        // Three bodies leave two box slots.
+        let settings = SceneSettings::new(GRAVITY_Z, 3).expect("the small settings");
+        let cap = settings.box_slots();
+        assert_eq!(cap, 2, "three bodies leave two box slots");
+        let _refusals = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        let (refused, calls, listener) = run_scene_with(settings, move |scene| {
+            let box_index = scene.add_scenario_box(
+                [0.5; 3],
+                [128.0, 128.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                true,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let box_id = scene.more_body_id(box_index).ok_or(NativeError::Body)?;
+            let calls = Arc::new(AtomicU64::new(0));
+            // The attaches within the cap.
+            for _ in 0..cap {
+                scene.attach_step_force_provider(
+                    box_id,
+                    Box::new(BoostProvider {
+                        calls: calls.clone(),
+                        delta: 0.05,
+                    }),
+                )?;
+            }
+            assert!(
+                scene.has_step_listener(),
+                "the attach registered the listener"
+            );
+            // One more is refused: the list does not grow.
+            let refused = scene
+                .attach_step_force_provider(
+                    box_id,
+                    Box::new(BoostProvider {
+                        calls: calls.clone(),
+                        delta: 0.05,
+                    }),
+                )
+                .is_err();
+            // The attached providers stay and keep running: the box wakes and
+            // each runs in every collision step.
+            scene.activate_more();
+            scene.update((1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            Ok((
+                refused,
+                calls.load(Ordering::SeqCst),
+                scene.has_step_listener(),
+            ))
+        });
+        assert!(refused, "the attach past the cap was refused");
+        assert_eq!(
+            calls,
+            u64::from(cap) * 6,
+            "the attached providers ran in all six steps"
+        );
+        assert!(listener, "the listener stays while a provider remains");
+        let after = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        assert_eq!(
+            after - before,
+            1,
+            "the refusal reported physics.step-providers once"
+        );
+    }
+
+    /// A body that is going away takes its providers with it, as `RemoveBody`
+    /// drops them before destroying the body (`JoltPhysicsBackend.cs` 2239):
+    /// removing a prim, and the rebuild that retires a root's old body when a
+    /// child welds to it. The listener comes off with the last provider.
+    #[test]
+    fn the_provider_drop_retires_a_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let calls = Arc::new(AtomicU64::new(0));
+            // The remove path: a placed root's body carries a provider;
+            // removing the prim retires the body and takes the provider with
+            // it, and the listener comes off with the last one.
+            assert_eq!(scene.sync_prims(&[], &[prim(7301, 7301)]), 1);
+            let root1 = scene.prims[&7301].id;
+            scene.attach_step_force_provider(
+                root1,
+                Box::new(BoostProvider {
+                    calls: calls.clone(),
+                    delta: 0.05,
+                }),
+            )?;
+            assert!(
+                scene.has_step_listener(),
+                "the attach registered the listener"
+            );
+            scene.sync_prims(&[7301], &[]);
+            assert!(
+                !scene.has_step_listener(),
+                "the removed root's body took its provider and the listener with it"
+            );
+            // The rebuild path: a root's body carries a provider; welding a
+            // child rebuilds the root, retiring the old body and its provider,
+            // and the listener comes off with the last one.
+            assert_eq!(scene.sync_prims(&[], &[prim(7302, 7302)]), 1);
+            let root2 = scene.prims[&7302].id;
+            scene.attach_step_force_provider(
+                root2,
+                Box::new(BoostProvider {
+                    calls: calls.clone(),
+                    delta: 0.05,
+                }),
+            )?;
+            assert!(
+                scene.has_step_listener(),
+                "the attach registered the listener"
+            );
+            assert_eq!(scene.sync_prims(&[], &[prim(7303, 7302)]), 1);
+            let root3 = scene.prims[&7302].id;
+            assert_ne!(root3, root2, "the rebuild replaced the root's body");
+            assert!(
+                !scene.has_step_listener(),
+                "the rebuilt root's retired body took its provider and the listener with it"
+            );
+            Ok(())
+        })
     }
 
     /// The quiet case proves the two gates on the same drop the watched case
