@@ -6982,10 +6982,17 @@ mod tests {
         );
         // The resume drive completed the handler, and its ran-event trace
         // (P4.6) may follow the says; the says are what this test carries.
-        if let Ok(ferroan_scripting::RegionNote::Ran(_)) =
-            notes.recv_timeout(Duration::from_millis(100))
-        {}
-        assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
+        // Only the trace is tolerated here — a stray note in the window is
+        // a failure, as thread.rs's assert_quiet and region_trace.rs's
+        // says_then_settle make it; the old `if let` swallowed a note that
+        // was not the trace.
+        loop {
+            match notes.recv_timeout(Duration::from_millis(100)) {
+                Ok(ferroan_scripting::RegionNote::Ran(_)) => {}
+                Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+                Err(_) => break,
+            }
+        }
     }
 
     #[test]

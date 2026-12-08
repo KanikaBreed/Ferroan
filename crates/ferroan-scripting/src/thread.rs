@@ -2908,6 +2908,35 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The listen-post caps refuse before the copy: the name and the message
+    /// are the chat caps the limits table records (`script.chat-name`,
+    /// `script.chat-bytes`), reported on the `listen-post` route, and an
+    /// over-long one is refused before the command is queued. The engine
+    /// boundary refuses the same caps.
+    #[test]
+    fn an_oversize_listen_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_name = vec![b'a'; POST_NAME_BYTES + 1];
+        let error = thread
+            .post_listen(item(240), 7, &long_name, [0x74; 16], b"hi")
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("name exceeds the cap")),
+            "the over-long name was not refused by the name cap: {error}"
+        );
+        let long_message = vec![b'b'; POST_MESSAGE_BYTES + 1];
+        let error = thread
+            .post_listen(item(240), 7, b"tester", [0x74; 16], &long_message)
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("message exceeds the cap")),
+            "the over-long message was not refused by the message cap: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
     /// The started instance stays held by item id after its start
     /// finishes, as the pin keeps the interpreter in `m_AllScripts`
     /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
