@@ -3286,8 +3286,9 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             memory_observed = memory_guard.observed();
         }
         if (memory_breached) {
-            // The allocation callback refused a growth past the script's
-            // memory bound. The breach reports through
+            // The run is past the script's memory bound: the guard's
+            // initial charge at arming, or the allocation callback's refusal
+            // of a growth during the run. The breach reports through
             // script.conformance-memory-bytes: the observed bytes go out in
             // result_len, as the record cap and the time bound put their
             // observed values there, and the return code tells the caller to

@@ -689,7 +689,8 @@ fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
         );
     }
     // The pinned path still passes: the same helper with in-range values
-    // returns the pinned sum (the corpus's own assertion, 1381).
+    // returns the pinned sum (the case script's own first assertion,
+    // lyieldable.luau 4).
     let run = worker
         .run_conformance(
             b"return tostring(yieldable_sum(function(i) return i end, 5))\n",
