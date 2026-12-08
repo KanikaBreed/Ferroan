@@ -171,12 +171,16 @@ impl PropertyQueue {
 /// `DESCRIPTION_LIMIT` (127), `TOUCH_LIMIT` (36) or `SIT_LIMIT` (36). No
 /// packet, HTTP body, LLSD value, database row, archive member,
 /// configuration value or script string chooses it; those carry the text
-/// only. The pinned C# agrees: the `SceneObjectPart` setters build their
+/// only. A clamp to `DESCRIPTION_LIMIT` at the top enforces the bound at
+/// runtime in every profile, so `max + 1` cannot overflow even if a
+/// crate-private caller passes a larger width; every production call
+/// passes 63, 127 or 36, so the clamp never changes a reachable result.
+/// The pinned C# agrees: the `SceneObjectPart` setters build their
 /// `osUTF8` fields with literal lengths (Name 63, Description 127, SitName
 /// 36, TouchName 36) and `LLClientView.CreateObjectPropertiesBlock` reads
 /// those pre-cut fields.
 pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
-    debug_assert!(max <= DESCRIPTION_LIMIT);
+    let max = max.min(DESCRIPTION_LIMIT);
     let prefix = &text.as_bytes()[..text.len().min(max + 1)];
     if let Some(nul) = prefix.iter().position(|byte| *byte == 0) {
         nul
@@ -194,8 +198,12 @@ pub(crate) fn osutf8_len(text: &str, max: usize) -> usize {
 /// The callers are the three prim-row loaders in `objects.rs` (SQLite,
 /// MySQL and PostgreSQL). They pass the field-limit constants
 /// (`DESCRIPTION_LIMIT`, `SIT_LIMIT`, `TOUCH_LIMIT`); the row carries the
-/// text, never the width. See `osutf8_len` for the reference comparison.
+/// text, never the width. The clamp to `DESCRIPTION_LIMIT` runs before the
+/// comparison, so the reported `configured` width is the clamped value and
+/// `osutf8_len` cannot overflow in any profile. See `osutf8_len` for the
+/// reference comparison.
 pub(crate) fn cut_stored_text(field: &'static str, mut text: String, max: usize) -> String {
+    let max = max.min(DESCRIPTION_LIMIT);
     if text.len() > max {
         hit(&Hit {
             id: OBJECT_UPDATE_FIELD,
@@ -219,10 +227,13 @@ pub(crate) fn cut_stored_text(field: &'static str, mut text: String, max: usize)
 /// report again. A NUL inside the prefix is not a limit hit.
 ///
 /// `max` is always one of the field-limit constants passed by
-/// `object_block` and `family_payload`; see `osutf8_len` for the caller
-/// inventory and the reference comparison.
+/// `object_block` and `family_payload`; the clamp to `DESCRIPTION_LIMIT`
+/// before the comparison enforces the bound at runtime in every profile,
+/// so the reported `configured` width is the clamped value and `max + 1`
+/// cannot overflow. See `osutf8_len` for the caller inventory and the
+/// reference comparison.
 pub(crate) fn limited_text(field: &'static str, text: &str, max: usize) -> Vec<u8> {
-    debug_assert!(max <= DESCRIPTION_LIMIT);
+    let max = max.min(DESCRIPTION_LIMIT);
     let prefix = &text.as_bytes()[..text.len().min(max + 1)];
     if text.len() > max && prefix.iter().all(|byte| *byte != 0) {
         hit(&Hit {
@@ -691,8 +702,10 @@ mod tests {
     /// `max = usize::MAX`, the text is the first 69 bytes, and
     /// `input[1] = 0x55`, `0x55 % 5 = 0`, keeps that maximum. The generated
     /// test called the crate-private `cut_stored_text` with that maximum;
-    /// the only callers are the row loaders in `objects.rs` and they pass
-    /// the field-limit constants (see `osutf8_len`).
+    /// with the clamp to `DESCRIPTION_LIMIT` the call returns the 69-byte
+    /// text whole in every profile. The caller widths cut to the osUTF8
+    /// lengths of `SceneObjectPart.cs:1192` and `:1201` at Pin10 (SitName
+    /// 36, TouchName 36), which the literal expectations pin.
     #[test]
     fn f132_cut_stored_text_maximum() {
         const INPUT: &str = "2d55783b465756625867763d6651687340455f4441492d377250232d307d682854546222665d315e7656444831605750232d307d682854546222665d315e7656444831605750";
@@ -700,29 +713,26 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&INPUT[i..i + 2], 16).unwrap())
             .collect();
-        assert_eq!(input.len(), 70);
-        assert_eq!(input[0] % 9, 0);
         let text = String::from_utf8_lossy(&input[..69]).into_owned();
-        assert_eq!(text.len(), 69);
-        assert_eq!(input.get(1).copied().unwrap_or(0) % 5, 0);
-        // The caller widths still cut a stored row to the limit.
+        // The finding's maximum, ungated: the clamped call returns the
+        // 69-byte text whole in every profile.
+        assert_eq!(cut_stored_text("SitName", text.clone(), usize::MAX), text);
+        // Mutation-killer: fails in every profile if the clamp is removed —
+        // debug and overflow-check builds panic on `max + 1`, a plain
+        // release build returns the whole 200-byte text.
+        assert_eq!(
+            cut_stored_text("SitName", "s".repeat(200), usize::MAX).len(),
+            DESCRIPTION_LIMIT
+        );
+        // The caller widths still cut a stored row to the limit: the
+        // osUTF8 lengths of `SceneObjectPart.cs:1192` and `:1201` at Pin10.
         assert_eq!(
             cut_stored_text("SitName", "s".repeat(SIT_LIMIT + 5), SIT_LIMIT).len(),
-            SIT_LIMIT
+            36
         );
         assert_eq!(
             cut_stored_text("TouchName", "t".repeat(TOUCH_LIMIT), TOUCH_LIMIT).len(),
-            TOUCH_LIMIT
-        );
-        // The private call with the finding's maximum still trips the
-        // invariant where the add is checked. A plain release build wraps
-        // and is not run here.
-        #[cfg(debug_assertions)]
-        assert!(
-            std::panic::catch_unwind(|| {
-                let _ = cut_stored_text("SitName", text, usize::MAX);
-            })
-            .is_err()
+            36
         );
     }
 
@@ -730,31 +740,31 @@ mod tests {
     /// `0x00`, `span = 0 % 9 = 0` picks `max = usize::MAX`, the text is
     /// empty, and there is no second byte, so `past_len` keeps that
     /// maximum. The generated test called the crate-private `limited_text`
-    /// with that maximum; `object_block` and `family_payload` only pass the
-    /// field-limit constants (see `osutf8_len`).
+    /// with that maximum; with the clamp to `DESCRIPTION_LIMIT` the call
+    /// returns empty in every profile. The caller widths build the osUTF8
+    /// length of `SceneObjectPart.cs:1157` at Pin10 (Description 127) plus
+    /// the trailing NUL, which the literal expectations pin.
     #[test]
     fn f133_limited_text_maximum() {
         let input = [0u8];
-        assert_eq!(input[0] % 9, 0);
         let text = String::from_utf8_lossy(&input[..0]).into_owned();
-        assert!(text.is_empty());
-        assert_eq!(input.get(1).copied().unwrap_or(0) % 5, 0);
-        // The caller widths still build the reply fields.
-        assert!(limited_text("Description", "", DESCRIPTION_LIMIT).is_empty());
-        let long = "d".repeat(DESCRIPTION_LIMIT + 5);
+        // The finding's maximum, ungated: the clamped call returns empty in
+        // every profile.
+        assert!(limited_text("Description", &text, usize::MAX).is_empty());
+        // Mutation-killer: fails in every profile if the clamp is removed —
+        // debug and overflow-check builds panic on `max + 1`, a plain
+        // release build returns the wrapped 200-byte prefix plus the NUL.
         assert_eq!(
-            limited_text("Description", &long, DESCRIPTION_LIMIT).len(),
+            limited_text("Description", &"d".repeat(200), usize::MAX).len(),
             DESCRIPTION_LIMIT + 1
         );
-        // The private call with the finding's maximum still trips the
-        // invariant where the add is checked. A plain release build wraps
-        // and is not run here.
-        #[cfg(debug_assertions)]
-        assert!(
-            std::panic::catch_unwind(|| {
-                let _ = limited_text("Description", "", usize::MAX);
-            })
-            .is_err()
+        // The caller widths still build the reply fields: empty is empty,
+        // and 132 characters cut to the osUTF8 length 127 of
+        // `SceneObjectPart.cs:1157` at Pin10 plus the trailing NUL.
+        assert!(limited_text("Description", "", DESCRIPTION_LIMIT).is_empty());
+        assert_eq!(
+            limited_text("Description", &"d".repeat(132), DESCRIPTION_LIMIT).len(),
+            128
         );
     }
 }
