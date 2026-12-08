@@ -22,18 +22,15 @@
 //!
 //! The acceptance check itself — the same source run on Ferroan's bound
 //! engine, with the run compared to this file, the denial text included
-//! (the Phase 4 plan's section 4) — is the pass of Q246 (P4.12), the row
-//! that implements the grants: P4.12's row makes the match against this
-//! recording its pass, and the queue places Q246 after this row and after
-//! Q245 (P4.11), whose reset ends a grant. `llGetPermissions`,
-//! `llTakeControls` and `llRequestPermissions` are not implemented in
-//! Ferroan's engine environment, so `permissions.lsl` has no run to compare
-//! until Q246 lands. What this branch delivers of the row's "Rust matches
-//! that file" is the recording-side match below; whether the row is
-//! re-scoped to the recording or held blocked on P4.12 until the grants
-//! land is the manager's call, recorded in docs/found/Q264.md. Q246 adds
-//! the run compare against this file; its expected values are the
-//! recording, not the C# lines the plan cites.
+//! (the Phase 4 plan's section 4) — is the pass rule of P4.12 (Q246), the
+//! row that implements the grants. The manager took that decision in #513:
+//! the P4.19h row records the C# side, and "the Rust match against that
+//! file, including that text, is the pass rule of P4.12" (TASKS.md P4.19h
+//! and P4.12). `llGetPermissions`, `llTakeControls` and
+//! `llRequestPermissions` are not implemented in Ferroan's engine
+//! environment yet, so `permissions.lsl` has no run to compare until Q246
+//! lands; its expected values are this recording, not the C# lines the
+//! plan cites.
 
 #![cfg(test)]
 
@@ -78,13 +75,14 @@ mod tests {
     fn the_permission_recording_matches_the_p4_19h_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{reset}{text}").as_bytes()),
             digest.trim()
         );
 
