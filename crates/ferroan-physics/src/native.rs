@@ -6309,10 +6309,19 @@ mod tests {
                 ))
             });
 
-        // The sleep and the rest pose: the box slept on the sample before the
-        // swap heartbeat, as the recording watched it.
-        assert_eq!(sleep_sample, Some(sleep_index - 1));
-        assert!(swap_beat - sleep_sample.expect("slept") >= 11);
+        // The sleep and the rest pose: the box slept before the swap heartbeat,
+        // as the recording watched it. The exact sleep tick is matched-build
+        // evidence (D150): it rides the platform's contact law, so an
+        // implementation that sleeps a heartbeat either side still matches
+        // every ray and post-swap sample. Off the matched recording the plan's
+        // deadline is the claim (PHASE3-PHYSICS.md, the rest channel): sleep is
+        // required before the reference scenario's lift deadline — a full
+        // second of margin before the swap — not at the same tick.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(sleep_sample, Some(sleep_index - 1));
+        }
+        let slept = sleep_sample.expect("the box slept before the swap");
+        assert!(swap_beat - slept >= 11);
         assert_eq!(
             [
                 rest.position[0].to_bits(),
