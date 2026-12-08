@@ -16,12 +16,18 @@ held after rate0 0
 saved type 1 range 20 arc 3.1415927 rate 0
 section sensor
 repeaters after hit-armed 1
+scene 2
+presence 00000000-0000-0000-0000-000000003333 at 12.5 50 23
+presence 00000000-0000-0000-0000-000000004444 at 100 200 23
 sweeps 1
 detects 1
 detect 0 key 00000000-0000-0000-0000-000000003333 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23
 repeaters after removal 0
 section no-sensor
 repeaters after miss-armed 1
+scene 2
+presence 00000000-0000-0000-0000-000000003333 at 12.5 50 23
+presence 00000000-0000-0000-0000-000000004444 at 100 200 23
 sweeps 1
 detects 0
 repeaters after removal 0

@@ -34,7 +34,15 @@
 //                    nothing. The sweep runs on the pin's process-wide
 //                    PhloxAsyncCmdHandlerThread, the real pump; the handler's
 //                    llSensorRemove ends it, and a window after the removal
-//                    proves no second sweep.
+//                    proves no second sweep. Each sweep section records the
+//                    scene presences the sweep ran over, read from the scene
+//                    and not from the recorder's constants, so the one detect
+//                    is the range filtering the far viewer out and not a
+//                    scene the far viewer was never in. The run releases its
+//                    repeaters on every exit, success and failure: the
+//                    harness's Dispose does not unregister the engine from
+//                    the pump, and a surviving repeat would sweep a dead
+//                    scene until the process exits.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt
 // and sensors.txt joined in that order.
@@ -1004,10 +1012,37 @@ internal static class Program
     /// record — the scheduler writes the record in the passes after the
     /// handler's last say — and the detect records are the posted event's own
     /// <c>DetectVars</c>, snapshotted by the tap when it first saw the event.
+    /// Each sweep section records the scene presences the sweep ran over —
+    /// the set <c>doAgentSensor</c> walks, read from the scene — beside what
+    /// the sweep posted, so the recording carries the far viewer the range
+    /// filtered out and not only the hit the detect names. The run releases
+    /// its repeaters on every exit, success and failure: the harness's
+    /// Dispose does not unregister the engine from the process-wide pump
+    /// (<c>PhloxEngine.Close</c> is empty and <c>AsyncCommandManager.Shutdown</c>
+    /// rides <c>RemoveRegion</c>, which the harness never calls), so a failure
+    /// after a repeat was armed would leave the pump sweeping a dead scene.
     /// </summary>
     private static string RunSensors(string revision, bool yengine)
     {
         using var h = DriveHarness(yengine);
+        UUID item = UUID.Zero;
+        try
+        {
+            return RecordSensors(h, revision, ref item);
+        }
+        finally
+        {
+            ReleaseSensorRepeaters(h, item);
+        }
+    }
+
+    /// <summary>
+    /// The recording itself. <paramref name="item"/> is the script's id as it
+    /// is rez'd, handed back through the reference so <see cref="RunSensors"/>
+    /// can release the item's repeaters even when this throws.
+    /// </summary>
+    private static string RecordSensors(SchedulerHarness h, string revision, ref UUID item)
+    {
         var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
         {
             Name = PrimName,
@@ -1023,7 +1058,7 @@ internal static class Program
         Viewer(h, NearId, NearAt);
         Viewer(h, FarId, FarAt);
 
-        UUID item = h.RezScriptInto(part, SensorsScript);
+        item = h.RezScriptInto(part, SensorsScript);
         var tap = new EventTap(h, item);
         SensorRepeat plugin = h.Engine.AsyncCommands.SensorRepeatPlugin;
 
@@ -1102,6 +1137,11 @@ internal static class Program
             "a second sensor event posted after the removal");
         int sensorSweeps = tap.DetectsOf(SupportedEventList.Events.SENSOR).Count;
         Require(plugin.RepeatersFor(item) == 0, "the repeater survived the handler's llSensorRemove");
+        // The scene the sweep ran over, as the scene held it: the presence set
+        // doAgentSensor walks. Recorded beside what the sweep posted, so the
+        // one detect is the range filtering the far viewer out and not a scene
+        // the far viewer was never in.
+        List<(UUID Id, Vector3 At)> hitScene = ScenePresences(h);
 
         // The miss: the same repeat path with a range nothing is within, so the
         // sweep posts no_sensor with no detect records. The sleep and the wait
@@ -1127,6 +1167,7 @@ internal static class Program
             "a second no_sensor event posted after the removal");
         int missSensorSweeps = tap.DetectsOf(SupportedEventList.Events.NO_SENSOR).Count;
         Require(plugin.RepeatersFor(item) == 0, "the repeater survived the handler's llSensorRemove");
+        List<(UUID Id, Vector3 At)> missScene = ScenePresences(h);
 
         Require(h.RunStateOf(item) == "Waiting", "the sensor script is " + h.RunStateOf(item));
         int heldEnd = plugin.RepeaterCount;
@@ -1151,6 +1192,8 @@ internal static class Program
         Line(sb, "saved " + savedRate0);
         Line(sb, "section sensor");
         Line(sb, "repeaters after hit-armed " + hitArmed);
+        Line(sb, "scene " + hitScene.Count);
+        foreach (var (id, at) in hitScene) Line(sb, "presence " + id + " at " + V(at));
         Line(sb, "sweeps " + sensorSweeps);
         Line(sb, "detects " + hitSweeps[0].Length);
         for (int d = 0; d < hitSweeps[0].Length; d++)
@@ -1160,6 +1203,8 @@ internal static class Program
         Line(sb, "repeaters after removal " + plugin.RepeatersFor(item));
         Line(sb, "section no-sensor");
         Line(sb, "repeaters after miss-armed " + missArmed);
+        Line(sb, "scene " + missScene.Count);
+        foreach (var (id, at) in missScene) Line(sb, "presence " + id + " at " + V(at));
         Line(sb, "sweeps " + missSensorSweeps);
         Line(sb, "detects " + missSweeps[0].Length);
         Line(sb, "repeaters after removal " + plugin.RepeatersFor(item));
@@ -1168,6 +1213,57 @@ internal static class Program
         Line(sb, "queue " + tap.Queue().Count);
         Line(sb, "repeaters after end " + heldEnd);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The scene presences as the sweep's own query reads them —
+    /// <c>doAgentSensor</c> walks <c>World.GetScenePresences</c>
+    /// (SensorRepeat.cs) — each one's id and position as the scene holds it,
+    /// sorted by id so the recording is stable across runs. The sweep runs
+    /// over this set, so each sweep section records it beside what the sweep
+    /// posted: the recording carries the far viewer the range filtered out,
+    /// and the scene is what the recording says it was, not the recorder's
+    /// constants.
+    /// </summary>
+    private static List<(UUID Id, Vector3 At)> ScenePresences(SchedulerHarness h)
+    {
+        var presences = new List<(UUID, Vector3)>();
+        foreach (ScenePresence p in h.Scene.GetScenePresences())
+            presences.Add((p.UUID, p.AbsolutePosition));
+        presences.Sort((a, b) => string.CompareOrdinal(a.Item1.ToString(), b.Item1.ToString()));
+        return presences;
+    }
+
+    /// <summary>
+    /// The run's repeater release, on every exit — success and failure. The
+    /// harness's Dispose does not unregister the engine from the process-wide
+    /// pump (<c>PhloxEngine.Close</c> is empty and
+    /// <c>AsyncCommandManager.Shutdown</c> rides <c>RemoveRegion</c>, which the
+    /// harness never calls), so a failure after the hit or the miss repeat was
+    /// armed would leave a rate-2 repeater that the pump keeps sweeping a dead
+    /// scene with — posting into a disposed scheduler — until the process
+    /// exits. The engine's own unload path ends the item's repeats
+    /// (<c>AsyncCommandManager.RemoveScript</c> into
+    /// <c>SensorRepeat.RemoveScript</c>), and the run then holds none, as the
+    /// success path's leak check requires. A cleanup failure quotes on stderr
+    /// and never masks the run's own exception.
+    /// </summary>
+    private static void ReleaseSensorRepeaters(SchedulerHarness h, UUID item)
+    {
+        try
+        {
+            SensorRepeat plugin = h.Engine.AsyncCommands.SensorRepeatPlugin;
+            int held = plugin.RepeaterCount;
+            if (held == 0)
+                return;
+            plugin.RemoveScript(item);
+            held = plugin.RepeaterCount;
+            Require(held == 0, "the sensor cleanup left " + held + " repeaters held");
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("script oracle: the sensor repeater cleanup failed: " + e);
+        }
     }
 
     /// <summary>

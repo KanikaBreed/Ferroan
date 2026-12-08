@@ -14,8 +14,15 @@
 //! (`repeaters after rate0 0`), the repeat's own sweep posts `sensor` with
 //! one detect record per hit (`sweeps 1`, `detects 1`, the `detect` line
 //! naming the near viewer at the near viewer's position), and a sweep whose
-//! range finds nothing posts `no_sensor` with none (`detects 0`). The sweep
-//! runs on the pump thread and is a scene query, not a physics cast; the
+//! range finds nothing posts `no_sensor` with none (`detects 0`). Each sweep
+//! section also records the scene presences the sweep ran over — the set the
+//! pin's own query walks (`SensorRepeat.doAgentSensor` over
+//! `World.GetScenePresences`), read from the scene beside what the sweep
+//! posted, in the `scene` and `presence` lines — so the one detect is the
+//! range filtering the far viewer out and not a scene the far viewer was
+//! never in, and the empty sweep is both viewers standing outside the
+//! smaller range. The sweep runs on the pump thread and is a scene query,
+//! not a physics cast; the
 //! handler's `llSensorRemove` ends it, and the sweep count is taken after a
 //! window longer than the rate, so a repeater that survived would post a
 //! second event inside the window and change the count.
@@ -74,9 +81,31 @@ mod tests {
             .collect()
     }
 
+    /// A recorded position: three floats in the recorder's `R` format.
+    fn parse_position(text: &str) -> [f32; 3] {
+        let parts: Vec<&str> = text.split(' ').collect();
+        assert_eq!(parts.len(), 3, "the position is not three floats: {text}");
+        [
+            parts[0].parse().unwrap(),
+            parts[1].parse().unwrap(),
+            parts[2].parse().unwrap(),
+        ]
+    }
+
+    /// The distance between two recorded positions.
+    fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+
     /// P4.19d's sensor recording against the row: one repeater, a rate of 0
     /// removing it, `sensor` with one detect record per hit, and `no_sensor`
-    /// with none. The expected values are the recording; every count and
+    /// with none, each sweep run over a scene the recording itself shows
+    /// holding both viewers — so the one detect is the range filtering the
+    /// far viewer out, and the empty sweep is both standing outside the
+    /// smaller range. The expected values are the recording; every count and
     /// record line is the engine's own observation.
     #[test]
     fn the_sensor_recording_matches_the_p4_19d_row() {
@@ -99,10 +128,12 @@ mod tests {
         let mut pin = None;
         let mut engine = None;
         let mut script_hash = None;
-        let mut prim = None;
+        let mut prim: Option<(String, String, String)> = None;
         let mut near: Option<(String, String)> = None;
-        let mut far: Option<String> = None;
+        let mut far: Option<(String, String)> = None;
         let mut section = String::new();
+        let mut scenes: Vec<(String, i64)> = Vec::new();
+        let mut presences: Vec<(String, String, String)> = Vec::new();
         let mut repeaters: Vec<(String, String, i64)> = Vec::new();
         let mut held: Vec<(String, String, i64)> = Vec::new();
         let mut saved: Vec<Vec<String>> = Vec::new();
@@ -120,13 +151,25 @@ mod tests {
                 ["engine", name] => engine = Some(*name),
                 ["script", hash] => script_hash = Some(*hash),
                 ["prim", "Prim", source, "owner", owner, "at", ..] => {
-                    prim = Some(((*source).to_owned(), (*owner).to_owned()))
+                    let position = line.split_once(" at ").unwrap().1;
+                    prim = Some((
+                        (*source).to_owned(),
+                        (*owner).to_owned(),
+                        position.to_owned(),
+                    ))
                 }
                 ["viewer", "near", id, "at", ..] => {
                     let position = line.split_once(" at ").unwrap().1;
                     near = Some(((*id).to_owned(), position.to_owned()))
                 }
-                ["viewer", "far", id, "at", ..] => far = Some((*id).to_owned()),
+                ["viewer", "far", id, "at", ..] => {
+                    let position = line.split_once(" at ").unwrap().1;
+                    far = Some(((*id).to_owned(), position.to_owned()))
+                }
+                ["scene", count] => scenes.push((section.clone(), count.parse().unwrap())),
+                ["presence", id, "at", x, y, z] => {
+                    presences.push((section.clone(), (*id).to_owned(), format!("{x} {y} {z}")))
+                }
                 ["section", name] => section = (*name).to_owned(),
                 ["repeaters", "after", "end", count] => held_end = Some(count.parse().unwrap()),
                 ["repeaters", "after", step, count] => {
@@ -168,14 +211,14 @@ mod tests {
         // The detect record below must name the near viewer and stand at the
         // near viewer's position, so those are compared as the recording
         // wrote them, not as constants the recorder supplied.
-        let (source, owner) = prim.expect("the recording names no prim");
+        let (source, owner, prim_pos) = prim.expect("the recording names no prim");
         assert!(
             looks_like_key(&source),
             "the prim id is not a key: {source}"
         );
         assert!(looks_like_key(&owner), "the owner id is not a key: {owner}");
         let (near_id, near_pos) = near.expect("the recording names no near viewer");
-        let far_id = far.expect("the recording names no far viewer");
+        let (far_id, far_pos) = far.expect("the recording names no far viewer");
         assert!(
             looks_like_key(&near_id),
             "the near viewer id is not a key: {near_id}"
@@ -184,12 +227,67 @@ mod tests {
             looks_like_key(&far_id),
             "the far viewer id is not a key: {far_id}"
         );
+        assert_ne!(
+            near_id, far_id,
+            "the two viewer lines name one viewer, so the far one proves nothing"
+        );
         let near_position: Vec<&str> = near_pos.split(' ').collect();
         assert_eq!(
             near_position.len(),
             3,
             "the near viewer line holds no position: {near_pos}"
         );
+        let far_position: Vec<&str> = far_pos.split(' ').collect();
+        assert_eq!(
+            far_position.len(),
+            3,
+            "the far viewer line holds no position: {far_pos}"
+        );
+
+        // The scene each sweep ran over, as the scene held it: the pin's own
+        // sweep query walks World.GetScenePresences (SensorRepeat.doAgentSensor),
+        // and each sweep section records that presence set beside what the
+        // sweep posted. Both sections held exactly the two viewers the
+        // recording names, at the positions the viewer lines name — the scene
+        // is what the recording says it was, not the recorder's constants —
+        // so the hit's one detect record is the range filtering the far viewer
+        // out of the sweep: a sweep over a scene without the far viewer would
+        // post the same detect line and could not show the filter.
+        assert_eq!(
+            scenes,
+            [("sensor".to_owned(), 2), ("no-sensor".to_owned(), 2)],
+            "a sweep section does not record the scene it ran over"
+        );
+        for name in ["sensor", "no-sensor"] {
+            let mut ids: Vec<&str> = presences
+                .iter()
+                .filter(|(section_name, ..)| section_name == name)
+                .map(|(_, id, _)| id.as_str())
+                .collect();
+            ids.sort();
+            let mut expected = [near_id.as_str(), far_id.as_str()];
+            expected.sort();
+            assert_eq!(
+                ids, expected,
+                "the {name} sweep did not run over the two viewers the recording names"
+            );
+            for (section_name, id, position) in &presences {
+                if section_name != name {
+                    continue;
+                }
+                let named = if id == &near_id {
+                    near_pos.as_str()
+                } else if id == &far_id {
+                    far_pos.as_str()
+                } else {
+                    panic!("the {name} scene holds a presence the recording does not name: {id}");
+                };
+                assert_eq!(
+                    position, named,
+                    "the {name} scene holds {id} at a position the viewer line does not name"
+                );
+            }
+        }
 
         // One repeater, a re-arm that replaces it, and a rate of 0 that removes
         // it: the plugin's own counts, phase by phase, in the order the phases
@@ -328,6 +426,36 @@ mod tests {
             detect[8..].join(" "),
             near_pos,
             "the detect position is not the near viewer's"
+        );
+
+        // The ranges the two repeats arm with, from the calls sensors.lsl
+        // holds (asserted against the script below, and tied to the run by
+        // its hash): the hit repeat's 20.0 and the miss repeat's 2.0. The
+        // positions are the scene's own — the presence lines above, which
+        // match the viewer lines — so these are the distances the sweep's
+        // query saw: the near viewer stands inside the hit range and is the
+        // one detect record, the far viewer stands outside it and is filtered
+        // by range rather than absent, and both stand outside the miss range,
+        // which is the no_sensor with none.
+        const HIT_RANGE: f32 = 20.0;
+        const MISS_RANGE: f32 = 2.0;
+        let prim_at = parse_position(&prim_pos);
+        let near_at = parse_position(&near_pos);
+        let far_at = parse_position(&far_pos);
+        let near_distance = distance(prim_at, near_at);
+        let far_distance = distance(prim_at, far_at);
+        assert!(
+            near_distance <= HIT_RANGE,
+            "the near viewer stands {near_distance} m from the prim, outside the hit range"
+        );
+        assert!(
+            far_distance > HIT_RANGE,
+            "the far viewer stands {far_distance} m from the prim, inside the hit range, \
+             so the one detect would not be the range filtering it out"
+        );
+        assert!(
+            near_distance > MISS_RANGE && far_distance > MISS_RANGE,
+            "a viewer stands inside the miss range, so the empty sweep would not be the range"
         );
 
         // The events ran in the order the phases drove them: the state entry,
