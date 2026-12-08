@@ -90,7 +90,11 @@ fn runs_ok(name: &str) {
     let run = worker.run_conformance(&script).unwrap_or_else(|error| {
         panic!("{name} did not pass: {error}");
     });
-    assert_eq!(run.result, b"OK", "{name} did not return OK");
+    assert!(
+        run.matches(b"OK"),
+        "{name} did not return OK, recorded {:?}",
+        run.result
+    );
     worker.stop().unwrap();
 }
 
@@ -138,12 +142,13 @@ fn slfunctions_passes_with_ok() {
     runs_ok("slfunctions.lua");
 }
 
-// The three review fixes below are regression tests for the pinned rule the
-// four cases above cannot show on their own: each pinned script returns one
-// `OK`, so none of them tells the first value from the last, and none reaches
-// the result cap or the integer helper's conversion. The scripts are test
-// literals; the pinned rule they prove is `tests/SLConformance.test.cpp` at
-// the same pin: the compare reads `lua_tostring(L, -1)` (342-344), and
+// The review fixes below are regression tests for the pinned rules the four
+// cases above cannot show on their own: each pinned script returns one `OK`,
+// so none of them tells the first value from the last, none reaches the
+// result cap, none carries an embedded NUL, and none reaches the integer
+// helper's conversion. The scripts are test literals; the pinned rules they
+// prove are all in `tests/SLConformance.test.cpp` at the same pin: the
+// compare reads `lua_tostring(L, -1)` as a C string (342-344), and
 // `lua_test_integer` (138-145) is the helper the fix hardens.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
@@ -190,6 +195,62 @@ fn an_overlong_result_is_refused_before_the_copy() {
         before + 1,
         "this call's own refusal left exactly one readout on {SCRIPT_CONFORMANCE_RESULT}: \
          {before} -> {after}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The pinned compare builds its `std::string` from the `const char*` the VM
+/// hands back, so it reads the value up to the first NUL byte. A last value
+/// carrying an embedded NUL therefore passes on the bytes before it, while
+/// the record keeps every byte.
+#[test]
+fn an_embedded_nul_compares_as_the_bytes_before_it() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(b"return \"NO\", \"OK\" .. string.char(0) .. \"NO\"\n")
+        .expect("the embedded-NUL chunk runs");
+    // The record is the value the chunk returned, whole.
+    assert_eq!(run.result, b"OK\0NO", "the record keeps every byte");
+    // The pinned compare reads it up to the NUL, so the case passes.
+    assert!(
+        run.matches(b"OK"),
+        "the pinned compare reads up to the first NUL"
+    );
+    // The bytes after the NUL take no part in the verdict.
+    assert!(!run.matches(b"NO"), "the bytes past the NUL do not win");
+    // The same shape the wrong way round fails, which is what makes the pass
+    // above a real compare and not a truncation that always wins.
+    let reversed = worker
+        .run_conformance(b"return \"NO\", \"NO\" .. string.char(0) .. \"OK\"\n")
+        .expect("the reversed chunk runs");
+    assert!(!reversed.matches(b"OK"), "the reversed chunk must not pass");
+    // A NUL at the front reads as nothing at all.
+    let leading = worker
+        .run_conformance(b"return string.char(0) .. \"OK\"\n")
+        .expect("the leading-NUL chunk runs");
+    assert_eq!(leading.result, b"\0OK", "the record keeps the leading NUL");
+    assert!(!leading.matches(b"OK"), "a leading NUL reads as nothing");
+    // A value with no NUL compares whole, as the four pinned cases do.
+    let plain = worker
+        .run_conformance(b"return \"OK\"\n")
+        .expect("the plain chunk runs");
+    assert!(plain.matches(b"OK"), "a plain value compares whole");
+    worker.stop().unwrap();
+}
+
+/// The cap bounds the full value, not the bytes the pinned compare reads: a
+/// value whose prefix is short and whose whole length is past the cap is
+/// still refused before the copy.
+#[test]
+fn the_cap_still_bounds_the_full_value() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(b"return \"OK\" .. string.char(0) .. string.rep(\"x\", 5000)\n")
+        .expect_err("the 5,004-byte value is past the 4,096-byte cap");
+    let text = error.to_string();
+    assert!(
+        text.contains("record cap"),
+        "the refusal names the cap: {text}"
     );
     worker.stop().unwrap();
 }

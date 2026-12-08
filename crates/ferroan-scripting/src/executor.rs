@@ -1131,10 +1131,42 @@ const CONFORMANCE_RESULT_BYTES: usize = 4096;
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConformanceRun {
-    /// The bytes the chunk's last returned value held. Empty when that value
-    /// was no string or number; the bare VM's `REQUIRE(lua_isstring)` fails
-    /// that case, and so does a compare against the expected result.
+    /// The bytes the chunk's last returned value held, every one of them.
+    /// Empty when that value was no string or number; the bare VM's
+    /// `REQUIRE(lua_isstring)` fails that case, and so does a compare against
+    /// the expected result. The value keeps bytes past an embedded NUL, and
+    /// `script.conformance-result` bounds this full length; the verdict is
+    /// [`ConformanceRun::matches`], which reads the value the way the pinned
+    /// suite reads it.
     pub result: Vec<u8>,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceRun {
+    /// Whether the recorded value passes the pinned comparison against
+    /// `expected`.
+    ///
+    /// `tests/SLConformance.test.cpp` at the pin compares
+    /// `std::string(lua_tostring(L, -1))` with `std::string("OK")` (344).
+    /// That `std::string` constructor takes the `const char*` the VM hands
+    /// back — `lua_tolstring` returns the value's own buffer, `svalue(o)`
+    /// (`VM/src/lapi.cpp` 548-565) — so it reads the value up to its first
+    /// NUL byte. A last value carrying an embedded NUL therefore compares as
+    /// the bytes before it, and the bytes after it take no part in the
+    /// verdict: `"OK" .. string.char(0) .. "NO"` reads as `"OK"` and passes,
+    /// while `"NO" .. string.char(0) .. "OK"` reads as `"NO"` and fails.
+    ///
+    /// This is the comparison, not the record. `result` keeps every byte and
+    /// the cap still bounds the full length, so a value whose prefix is short
+    /// and whose whole length is past the cap is still refused.
+    pub fn matches(&self, expected: &[u8]) -> bool {
+        let end = self
+            .result
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.result.len());
+        self.result[..end] == *expected
+    }
 }
 
 /// Run one conformance script on the Executor host through the shim.
