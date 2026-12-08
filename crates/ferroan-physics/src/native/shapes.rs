@@ -4,14 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// Ported from JoltPhysicsBackend.cs (CreateConvexHullShape 1743-1756,
-// CreateMeshShape 1758-1790, CreateCompoundShape 1792-1834,
-// CreateHullCompoundShape 1836-1864, AddShapeRef 1991-1995, ReleaseShape
-// 1997-2014, RequireCooked 2016-2027, IsLive 2029-2031, RegisterShape
-// 2047-2052, GetShapeVolume 2693-2701, HandleTable 5388-5486 and
-// JoltShapeRecord 5517-5528), IPhysicsBackend.cs (ShapeId 64-76 and
-// CompoundChild 236-243) and PrimHullCells.cs (CookCompound 445-473, the
-// release order the cell tests follow), KanikaBreed/OpenSim-Tranquillity
+// Ported from JoltPhysicsBackend.cs (Dispose 1364-1372,
+// CreateConvexHullShape 1743-1756, CreateMeshShape 1758-1790,
+// CreateCompoundShape 1792-1834, CreateHullCompoundShape 1836-1864,
+// AddShapeRef 1991-1995, ReleaseShape 1997-2014, RequireCooked
+// 2016-2027, IsLive 2029-2031, RegisterShape 2047-2052,
+// GetShapeVolume 2693-2701, HandleTable 5388-5486 and JoltShapeRecord
+// 5517-5528), IPhysicsBackend.cs (ShapeId 64-76 and CompoundChild
+// 236-243) and PrimHullCells.cs (CookCompound 445-473, the release
+// order the cell tests follow), KanikaBreed/OpenSim-Tranquillity
 // at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
