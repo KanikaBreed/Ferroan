@@ -2312,8 +2312,14 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, i
             // and running the script under another case's environment is
             // worse than refusing it: the OoM environment is a superset of
             // the values one, so a script can return its expected result
-            // under the wrong environment and the drift stays silent.
-            write_cstr(err, err_cap, "unknown conformance case");
+            // under the wrong environment and the drift stays silent. The
+            // text differs from the entry's range check above, which
+            // refuses a caller's out-of-range value before this try block:
+            // this arm guards internal drift, and the shared text would
+            // leave the range check untested — deleting it would let a
+            // refused value reach init_builtins and the compile first and
+            // still read the same.
+            write_cstr(err, err_cap, "unwired conformance case");
             return 1;
         }
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);

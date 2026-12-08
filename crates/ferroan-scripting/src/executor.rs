@@ -1992,7 +1992,11 @@ seen = 1
     /// the source. The refusal returns before `init_builtins`, the
     /// environment and any VM call, so this test's thread reaches no engine
     /// state; the ordinary path stays on the script thread through
-    /// `run_conformance`.
+    /// `run_conformance`. The switch's later `default:` arm — which guards
+    /// internal drift, not the caller — refuses with a distinct text, "unwired
+    /// conformance case", so this test pins the early check: without it, a
+    /// refused value reaches the builtins and the compile first and the text
+    /// assertion below fails.
     #[cfg(feature = "conformance")]
     #[test]
     fn an_out_of_range_case_is_refused() {
