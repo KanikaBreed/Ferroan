@@ -125,6 +125,8 @@
 
 use std::rc::Rc;
 
+use ferroan_diag::{Kind as LimitKind, PHYSICS_VEHICLE_HALCYON_STEPS, drop_bound};
+
 use crate::vehicle_body::{MotorRunningState, VehicleBody};
 use crate::vehicle_laws::{self as laws, MIN_PHYSICS_TIMESTEP, VehicleSettings};
 use crate::vehicle_math::{self as om, Quat, Vec3, ZERO};
@@ -2320,7 +2322,7 @@ impl VehicleController {
         if timescale < laws::HOVER_MIN_TIMESTEP_SCALE {
             return;
         }
-        let due = steps_due(&mut self.hover_step_carry, f64::from(h));
+        let due = steps_due(&mut self.hover_step_carry, f64::from(h), "hover");
         if due == 0 {
             return;
         }
@@ -2961,7 +2963,7 @@ impl VehicleController {
         body: &dyn VehicleBody,
     ) -> Vec3 {
         let carried = self.linear_motor_carry;
-        let due = steps_due(&mut self.linear_motor_carry, f64::from(h));
+        let due = steps_due(&mut self.linear_motor_carry, f64::from(h), "linear-motor");
         if due == 0 {
             return ZERO;
         }
@@ -3432,7 +3434,7 @@ impl VehicleController {
         body: &dyn VehicleBody,
     ) -> Vec3 {
         let carried = self.angular_motor_carry;
-        let due = steps_due(&mut self.angular_motor_carry, f64::from(h));
+        let due = steps_due(&mut self.angular_motor_carry, f64::from(h), "angular-motor");
         if due == 0 {
             return ZERO;
         }
@@ -3793,15 +3795,41 @@ impl VehicleController {
     }
 }
 
+/// The most Halcyon steps (of 15 ms) one collision step runs, as the motor solver
+/// caps its panels. The count comes from the host's step length, so a step past the
+/// cap runs the cap and reports the drop (`physics.vehicle-halcyon-steps`) instead
+/// of looping the motor, hover and attractor laws without bound; the time past the
+/// cap is dropped, as the substep accumulator drops a heartbeat past its cap.
+const MAX_HALCYON_STEPS: i32 = 256;
+
 /// The number of Halcyon steps (of 15 ms) that fall due when `h` seconds are added to
 /// the time `carry` carries; the carry keeps the remainder. The small allowance keeps
 /// three steps of exactly 5 ms from being one rounding error short of a step.
-fn steps_due(carry: &mut f64, h: f64) -> i32 {
+/// `route` names the clock in the drop report. A non-finite `h` or carry would leave
+/// the carry non-finite forever, silently disabling every Halcyon sub-step, so it
+/// resets the carry and runs nothing this step.
+fn steps_due(carry: &mut f64, h: f64, route: &'static str) -> i32 {
+    if !h.is_finite() || !carry.is_finite() {
+        *carry = 0.0;
+        return 0;
+    }
     *carry += h;
     let due = (*carry / laws::HALCYON_STEP + 1e-6).floor() as i32;
-    if due > 0 {
-        *carry = om::dotnet_max(0.0, *carry - due as f64 * laws::HALCYON_STEP);
+    if due <= 0 {
+        return 0;
     }
+    if due > MAX_HALCYON_STEPS {
+        drop_bound(
+            PHYSICS_VEHICLE_HALCYON_STEPS,
+            LimitKind::Hard,
+            u64::try_from(MAX_HALCYON_STEPS).unwrap_or(u64::MAX),
+            due as u64,
+            route,
+        );
+        *carry = 0.0;
+        return MAX_HALCYON_STEPS;
+    }
+    *carry = om::dotnet_max(0.0, *carry - due as f64 * laws::HALCYON_STEP);
     due
 }
 
@@ -3874,6 +3902,7 @@ mod step_oracle {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::Mutex;
 
     // The script-level parameter codes the sequences set (VehicleConstants.cs at the
     // pin; the same values as vehicle_params' private P_* constants).
@@ -4915,5 +4944,55 @@ mod step_oracle {
             all.update(result.final_state.as_bytes());
         }
         assert_eq!(hex_bytes(&all.finalize()), digest, "the global digest");
+    }
+
+    /// The cap and the non-finite reset, at the clock itself.
+    #[test]
+    fn a_non_finite_step_resets_the_clock_carry() {
+        let mut carry = 1.5f64;
+        assert_eq!(super::steps_due(&mut carry, f64::NAN, "test"), 0);
+        assert_eq!(carry, 0.0);
+        // A normal step after the reset runs its due step again.
+        assert_eq!(super::steps_due(&mut carry, 0.02, "test"), 1);
+        assert!((carry - 0.005).abs() < 1e-12);
+        // A carry already made non-finite by another route is reset the same way.
+        let mut stuck = f64::NAN;
+        assert_eq!(super::steps_due(&mut stuck, 0.02, "test"), 0);
+        assert_eq!(stuck, 0.0);
+        // A step under one Halcyon step waits for its turn, as before.
+        let mut waiting = 0.0f64;
+        assert_eq!(super::steps_due(&mut waiting, 0.01, "test"), 0);
+        assert!((waiting - 0.01).abs() < 1e-12);
+    }
+
+    /// A step past the cap runs the cap and reports the drop, through the
+    /// controller's own entry point. Record the report before any other report of
+    /// this id: the ring keeps the first hit of an id in full for a minute.
+    #[test]
+    fn a_step_past_the_halcyon_cap_is_dropped_and_reported() {
+        static GUARD: Mutex<Option<String>> = Mutex::new(None);
+        let report = {
+            let mut slot = GUARD.lock().unwrap_or_else(|poison| poison.into_inner());
+            if slot.is_none() {
+                let mut rig = wind_rig_unflagged();
+                // 100 s of collision step: 6666 Halcyon steps would fall due.
+                rig.car.step_once(100.0, &mut rig.body);
+                *slot = Some(ferroan_diag::render());
+            }
+            slot.clone().expect("the cap report")
+        };
+        assert!(
+            report.contains(
+                "limit physics.vehicle-halcyon-steps hard drop configured=256 observed=6666"
+            ),
+            "{report}"
+        );
+        let metrics = ferroan_diag::metrics();
+        assert!(
+            metrics.contains(
+                "ferroan_limit_hits_total{limit=\"physics.vehicle-halcyon-steps\",action=\"drop\"}"
+            ),
+            "{metrics}"
+        );
     }
 }
