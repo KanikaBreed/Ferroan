@@ -8912,6 +8912,122 @@ mod tests {
         })
     }
 
+    /// The refusal guards the recording never exercises: the push-box cases
+    /// only ever send a finite force or impulse to a held dynamic body, so
+    /// nothing else pinned the contract the wiring row will rely on. A
+    /// non-finite force or impulse is refused with `Bounds` — C# counts and
+    /// drops it, the Rust caller hears the refusal — a body the scene does not
+    /// hold or that is not dynamic is refused with `Body` on the force and the
+    /// impulse (C#'s `TryResolveDynamic` resolves nothing there), and the locks
+    /// on a static body record and change nothing else: the byte is recorded,
+    /// the body stays static and massless, and the mass-property surgery never
+    /// runs.
+    #[test]
+    fn the_force_guards_refuse_what_the_recording_never_sends() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            // A dynamic box and a static box, both held.
+            let dyn_index = scene.add_scenario_box(
+                [0.5; 3],
+                [128.0, 128.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                true,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let dyn_id = scene.more_body_id(dyn_index).ok_or(NativeError::Body)?;
+            let stat_index = scene.add_scenario_box(
+                [0.5; 3],
+                [120.0, 120.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                false,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            let stat_id = scene.more_body_id(stat_index).ok_or(NativeError::Body)?;
+            scene.activate_more();
+            // An id this system never issued; not the invalid sentinel.
+            let unheld = 0x4000_0000;
+            // A non-finite force or impulse is refused with Bounds on a body
+            // the scene holds and that is dynamic.
+            for bad in [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+            ] {
+                assert_eq!(
+                    scene.apply_force(dyn_id, bad).unwrap_err(),
+                    NativeError::Bounds,
+                    "a non-finite force was not refused"
+                );
+                assert_eq!(
+                    scene.apply_impulse(dyn_id, bad).unwrap_err(),
+                    NativeError::Bounds,
+                    "a non-finite impulse was not refused"
+                );
+            }
+            // A finite force on the held dynamic body is accepted.
+            assert!(
+                scene.apply_force(dyn_id, [1.0, 0.0, 0.0]).is_ok(),
+                "a finite force on a held dynamic body was refused"
+            );
+            // A body the scene does not hold is refused with Body.
+            assert_eq!(
+                scene.apply_force(unheld, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "an unheld body's force was not refused"
+            );
+            assert_eq!(
+                scene.apply_impulse(unheld, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "an unheld body's impulse was not refused"
+            );
+            assert_eq!(
+                scene
+                    .set_body_rotation_locks(unheld, true, false, false)
+                    .unwrap_err(),
+                NativeError::Body,
+                "an unheld body's locks were not refused"
+            );
+            // A held body that is not dynamic refuses the force and the impulse
+            // with Body.
+            assert_eq!(
+                scene.apply_force(stat_id, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "a static body's force was not refused"
+            );
+            assert_eq!(
+                scene.apply_impulse(stat_id, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "a static body's impulse was not refused"
+            );
+            // The locks on a static body record and change nothing else.
+            assert!(
+                scene
+                    .set_body_rotation_locks(stat_id, true, true, true)
+                    .is_ok(),
+                "the locks on a static body were refused"
+            );
+            assert_eq!(
+                scene.more_bodies[stat_index].rotation_locks, 7,
+                "the static body's locks were not recorded"
+            );
+            assert!(
+                !scene.more_bodies[stat_index].dynamic,
+                "the static body became dynamic"
+            );
+            assert_eq!(
+                scene.more_bodies[stat_index].mass, 0.0,
+                "the static body gained a mass the surgery never set"
+            );
+            Ok(())
+        })
+    }
+
     /// The quiet case proves the two gates on the same drop the watched case
     /// steps: with no watcher every Begin carries no estimate and the Persist
     /// gate forwards nothing, while the watched drop estimates and persists.
