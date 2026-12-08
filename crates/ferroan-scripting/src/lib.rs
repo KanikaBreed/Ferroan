@@ -88,6 +88,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
