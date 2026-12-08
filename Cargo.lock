@@ -620,12 +620,14 @@ dependencies = [
 name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
+ "ferroan-config",
  "ferroan-diag",
  "ferroan-physics",
  "ferroan-protocol",
  "md-5",
  "serde_json",
  "sha2",
+ "tracing",
  "uuid",
 ]
 
