@@ -46,7 +46,10 @@
 //                    entry count, and for each element its llGetListEntryType
 //                    code and llList2String text. The `in` lines are the arguments
 //                    the tool passed to the script; the `out` and `elem` lines
-//                    are what the engine said.
+//                    are what the engine said. The run's culture is en-US, the
+//                    culture the pin region runs these under (Culture.cs 84);
+//                    the case list carries the capitalization and infinity cases
+//                    that read it.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt,
 // int.txt, int-kill.txt and parsestring2list.txt joined in that order.
@@ -1188,8 +1191,9 @@ internal static class Program
     // ── The iwParseString2List cases (P4.F2.8, Q362) ─────────────────────────
 
     /// One element of a list the case passes to the engine: an LSL string,
-    /// an LSL integer, an LSL float or an LSL vector. The float and vector
-    /// items are the typed delimiters the Q362 review's cases carry.
+    /// an LSL integer, an LSL float, a float an LSL expression makes at run
+    /// time, or an LSL vector. The float, expression and vector items are the
+    /// typed delimiters the Q362 review's cases carry.
     private readonly record struct IwItem(string Kind, string Text, int Number, float[] Components)
     {
         public static IwItem Str(string text) => new("str", text, 0, Array.Empty<float>());
@@ -1197,6 +1201,11 @@ internal static class Program
         public static IwItem Int(int number) => new("int", "", number, Array.Empty<float>());
 
         public static IwItem Float(float value) => new("float", "", 0, new[] { value });
+
+        /// A float the LSL expression <paramref name="expr"/> answers at run
+        /// time; <paramref name="value"/> is the f32 it answers, the number
+        /// the recorded token carries.
+        public static IwItem FloatExpr(string expr, float value) => new("float-expr", expr, 0, new[] { value });
 
         public static IwItem Vector(float x, float y, float z) =>
             new("vector", "", 0, new[] { x, y, z });
@@ -1235,9 +1244,9 @@ internal static class Program
         // The Q362 review cases (the fix round): the decomposed match of the
         // review's case A and its reverse A2, the ignorable tag letter of
         // case B, the astral delimiter of case C, the typed delimiters D and
-        // E, the typed spacer dedup F, and the invariant capitalization G
-        // and H. The engine's answers are the fixtures; the probes recorded
-        // the same shapes (docs/found/Q362.md).
+        // E, the typed spacer dedup F, and the capitalization G and H under
+        // the run's en-US culture. The engine's answers are the fixtures; the
+        // probes recorded the same shapes (docs/found/Q362.md).
         new(12, "decomposed-separator", "a\u00E9z", new[] { IwItem.Str("e\u0301") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
         new(13, "decomposed-source", "ae\u0301z", new[] { IwItem.Str("\u00E9") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
         new(14, "tag-separator", "abZY", new[] { IwItem.Str("a\U000E0001b") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
@@ -1250,11 +1259,44 @@ internal static class Program
             new[] { IwItem.Str("capitalize"), IwItem.Int(1) }),
         new(20, "capitalize-dotted-I", "\u0130stanbul", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
             new[] { IwItem.Str("capitalize"), IwItem.Int(2) }),
+        // The FIX 3 case: under the run's en-US culture an infinite float
+        // delimiter reads "\u221e" and matches inside the source, so the case
+        // splits into two. The LSL grammar has no float literal that saturates
+        // to an infinity \u2014 the compiler writes the word "Infinity", which the
+        // assembler reads as text \u2014 so the delimiter is the runtime cast
+        // (float)"1e999": the pin's ConvToFloat parses with invariant
+        // NumberStyles.Float and answers +inf without throwing (probed at
+        // Q362, docs/found/Q362.md).
+        new(21, "infinity-float-separator", "A\u221eB",
+            new[] { IwItem.FloatExpr("(float)\"1e999\"", float.PositiveInfinity) },
+            Array.Empty<IwItem>(), Array.Empty<IwItem>()),
     };
 
     private static string RunParseString2List(string revision, bool yengine)
     {
         string script = BuildParseString2ListScript();
+        // The pin region runs these cases under en-US — the culture its
+        // process sets (Culture.cs 84; ProcessSetupService.ApplyDefaults puts
+        // it on the current thread and on the default for new threads) — and
+        // so does this run: the harness and the script threads it starts see
+        // en-US, so the case mapping and the float text read it. The process
+        // default goes back to invariant after, as Main set it.
+        var enUs = new CultureInfo("en-US", false);
+        CultureInfo.CurrentCulture = enUs;
+        CultureInfo.DefaultThreadCurrentCulture = enUs;
+        try
+        {
+            return RecordParseString2List(script, revision, yengine);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        }
+    }
+
+    private static string RecordParseString2List(string script, string revision, bool yengine)
+    {
         using var h = new SchedulerHarness(withYEngine: yengine);
         RequireEngines(h, yengine);
         UUID item = h.RezScript(script);
@@ -1341,7 +1383,7 @@ internal static class Program
             : string.Join(",", items.Select(i => i.Kind switch
             {
                 "int" => "i" + i.Number.ToString(CultureInfo.InvariantCulture),
-                "float" => "f" + Bits(i.Components[0]),
+                "float" or "float-expr" => "f" + Bits(i.Components[0]),
                 "vector" => "v" + string.Concat(i.Components.Select(Bits)),
                 _ => "s" + (i.Text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(i.Text))),
             }));
@@ -1399,13 +1441,15 @@ internal static class Program
 
     /// <summary>
     /// One item as an LSL literal: a string, an integer, a float in the
-    /// round-trip form the grammar's FLOAT_LITERAL takes, or a vector in the
-    /// grammar's vecLiteral form.
+    /// round-trip form the grammar's FLOAT_LITERAL takes, a vector in the
+    /// grammar's vecLiteral form, or the expression that makes a float at run
+    /// time (the grammar's cast).
     /// </summary>
     private static string LslItem(IwItem i) => i.Kind switch
     {
         "int" => i.Number.ToString(CultureInfo.InvariantCulture),
         "float" => LslFloat(i.Components[0]),
+        "float-expr" => i.Text,
         "vector" => "<" + string.Join(", ", i.Components.Select(LslFloat)) + ">",
         _ => LslString(i.Text),
     };

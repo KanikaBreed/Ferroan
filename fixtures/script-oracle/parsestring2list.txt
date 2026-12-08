@@ -1,6 +1,6 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script 9b7fa78c88c81cd795649e65c5722f40efcc2f084785c5a80eda1b5cc38905f5
+script 8c4ed8d79ab31ab3ddc9e9bec397ce4ff3d21e5fb509a89866b9b897307a8b88
 case 1 empty-source
 case 1 in src - seps s61 spacers s62 args -
 case 1 out 0
@@ -112,4 +112,9 @@ case 19 elem 0 3 53545241c39f45
 case 20 capitalize-dotted-I
 case 20 in src c4b07374616e62756c seps s2c spacers - args s6361706974616c697a65,i2
 case 20 out 1
-case 20 elem 0 3 c4b07374616e62756c
+case 20 elem 0 3 697374616e62756c
+case 21 infinity-float-separator
+case 21 in src 41e2889e42 seps f7f800000 spacers - args -
+case 21 out 2
+case 21 elem 0 3 41
+case 21 elem 1 3 42

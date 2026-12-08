@@ -33,11 +33,17 @@
 //! inside `AutoCastString`, the regex `Encoding.CastToInt` reads through, and
 //! `LslConvert.FloatToInteger` under `GetLSLIntegerItem`.
 //!
-//! Every rule here was probed against .NET 10 with the invariant culture the
-//! pin's harness sets (`.scratch/probe`, `.scratch/probe2`, results in
-//! docs/found/Q362.md). The harness culture is the reason [`try_parse_float`]
-//! accepts the words "nan" and "infinity": the same call under en-US rejects
-//! "Infinity" (probe1), and `AutoCastString` runs under the current culture.
+//! Every rule here was probed against .NET 10 under the en-US culture the
+//! recording's harness sets for this row — the culture the pin region runs
+//! (`Culture.cs` 84, applied by `ProcessSetupService.cs` 32,35; the plan's
+//! question 5). The first probes ran under the invariant culture the harness
+//! carried then (`.scratch/probe`, `.scratch/probe2`); the en-US round
+//! (`.scratch/q362-enus-probe`) re-ran the full scans and found the search
+//! sets identical and the case maps differing at exactly U+0130 and U+0131,
+//! with the results in docs/found/Q362.md. `AutoCastString` runs under the
+//! current culture: under en-US [`try_parse_float`] accepts the words "nan"
+//! and "∞" (signed) and rejects "Infinity" — the invariant column of the
+//! probe tables is what recorded that rejection.
 
 use super::dotnet_tables::{
     CASE_LO, CASE_UP, IGNORABLE, REJECT_AFTER, case_map, decompose, in_ranges,
@@ -90,10 +96,12 @@ pub fn culture_target(ds: &[u16]) -> Vec<u32> {
 
 /// The scan half of the culture-aware `string.IndexOf` the delimiter search
 /// makes (`LSLSystemAPI.cs` 16530), as the pin's .NET 10 answers it on the
-/// invariant culture the oracle harness sets: the unit offset at which
-/// `target` — one entry's decoded, ignorable-free, canonically decomposed
-/// code points — first matches `source`, or `None`. Both arguments are UTF-16
-/// code units, the C# string's own indexing, and the answer is a unit offset.
+/// en-US culture the recording's harness sets — the full scans answered the
+/// same ignorable and reject-after sets under both cultures: the unit offset
+/// at which `target` — one entry's decoded, ignorable-free, canonically
+/// decomposed code points — first matches `source`, or `None`. Both arguments
+/// are UTF-16 code units, the C# string's own indexing, and the answer is a
+/// unit offset.
 ///
 /// The probed rules (docs/found/Q362.md records every probe and its
 /// answers):
@@ -244,28 +252,30 @@ pub fn culture_search(source: &[u16], target: &[u32], steps: &mut u64, cap: u64)
     None
 }
 
-/// `String.ToUpper()` under the invariant culture the recording carries
-/// (`ParseString2ListApply`, 16592): the probed per-code-point mapping in
-/// [`CASE_UP`](super::dotnet_tables::CASE_UP). The runtime's mapping is the
-/// simple one: ß stays ß, ﬁ stays ﬁ, and the two culture-sensitive points
-/// U+0130 and U+0131 stay themselves. Rust's full case mapping expands ß to
-/// "SS" and maps İ and ﬁ differently, which is why this is not
-/// `str::to_uppercase` (docs/found/Q362.md).
+/// `String.ToUpper()` under the en-US culture the recording's harness sets
+/// (`ParseString2ListApply`, 16592; `Culture.cs` 84): the probed
+/// per-code-point mapping in [`CASE_UP`](super::dotnet_tables::CASE_UP). The
+/// runtime's mapping is the simple one: ß stays ß, ﬁ stays ﬁ, U+0130 stays
+/// U+0130, and U+0131 uppercases to "I" — the one place the full scan found
+/// en-US differing from the invariant culture's table. Rust's full case
+/// mapping expands ß to "SS" and maps İ and ﬁ differently, which is why this
+/// is not `str::to_uppercase` (docs/found/Q362.md).
 pub fn to_upper(text: &str) -> String {
     text.chars()
         .map(|c| char::from_u32(case_map(CASE_UP, c as u32)).unwrap_or(c))
         .collect()
 }
 
-/// `String.ToLower()` under the invariant culture: the [`CASE_LO`] mapping,
-/// with the same notes as [`to_upper`].
+/// `String.ToLower()` under the en-US culture: the [`CASE_LO`] mapping, with
+/// the same notes as [`to_upper`] — U+0130 lowercases to a plain "i" (the
+/// scan found no combining dot in the answer) and U+0131 stays itself.
 pub fn to_lower(text: &str) -> String {
     text.chars()
         .map(|c| char::from_u32(case_map(CASE_LO, c as u32)).unwrap_or(c))
         .collect()
 }
 
-/// Whether `text` equals the already-lowercase `target` under the invariant
+/// Whether `text` equals the already-lowercase `target` under the en-US
 /// `ToLower`, without building the lowered copy. The mapping is the simple
 /// per-code-point one ([`CASE_LO`]), so comparing the mapped code points is
 /// exactly comparing the lowered strings.
@@ -360,29 +370,35 @@ pub fn try_parse_integer(text: &str) -> Option<i32> {
 }
 
 /// `float.TryParse(text, out f)` as `AutoCastString` 16602 calls it, under
-/// the invariant culture the pin's harness sets: the default styles (Float
-/// and AllowThousands), so the integer part may carry ',' grouping that is
-/// ignored without validation (probe2: "1,234.5" 1234.5, "1,,2" 12, "1," 1,
-/// ",1" false), one fractional part of digits only (probe2: "1.234,56e7"
-/// false), an optional exponent with at least one digit (probe1: "1e" false),
-/// at least one digit overall, and the words "nan" and "infinity"
-/// case-insensitively with an optional sign (probe1/probe2: "NaN" true,
-/// "inf" false, "+Infinity" true; en-US rejects "Infinity", which is why this
-/// is the invariant shape). An overflow answers the infinity (probe1: "1e39"
-/// Infinity), as Rust's parse does too.
+/// the en-US culture the recording's harness sets (the pin region's,
+/// `Culture.cs` 84): the default styles (Float and AllowThousands), so the
+/// integer part may carry ',' grouping that is ignored without validation
+/// (probe2: "1,234.5" 1234.5, "1,,2" 12, "1," 1, ",1" false — the en-US
+/// probe answers the same rows), one fractional part of digits only (probe2:
+/// "1.234,56e7" false), an optional exponent with at least one digit
+/// (probe1: "1e" false), at least one digit overall, and the culture's
+/// special symbols: the word "nan" case-insensitively, and the infinity
+/// symbol "∞" (U+221E) with an optional sign (en-US probe: "NaN" true,
+/// "∞"/"+∞"/"-∞" true, "Inf" false — and the word "Infinity" is false under
+/// en-US, the invariant column of the probe table being what recorded that
+/// rejection). An overflow answers the infinity (probe1: "1e39" Infinity),
+/// as Rust's parse does too.
 ///
 /// The trim is Rust's Unicode whitespace where .NET trims its own; the probe
-/// agrees on the characters it carries ("\t5" 5, " 5.5 " 5.5).
+/// agrees on the characters it carries ("\t5" 5, " 5.5 " 5.5), and on the one
+/// it does not: NBSP is not white to the parser (" 5" false under both
+/// cultures, docs/found/Q362.md records the divergence).
 pub fn try_parse_float(text: &str) -> Option<f32> {
     parse_float(text, true, true)
 }
 
 /// The component parse the OpenMetaverse `TryParse` walkers make
 /// (`Vector3.cs` 956 and friends, `Quaternion.cs` 1225 and friends):
-/// NumberStyles.Float under `Utils.EnUsCulture`, so no grouping and no words
-/// — the probe shows en-US rejecting "Infinity" even under the default
-/// styles, and the component path was not probed for words; a word component
-/// is outside the recording and documented in docs/found/Q362.md.
+/// NumberStyles.Float under `Utils.EnUsCulture`, so no grouping. The probe
+/// shows en-US accepting "NaN" and the "∞" symbols even under NumberStyles.Float,
+/// so a word component answers a float in C# and `None` here; that divergence
+/// is recorded, not fixed (docs/found/Q362.md), and the recording carries no
+/// word component.
 pub fn try_parse_float_component(text: &str) -> Option<f32> {
     parse_float(text, false, false)
 }
@@ -403,7 +419,12 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
         if lower == "nan" {
             return Some(f32::NAN);
         }
-        if lower == "infinity" {
+        // The en-US PositiveInfinitySymbol is "∞" (U+221E), and the sign
+        // above is already consumed: "∞", "+∞" and "-∞" answer the two
+        // infinities. The word "infinity" is not a symbol under en-US and
+        // .NET rejects it (the en-US probe; the invariant shape kept the
+        // word until the recording's culture moved).
+        if rest == "\u{221E}" {
             return Some(if neg {
                 f32::NEG_INFINITY
             } else {
@@ -704,7 +725,8 @@ mod tests {
     /// culture-aware IndexOf answers on the ignorable shapes — delimiters
     /// whose ignorable characters run past the end of the source, the
     /// vacuous all-ignorable match, the empty source the walk reaches
-    /// mid-walk, and the astral offsets the UTF-16 walk makes.
+    /// mid-walk, and the astral offsets the UTF-16 walk makes. Every row
+    /// re-answered the same under the en-US culture the recording runs under.
     #[test]
     fn the_index_of_probes_answer_the_same() {
         let cases: &[(&str, &str, Option<usize>)] = &[
@@ -756,13 +778,14 @@ mod tests {
     }
 
     /// The canonical-decomposition model, every row measured on the pin's
-    /// .NET 10 under the invariant culture (review probe Part I, fixprobe2
-    /// Part X, verify probe Part Y2; docs/found/Q362.md): a precomposed
-    /// code point matches its decomposition and the reverse, a Hangul
-    /// syllable matches its jamo, a match may not end with an unconsumed
-    /// decomposition or with a rejecting code point after it, ignorables do
-    /// not reject, and case, ligatures, the micro sign and the compatibility
-    /// forms stay distinct.
+    /// .NET 10 (review probe Part I, fixprobe2 Part X, verify probe Part Y2)
+    /// and re-measured under the en-US culture the recording runs under in
+    /// the 2026-12-08 round, every row answering the same (docs/found/Q362.md):
+    /// a precomposed code point matches its decomposition and the reverse, a
+    /// Hangul syllable matches its jamo, a match may not end with an
+    /// unconsumed decomposition or with a rejecting code point after it,
+    /// ignorables do not reject, and case, ligatures, the micro sign and the
+    /// compatibility forms stay distinct.
     #[test]
     fn the_decomposed_comparison_answers_like_the_runtime() {
         let cases: &[(&str, &str, Option<usize>)] = &[
@@ -835,7 +858,8 @@ mod tests {
     /// fixprobe2 Part S: every code point of the earlier table's claims is
     /// skipped between "a" and "b" and on the delimiter side, every probed
     /// non-ignorable one stops the match. The full 962-code-point table's
-    /// shape is asserted in dotnet_tables.rs.
+    /// shape is asserted in dotnet_tables.rs, and the en-US round re-scanned
+    /// every code point under the recording's culture: the same 962.
     #[test]
     fn the_probed_ignorable_set_is_the_one_implemented() {
         let ignorable: &[u32] = &[
@@ -869,20 +893,22 @@ mod tests {
         }
     }
 
-    /// Review probe Part C: the invariant ToUpper/ToLower of the probed
-    /// strings, in code units. ß, ﬁ, ﬀ, İ, ı, ŀ, ǰ, ΐ and ﬅ stay
-    /// themselves; ẞ lowercases to ß and ſ, ǅ, ǃ, ａ and ẛ uppercase as the
-    /// table holds; ς and Σ map as Greek does. The en-US column differs at
-    /// exactly U+0130 (ToLower gives "i") and U+0131 (ToUpper gives "I"),
-    /// and the recording keeps the invariant answers (docs/found/Q362.md).
+    /// Review probe Part C and the en-US round: the ToUpper/ToLower of the
+    /// probed strings under the recording's culture, in code units. ß, ﬁ, ﬀ,
+    /// İ (upper), ı (lower), ŀ, ǰ, ΐ and ﬅ stay themselves; ẞ lowercases to
+    /// ß and ſ, ǅ, ǃ, ａ and ẛ uppercase as the table holds; ς and Σ map as
+    /// Greek does. The full scan under both cultures found en-US differing
+    /// from the invariant table at exactly U+0130 (ToLower gives a plain
+    /// "i", no combining dot) and U+0131 (ToUpper gives "I"); the recording
+    /// keeps the en-US answers (docs/found/Q362.md).
     #[test]
     fn the_case_mapping_probes_answer_the_same() {
         let cases: &[(&str, &str, &str)] = &[
-            // (input, invariant ToUpper, invariant ToLower)
+            // (input, en-US ToUpper, en-US ToLower)
             ("stra\u{DF}e", "STRA\u{DF}E", "stra\u{DF}e"),
-            ("\u{130}stanbul", "\u{130}STANBUL", "\u{130}stanbul"),
-            ("\u{130}", "\u{130}", "\u{130}"),
-            ("\u{131}", "\u{131}", "\u{131}"),
+            ("\u{130}stanbul", "\u{130}STANBUL", "istanbul"),
+            ("\u{130}", "\u{130}", "i"),
+            ("\u{131}", "I", "\u{131}"),
             ("\u{FB01}", "\u{FB01}", "\u{FB01}"),
             ("\u{FB00}", "\u{FB00}", "\u{FB00}"),
             ("\u{DF}", "\u{DF}", "\u{DF}"),
@@ -973,7 +999,11 @@ mod tests {
         }
     }
 
-    /// probe1/probe2: the float.TryParse answers under the default styles.
+    /// probe1/probe2 and the en-US round: the float.TryParse answers under
+    /// the default styles. The word rows are the en-US answers the recording
+    /// now runs under: "nan" stays, the word "infinity" is rejected (the
+    /// invariant columns of probe1 recorded it answering), and the "∞"
+    /// symbol answers the infinities with its sign.
     #[test]
     fn the_float_parse_probes_answer_the_same() {
         let cases: &[(&str, Option<f32>)] = &[
@@ -993,12 +1023,17 @@ mod tests {
             ("1,234,567,890", Some(1234567890.0)),
             ("1.234,56e7", None),
             ("1.2.3", None),
-            ("infinity", Some(f32::INFINITY)),
+            ("infinity", None),
             ("INF", None),
-            ("+Infinity", Some(f32::INFINITY)),
-            ("-Infinity", Some(f32::NEG_INFINITY)),
+            ("+Infinity", None),
+            ("-Infinity", None),
             ("NaN", Some(f32::NAN)),
             ("nan", Some(f32::NAN)),
+            ("NAN", Some(f32::NAN)),
+            ("\u{221E}", Some(f32::INFINITY)),
+            ("+\u{221E}", Some(f32::INFINITY)),
+            ("-\u{221E}", Some(f32::NEG_INFINITY)),
+            ("\u{221E}5", None),
             ("inf", None),
             (".e5", None),
             ("5.", Some(5.0)),
@@ -1104,8 +1139,8 @@ mod tests {
     }
 
     /// The args-name comparison must agree with building the lowered string,
-    /// including at the culture-sensitive points the tables hold and at the
-    /// invariant identity points (U+0130, U+0131, sharp s).
+    /// including at the culture-sensitive points the tables hold (U+0130 now
+    /// lowercases, U+0131 stays) and at the identity points (sharp s).
     #[test]
     fn the_lowered_name_comparison_agrees_with_the_lowered_string() {
         for text in [

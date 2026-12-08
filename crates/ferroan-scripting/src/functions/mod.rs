@@ -266,14 +266,14 @@ pub fn iw_parse_string2_list(
                 continue;
             }
         };
-        // 16472: ToLower() under the current culture — the invariant
-        // culture's simple per-code-point mapping (net.rs's probed table):
-        // the two culture-sensitive points stay themselves under invariant
-        // and map under en-US (docs/found/Q362.md). The comparison reads
-        // the element's mapped code points against each already-lowercase
-        // name, so a long args string is never copied only to be dropped;
-        // the C# ToLower's transient allocation stores nothing on either
-        // side.
+        // 16472: ToLower() under the current culture — the recording's
+        // harness sets the pin region's en-US (Culture.cs 84), so the
+        // en-US column of net.rs's probed table applies: U+0130 lowercases
+        // to a plain "i" and ß and ﬁ stay themselves (docs/found/Q362.md).
+        // The comparison reads the element's mapped code points against
+        // each already-lowercase name, so a long args string is never
+        // copied only to be dropped; the C# ToLower's transient allocation
+        // stores nothing on either side.
         let value = args.get(index + 1);
         if net::to_lower_is(text, "keepnulls") {
             keep_nulls = lsl_integer_item(value)? == 1;
@@ -617,11 +617,12 @@ fn apply(text: &str, trim_string: i32, do_capitalize: i32) -> String {
             _ => out,
         };
     }
-    // 16592-16593: ToUpper/ToLower under the current culture — the invariant
-    // culture's simple per-code-point mapping (net.rs's probed tables): ß
-    // stays ß, ﬁ stays ﬁ, and İ and ı stay themselves. Rust's full case
-    // mapping expands ß to "SS" and maps İ and ﬁ differently
-    // (docs/found/Q362.md).
+    // 16592-16593: ToUpper/ToLower under the current culture — the
+    // recording's harness sets the pin region's en-US (Culture.cs 84), so
+    // the en-US column of net.rs's probed tables applies: ß stays ß, ﬁ
+    // stays ﬁ, İ stays İ under ToUpper and lowercases to a plain "i", and ı
+    // stays ı under ToLower and uppercases to "I". Rust's full case mapping
+    // expands ß to "SS" and maps İ and ﬁ differently (docs/found/Q362.md).
     if do_capitalize == 1 {
         out = net::to_upper(&out);
     } else if do_capitalize == 2 {
@@ -699,17 +700,16 @@ fn lsl_integer_item(item: Option<&LslValue>) -> Result<i32, IwParseError> {
 /// `object.ToString()` on a list element, the form the delimiter comparison
 /// and the search read (16503, 16528, 16563). An int is its digits and a
 /// string is itself. A float delimiter writes `float.ToString()` under the
-/// current culture — invariant in the recording harness, so the specials read
-/// "Infinity". A Vector3 and a Quaternion write their own overrides with
-/// `Utils.EnUsCulture` hardcoded (Vector3.cs 1463-1474, Quaternion.cs
-/// 1350-1363), so an infinite component reads "∞" (U+221E) inside a vector
-/// delimiter while a float delimiter reads "Infinity" (probed at Q362;
-/// docs/found/Q362.md).
+/// current culture — the recording's harness sets the pin region's en-US
+/// (`Culture.cs` 84), so the specials read "∞" (U+221E). A Vector3 and a
+/// Quaternion write their own overrides with `Utils.EnUsCulture` hardcoded
+/// (Vector3.cs 1463-1474, Quaternion.cs 1350-1363), so every delimiter now
+/// reads the en-US specials (probed at Q362; docs/found/Q362.md).
 fn display(value: &LslValue) -> String {
     match value {
         LslValue::Int(value) => value.to_string(),
         LslValue::Str(text) => text.clone(),
-        LslValue::Float(value) => single_text(*value, false),
+        LslValue::Float(value) => single_text(*value, true),
         LslValue::Vector(v) => format!(
             "<{}, {}, {}>",
             single_text(v[0], true),
@@ -731,10 +731,12 @@ fn display(value: &LslValue) -> String {
 /// round-trip ones, which Rust's Display (positional) and LowerExp
 /// (scientific) already write identically; .NET switches to scientific
 /// notation when the decimal exponent is at most -5 or at least 9, with a
-/// signed two-digit exponent ("E+09"). The specials are "NaN" and "±Infinity"
-/// under the invariant culture (the float delimiter, 16528) and "NaN" and
-/// "±∞" (U+221E) under the en-US culture the vector and rotation ToString
-/// hardcode. A negative zero is "-0".
+/// signed two-digit exponent ("E+09"). The specials are "NaN" and "±∞"
+/// (U+221E) under the en-US culture — the recording's harness culture and the
+/// one the vector and rotation ToString hardcode — and "NaN" and "±Infinity"
+/// under the invariant culture, whose column the grid probe carries and the
+/// recording comparison no longer reads (the float delimiter, 16528, is
+/// en-US). A negative zero is "-0".
 fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
@@ -944,7 +946,7 @@ mod tests {
     fn the_parse_string2list_cases_match_the_phlox_recording() {
         let text = include_str!("../../../../fixtures/script-oracle/parsestring2list.txt");
         let cases = parse_recording(text);
-        assert_eq!(cases.len(), 20, "the recording carries twenty cases");
+        assert_eq!(cases.len(), 21, "the recording carries twenty-one cases");
         for case in &cases {
             let separators = decode_items(&case.seps);
             let spacers = decode_items(&case.spacers);
@@ -1027,8 +1029,8 @@ mod tests {
                 LslValue::Str("B".to_string())
             ]
         );
-        // E: the float delimiter renders "1E+10" under the invariant
-        // culture and matches.
+        // E: the float delimiter renders "1E+10" under the recording's
+        // en-US culture and matches.
         let out =
             iw_parse_string2_list("A1E+10B", &[LslValue::Float(1e10)], &[], &[]).expect("no throw");
         assert_eq!(
@@ -1074,11 +1076,51 @@ mod tests {
         );
     }
 
-    /// The review probe's capitalization cases (Part W G, H, J, K): the
-    /// invariant mapping keeps ß and U+0130 themselves under the recording's
-    /// culture (docs/found/Q362.md).
+    /// The infinity delimiter case (the review's FIX 3, the recording's case
+    /// 21): a float delimiter is written `float.ToString()` under the
+    /// recording's en-US culture, so an infinite delimiter reads "∞" and
+    /// "-∞" and the source splits at them. An implementation still reading
+    /// the invariant "Infinity" keeps the whole source as one element, and
+    /// one reading the word "Infinity" as a delimiter would not match the
+    /// symbol either.
     #[test]
-    fn the_capitalize_cases_keep_the_invariant_mapping() {
+    fn the_infinity_float_delimiter_matches() {
+        let out = iw_parse_string2_list(
+            "A\u{221E}B",
+            &[LslValue::Float(f32::INFINITY)],
+            &[],
+            &[],
+        )
+        .expect("no throw");
+        assert_eq!(
+            out,
+            vec![
+                LslValue::Str("A".to_string()),
+                LslValue::Str("B".to_string())
+            ]
+        );
+        let out = iw_parse_string2_list(
+            "A-\u{221E}B",
+            &[LslValue::Float(f32::NEG_INFINITY)],
+            &[],
+            &[],
+        )
+        .expect("no throw");
+        assert_eq!(
+            out,
+            vec![
+                LslValue::Str("A".to_string()),
+                LslValue::Str("B".to_string())
+            ]
+        );
+    }
+
+    /// The review probe's capitalization cases (Part W G, H, J, K) under the
+    /// recording's en-US culture: the mapping keeps ß itself (both cultures
+    /// probe so), U+0130 lowercases to a plain "i" and U+0131 uppercases to
+    /// "I" (docs/found/Q362.md).
+    #[test]
+    fn the_capitalize_cases_map_under_the_en_us_culture() {
         // G: capitalize 1 on "straße" keeps the sharp s; Rust's full
         // mapping would expand it to "SS".
         let out = iw_parse_string2_list(
@@ -1089,8 +1131,8 @@ mod tests {
         )
         .expect("no throw");
         assert_eq!(out, vec![LslValue::Str("STRA\u{DF}E".to_string())]);
-        // H: capitalize 2 on "İstanbul" keeps U+0130; en-US ToLower would
-        // give "i".
+        // H: capitalize 2 on "İstanbul" gives "istanbul" — the plain i, not
+        // the combining-dot form and not U+0130 itself.
         let out = iw_parse_string2_list(
             "\u{130}stanbul",
             &[LslValue::Str(",".into())],
@@ -1098,8 +1140,8 @@ mod tests {
             &[LslValue::Str("capitalize".into()), LslValue::Int(2)],
         )
         .expect("no throw");
-        assert_eq!(out, vec![LslValue::Str("\u{130}stanbul".to_string())]);
-        // J: the lone U+0130 lowercases to itself.
+        assert_eq!(out, vec![LslValue::Str("istanbul".to_string())]);
+        // J: the lone U+0130 lowercases to a plain "i".
         let out = iw_parse_string2_list(
             "\u{130}",
             &[LslValue::Str(",".into())],
@@ -1107,7 +1149,7 @@ mod tests {
             &[LslValue::Str("capitalize".into()), LslValue::Int(2)],
         )
         .expect("no throw");
-        assert_eq!(out, vec![LslValue::Str("\u{130}".to_string())]);
+        assert_eq!(out, vec![LslValue::Str("i".to_string())]);
         // K: the lone ß uppercases to itself.
         let out = iw_parse_string2_list(
             "\u{DF}",
@@ -1117,6 +1159,16 @@ mod tests {
         )
         .expect("no throw");
         assert_eq!(out, vec![LslValue::Str("\u{DF}".to_string())]);
+        // L: the lone U+0131 uppercases to "I" under en-US; the invariant
+        // scan keeps it.
+        let out = iw_parse_string2_list(
+            "\u{131}",
+            &[LslValue::Str(",".into())],
+            &[],
+            &[LslValue::Str("capitalize".into()), LslValue::Int(1)],
+        )
+        .expect("no throw");
+        assert_eq!(out, vec![LslValue::Str("I".to_string())]);
     }
 
     /// The review's case B, confirmed (docs/found/Q362.md records the escape
@@ -1160,19 +1212,19 @@ mod tests {
     }
 
     /// The delimiter texts render as the engines write them (review probe
-    /// Parts N and W, the grid probe): the float delimiter is the invariant
-    /// `float.ToString()`, the vector and rotation are the `<x, y, z>` and
-    /// `<x, y, z, w>` forms with `Utils.EnUsCulture` hardcoded
-    /// (Vector3.cs 1463-1474, Quaternion.cs 1350-1363), so the specials
-    /// differ between them.
+    /// Parts N and W, the grid probe): every delimiter now reads under the
+    /// en-US culture — the recording's harness culture for the float
+    /// delimiter, `Utils.EnUsCulture` hardcoded for the vector and rotation
+    /// forms (Vector3.cs 1463-1474, Quaternion.cs 1350-1363) — so the
+    /// specials are the en-US symbols throughout.
     #[test]
     fn the_delimiter_texts_render_as_the_engines_write_them() {
         assert_eq!(display(&LslValue::Float(1e10)), "1E+10");
         assert_eq!(display(&LslValue::Float(-1e10)), "-1E+10");
         assert_eq!(display(&LslValue::Float(1.5)), "1.5");
         assert_eq!(display(&LslValue::Float(f32::NAN)), "NaN");
-        assert_eq!(display(&LslValue::Float(f32::INFINITY)), "Infinity");
-        assert_eq!(display(&LslValue::Float(f32::NEG_INFINITY)), "-Infinity");
+        assert_eq!(display(&LslValue::Float(f32::INFINITY)), "∞");
+        assert_eq!(display(&LslValue::Float(f32::NEG_INFINITY)), "-∞");
         assert_eq!(display(&LslValue::Float(-0.0)), "-0");
         assert_eq!(display(&LslValue::Int(-7)), "-7");
         assert_eq!(display(&LslValue::Vector([1.0, 2.0, 3.0])), "<1, 2, 3>");

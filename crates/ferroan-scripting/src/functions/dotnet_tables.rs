@@ -10,24 +10,30 @@
 //
 //   IGNORABLE      "a{c}b".IndexOf("ab"), "ab".IndexOf("a{c}b") and
 //                  "".IndexOf(c) all answer 0 for these 962 code points on
-//                  the invariant culture the oracle harness sets, and -1 for
-//                  every other code point. The search skips them on both
-//                  sides and matches vacuously without them.
+//                  the en-US culture the oracle harness sets for this row,
+//                  and -1 for every other code point. The search skips them
+//                  on both sides and matches vacuously without them. The
+//                  full scan re-ran under en-US on 2026-12-08 and answered
+//                  the same 962 code points as under the invariant culture.
 //   REJECT_AFTER   ("a"+c+"z").IndexOf("a") answers -1 for these 1793 code
 //                  points: a match may not end with one of them unconsumed
 //                  or following the match, which is how the search keeps a
-//                  combining mark with its base.
+//                  combining mark with its base. The scan re-ran under
+//                  en-US and answered the same 1793.
 //   DECOMP_*       String.Normalize(NormalizationForm.FormD) for the 2081
 //                  non-Hangul code points whose NFD differs from themselves.
 //                  The Hangul syllables decompose by the algorithm in
 //                  [`decompose`], verified against the same .NET output for
 //                  all 11172 syllables. Identity mappings are omitted.
-//   CASE_UP/CASE_LO  String.ToUpper()/ToLower() under the invariant culture:
-//                  the non-identity mappings, one code point to one code
-//                  point (the scan found no multi-code-point result). The
-//                  en-US region culture differs at exactly U+0130 (ToLower
-//                  gives "i") and U+0131 (ToUpper gives "I"); the recording
-//                  keeps the invariant answers (docs/found/Q362.md).
+//   CASE_UP/CASE_LO  String.ToUpper()/ToLower() under the en-US culture the
+//                  recording's harness sets — the culture the pin region
+//                  runs (Culture.cs 84 "new CultureInfo(\"en-US\", false)",
+//                  applied by ProcessSetupService.cs 32,35): the
+//                  non-identity mappings, one code point to one code point
+//                  (the scan found no multi-code-point result). The full
+//                  scan under both cultures found en-US differing from the
+//                  invariant at exactly these two entries: U+0130 lowercases
+//                  to "i" and U+0131 uppercases to "I" (docs/found/Q362.md).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -1426,6 +1432,8 @@ pub(crate) const CASE_UP: &[(u32, u32, i32)] = &[
     (0x00012B, 0x00012B, -1),
     (0x00012D, 0x00012D, -1),
     (0x00012F, 0x00012F, -1),
+    // en-US: the dotless i uppercases to I (the invariant scan keeps it).
+    (0x000131, 0x000131, -232),
     (0x000133, 0x000133, -1),
     (0x000135, 0x000135, -1),
     (0x000137, 0x000137, -1),
@@ -2121,6 +2129,9 @@ pub(crate) const CASE_LO: &[(u32, u32, i32)] = &[
     (0x00012A, 0x00012A, 1),
     (0x00012C, 0x00012C, 1),
     (0x00012E, 0x00012E, 1),
+    // en-US: the dotted capital I lowercases to a plain i (the invariant
+    // scan keeps it); the probe found no combining dot in the answer.
+    (0x000130, 0x000130, -199),
     (0x000132, 0x000132, 1),
     (0x000134, 0x000134, 1),
     (0x000136, 0x000136, 1),
@@ -2866,17 +2877,22 @@ mod tests {
             DECOMP_VALS.len(),
             "the offsets end exactly at the values"
         );
-        for run in CASE_UP.iter().chain(CASE_LO.iter()) {
-            assert!(run.0 <= run.1 && run.1 <= 0x10FFFF);
+        for table in [CASE_UP, CASE_LO] {
+            for pair in table.windows(2) {
+                assert!(pair[0].1 < pair[1].0, "sorted and disjoint");
+            }
+            for run in table {
+                assert!(run.0 <= run.1 && run.1 <= 0x10FFFF);
+            }
         }
         assert_eq!(case_map(CASE_UP, 0xDF), 0xDF); // sharp s: identity
         assert_eq!(case_map(CASE_LO, 0xDF), 0xDF);
         assert_eq!(case_map(CASE_UP, 0x61), 0x41);
         assert_eq!(case_map(CASE_LO, 0x41), 0x61);
-        assert_eq!(case_map(CASE_UP, 0x130), 0x130); // the two culture
-        assert_eq!(case_map(CASE_LO, 0x130), 0x130); // sensitive points
-        assert_eq!(case_map(CASE_UP, 0x131), 0x131); // stay identity
-        assert_eq!(case_map(CASE_LO, 0x131), 0x131); // under invariant
+        assert_eq!(case_map(CASE_UP, 0x130), 0x130); // the dotted capital stays
+        assert_eq!(case_map(CASE_LO, 0x130), 0x69); // en-US: it lowercases to i
+        assert_eq!(case_map(CASE_UP, 0x131), 0x49); // en-US: the dotless i
+        assert_eq!(case_map(CASE_LO, 0x131), 0x131); // uppercases to I
         assert_eq!(case_map(CASE_LO, 0x3A3), 0x3C3); // sigma
         assert_eq!(case_map(CASE_UP, 0x3C2), 0x3A3); // final sigma
         assert_eq!(case_map(CASE_UP, 0xB5), 0x39C); // micro sign
