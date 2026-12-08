@@ -726,6 +726,7 @@ mod tests {
         events: Vec<String>,
         said: Vec<(i32, Vec<u8>)>,
         chat: Vec<(String, RecordedChat)>,
+        packets: Vec<(String, Vec<u8>)>,
         queue: Option<usize>,
     }
 
@@ -811,6 +812,9 @@ mod tests {
                         message: unhex(message),
                     },
                 )),
+                ["packet", which, datagram] => {
+                    out.packets.push(((*which).to_owned(), unhex(datagram)));
+                }
                 ["queue", count] => out.queue = Some(count.parse().unwrap()),
                 _ => panic!("unknown line in default.txt: {line}"),
             }
@@ -818,31 +822,15 @@ mod tests {
         out
     }
 
-    fn recorded(packet: &ChatFromSimulator) -> RecordedChat {
-        let data = &packet.chat_data;
-        let text = |field: &[u8]| {
-            let end = field.iter().position(|&c| c == 0).unwrap_or(field.len());
-            field[..end].to_vec()
-        };
-        RecordedChat {
-            chat_type: data.chat_type,
-            source_type: data.source_type,
-            audible: data.audible,
-            from: data.source_id,
-            owner: data.owner_id,
-            at: data.position.to_array(),
-            name: text(&data.from_name),
-            message: text(&data.message),
-        }
-    }
-
     /// P4.1d against the Phlox recording (P4.19, `tools/script-oracle`): the
-    /// default script runs on a real Phlox engine, and the pin's `ChatModule`
-    /// hands each viewer its chat. The prim, its owner and the viewers come
-    /// from that file. The Rust path runs the same source, delivers the say,
-    /// and every viewer must get what the pin's viewer got, field for field.
-    #[test]
-    fn the_default_script_matches_the_phlox_recording() {
+    /// default script runs on a real Phlox engine, the pin's `ChatModule`
+    /// hands each viewer its `SendChatMessage` call, and the pin's
+    /// `LLClientView.SendChatMessage` turns that call into a datagram. The
+    /// prim, its owner and the viewers come from that file. The Rust path runs
+    /// the same source and delivers the say. The viewer that heard it must get
+    /// the pin's datagram byte for byte, and every other viewer nothing.
+    #[tokio::test]
+    async fn the_default_script_matches_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
@@ -858,6 +846,24 @@ mod tests {
         assert_eq!(recording.queue, Some(0));
 
         let (name, source, owner, prim_at) = recording.prim.clone().unwrap();
+        // Every SendChatMessage call the pin made has its datagram beside it,
+        // and the recording has one viewer hearing the say once.
+        for (which, _, _) in &recording.viewers {
+            let calls = recording.chat.iter().filter(|(to, _)| to == which).count();
+            let sent = recording.packets.iter().filter(|(to, _)| to == which).count();
+            assert_eq!(calls, sent, "viewer {which}");
+        }
+        assert_eq!(recording.chat.len(), 1);
+        assert_eq!(recording.packets.len(), 1);
+        let (heard_by, call) = &recording.chat[0];
+        assert_eq!(&recording.packets[0].0, heard_by);
+        assert_eq!(
+            (call.chat_type, call.source_type, call.audible),
+            (SAY, 2, AUDIBLE_FULLY)
+        );
+        assert_eq!((call.from, call.owner, call.at), (source, owner, prim_at));
+        assert_eq!(call.name, name.as_bytes());
+
         let mut root = ferroan_scene::blank_part();
         root.uuid = source;
         root.name = name;
@@ -874,12 +880,17 @@ mod tests {
         )
         .unwrap();
         let hub = RegionChat::new();
-        let mut seats: Vec<(String, ChatSeat)> = recording
-            .viewers
-            .iter()
-            .map(|(which, id, _)| (which.clone(), hub.seat(*id, which.clone())))
-            .collect();
-        assert_eq!(seats.len(), 2);
+        let mut seated = None;
+        let mut quiet: Vec<(String, ChatSeat)> = Vec::new();
+        for (which, id, _) in &recording.viewers {
+            if which == heard_by {
+                seated = Some(crate::circuit::SeatedSend::prepare(&hub, *id, which));
+            } else {
+                quiet.push((which.clone(), hub.seat(*id, which.clone())));
+            }
+        }
+        let seated = seated.unwrap();
+        assert_eq!(quiet.len(), 1);
         let places: HashMap<Uuid, [f32; 3]> = recording
             .viewers
             .iter()
@@ -896,21 +907,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(recording.said, [(said.channel, said.message.clone())]);
+        assert_eq!(call.message, said.message);
 
-        for (which, seat) in &mut seats {
-            let got: Vec<RecordedChat> = chat_of(&take(&mut seat.rx))
-                .into_iter()
-                .map(recorded)
-                .collect();
-            let want: Vec<&RecordedChat> = recording
-                .chat
-                .iter()
-                .filter(|(to, _)| to == which)
-                .map(|(_, chat)| chat)
-                .collect();
-            assert_eq!(got.iter().collect::<Vec<_>>(), want, "viewer {which}");
+        let raw = seated.datagram().await;
+        assert_eq!(hex(&raw), hex(&recording.packets[0].1), "viewer {heard_by}");
+        for (which, seat) in &mut quiet {
+            assert!(take(&mut seat.rx).is_empty(), "viewer {which}");
         }
-        // The recording has the near viewer hearing once and the far one not at all.
-        assert_eq!(recording.chat.len(), 1);
     }
 }

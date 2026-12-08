@@ -6,8 +6,9 @@
 // pumped by hand. It records two runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
-//                the script ran, what it said, and the chat each viewer got
-//                from the pin's ChatModule.
+//                the script ran, what it said, the chat each viewer got from
+//                the pin's ChatModule, and the datagram the pin's
+//                LLClientView.SendChatMessage makes of each of those calls.
 //   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
 //                mixed with timer and on_rez): which posts were queued, which
 //                were dropped, and the queue the script is left with.
@@ -18,7 +19,10 @@
 
 using System.Collections;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using InWorldz.Phlox.Tests;
@@ -27,9 +31,11 @@ using InWorldz.Phlox.VM;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Chat;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
+using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
 namespace Ferroan.ScriptOracle;
 
@@ -121,7 +127,7 @@ internal static class Program
         foreach (var (name, bytes) in files)
         {
             string path = Path.Combine(directory, name);
-            if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+            if (!SameBytes(path, bytes))
             {
                 Console.Error.WriteLine($"script oracle: {name} differs from this run");
                 failures++;
@@ -130,6 +136,35 @@ internal static class Program
         if (failures != 0) return 1;
         Console.WriteLine($"script oracle: {directory} matches ({digest.Trim()})");
         return 0;
+    }
+
+    /// <summary>
+    /// Whether the file at <paramref name="path"/> holds exactly <paramref name="want"/>. It reads at most one byte
+    /// more than <paramref name="want"/>, so an oversized file is a mismatch and is never read whole.
+    /// </summary>
+    private static bool SameBytes(string path, byte[] want)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] got = new byte[want.Length + 1];
+            int filled = 0;
+            while (filled < got.Length)
+            {
+                int n = file.Read(got, filled, got.Length - filled);
+                if (n == 0) break;
+                filled += n;
+            }
+            return filled == want.Length && got.AsSpan(0, filled).SequenceEqual(want);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     // ── The default script ────────────────────────────────────────────────────
@@ -152,10 +187,10 @@ internal static class Program
 
         var near = Viewer(h, NearId, NearAt);
         var far = Viewer(h, FarId, FarAt);
-        var nearChat = new List<string>();
-        var farChat = new List<string>();
-        near.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (nearChat) nearChat.Add(Chat(m, t, p, n, f, o, s, a)); };
-        far.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (farChat) farChat.Add(Chat(m, t, p, n, f, o, s, a)); };
+        var nearChat = new List<ChatCall>();
+        var farChat = new List<ChatCall>();
+        near.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (nearChat) nearChat.Add(new ChatCall(m, t, p, n, f, o, s, a)); };
+        far.OnReceivedChatMessage += (m, t, p, n, f, o, s, a) => { lock (farChat) farChat.Add(new ChatCall(m, t, p, n, f, o, s, a)); };
 
         string source = Constants.DefaultScriptText;
         UUID item = h.RezScriptInto(part, source);
@@ -176,8 +211,16 @@ internal static class Program
         Line(sb, "viewer far " + FarId + " at " + V(FarAt));
         foreach (string e in tap.Log) Line(sb, "event " + e);
         foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-        lock (nearChat) foreach (string c in nearChat) Line(sb, "chat near " + c);
-        lock (farChat) foreach (string c in farChat) Line(sb, "chat far " + c);
+        ChatCall[] nearCalls;
+        ChatCall[] farCalls;
+        lock (nearChat) nearCalls = nearChat.ToArray();
+        lock (farChat) farCalls = farChat.ToArray();
+        foreach (ChatCall c in nearCalls) Line(sb, "chat near " + c.Fields());
+        foreach (ChatCall c in farCalls) Line(sb, "chat far " + c.Fields());
+        // TestClient takes SendChatMessage's arguments before any bytes are made. Each call is handed to the pin's
+        // own LLClientView.SendChatMessage on a fresh circuit, and the datagram it puts on the socket is recorded.
+        foreach (ChatCall c in nearCalls) Line(sb, "packet near " + Hex(c.Datagram()));
+        foreach (ChatCall c in farCalls) Line(sb, "packet far " + Hex(c.Datagram()));
         Line(sb, "queue " + tap.Queue().Count);
         return sb.ToString();
     }
@@ -191,11 +234,73 @@ internal static class Program
         return (TestClient)sp.ControllingClient;
     }
 
-    private static string Chat(string message, byte type, Vector3 from, string name, UUID source, UUID owner, byte sourceType, byte audible)
-        => "type " + type + " source " + sourceType + " audible " + audible
-           + " from " + source + " owner " + owner + " at " + V(from)
-           + " name " + Hex(Encoding.UTF8.GetBytes(name ?? string.Empty))
-           + " message " + Hex(Encoding.UTF8.GetBytes(message ?? string.Empty));
+    /// <summary>One SendChatMessage call a viewer's TestClient received, with the arguments as passed.</summary>
+    private sealed record ChatCall(
+        string Message, byte Type, Vector3 From, string Name, UUID Source, UUID Owner, byte SourceType, byte Audible)
+    {
+        public string Fields()
+            => "type " + Type + " source " + SourceType + " audible " + Audible
+               + " from " + Source + " owner " + Owner + " at " + V(From)
+               + " name " + Hex(Encoding.UTF8.GetBytes(Name ?? string.Empty))
+               + " message " + Hex(Encoding.UTF8.GetBytes(Message ?? string.Empty));
+
+        /// <summary>
+        /// The datagram the pin's LLClientView.SendChatMessage sends for this call: the first reliable packet of a
+        /// fresh LLUDPClient, sent through LLUDPServer to a loopback socket and read back from it.
+        /// </summary>
+        public byte[] Datagram()
+        {
+            using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var remote = (IPEndPoint)listener.Client.LocalEndPoint!;
+            using var serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            serverSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var server = (LLUDPServer)RuntimeHelpers.GetUninitializedObject(typeof(LLUDPServer));
+            SetMember(server, "m_udpSocket", serverSocket);
+            var rates = new ThrottleRates(new IniConfigSource(new StringReader("")));
+            var parent = new TokenBucket(null, rates.Total, rates.Total);
+            var client = new LLUDPClient(server, rates, parent, 1, UUID.Zero, remote, 0, 0);
+            if (!client.IsConnected)
+                throw new InvalidOperationException("the capture circuit is not connected");
+            var view = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
+            SetMember(view, "m_udpServer", server);
+            SetMember(view, "m_udpClient", client);
+            view.SendChatMessage(Message, Type, From, Name, Source, Owner, SourceType, Audible);
+            listener.Client.ReceiveTimeout = 2000;
+            IPEndPoint from = new(IPAddress.Any, 0);
+            byte[] got = listener.Receive(ref from);
+            if (got.Length < 10 || got[0] != 0x40 || got[1] != 0 || got[2] != 0 || got[3] != 0 || got[4] != 1
+                || got[6] != 0xff || got[7] != 0xff || got[8] != 0 || got[9] != 139)
+                throw new InvalidOperationException(
+                    "the chat datagram is not the first reliable ChatFromSimulator "
+                    + Convert.ToHexString(got.AsSpan(0, Math.Min(10, got.Length))));
+            if (client.CurrentSequence != 1)
+                throw new InvalidOperationException("the capture circuit is at sequence " + client.CurrentSequence);
+            listener.Client.ReceiveTimeout = 200;
+            try
+            {
+                listener.Receive(ref from);
+                throw new InvalidOperationException("SendChatMessage sent more than one datagram");
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut)
+            {
+            }
+            return got;
+        }
+    }
+
+    private static void SetMember(object target, string name, object value)
+    {
+        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+            {
+                field.SetValue(target, value);
+                return;
+            }
+        }
+        throw new InvalidOperationException(name + " was not found");
+    }
 
     // ── The flood ─────────────────────────────────────────────────────────────
 
