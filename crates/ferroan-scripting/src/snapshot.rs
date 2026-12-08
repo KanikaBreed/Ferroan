@@ -46,7 +46,8 @@ use crate::slots::GlobalArray;
 /// The blob re-encodes one decoded migration stream, and that stream is
 /// capped at [`yengine.migrate-bytes`](crate::MigrateArrays). This encoding
 /// inlines a shared reference the stream counts once, so it is not provably
-/// no larger; the check below is the bound, and the same count is the shim's
+/// no larger; [`append`] refuses the append that would carry the blob past
+/// this bound while the blob is written, and the same count is the shim's
 /// parse cap.
 pub const SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -75,14 +76,14 @@ const KIND_LIST: u8 = 6;
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Limit`] when the blob is longer than [`SNAPSHOT_BYTES`],
-/// and [`Failure::Object`] when a global has no value, an unencodable type or
-/// a name too long for the encoding.
+/// Returns [`Failure::Limit`] when an append would carry the encoded blob
+/// past [`SNAPSHOT_BYTES`], and [`Failure::Object`] when a global has no
+/// value, an unencodable type or a name too long for the encoding.
 pub fn snapshot_globals(arrays: &MigrateArrays, globals: &[Global]) -> Result<Vec<u8>, Failure> {
     let count = u32::try_from(globals.len())
         .map_err(|_| Failure::Object("snapshot global count".into()))?;
     let mut out = Vec::new();
-    out.extend_from_slice(&count.to_le_bytes());
+    append(&mut out, &count.to_le_bytes())?;
     for global in globals {
         let array = match GlobalArray::from_type_name(&global.type_name) {
             Some(array)
@@ -105,27 +106,14 @@ pub fn snapshot_globals(arrays: &MigrateArrays, globals: &[Global]) -> Result<Ve
         let value = arrays
             .get(array, index)
             .ok_or_else(|| Failure::Object(format!("global {} has no value", global.name)))?;
-        let mut name = Vec::with_capacity(GLOBAL_PREFIX.len() + global.name.len());
-        name.extend_from_slice(GLOBAL_PREFIX);
-        name.extend_from_slice(global.name.as_bytes());
-        let name_len =
-            u16::try_from(name.len()).map_err(|_| Failure::Object("global name".to_string()))?;
-        out.extend_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(&name);
+        // The name goes in as two appends, the prefix and the name itself,
+        // so no intermediate buffer is built ahead of the bound.
+        let name_len = u16::try_from(GLOBAL_PREFIX.len() + global.name.len())
+            .map_err(|_| Failure::Object("global name".to_string()))?;
+        append(&mut out, &name_len.to_le_bytes())?;
+        append(&mut out, GLOBAL_PREFIX)?;
+        append(&mut out, global.name.as_bytes())?;
         write_value(&mut out, value, 0)?;
-    }
-    let len = u64::try_from(out.len()).unwrap_or(u64::MAX);
-    if len > SNAPSHOT_BYTES {
-        refuse(
-            SCRIPT_SNAPSHOT_BYTES,
-            Kind::Hard,
-            SNAPSHOT_BYTES,
-            len,
-            "script.snapshot",
-        );
-        return Err(Failure::Limit {
-            id: SCRIPT_SNAPSHOT_BYTES,
-        });
     }
     Ok(out)
 }
@@ -135,46 +123,46 @@ fn write_value(out: &mut Vec<u8>, value: Value<'_>, depth: u32) -> Result<(), Fa
         return Err(Failure::Object("snapshot depth".to_string()));
     }
     match value {
-        Value::Null => out.push(KIND_NULL),
+        Value::Null => append(out, &[KIND_NULL])?,
         Value::I32(int) | Value::LslInt(int) => {
-            out.push(KIND_INT);
-            out.extend_from_slice(&int.to_le_bytes());
+            append(out, &[KIND_INT])?;
+            append(out, &int.to_le_bytes())?;
         }
         Value::F64(bits) | Value::LslFloat(bits) => {
-            out.push(KIND_FLOAT);
-            out.extend_from_slice(&(f64::from_bits(bits) as f32).to_bits().to_le_bytes());
+            append(out, &[KIND_FLOAT])?;
+            append(out, &(f64::from_bits(bits) as f32).to_bits().to_le_bytes())?;
         }
         Value::F32(bits) => {
-            out.push(KIND_FLOAT);
-            out.extend_from_slice(&bits.to_le_bytes());
+            append(out, &[KIND_FLOAT])?;
+            append(out, &bits.to_le_bytes())?;
         }
         Value::Str(text) | Value::LslStr(Some(text)) => {
-            out.push(KIND_STRING);
+            append(out, &[KIND_STRING])?;
             let len =
                 u32::try_from(text.len()).map_err(|_| Failure::Object("snapshot string".into()))?;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
+            append(out, &len.to_le_bytes())?;
+            append(out, text.as_bytes())?;
         }
         Value::LslStr(None) => {
             return Err(Failure::Object("null LSL string".to_string()));
         }
         Value::Vector { x, y, z } => {
-            out.push(KIND_VECTOR);
+            append(out, &[KIND_VECTOR])?;
             for bits in [x, y, z] {
-                out.extend_from_slice(&(f64::from_bits(bits) as f32).to_bits().to_le_bytes());
+                append(out, &(f64::from_bits(bits) as f32).to_bits().to_le_bytes())?;
             }
         }
         Value::Rotation { x, y, z, s } => {
-            out.push(KIND_ROTATION);
+            append(out, &[KIND_ROTATION])?;
             for bits in [x, y, z, s] {
-                out.extend_from_slice(&(f64::from_bits(bits) as f32).to_bits().to_le_bytes());
+                append(out, &(f64::from_bits(bits) as f32).to_bits().to_le_bytes())?;
             }
         }
         Value::List(values) => {
-            out.push(KIND_LIST);
+            append(out, &[KIND_LIST])?;
             let count =
                 u32::try_from(values.len()).map_err(|_| Failure::Object("snapshot list".into()))?;
-            out.extend_from_slice(&count.to_le_bytes());
+            append(out, &count.to_le_bytes())?;
             for index in 0..values.len() {
                 let item = values
                     .get(index)
@@ -186,5 +174,39 @@ fn write_value(out: &mut Vec<u8>, value: Value<'_>, depth: u32) -> Result<(), Fa
             return Err(Failure::Object("snapshot value type".to_string()));
         }
     }
+    Ok(())
+}
+
+/// Append `bytes` to the blob being encoded, refusing the append that would
+/// carry it past [`SNAPSHOT_BYTES`].
+///
+/// The bound runs while the blob is written, not after: the encoding inlines
+/// a shared reference the migration stream counts once, so the encoded length
+/// is not bounded by the stream length. Refusing before the append keeps a
+/// decoded graph whose references share a subtree from growing the blob past
+/// the bound however deep those references nest, and no append allocates
+/// past it.
+///
+/// # Errors
+///
+/// Returns [`Failure::Limit`] with [`SCRIPT_SNAPSHOT_BYTES`] when the append
+/// would carry the blob past the bound, reporting the length it would have.
+fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Failure> {
+    let len = u64::try_from(out.len()).unwrap_or(u64::MAX);
+    let add = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let would = len.saturating_add(add);
+    if would > SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            SNAPSHOT_BYTES,
+            would,
+            "script.snapshot",
+        );
+        return Err(Failure::Limit {
+            id: SCRIPT_SNAPSHOT_BYTES,
+        });
+    }
+    out.extend_from_slice(bytes);
     Ok(())
 }
