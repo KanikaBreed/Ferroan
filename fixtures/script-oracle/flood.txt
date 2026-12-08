@@ -1,0 +1,143 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 2a092e7ef8dcc097d987e835f3703997f11ba2eaa579917ec6204a07105cd23a
+busy Sleeping
+post 1 TOUCH_START queued
+post 2 TOUCH_START queued
+post 3 TOUCH_START queued
+post 4 TOUCH_START queued
+post 5 TOUCH_START queued
+post 6 TOUCH_START queued
+post 7 TOUCH_START queued
+post 8 TOUCH_START queued
+post 9 TOUCH_START queued
+post 10 TOUCH_START queued
+post 11 TOUCH_START queued
+post 12 TOUCH_START queued
+post 13 TOUCH_START queued
+post 14 TOUCH_START queued
+post 15 TOUCH_START queued
+post 16 TOUCH_START queued
+post 17 TOUCH_START queued
+post 18 TOUCH_START queued
+post 19 TOUCH_START queued
+post 20 TOUCH_START queued
+post 21 TOUCH_START queued
+post 22 TOUCH_START queued
+post 23 TOUCH_START queued
+post 24 TOUCH_START queued
+post 25 TOUCH_START queued
+post 26 TOUCH_START queued
+post 27 TOUCH_START queued
+post 28 TOUCH_START queued
+post 29 TOUCH_START queued
+post 30 TOUCH_START queued
+post 31 TIMER queued
+post 32 TOUCH_START queued
+post 33 TOUCH_START queued
+post 34 TOUCH_START queued
+post 35 TOUCH_START queued
+post 36 TOUCH_START queued
+post 37 TOUCH_START queued
+post 38 TOUCH_START queued
+post 39 TOUCH_START queued
+post 40 TOUCH_START queued
+post 41 TOUCH_START queued
+post 42 TOUCH_START queued
+post 43 TOUCH_START queued
+post 44 TOUCH_START queued
+post 45 TOUCH_START queued
+post 46 TOUCH_START queued
+post 47 TOUCH_START queued
+post 48 TOUCH_START queued
+post 49 TOUCH_START queued
+post 50 TOUCH_START queued
+post 51 TOUCH_START queued
+post 52 TOUCH_START queued
+post 53 TOUCH_START queued
+post 54 TOUCH_START queued
+post 55 TOUCH_START queued
+post 56 TOUCH_START queued
+post 57 TOUCH_START queued
+post 58 TOUCH_START queued
+post 59 TOUCH_START queued
+post 60 TOUCH_START queued
+post 61 TOUCH_START queued
+post 62 TOUCH_START queued
+post 63 TOUCH_START queued
+post 64 TOUCH_START queued
+post 65 TOUCH_START dropped
+post 66 ON_REZ queued
+post 67 TOUCH_START dropped
+post 68 TOUCH_START dropped
+post 69 TIMER queued
+post 70 TOUCH_START dropped
+posted 70
+dropped 4
+queued 66
+queue 1 TOUCH_START
+queue 2 TOUCH_START
+queue 3 TOUCH_START
+queue 4 TOUCH_START
+queue 5 TOUCH_START
+queue 6 TOUCH_START
+queue 7 TOUCH_START
+queue 8 TOUCH_START
+queue 9 TOUCH_START
+queue 10 TOUCH_START
+queue 11 TOUCH_START
+queue 12 TOUCH_START
+queue 13 TOUCH_START
+queue 14 TOUCH_START
+queue 15 TOUCH_START
+queue 16 TOUCH_START
+queue 17 TOUCH_START
+queue 18 TOUCH_START
+queue 19 TOUCH_START
+queue 20 TOUCH_START
+queue 21 TOUCH_START
+queue 22 TOUCH_START
+queue 23 TOUCH_START
+queue 24 TOUCH_START
+queue 25 TOUCH_START
+queue 26 TOUCH_START
+queue 27 TOUCH_START
+queue 28 TOUCH_START
+queue 29 TOUCH_START
+queue 30 TOUCH_START
+queue 31 TIMER
+queue 32 TOUCH_START
+queue 33 TOUCH_START
+queue 34 TOUCH_START
+queue 35 TOUCH_START
+queue 36 TOUCH_START
+queue 37 TOUCH_START
+queue 38 TOUCH_START
+queue 39 TOUCH_START
+queue 40 TOUCH_START
+queue 41 TOUCH_START
+queue 42 TOUCH_START
+queue 43 TOUCH_START
+queue 44 TOUCH_START
+queue 45 TOUCH_START
+queue 46 TOUCH_START
+queue 47 TOUCH_START
+queue 48 TOUCH_START
+queue 49 TOUCH_START
+queue 50 TOUCH_START
+queue 51 TOUCH_START
+queue 52 TOUCH_START
+queue 53 TOUCH_START
+queue 54 TOUCH_START
+queue 55 TOUCH_START
+queue 56 TOUCH_START
+queue 57 TOUCH_START
+queue 58 TOUCH_START
+queue 59 TOUCH_START
+queue 60 TOUCH_START
+queue 61 TOUCH_START
+queue 62 TOUCH_START
+queue 63 TOUCH_START
+queue 64 TOUCH_START
+queue 66 ON_REZ
+queue 69 TIMER
