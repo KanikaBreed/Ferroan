@@ -702,8 +702,11 @@ enum Request {
         reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
     },
     /// The height the worker's retained field reads at region XY. Tests only:
-    /// the startup map and the terrain tick are checked through the
-    /// scene-owned field, as `TerrainHeightAt` reads it (`JoltScene.cs` 195-210).
+    /// the startup map is checked through the scene-owned field, as
+    /// `TerrainHeightAt` reads it (`JoltScene.cs` 195-210). The terrain tick
+    /// stores only until a caller runs it, and the tick's
+    /// `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949-960) lands with
+    /// that caller.
     #[cfg(test)]
     SceneTerrainHeight {
         x: f32,
@@ -2293,8 +2296,10 @@ impl TerrainFrame {
     }
 
     /// The bilinear height the worker's retained field reads at region XY.
-    /// Tests only: the startup map and the terrain tick read back this way,
-    /// as `TerrainHeightAt` reads the scene's `_terrainField`.
+    /// Tests only: the startup map reads back this way, as `TerrainHeightAt`
+    /// reads the scene's `_terrainField`. The terrain tick stores only until
+    /// a caller runs it, and the tick's `PhysicsScene.SetTerrain` step
+    /// (`TerrainModule.cs` 949-960) lands with that caller.
     #[cfg(test)]
     pub(crate) fn scene_terrain_height(
         &self,
