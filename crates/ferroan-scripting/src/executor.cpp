@@ -399,7 +399,9 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     // The staged main is resumed first. LSL's main only registers handlers, so
     // an Ok return still leaves state_entry pending. The harness in
     // CLI/src/Harness.cpp drives that the same way: finish the handler in
-    // flight, then call state_entry.
+    // flight, then call state_entry. The eight-slice cap below and the
+    // refusal text are Ferroan's own bound, not the engine's: the harness's
+    // resume loop is open-ended (for (;;) at CLI/src/Harness.cpp:98).
     RunResult result;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;

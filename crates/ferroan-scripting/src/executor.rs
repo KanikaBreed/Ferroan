@@ -504,7 +504,9 @@ impl Executor {
     /// fixed chunk `return 40 + 2`. Region script text does not come
     /// through here: it runs through [`crate::ScriptThread::run_script`],
     /// which bounds each state entry to eight one-second slices and then
-    /// refuses with the engine's message, and through
+    /// refuses with Ferroan's own message `state_entry did not finish` —
+    /// that cap is Ferroan's, not the pinned engine's; the resume loop in
+    /// `CLI/src/Harness.cpp` is open-ended — and through
     /// [`crate::ScriptThread::run_quanta`], which bounds the resumes.
     pub fn eval(&mut self, chunk: &[u8]) -> Result<i32, ExecError> {
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);

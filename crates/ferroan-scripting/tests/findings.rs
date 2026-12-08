@@ -9,10 +9,10 @@
 //! mutated chunk through the bare eval path, which has no run window: a
 //! chunk that never yields never returns there. The production paths bound
 //! the run instead. `run_script` gives each state entry eight one-second
-//! slices and then refuses with the engine's message, and `run_quanta`
-//! bounds the resumes at 32. This test runs the finding's chunk through the
-//! public `run_script` path and checks that it is refused instead of
-//! hanging.
+//! slices and then refuses with Ferroan's own bound message, and
+//! `run_quanta` bounds the resumes at 32. This test runs the finding's
+//! chunk through the public `run_script` path and checks that it is
+//! refused instead of hanging.
 //!
 //! The chunk is the finding's saved input, `findings/F126.hex`: the pool's
 //! valid `n = n + 1` mutated to `n = n+ 0`, so the loop counter never

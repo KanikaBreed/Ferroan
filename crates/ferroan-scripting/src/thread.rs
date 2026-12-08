@@ -626,8 +626,10 @@ impl ScriptThread {
     /// script thread, so a chunk that never yields never returns. Region
     /// script text does not come through here. It runs through
     /// [`Self::run_script`], which bounds each state entry to eight
-    /// one-second slices and then refuses with the engine's message, and
-    /// through [`Self::run_quanta`], which bounds the resumes. The only
+    /// one-second slices and then refuses with Ferroan's own message
+    /// `state_entry did not finish` — that cap is Ferroan's; the pinned
+    /// harness's resume loop is open-ended — and through
+    /// [`Self::run_quanta`], which bounds the resumes. The only
     /// caller outside the crate is `tools/script-link`, which links the
     /// fixed chunk `return 40 + 2`.
     pub fn eval(&self, chunk: &[u8]) -> Result<i32, ExecError> {
