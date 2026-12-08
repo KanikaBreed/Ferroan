@@ -253,6 +253,7 @@ internal static class Program
         // Creator grants and the two prim-owner refusals.
         yield return CreatorsOk();
         yield return CreatorNotPrimOwner();
+        yield return CreatorNotOwnerNoModify();
         yield return CreatorNotInList();
         yield return CreatorsNoItem();
         yield return CreatorsZeroAndJunk();
@@ -577,6 +578,25 @@ internal static class Program
         ItemGroup = ZeroId,
         // The Modify bit (1 << 14) with a creator that is not the owner.
         ItemPerms = 1 << 14,
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // The Modify conjunct on its own: the creator is not the prim owner, but
+    // holds no Modify bit, so the second refusal does not fire and the call
+    // is allowed (OsslGate.cs 244). Deleting the permission-bit conjunct from
+    // the port would refuse this case; allowing it unconditionally would not
+    // change `creator-not-prim-owner`, so both are recorded.
+    private static Case CreatorNotOwnerNoModify() => new()
+    {
+        Id = "creator-not-owner-no-modify",
+        Ini = $"[OSSL]\nCreators_osX = {CreatorId}\n",
+        HostOwner = HostId,
+        HasItem = true,
+        ItemOwner = OtherId,
+        ItemCreator = CreatorId,
+        ItemGroup = ZeroId,
+        // No permission bits at all: the owner is someone else, Modify is clear.
+        ItemPerms = 0,
         Calls = { new("test", "VeryLow", "osX") },
     };
 

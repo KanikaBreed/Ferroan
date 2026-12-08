@@ -1149,6 +1149,24 @@ mod tests {
             gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld)
                 .is_ok()
         );
+        // Creator is not the owner but holds no Modify bit: the second
+        // conjunct does not fire and the call is allowed (`OsslGate.cs` 244).
+        // This is the mirror of `creator-not-owner-no-modify` in the fixtures.
+        let item = ItemFacts {
+            owner_id: other,
+            creator_id: creator,
+            group_id: Uuid::nil(),
+            current_permissions: 0,
+        };
+        let context = CallContext {
+            host_owner: other,
+            host_position: [0.0; 3],
+            item: Some(&item),
+        };
+        assert!(
+            gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld)
+                .is_ok()
+        );
         // Creator is not the owner and holds Modify: the second text.
         let item = ItemFacts {
             owner_id: other,
