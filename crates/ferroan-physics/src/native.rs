@@ -195,6 +195,9 @@ pub enum NativeError {
     Body,
     /// The heightfield or the box was refused before a native call.
     Bounds,
+    /// The shape table is at its slot cap: a 24-bit handle cannot name
+    /// another slot. Nothing was stored; every existing handle stays valid.
+    ShapeTable,
 }
 
 impl fmt::Display for NativeError {
@@ -211,6 +214,9 @@ impl fmt::Display for NativeError {
             }
             Self::Body => f.write_str("Jolt returned no body"),
             Self::Bounds => f.write_str("heightfield or box was outside the region bounds"),
+            Self::ShapeTable => {
+                f.write_str("the shape table is full: a 24-bit handle cannot name another slot")
+            }
         }
     }
 }

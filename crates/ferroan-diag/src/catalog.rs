@@ -243,6 +243,9 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
+/// Handle slots in the shape table: the 24-bit handle format's slot space.
+pub const PHYSICS_SHAPE_SLOTS: &str = "physics.shape-slots";
+
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 

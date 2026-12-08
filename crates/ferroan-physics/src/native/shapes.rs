@@ -50,7 +50,7 @@ use std::ptr::NonNull;
 
 use ferroan_diag::{
     Kind, MAX_LINKSET_PRIMS, PHYSICS_ASSET_HULL_LIMIT, PHYSICS_MESH_POINTS, PHYSICS_PRIM_POINTS,
-    REGION_LINKSET_PRIMS, refuse,
+    PHYSICS_SHAPE_SLOTS, REGION_LINKSET_PRIMS, refuse,
 };
 use oxijolt_sys::{
     JPH_CompoundShapeSettings_AddShape2, JPH_ConvexHullShapeSettings_Create,
@@ -80,6 +80,11 @@ const INDEX_BITS: u32 = 24;
 const INDEX_MASK: u32 = (1 << INDEX_BITS) - 1;
 /// `HandleTable._slots` starts at 1024 and doubles (5394, 5414-5419).
 const INITIAL_SLOTS: usize = 1024;
+/// The 24-bit handle format names at most `1 << INDEX_BITS` distinct slots.
+/// C# doubles past that with no check (5423); a slot at or past the field
+/// would overlap the generation bits of a handle, so the table refuses the
+/// next registration at the cap and reports `physics.shape-slots`.
+const MAX_SLOTS: usize = 1 << INDEX_BITS;
 
 /// `ShapeId` (`IPhysicsBackend.cs` 64-76): an opaque handle into the shape
 /// table. `Invalid` is zero and never live.
@@ -164,7 +169,12 @@ struct ShapeRecord {
 /// `physics.asset-hull-limit` (256). When the scene wires these methods,
 /// the point and index counts arrive from the mesher and the asset hull
 /// list, and the cell count from `physics.prim-cells`; the cook bounds are
-/// the outer bound a caller past any of those meets.
+/// the outer bound a caller past any of those meets. The table itself
+/// stops at the 24-bit handle format: the next registration at
+/// `physics.shape-slots` (16,777,216 slots) is refused and reported,
+/// destroys the shape it just cooked and keeps every existing handle
+/// valid. C# doubles past the cap with no check (`JoltPhysicsBackend.cs`
+/// 5423); a slot at or past the field would overlap the generation bits.
 ///
 /// Dropping the store drains the table and gives up the store's one
 /// reference on every live record, as `Dispose` does
@@ -213,7 +223,8 @@ impl ShapeStore {
     /// mesher and the asset decoder already enforce), reported before the
     /// copy grows, as C#'s `ArgumentException`; [`NativeError::Cook`] when
     /// joltc returns no shape, which `RequireCooked` turns into the same
-    /// exception. The cook itself refuses too few, coplanar, collinear or
+    /// exception; [`NativeError::ShapeTable`] when the table is at its slot
+    /// cap. The cook itself refuses too few, coplanar, collinear or
     /// coincident points, or a point error above 4x tolerance (1753-1754).
     pub fn create_convex_hull_shape(
         &mut self,
@@ -269,7 +280,7 @@ impl ShapeStore {
         let Some(shape) = shape else {
             return Err(NativeError::Cook);
         };
-        Ok(self.register(shape))
+        self.register(shape)
     }
 
     /// `CreateMeshShape` (1758-1790): the mesh is cooked as given and no
@@ -290,7 +301,8 @@ impl ShapeStore {
     /// together, the cap the decoder already enforces), reported before the
     /// lists grow, as C#'s `ArgumentException`; [`NativeError::Cook`] when
     /// joltc returns no shape, which includes an empty triangle list after
-    /// Sanitize (1788).
+    /// Sanitize (1788); [`NativeError::ShapeTable`] when the table is at
+    /// its slot cap.
     pub fn create_mesh_shape(
         &mut self,
         vertices: &[[f32; 3]],
@@ -399,7 +411,7 @@ impl ShapeStore {
         let Some(shape) = shape else {
             return Err(NativeError::Cook);
         };
-        Ok(self.register(shape))
+        self.register(shape)
     }
 
     /// `CreateCompoundShape` (1792-1834): the compound a linkset builds. A
@@ -416,7 +428,8 @@ impl ShapeStore {
     /// is not a live registered shape or a list past `region.linkset-prims`
     /// (10,000 prims in one linkset, D42), reported before the list grows,
     /// as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns
-    /// no shape.
+    /// no shape; [`NativeError::ShapeTable`] when the table is at its slot
+    /// cap.
     pub fn create_compound_shape(
         &mut self,
         children: &[CompoundChild],
@@ -480,14 +493,14 @@ impl ShapeStore {
         let Some(compound) = compound else {
             return Err(NativeError::Cook);
         };
-        Ok(self.add(ShapeRecord {
+        self.add(ShapeRecord {
             shape: compound,
             ref_count: 1,
             is_wrapper: true,
             child_user_data: Some(children.iter().map(|child| child.user_data).collect()),
             index_bits: compound_index_bits(children.len()),
             hull_handles: None,
-        }))
+        })
     }
 
     /// `CreateHullCompoundShape` (1836-1864): one shape made of convex hulls
@@ -507,7 +520,8 @@ impl ShapeStore {
     /// list past `physics.asset-hull-limit` (256 hulls, the cap the asset
     /// path already enforces), reported before the list grows, as C#'s
     /// `ArgumentException`; [`NativeError::Cook`] when joltc returns no
-    /// shape.
+    /// shape; [`NativeError::ShapeTable`] when the table is at its slot
+    /// cap.
     pub fn create_hull_compound_shape(
         &mut self,
         hulls: &[ShapeId],
@@ -581,14 +595,14 @@ impl ShapeStore {
         let Some(compound) = compound else {
             return Err(NativeError::Cook);
         };
-        Ok(self.add(ShapeRecord {
+        self.add(ShapeRecord {
             shape: compound,
             ref_count: 1,
             is_wrapper: true,
             child_user_data: None,
             index_bits: 0,
             hull_handles: Some(natives),
-        }))
+        })
     }
 
     /// `GetShapeVolume` (2693-2701): 0 for a disposed backend, a handle the
@@ -661,7 +675,11 @@ impl ShapeStore {
 
     /// `RegisterShape` (2047-2052): a freshly created shape, `RefCount` 1,
     /// the creator's reference, not a wrapper.
-    fn register(&mut self, shape: NonNull<JPH_Shape>) -> ShapeId {
+    ///
+    /// # Errors
+    /// [`NativeError::ShapeTable`] when the table is at its slot cap; the
+    /// shape is destroyed there, its one reference given up exactly once.
+    fn register(&mut self, shape: NonNull<JPH_Shape>) -> Result<ShapeId, NativeError> {
         self.add(ShapeRecord {
             shape,
             ref_count: 1,
@@ -684,11 +702,44 @@ impl ShapeStore {
 
     /// `HandleTable.Add` (5402-5424): a free slot when one exists, else the
     /// next slot, doubling the arrays at the end. Generation 0 is reserved
-    /// so a zeroed handle is never valid (5421).
-    fn add(&mut self, record: ShapeRecord) -> ShapeId {
+    /// so a zeroed handle is never valid (5421). C# packs the slot into 24
+    /// bits with no check (5423); a slot at or past that field would
+    /// overlap the generation bits of a handle, so the table refuses the
+    /// next registration at the cap instead of growing past it. The refusal
+    /// destroys the freshly cooked shape — the store's one reference, its
+    /// one destroy — stores nothing and removes nothing, so every existing
+    /// handle stays valid.
+    ///
+    /// # Errors
+    /// [`NativeError::ShapeTable`] when the table holds every slot the
+    /// 24-bit handle format can name and none is free.
+    fn add(&mut self, record: ShapeRecord) -> Result<ShapeId, NativeError> {
         let slot = match self.free.pop_front() {
             Some(slot) => slot,
             None => {
+                if self.high_water >= MAX_SLOTS {
+                    // SAFETY:
+                    // Ownership: the record owns the store's one reference
+                    // to the freshly cooked native shape; this call releases
+                    // it exactly once. The record was never stored, so no
+                    // read can reach it again and the drop drain does not
+                    // see it.
+                    // Lifetime: the pointer is not used again after this
+                    // call.
+                    // Threading: the physics thread owns the store; the
+                    // store is neither `Send` nor `Sync`, so no other
+                    // thread holds it.
+                    // Bounds: the call takes that one pointer.
+                    unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
+                    refuse(
+                        PHYSICS_SHAPE_SLOTS,
+                        Kind::Hard,
+                        MAX_SLOTS as u64,
+                        MAX_SLOTS as u64,
+                        "physics.shape-table",
+                    );
+                    return Err(NativeError::ShapeTable);
+                }
                 if self.high_water == self.slots.len() {
                     self.slots.resize_with(self.slots.len() * 2, || None);
                     self.generations.resize(self.generations.len() * 2, 0);
@@ -698,16 +749,14 @@ impl ShapeStore {
                 slot
             }
         };
-        // C# packs the slot into 24 bits with no check (5423); the table
-        // would need 16 million live shapes to reach that, and a region's
-        // shape count stops at its body and cell caps long before.
-        debug_assert!(slot < 1usize << INDEX_BITS);
+        // The cap above keeps the slot below the 24-bit field, so it never
+        // overlaps the generation bits of the handle.
         self.slots[slot] = Some(record);
         if self.generations[slot] == 0 {
             self.generations[slot] = 1;
         }
         let generation = u32::from(self.generations[slot]);
-        ShapeId((generation << INDEX_BITS) | (slot as u32))
+        Ok(ShapeId((generation << INDEX_BITS) | (slot as u32)))
     }
 
     /// `HandleTable.TryGet` (5426-5440): the generation must match and the
@@ -800,14 +849,14 @@ mod tests {
 
     use ferroan_diag::{
         MAX_LINKSET_PRIMS, PHYSICS_ASSET_HULL_LIMIT, PHYSICS_MESH_POINTS, PHYSICS_PRIM_POINTS,
-        REGION_LINKSET_PRIMS,
+        PHYSICS_SHAPE_SLOTS, REGION_LINKSET_PRIMS,
     };
 
     use crate::hull_cells::{build_candidates, materialize_cells};
     use crate::mesh::MESH_POINTS;
     use crate::prim_rings::{PRIM_POINTS, PrimRings, StraightPrim, straight_rings};
 
-    use super::{CompoundChild, MAX_HULLS, NativeError, ShapeId, ShapeStore};
+    use super::{CompoundChild, MAX_HULLS, MAX_SLOTS, NativeError, ShapeId, ShapeStore};
 
     /// The C# recording of the five cook methods at Pin9: the box, cut box
     /// and hollow box cells, one unit-cube mesh and a two-hull linkset
@@ -1579,6 +1628,46 @@ mod tests {
                 Err(NativeError::Invalid)
             ));
             assert_eq!(limit_hits(PHYSICS_ASSET_HULL_LIMIT), over_cap);
+            Ok(())
+        });
+    }
+
+    /// The registry cap: a 24-bit handle names at most 16,777,216 slots, so
+    /// the table refuses the next registration at the cap instead of
+    /// doubling past it and packing a slot into the generation bits. The
+    /// test puts the high-water mark at the cap — the state 16 million
+    /// registrations would reach, and the only one the check reads — then
+    /// checks the refusal is structured, reported, gives up the shape it
+    /// just cooked, and leaves every existing handle valid.
+    #[test]
+    fn the_registry_refuses_at_its_slot_cap() {
+        let _hold = hold_cooks();
+        run_on_physics(|store| {
+            let tetra = [
+                [0.0f32, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ];
+            let hull = store.create_convex_hull_shape(&tetra).expect("hull");
+            assert!(store.get_shape_volume(hull) > 0.0);
+
+            // The table at its cap: the next cook refuses before the
+            // registration is accepted.
+            store.high_water = MAX_SLOTS;
+            let before = limit_hits(PHYSICS_SHAPE_SLOTS);
+            assert!(matches!(
+                store.create_convex_hull_shape(&tetra),
+                Err(NativeError::ShapeTable)
+            ));
+            assert!(limit_hits(PHYSICS_SHAPE_SLOTS) > before);
+
+            // The refusal stored nothing and removed nothing: the hull
+            // created before the cap still resolves, and a normal release
+            // still ends it exactly once.
+            assert!(store.get_shape_volume(hull) > 0.0);
+            store.release_shape(hull);
+            assert_eq!(store.get_shape_volume(hull), 0.0);
             Ok(())
         });
     }
