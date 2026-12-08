@@ -750,6 +750,47 @@ mod tests {
         assert!(!landed(&higher).0, "above the test height");
     }
 
+    /// The block never lowers the avatar: `if (dest > pos.Z) pos.Z = dest;`
+    /// (`ScenePresence.cs` 1599–1600). A chosen hit whose top plus the half
+    /// sits at or below the arrival Z leaves the height and `landed` alone;
+    /// the cast still ran.
+    #[test]
+    fn a_hit_at_or_below_the_arrival_z_never_lowers_it() {
+        let arrival = Arrival {
+            position: [64.5, 64.5, 30.0],
+            ground_height: 25.0,
+            avatar_height: Some(2.0),
+            carried: false,
+            position_changed: false,
+            supports_filtered: true,
+            teleport_flags: TELEPORT_VIA_LOGIN | TELEPORT_VIA_REGION_ID,
+        };
+        let on = |top: f32| {
+            arrival_landing(&arrival, |_, _| {
+                vec![LandingHit {
+                    id: 1,
+                    position: [64.5, 64.5, top],
+                    normal: [0.0, 0.0, 1.0],
+                    depth: 259.5,
+                }]
+            })
+        };
+        // 28.0 plus the 1 m half is 29.0, below the 30.0 arrival.
+        let outcome = on(28.0);
+        assert!(outcome.cast, "the gate ran the cast");
+        assert!(!outcome.landed, "a hit below the arrival Z does not land");
+        assert_eq!(bits(outcome.position[2]), bits(30.0), "the height stands");
+        // The comparison is C#'s strict `>`: a hit whose top plus the half
+        // lands exactly on the arrival Z also leaves it alone.
+        let edge = on(29.0);
+        assert!(!edge.landed, "at the arrival Z, no");
+        assert_eq!(bits(edge.position[2]), bits(30.0), "the height stands");
+        // The control: above it, the hit lands on the top plus the half.
+        let above = on(29.5);
+        assert!(above.landed, "above the arrival Z it lands");
+        assert_eq!(bits(above.position[2]), bits(30.5), "the top plus the half");
+    }
+
     /// The lift, the half-height default and the empty list (1528–1542, 1564).
     #[test]
     fn the_lift_the_half_and_the_empty_list_follow_the_block() {
