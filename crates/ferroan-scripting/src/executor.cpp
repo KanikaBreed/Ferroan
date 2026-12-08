@@ -2313,11 +2313,10 @@ int ll_say_perm(lua_State *L) {
 }
 
 // The agent gate of llRequestPermissions (LSLSystemAPI.cs 3325): the pin's
-// UUID.TryParse. A key value the engine holds is the agent; a string must be
-// a UUID the parse takes - 32 hex digits or the canonical 36 with hex digits
-// and dashes at 8, 13, 18 and 23 - and is only scanned within the key bound,
-// so a long string is never read whole. Any other type reaches the pin as a
-// string that does not parse, and asks nothing.
+// UUID.TryParse. The agent must be a UUID the parse takes - 32 hex digits or
+// the canonical 36 with hex digits and dashes at 8, 13, 18 and 23 - and is
+// only scanned within the key bound, so a long value is never read whole. Any
+// other shape asks nothing.
 bool looks_like_uuid(const char *text, size_t len) {
     auto hex = [](char c) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
@@ -2345,17 +2344,34 @@ bool looks_like_uuid(const char *text, size_t len) {
     return true;
 }
 
+// The gate reads the agent through the engine's own accessor: a key hands
+// back the bytes it holds, and a string is returned as it is - the engine's
+// note says the value "may actually be a valid UUID, we're just not sure"
+// and that it is "up to the consumer to check" (llsl.cpp luaSL_checkuuid).
+// A compressed key holds the engine's own parsed UUID - the engine only
+// builds one from a UUID string it parsed (luaSL_pushuuidlstring) - so the
+// pin's parse takes it without a re-scan. Every other form is checked: the
+// VM converts a string argument to the declared key parameter at the call, so
+// a literal or a variable agent that is not a UUID arrives as a key holding
+// the script's own bytes, and the pin gates those through UUID.TryParse on
+// the string form (LSLSystemAPI.cs 3325). The scan stays inside the key
+// bound, and a value that is neither shape asks nothing.
 bool agent_parses(lua_State *L) {
     uint8_t type = luaSL_lsl_type(L, 1);
-    if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
-        return true;
-    }
-    if (type != static_cast<uint8_t>(LSLIType::LST_STRING)) {
+    if (type != static_cast<uint8_t>(LSLIType::LST_KEY) &&
+        type != static_cast<uint8_t>(LSLIType::LST_STRING)) {
         return false;
     }
-    size_t len = 0;
-    const char *text = lua_tolstring(L, 1, &len);
-    if (text == nullptr || len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, 1, &compressed);
+    if (text == nullptr) {
+        return false;
+    }
+    if (type == static_cast<uint8_t>(LSLIType::LST_KEY) && compressed) {
+        return true;
+    }
+    size_t len = strlen(text);
+    if (len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
         return false;
     }
     return looks_like_uuid(text, len);

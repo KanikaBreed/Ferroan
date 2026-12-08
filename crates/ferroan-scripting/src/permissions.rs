@@ -533,6 +533,93 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The pin's agent gate (`llRequestPermissions`, LSLSystemAPI.cs 3325,
+    /// the `UUID.TryParse`): the agent must be a UUID - 32 hex digits or the
+    /// canonical 36 - in either form, and anything else asks nothing. The VM
+    /// converts a string argument to the declared key parameter at the call,
+    /// so these literals reach the gate as keys holding the script's own
+    /// bytes, which is what the gate checks; the recording's script asks with
+    /// `llGetOwner`'s key.
+    #[test]
+    fn the_agent_gate_asks_only_for_a_key_or_a_uuid_string() {
+        let refuse = br#"default {
+    state_entry() { llRequestPermissions("not-a-uuid", PERMISSION_TAKE_CONTROLS); }
+}"#;
+        let hex32 = br#"default {
+    state_entry() { llRequestPermissions("00000000000000000000000000000000", PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) { llSay(0, (string)mask); }
+}"#;
+        let canonical = br#"default {
+    state_entry() { llRequestPermissions("00000000-0000-0000-0000-000000001111", PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) { llSay(0, (string)mask); }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+
+        // A string that is not a UUID asks nothing: no question line, and the
+        // answer is refused as one for a question no longer waiting.
+        let refused = thread
+            .open_permissions(10, refuse, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(refused.question, None, "a non-UUID agent asked a question");
+        let err = thread
+            .answer_permissions(10, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no question is pending"), "{err}");
+
+        // The 32-hex shape parses: the question is asked and the answer runs.
+        let asked = thread
+            .open_permissions(11, hex32, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(asked.question, Some((TEST_TASK.to_owned(), 4)));
+        let ran = thread.answer_permissions(11, TEST_OWNER, 4).unwrap();
+        assert_eq!(ran.mask, 4);
+        assert_eq!(ran.says.len(), 1);
+        assert_eq!(ran.says[0].message, "4".as_bytes());
+
+        // The canonical 36 shape parses the same way.
+        let asked = thread
+            .open_permissions(12, canonical, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(asked.question, Some((TEST_TASK.to_owned(), 4)));
+        let ran = thread.answer_permissions(12, TEST_OWNER, 4).unwrap();
+        assert_eq!(ran.mask, 4);
+        assert_eq!(ran.says.len(), 1);
+        assert_eq!(ran.says[0].message, "4".as_bytes());
+
+        thread.close_permissions(10).unwrap();
+        thread.close_permissions(11).unwrap();
+        thread.close_permissions(12).unwrap();
+        thread.stop().unwrap();
+    }
+
+    /// A zero-mask request asks nothing in the session. The pin's zero-agent
+    /// and zero-mask lifecycle branch (LSLSystemAPI.cs 3345-3352: ends every
+    /// permission and posts `run_time_permissions` 0) belongs to the region
+    /// wiring that carries the dialog packet, and the recording does not
+    /// exercise it; the test pins the session's boundary — no question, and an
+    /// answer refused.
+    #[test]
+    fn a_zero_mask_request_asks_nothing() {
+        let script = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), 0); }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        let run = thread
+            .open_permissions(13, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.question, None, "a zero-mask request asked a question");
+        assert_eq!(run.says.len(), 0);
+        assert_eq!(run.events, vec![("STATE_ENTRY".to_owned(), true)]);
+        let err = thread
+            .answer_permissions(13, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no question is pending"), "{err}");
+        thread.close_permissions(13).unwrap();
+        thread.stop().unwrap();
+    }
+
     /// The answer path follows the pin: an answer to a question no longer
     /// waiting is refused, both for a script that never asked and for a second
     /// answer after the first ran the event.
