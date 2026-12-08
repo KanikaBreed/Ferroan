@@ -13,8 +13,8 @@
 use std::path::PathBuf;
 
 use ferroan_scripting::{
-    Global, GlobalArray, MigrateArrays, ScriptThread, Value, read_header, read_migrate_arrays,
-    snapshot_globals,
+    ExecError, Failure, Global, GlobalArray, MigrateArrays, SNAPSHOT_BYTES, ScriptThread, Value,
+    read_header, read_migrate_arrays, snapshot_globals,
 };
 use sha2::{Digest, Sha256};
 
@@ -510,5 +510,197 @@ fn a_count_past_the_bytes_is_refused() {
     assert!(
         error.to_string().contains("malformed"),
         "unexpected error: {error}"
+    );
+}
+
+/// The refusal readouts of one limit id, counted from the diag metrics.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The migration stream of `count` integer globals: the `iarIntegers` slot
+/// holds an `in` array of `count` `SYSINT` values, the other ten slots null.
+fn integer_stream(count: usize) -> Vec<u8> {
+    let mut out = vec![0u8; 3]; // arrays, chars, floats: null
+    out.push(9); // TAG_SYSARRAY
+    out.extend_from_slice(&[2, b'i', b'n']); // the seven-bit length 2, then "in"
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for index in 0..count {
+        out.push(12); // TAG_SYSINT
+        out.extend_from_slice(&i32::try_from(index).expect("index").to_le_bytes());
+    }
+    out.extend_from_slice(&[0u8; 7]); // lists through sdt-interfaces: null
+    out
+}
+
+/// The migration stream whose decoded lists share references: 22 entries of
+/// the `iarLists` slot, entries 0-20 the lists L0..L20 with each
+/// `L_k = [L_(k-1), L_(k-1)]` and L0 empty, and entry 21 sharing L20. The
+/// reader pushes the nodes in order: the `li` array is 0, L0 is 1, its empty
+/// Data array is 2, and each L_k (k >= 1) is 2k+1 with its Data at 2k+2, so
+/// L20 is 41. The whole stream is 412 bytes; the encoding inlines every
+/// shared reference into 10,485,768 bytes.
+fn shared_list_stream() -> Vec<u8> {
+    let mut out = vec![0u8; 4]; // arrays through integers: null
+    out.push(9); // TAG_SYSARRAY
+    out.extend_from_slice(&[2, b'l', b'i']); // the seven-bit length 2, then "li"
+    out.extend_from_slice(&22u32.to_le_bytes());
+    // L0: an empty list. Its Data array is a zero-length "ob" array, which
+    // is null on the wire.
+    out.push(5); // TAG_LSLLIST
+    out.push(9); // TAG_SYSARRAY
+    out.extend_from_slice(&[2, b'o', b'b']);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    // L1..L20: [DUPREF L_(k-1), DUPREF L_(k-1)].
+    for list in 1..=20u32 {
+        out.push(5); // TAG_LSLLIST
+        out.push(9); // TAG_SYSARRAY
+        out.extend_from_slice(&[2, b'o', b'b']);
+        out.extend_from_slice(&2u32.to_le_bytes());
+        let previous = 2 * list - 1; // L_(k-1), node 2(k-1)+1
+        for _ in 0..2 {
+            out.push(15); // TAG_DUPREF
+            out.extend_from_slice(&previous.to_le_bytes());
+        }
+    }
+    // Entry 21 shares L20, node 41.
+    out.push(15); // TAG_DUPREF
+    out.extend_from_slice(&41u32.to_le_bytes());
+    out.extend_from_slice(&[0u8; 6]); // objects through sdt-interfaces: null
+    out
+}
+
+/// A blob of exactly [`SNAPSHOT_BYTES`]: the count and 42,799 entries of 196
+/// bytes each. Every entry is a null under the same 193-byte name, so the
+/// shim parses it, writes 42,799 nils into one global and the script runs.
+fn at_cap_blob() -> Vec<u8> {
+    let name = format!("_g{}", "x".repeat(191));
+    assert_eq!(name.len(), 193);
+    let mut out = Vec::with_capacity(usize::try_from(SNAPSHOT_BYTES).expect("cap"));
+    out.extend_from_slice(&42_799u32.to_le_bytes());
+    for _ in 0..42_799 {
+        out.extend_from_slice(&193u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.push(0); // kind null
+    }
+    assert_eq!(
+        out.len(),
+        usize::try_from(SNAPSHOT_BYTES).expect("cap"),
+        "the entries fill the cap exactly"
+    );
+    out
+}
+
+/// The byte cap on both paths, at the cap and one past it, in one test so
+/// the refusal counters are read between steps no other test touches.
+#[test]
+fn the_snapshot_byte_cap_holds_at_the_cap_and_one_past_it() {
+    let cap = usize::try_from(SNAPSHOT_BYTES).expect("cap");
+    let source = b"default {\n    state_entry() {\n        llSay(0, \"loaded\");\n    }\n}\n";
+    let thread = ScriptThread::start().unwrap();
+    let before = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES);
+
+    // One past, on the call: the length check refuses before the buffers are
+    // copied, and the refusal is reported as script.snapshot-bytes.
+    let over = vec![0u8; cap + 1];
+    let error = thread.run_snapshot_script(source, &over).unwrap_err();
+    assert!(
+        matches!(error, ExecError::Snapshot),
+        "the byte cap should refuse one past it, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        before + 1,
+        "the refusal should be reported as script.snapshot-bytes"
+    );
+
+    // At the cap, on the call: the byte cap lets the blob through and the
+    // whole path runs. No script.snapshot-bytes refusal is recorded.
+    let at = at_cap_blob();
+    let (say, _) = thread
+        .run_snapshot_script(source, &at)
+        .unwrap_or_else(|error| panic!("the cap should hold at the cap, got {error}"));
+    assert_eq!(String::from_utf8_lossy(&say.message), "loaded");
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        before + 1,
+        "a blob at the cap is not refused for the byte bound"
+    );
+
+    // The encoder, at the cap: 889 integer globals with 9,427-char names
+    // encode to exactly SNAPSHOT_BYTES.
+    let arrays = read_migrate_arrays(&integer_stream(889)).expect("integer stream");
+    let mut globals: Vec<Global> = Vec::new();
+    for index in 0..889u32 {
+        let mut name = format!("g{index}");
+        name.push_str(&"x".repeat(9_427 - name.len()));
+        globals.push(Global {
+            name,
+            type_name: "iarIntegers".to_string(),
+            index: i32::try_from(index).expect("index"),
+        });
+    }
+    let blob = snapshot_globals(&arrays, &globals).expect("the cap should hold at the cap exactly");
+    assert_eq!(blob.len(), cap, "the encoded blob fills the cap exactly");
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        before + 1,
+        "an encoding at the cap is not refused"
+    );
+
+    // One past, on the encoder: the last name carries one more byte, and the
+    // append that would carry the blob past the bound is refused.
+    let mut over_globals = globals;
+    over_globals[888].name.push('y');
+    let error = snapshot_globals(&arrays, &over_globals).unwrap_err();
+    assert!(
+        matches!(error, Failure::Limit { id } if id == ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        "the encoder should refuse one past the cap, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        before + 2,
+        "the encoder's refusal should be reported as script.snapshot-bytes"
+    );
+
+    // The shared-reference graph: the 412-byte stream decodes to a list
+    // whose two children are the same node, and the encoding inlines it to
+    // 10,485,768 bytes. The cap refuses the append that would cross 8 MiB,
+    // so the encoder stops near the bound instead of building the whole
+    // inlined blob.
+    let stream = shared_list_stream();
+    assert_eq!(stream.len(), 412, "the stream stays small");
+    let arrays = read_migrate_arrays(&stream).expect("shared stream");
+    let value = arrays
+        .get(GlobalArray::Lists, 21)
+        .expect("the shared list at its slot");
+    let Value::List(items) = &value else {
+        panic!("the slot should hold a list, got {value:?}");
+    };
+    assert_eq!(items.len(), 2, "the list holds two references");
+    assert_eq!(
+        items.get(0),
+        items.get(1),
+        "the two children should be the same list node"
+    );
+    let globals = [Global {
+        name: "gDeep".to_string(),
+        type_name: "iarLists".to_string(),
+        index: 21,
+    }];
+    let error = snapshot_globals(&arrays, &globals).unwrap_err();
+    assert!(
+        matches!(error, Failure::Limit { id } if id == ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        "the inlined blob is past the cap, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_BYTES),
+        before + 3,
+        "the inlined refusal should be reported as script.snapshot-bytes"
     );
 }
