@@ -73,6 +73,8 @@ const string StateChangeSource = "default { state_entry() { llSay(0, \"first\");
 const string EntrySource = "default { state_entry() { llSay(0, \"entered\"); } }";
 const string PausedSource = "default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(1, (string)change); } }";
 const string SleepSource = "default { state_entry() { llSay(0, \"a\"); llSleep(0.05); llSay(0, \"b\"); } }";
+const string ChangedSleepSource = "default { state_entry() { llSay(0, \"entry\"); } changed(integer change) { llSay(0, \"a\"); llSleep(0.05); llSay(0, \"b\"); } }";
+const string LongSource = "default { state_entry() { integer i; integer n; for (i = 0; i < 200000; i++) { n += i; } llSay(0, \"done\"); } changed(integer change) { llSay(1, (string)change); } }";
 
 var trace = new StringBuilder();
 trace.Append("# Region-start execution trace, captured from the pinned scheduler.\n");
@@ -232,12 +234,54 @@ trace.Append("pin ").Append(wantPin).Append('\n');
     trace.Append("resumed yes\n");
 }
 
+// ── changed-sleep: a changed handler that sleeps runs once, resumed by the scheduler ──
+{
+    using var h = new SchedulerHarness();
+    var item = StartRegion(h, h.Prim, ChangedSleepSource, running: true);
+    if (!h.PumpUntil(() => h.SaidOn.Any(m => m.Message == "b"), Wait()))
+    {
+        Console.Error.WriteLine("changed-sleep never resumed: " + h.Diagnose(item));
+        return 2;
+    }
+    // A window past the sleep that proves the posted changed is not run again.
+    h.PumpExeFor(Settle());
+    var said = h.SaidOn.ToArray();
+    int runs = said.Count(m => m.Message == "a");
+    trace.Append("scenario changed-sleep\n");
+    trace.Append("source ").Append(ChangedSleepSource).Append('\n');
+    foreach (var (channel, message) in said)
+    {
+        trace.Append("said ").Append(channel).Append(':').Append(message).Append('\n');
+    }
+    trace.Append("changed-runs ").Append(runs).Append('\n');
+}
+
+// ── long-start: a start that needs many timeslices finishes, driven by the scheduler alone ──
+{
+    using var h = new SchedulerHarness();
+    var item = StartRegion(h, h.Prim, LongSource, running: true);
+    if (!h.PumpUntil(() => h.SaidOn.Count >= 2, Wait()))
+    {
+        Console.Error.WriteLine("long-start never finished: " + h.Diagnose(item));
+        return 2;
+    }
+    h.PumpExeFor(Settle());
+    var said = h.SaidOn.ToArray();
+    trace.Append("scenario long-start\n");
+    trace.Append("source ").Append(LongSource).Append('\n');
+    foreach (var (channel, message) in said)
+    {
+        trace.Append("said ").Append(channel).Append(':').Append(message).Append('\n');
+    }
+    trace.Append("finished yes\n");
+}
+
 string body = trace.ToString();
 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
 Directory.CreateDirectory(args[0]);
 File.WriteAllText(Path.Combine(args[0], "trace.txt"), body);
 File.WriteAllText(Path.Combine(args[0], "trace.sha256"), digest + "\n");
-Console.WriteLine("scenarios 5 " + digest);
+Console.WriteLine("scenarios 7 " + digest);
 return 0;
 
 /// <summary>Adds the item to the part and starts it the way the region does:
