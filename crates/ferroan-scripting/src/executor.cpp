@@ -334,17 +334,30 @@ struct PureSay {
     std::string message;
 };
 
+// The tag every host context starts with. The base64 and URL family
+// installs into every environment — `register_pure` reaches
+// `populate_say`, `populate_start` and `populate_print` — and the
+// deprecated XOR binding writes a sleep through the run's record, so that
+// write checks this tag instead of trusting the installer: only a `Say`
+// context takes it, and the region-start context (a `Start`) keeps the
+// write out. Both record structs begin with the tag at the same offset and
+// size, so the check reads the context's own first member.
+enum class HostRecordKind : uint8_t { Say, Start };
+
 // The print capture of a scheduled (quanta) run. It lives inside the
 // SayRecord below because a scheduled run's host context is that record:
-// the deprecated XOR binding writes `sleep_ms` through whatever the context
-// is, so every environment that installs the pure bindings needs a context
-// of this one type. The say fields stay unused in a scheduled run.
+// the deprecated XOR binding writes `sleep_ms` only into a context tagged
+// `HostRecordKind::Say`, and the scheduled environment's context is one,
+// so it takes the sleep the way the run entry's does. The region-start
+// environment's StartRecord carries the `Start` tag and keeps the write
+// out. The say fields stay unused in a scheduled run.
 struct PrintRecord {
     std::string text;
     bool bad = false;
 };
 
 struct SayRecord {
+    HostRecordKind kind = HostRecordKind::Say;
     bool have = false;
     bool bad = false;
     bool off_thread = false;
@@ -869,13 +882,17 @@ int ll_xor_base64_strings(lua_State *L) {
     // run wrote; the sleep heap and the wake are P4.23's table, so the
     // trampoline records the number and does not park the script. The
     // host context is the SayRecord of the run entry or the scheduled
-    // session that installed these (populate_say, populate_print) — the
-    // scheduled environment's context is a SayRecord too, so this write is
-    // valid in both; a null script or context records nothing.
+    // session that installed these (populate_say, populate_print); the
+    // region-start environment installs the binding too, and its context
+    // is a StartRecord, which keeps no sleep — so the write checks the
+    // context's kind tag, the first member of both record structs, and a
+    // null script, a null context or any other kind records nothing.
     Script *script = Script::fromLuaState(L);
     if (script != nullptr) {
-        if (auto *record = static_cast<SayRecord *>(script->getHostContext())) {
-            record->sleep_ms = 300;
+        void *context = script->getHostContext();
+        if (context != nullptr &&
+            *static_cast<const HostRecordKind *>(context) == HostRecordKind::Say) {
+            static_cast<SayRecord *>(context)->sleep_ms = 300;
         }
     }
     FerroanPureArgs args{};
@@ -938,10 +955,13 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 
 // Registers the nine base64 and URL functions of P4.F1.8 on a table. The
 // engine's embedded builtins file already declares all nine, so no
-// symbol-table extension is needed for them. The default-script environment
-// installs them through `register_pure` below; the scheduled environment
-// installs them through `populate_print`, so a script of either kind calls
-// the same names and none of them is nil where a script can call it.
+// symbol-table extension is needed for them. The default-script and
+// region-start environments install them through `register_pure` below;
+// the scheduled environment installs them through `populate_print`, so a
+// script of any kind calls the same names and none of them is nil where a
+// script can call it. The XOR binding's sleep write checks the context's
+// kind tag, so the region-start context (a StartRecord) takes the binding
+// and keeps the write out.
 void register_base64_url(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -1347,6 +1367,7 @@ namespace {
 // that did not. The packed form is [int32 channel][uint32 length][bytes],
 // little endian, one record per say.
 struct StartRecord {
+    HostRecordKind kind = HostRecordKind::Start;
     bool bad = false;
     bool off_thread = false;
     bool truncated = false;

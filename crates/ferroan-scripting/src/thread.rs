@@ -2263,6 +2263,54 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The region-start environment carries the nine base64 and URL
+    /// bindings too (`populate_start` reaches `register_pure`, which on
+    /// this branch includes `register_base64_url`), so a script that
+    /// starts with a region calls them the way a default script does —
+    /// the review's carry-up note. The deprecated XOR binding's sleep
+    /// write belongs to a run's record: the region-start context is a
+    /// StartRecord, which keeps no sleep, so the write checks the
+    /// context's kind tag and records nothing there; the binding still
+    /// answers with the pin's values, both recorded in
+    /// `fixtures/script-oracle/base64.txt` (`sleep.two`'s `AAAH` and
+    /// `esc.words`' `a%20b`), and the run reaches its end.
+    #[test]
+    fn a_region_start_script_calls_the_xor_base64_binding() {
+        const REGION_START_XOR: &[u8] = b"default {\
+            state_entry() {\
+                llSay(0, llXorBase64Strings(\"YWJj\", \"YWJk\"));\
+                llSay(0, llEscapeURL(\"a b\"));\
+            }\
+        }";
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                item(342),
+                asset(342),
+                REGION_START_XOR,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.finished, "the region start ran to its end");
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"AAAH".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"a%20b".to_vec(),
+                },
+            ],
+            "the region-start script called the base64 and URL bindings"
+        );
+        thread.stop().unwrap();
+    }
+
     // The region-start sources are test literals. The expected event shape is
     // the fixture `fixtures/region-start/start.txt`, checked below.
     const REGION_START_BOTH: &[u8] = b"default {\
