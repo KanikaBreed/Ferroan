@@ -750,9 +750,7 @@ impl Physics {
         jump: bool,
         flying: bool,
     ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| {
-            scene.set_character_movement(handle, desired, jump, flying)
-        })
+        self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
     }
 
     /// `SetCharacterCarry` (3991): the horizontal velocity the character

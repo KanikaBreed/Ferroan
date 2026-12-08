@@ -433,8 +433,7 @@ impl RegionScene {
                 if entry.marker != 0 {
                     JPH_BodyInterface_GetPosition(self.bodies, entry.marker, &mut marker);
                 }
-                let active =
-                    JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid);
+                let active = JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid);
                 out.push(SceneCharacterState {
                     position: arr3(position),
                     linear_velocity: entry.moved_velocity,
@@ -658,11 +657,13 @@ impl RegionScene {
                 end_pos[1] - start_pos[1],
                 end_pos[2] - start_pos[2],
             ];
-            let mut moved = [displacement[0] / dt, displacement[1] / dt, displacement[2] / dt];
+            let mut moved = [
+                displacement[0] / dt,
+                displacement[1] / dt,
+                displacement[2] / dt,
+            ];
             let mut cleared = false;
-            if entry.placed
-                && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
-            {
+            if entry.placed && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK {
                 moved = [0.0; 3];
                 let set_out = [
                     displacement[0] - new_vel[0] * dt,
@@ -697,7 +698,10 @@ impl RegionScene {
     /// The characters' markers count toward the body table, as the C#
     /// `_bodies` table counts the marker records.
     pub(crate) fn marker_count(&self) -> usize {
-        self.characters.iter().filter(|entry| entry.marker != 0).count()
+        self.characters
+            .iter()
+            .filter(|entry| entry.marker != 0)
+            .count()
     }
 
     /// The bodies removed since the last character phase, for the ground
@@ -824,8 +828,7 @@ fn set_clear(ch: *mut JPH_CharacterVirtual, set_out: [f32; 3]) -> bool {
 
 /// `IsUsable` (2038-2041): finite, and at least this long squared.
 fn usable_orientation(q: [f32; 4]) -> bool {
-    q.iter().all(|v| v.is_finite())
-        && dot4(q) >= MIN_QUATERNION_LENGTH_SQ
+    q.iter().all(|v| v.is_finite()) && dot4(q) >= MIN_QUATERNION_LENGTH_SQ
 }
 
 /// The controller as its base: the bindings keep `CharacterVirtual` and

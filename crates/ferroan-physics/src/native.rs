@@ -6841,7 +6841,9 @@ mod tests {
         }
 
         fn field_u32(&self, key: &str) -> u32 {
-            self.field(key).parse().unwrap_or_else(|e| panic!("{key}: {e}"))
+            self.field(key)
+                .parse()
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
         }
     }
 
@@ -6861,7 +6863,9 @@ mod tests {
                 .and_then(|taken| taken.first().copied())
                 .unwrap_or_else(|| panic!("state {key}"))
         };
-        let hex = |key: &str| u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("state {key}: {e}"));
+        let hex = |key: &str| {
+            u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("state {key}: {e}"))
+        };
         let flag = |key: &str| one(key) == "1";
         let marker = values
             .get("marker")
@@ -6960,7 +6964,11 @@ mod tests {
         for axis in 0..3 {
             let want = f32::from_bits(want[axis]);
             if pinned {
-                assert_eq!(got[axis].to_bits(), want.to_bits(), "{label} {name} axis {axis}");
+                assert_eq!(
+                    got[axis].to_bits(),
+                    want.to_bits(),
+                    "{label} {name} axis {axis}"
+                );
             } else {
                 assert!(
                     (got[axis] - want).abs() <= 0.01,
@@ -6978,16 +6986,29 @@ mod tests {
         want: &AvatarState,
     ) {
         // Handles, counts, flags and the ground state are platform-independent.
-        assert_eq!(got.ground, want.ground.unwrap_or(0), "{label} state {index} ground");
-        assert_eq!(got.ground_is_terrain, want.terrain, "{label} state {index} terrain");
-        assert_eq!(got.supported, want.supported, "{label} state {index} supported");
+        assert_eq!(
+            got.ground,
+            want.ground.unwrap_or(0),
+            "{label} state {index} ground"
+        );
+        assert_eq!(
+            got.ground_is_terrain, want.terrain,
+            "{label} state {index} terrain"
+        );
+        assert_eq!(
+            got.supported, want.supported,
+            "{label} state {index} supported"
+        );
         assert_eq!(got.sliding, want.sliding, "{label} state {index} sliding");
         assert_eq!(
             ground_state_name(got.ground_state),
             want.gstate,
             "{label} state {index} gstate"
         );
-        assert_eq!(got.marker_body, want.marker_body, "{label} state {index} marker_body");
+        assert_eq!(
+            got.marker_body, want.marker_body,
+            "{label} state {index} marker_body"
+        );
         assert_eq!(got.active, want.active, "{label} state {index} active");
         assert_eq!(got.placed, want.placed, "{label} state {index} placed");
         // The marker is copied to the controller's pose every step.
@@ -7010,7 +7031,10 @@ mod tests {
         want: &AvatarSample,
     ) {
         assert_eq!(got.active, want.active, "{label} sample {beat} active");
-        assert_eq!(got.supported, want.touching, "{label} sample {beat} touching");
+        assert_eq!(
+            got.supported, want.touching,
+            "{label} sample {beat} touching"
+        );
         near_floats(label, "sample position", got.position, want.position);
         near_floats(label, "sample velocity", got.linear_velocity, want.velocity);
     }
@@ -7045,7 +7069,12 @@ mod tests {
         );
         assert_eq!(
             rec.field("intent_desired"),
-            &format!("{} {} {}", bits(desired[0]), bits(desired[1]), bits(desired[2]))
+            &format!(
+                "{} {} {}",
+                bits(desired[0]),
+                bits(desired[1]),
+                bits(desired[2])
+            )
         );
         assert_eq!(rec.field("intent_jump"), "0");
         assert_eq!(rec.field("intent_flying"), "0");
@@ -7062,19 +7091,32 @@ mod tests {
         assert_eq!(settings.base.up.x.to_bits(), 0);
         assert_eq!(settings.base.up.y.to_bits(), 0);
         assert_eq!(settings.base.up.z.to_bits(), 0x3F80_0000);
-        assert_eq!(rec.field("settings_plane_normal"), "00000000 00000000 3F800000");
+        assert_eq!(
+            rec.field("settings_plane_normal"),
+            "00000000 00000000 3F800000"
+        );
         assert_eq!(settings.base.supportingVolume.normal.x.to_bits(), 0);
         assert_eq!(settings.base.supportingVolume.normal.y.to_bits(), 0);
-        assert_eq!(settings.base.supportingVolume.normal.z.to_bits(), 0x3F80_0000);
+        assert_eq!(
+            settings.base.supportingVolume.normal.z.to_bits(),
+            0x3F80_0000
+        );
         assert_eq!(
             rec.field("settings_plane_distance"),
             bits(settings.base.supportingVolume.distance)
         );
         assert_eq!(
             rec.field("settings_edge_removal"),
-            if scene.avatar_enhanced_edge_removal { "1" } else { "0" }
+            if scene.avatar_enhanced_edge_removal {
+                "1"
+            } else {
+                "0"
+            }
         );
-        assert_eq!(rec.field("settings_max_strength"), bits(settings.maxStrength));
+        assert_eq!(
+            rec.field("settings_max_strength"),
+            bits(settings.maxStrength)
+        );
         assert_eq!(rec.field("push_cap"), bits(scene.avatar_push_max_speed));
         assert_eq!(rec.field("push_recovery"), bits(scene.avatar_push_recovery));
         // The first step's extended update: step-up and stick-to-floor both
@@ -7111,7 +7153,10 @@ mod tests {
             rec.field("ext_cos_angle"),
             bits(ext.walkStairsCosAngleForwardContact)
         );
-        assert_eq!(rec.field("ext_step_down_extra"), "00000000 00000000 00000000");
+        assert_eq!(
+            rec.field("ext_step_down_extra"),
+            "00000000 00000000 00000000"
+        );
         // The capsule's Y-to-Z turn.
         let turn = quarter_turn_x();
         assert_eq!(
@@ -7143,7 +7188,11 @@ mod tests {
         for (row, bits) in rec.rows.iter().enumerate() {
             assert_eq!(map[row * 256].to_bits(), *bits, "{name} terrain row {row}");
         }
-        assert_eq!(terrain_digest(&map), rec.terrain_sha256, "{name} terrain digest");
+        assert_eq!(
+            terrain_digest(&map),
+            rec.terrain_sha256,
+            "{name} terrain digest"
+        );
 
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let config = ferroan_config::Config::parse(
@@ -7220,7 +7269,11 @@ mod tests {
         let final_position = physics.scene_character_states().expect("states")[0].position;
         let hit = physics
             .scene_ray(
-                [final_position[0], final_position[1], final_position[2] + 2.0],
+                [
+                    final_position[0],
+                    final_position[1],
+                    final_position[2] + 2.0,
+                ],
                 [0.0, 0.0, -1.0],
                 10.0,
                 QUERY_AVATAR,
@@ -7269,7 +7322,9 @@ mod tests {
         )
         .expect("ini");
         let physics = crate::Physics::start(&config, dt).expect("physics");
-        physics.set_scene_terrain(&level_map(25.0)).expect("terrain");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
         let descriptor = |position: [f32; 3], orientation: [f32; 4]| crate::MarkerDesc {
             position,
             orientation,
@@ -7285,15 +7340,21 @@ mod tests {
             user_data: 7,
         };
         // A non-finite position and an unusable orientation are refused.
-        assert!(physics
-            .add_scene_character(descriptor([f32::NAN, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
-            .is_err());
-        assert!(physics
-            .add_scene_character(descriptor([f32::INFINITY, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
-            .is_err());
-        assert!(physics
-            .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 0.0]))
-            .is_err());
+        assert!(
+            physics
+                .add_scene_character(descriptor([f32::NAN, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+                .is_err()
+        );
+        assert!(
+            physics
+                .add_scene_character(descriptor([f32::INFINITY, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+                .is_err()
+        );
+        assert!(
+            physics
+                .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 0.0]))
+                .is_err()
+        );
         assert!(physics.scene_character_states().expect("states").is_empty());
         let first = physics
             .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
@@ -7304,12 +7365,16 @@ mod tests {
         assert_eq!(first, 0x0100_0000);
         assert_eq!(second, 0x0100_0001);
         // Movement intent: a non-finite desired is refused; a known handle moves.
-        assert!(physics
-            .set_scene_character_movement(first, [f32::NAN, 0.0, 0.0], false, false)
-            .is_err());
-        assert!(physics
-            .set_scene_character_movement(0x0200_0000, [1.0, 0.0, 0.0], false, false)
-            .is_err());
+        assert!(
+            physics
+                .set_scene_character_movement(first, [f32::NAN, 0.0, 0.0], false, false)
+                .is_err()
+        );
+        assert!(
+            physics
+                .set_scene_character_movement(0x0200_0000, [1.0, 0.0, 0.0], false, false)
+                .is_err()
+        );
         physics
             .set_scene_character_movement(first, [1.0, 0.0, 0.0], false, false)
             .expect("movement");
@@ -7338,16 +7403,13 @@ mod tests {
             .add_scene_character(descriptor([128.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
             .expect("re-add");
         assert_ne!(third, first);
-        assert_eq!(
-            physics.scene_character_states().expect("states").len(),
-            2
-        );
+        assert_eq!(physics.scene_character_states().expect("states").len(), 2);
     }
 
     /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns the
     /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582);
-    /// `CreateCharacter` keeps the character and records the refusal
-    /// (`JoltPhysicsBackend.cs` 3070-3090). The character walks without its
+    /// `CreateCharacter` keeps the character and counts the refusal
+    /// (`JoltPhysicsBackend.cs` 3099-3105). The character walks without its
     /// marker, and the refusal is counted once through `physics.scene-bodies`.
     #[test]
     fn character_without_a_marker_still_walks() {
@@ -7359,7 +7421,9 @@ mod tests {
         let _lock = crate::terrain::test_refusal_lock();
         let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
         let physics = crate::Physics::start(&config, dt).expect("physics");
-        physics.set_scene_terrain(&level_map(25.0)).expect("terrain");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
         let desc = crate::MarkerDesc {
             position: [64.0, 64.0, 30.0],
             orientation: [0.0, 0.0, 0.0, 1.0],
@@ -7384,7 +7448,10 @@ mod tests {
         assert_eq!(states[0].marker_body, 0, "marker refused");
         assert_eq!(states[0].marker_handle, 0);
         assert_eq!(states[0].marker, [0.0; 3]);
-        assert!(states[0].supported, "the character walks without its marker");
+        assert!(
+            states[0].supported,
+            "the character walks without its marker"
+        );
         assert_eq!(states[0].ground_state, 0);
         assert_eq!(states[0].ground, 0x0100_0000, "terrain handle");
         assert_eq!(
