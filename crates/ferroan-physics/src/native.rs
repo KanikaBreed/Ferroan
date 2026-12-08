@@ -1262,10 +1262,12 @@ impl RegionScene {
     /// the previous shape handle once the new body holds the new shape
     /// (`ReleaseShape` 1997-2014). A cook that fails leaves the held terrain in
     /// place, as the C# cook throws before the body swap. A body the engine
-    /// refuses leaves no terrain and is reported, and the previous shape pair is
+    /// refuses leaves no terrain and is reported, the previous shape pair is
     /// released either way, as Pin9 releases `_terrainShape` after the swap
-    /// attempt; the refusal of a swap that cannot allocate is `physics.max-bodies`
-    /// (P3.63). The pad is the one `pad_heightfield` stores.
+    /// attempt, and the padded field is retained either way, as Pin9 stores
+    /// `_terrainField` after the swap attempt; the refusal of a swap that
+    /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
+    /// `pad_heightfield` stores.
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
@@ -1339,6 +1341,17 @@ impl RegionScene {
                     self.terrain_field_m = n;
                 }
                 Err(error) => {
+                    // The refused attempt still retained the padded field, as
+                    // `JoltScene.SetTerrain` stores `_terrainField` and
+                    // `_terrainFieldM` after the body attempt and before it
+                    // releases the previous shape (`JoltScene.cs` 3587-3595):
+                    // the backend's refusal flags `TerrainBodyMissing` and
+                    // returns without throwing (`JoltPhysicsBackend.cs`
+                    // 4573-4582), so `TerrainHeightAt` reads the refused map.
+                    // C# holds the new shape until the next swap; that is not
+                    // observable, and destroying it here is fine.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
                     JPH_Shape_Destroy(wrapper);
                     JPH_Shape_Destroy(inner);
                     // The refused attempt still released the previous pair, as
@@ -6551,7 +6564,13 @@ mod tests {
     /// refusal, the scene is left with `terrain_body == INVALID_BODY`, no
     /// shape pair and no handle for the refused body — C# records nothing
     /// against the invalid id either (`JoltPhysicsBackend.cs` 4573-4582) —
-    /// and the retained water and field are untouched. A refusal with a
+    /// the retained water is untouched, and the refusals retain the refused
+    /// map's padded field: Pin9's `SetTerrain` stores `_terrainField` and
+    /// `_terrainFieldM` after the body attempt and before it releases the
+    /// previous shape, whichever way the attempt went (`JoltScene.cs`
+    /// 3585-3595), so `TerrainHeightAt` reads the refused map — the padded
+    /// square, and the second refusal's 22.0 — where a dropped field would
+    /// read 0. A refusal with a
     /// previous pair cannot be driven: a held terrain body's slot is freed
     /// before the new body is created and the new body always takes it — the
     /// swap recording's `body_slot_reused 1` pins that reuse — so the
@@ -6630,8 +6649,9 @@ mod tests {
                 let first = scene.set_height_map(&level_map(25.0));
                 let second = scene.set_height_map(&level_map(22.0));
                 // The scene the refusals left: no terrain body, no shape
-                // pair, no handle, and the retained water and field exactly
-                // as the refusals found them.
+                // pair, no handle, the retained water as the refusals found
+                // it, and the refused map's padded field the second refusal
+                // retained.
                 let state = (
                     scene.terrain_body == INVALID_BODY,
                     scene.terrain_shape.is_null() && scene.terrain_inner.is_null(),
@@ -6677,14 +6697,24 @@ mod tests {
         assert_eq!(first, Err(NativeError::Body));
         assert_eq!(second, Err(NativeError::Body));
         // The refused scene: no terrain body, no shapes, no handle, and the
-        // water and the retained field untouched.
+        // water untouched — while the refusals retained the refused map's
+        // padded field, as Pin9 stores `_terrainField` after the swap attempt
+        // either way (`JoltScene.cs` 3585-3595).
         let (body_invalid, shapes_null, handles_empty, water, field_len, height) = state;
         assert!(body_invalid, "the refused scene holds no terrain body");
         assert!(shapes_null, "the refused scene holds no shape pair");
         assert!(handles_empty, "a refused body records no handle");
         assert_eq!(water.to_bits(), 21.5f32.to_bits(), "the water stayed");
-        assert_eq!(field_len, 0, "the refused attempts retained no field");
-        assert_eq!(height.to_bits(), 0.0f32.to_bits(), "no field reads zero");
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the refusals retained the refused map's padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the retained field reads the refused map, not zero"
+        );
         // The recovered scene: the swap the refusals could not place lands.
         let (water, field_len, height) = recovery;
         assert_eq!(
