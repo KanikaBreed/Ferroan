@@ -2827,11 +2827,10 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     log += "queue " + std::to_string(record.posted - record.dispatched) + "\n";
     // The drop counters drain with the readout: what happened since the last
     // readout, so a drop is reported once (script.perms-says,
-    // script.perms-events).
+    // script.perms-events). A refused readout drains nothing, so the counts
+    // live for the next read that carries them.
     log += "dropped-says " + std::to_string(record.dropped_says) + "\n";
     log += "dropped-events " + std::to_string(record.dropped_events) + "\n";
-    record.dropped_says = 0;
-    record.dropped_events = 0;
     if (out_len != nullptr) {
         *out_len = log.size();
     }
@@ -2842,6 +2841,8 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     if (!log.empty()) {
         std::memcpy(out, log.data(), log.size());
     }
+    record.dropped_says = 0;
+    record.dropped_events = 0;
     return 0;
 }
 
