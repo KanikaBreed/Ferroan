@@ -250,6 +250,17 @@ internal static class Program
         yield return GodGranted();
         yield return ActiveGodGranted();
         yield return ActiveGodDeleted();
+        // The five role branches with an item present: the pin's ownerId is
+        // the item owner (OsslGate.cs 216), so a fact naming the item owner
+        // grants and a fact naming the host refuses.
+        foreach (string token in new[]
+                 {
+                     "ESTATE_OWNER", "ESTATE_MANAGER", "GRID_GOD", "GOD", "ACTIVE_GOD",
+                 })
+        {
+            yield return RoleTokenItem(token, true);
+            yield return RoleTokenItem(token, false);
+        }
         // Creator grants and the two prim-owner refusals.
         yield return CreatorsOk();
         yield return CreatorNotPrimOwner();
@@ -551,6 +562,41 @@ internal static class Program
         HostOwner = HostId,
         // A deleted presence is not an active god.
         Presence = new[] { HostId + ":d" },
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // One role branch with an item owned by someone else: the grant case
+    // names the item owner in the world fact and the pin allows; the refusal
+    // case names the host and the pin refuses, because the branch's subject
+    // is `item?.OwnerID ?? host.OwnerID` (OsslGate.cs 216) and the item
+    // exists. A branch that read the host owner answers the opposite in each
+    // case, and the grant case also separates the pin from an
+    // implementation that grants when the fact matches either owner.
+    private static Case RoleTokenItem(string token, bool factNamesItemOwner) => new()
+    {
+        Id = token.ToLowerInvariant().Replace('_', '-')
+            + (factNamesItemOwner ? "-grants-the-item-owner" : "-refuses-the-host-owner"),
+        Ini = $"[OSSL]\nAllow_osX = {token}\n",
+        HostOwner = HostId,
+        HasItem = true,
+        // The item belongs to someone else: the subject is the item owner.
+        ItemOwner = OtherId,
+        ItemCreator = CreatorId,
+        ItemGroup = ZeroId,
+        ItemPerms = 0,
+        EstateOwner = token == "ESTATE_OWNER" ? (factNamesItemOwner ? OtherId : HostId) : ZeroId,
+        EstateManagers = token == "ESTATE_MANAGER"
+            ? new[] { factNamesItemOwner ? OtherId : HostId }
+            : Array.Empty<string>(),
+        GridGods = token == "GRID_GOD"
+            ? new[] { factNamesItemOwner ? OtherId : HostId }
+            : Array.Empty<string>(),
+        Administrators = token == "GOD"
+            ? new[] { factNamesItemOwner ? OtherId : HostId }
+            : Array.Empty<string>(),
+        Presence = token == "ACTIVE_GOD"
+            ? new[] { (factNamesItemOwner ? OtherId : HostId) + ":g" }
+            : Array.Empty<string>(),
         Calls = { new("test", "VeryLow", "osX") },
     };
 

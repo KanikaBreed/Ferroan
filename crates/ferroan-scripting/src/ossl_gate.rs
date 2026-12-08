@@ -1481,6 +1481,75 @@ mod tests {
     }
 
     #[test]
+    fn the_role_branches_read_the_item_owner_when_an_item_exists() {
+        // `OsslGate.cs` 216: `ownerId = item?.OwnerID ?? host.OwnerID`, and
+        // the five role branches compare that ownerId. The oracle cases
+        // `*-grants-the-item-owner` and `*-refuses-the-host-owner` pin the
+        // choice against the pin; this mirrors both directions for every
+        // branch, so a branch reading the host owner instead answers the
+        // opposite and fails here.
+        struct FactWorld(Uuid);
+        impl OsslWorld for FactWorld {
+            fn land(&self, _position: [f32; 3]) -> Option<LandFacts> {
+                None
+            }
+            fn estate_owner(&self) -> Option<Uuid> {
+                Some(self.0)
+            }
+            fn is_estate_manager_or_owner(&self, caller: Uuid) -> bool {
+                caller == self.0
+            }
+            fn is_grid_god(&self, caller: Uuid) -> bool {
+                caller == self.0
+            }
+            fn is_administrator(&self, caller: Uuid) -> bool {
+                caller == self.0
+            }
+            fn active_god(&self, caller: Uuid) -> bool {
+                caller == self.0
+            }
+        }
+        let host = id(HOST_TEXT);
+        let other = id(OTHER_TEXT);
+        let item = ItemFacts {
+            owner_id: other,
+            creator_id: host,
+            group_id: Uuid::nil(),
+            current_permissions: 0,
+        };
+        for token in [
+            "ESTATE_OWNER",
+            "ESTATE_MANAGER",
+            "GRID_GOD",
+            "GOD",
+            "ACTIVE_GOD",
+        ] {
+            let gate = gate_from(&format!("[OSSL]\nAllow_osTest = {token}\n"));
+            // The fact names the item owner, not the host: granted.
+            let world = FactWorld(other);
+            let context = CallContext {
+                host_owner: host,
+                host_position: [0.0; 3],
+                item: Some(&item),
+            };
+            assert!(
+                gate.test(ThreatLevel::VeryLow, "osTest", &context, &world)
+                    .is_ok(),
+                "{token}"
+            );
+            // The fact names the host and the item is someone else's:
+            // refused with the plain text (no CREATOR_UUID bit is set).
+            let world = FactWorld(host);
+            match gate.test(ThreatLevel::VeryLow, "osTest", &context, &world) {
+                Err(OsslError::Denied { message }) => {
+                    assert_eq!(message, "osTest permission denied", "{token}");
+                }
+                other => panic!("{token}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_land_fact_grants_the_parcel_owner_and_the_group_member() {
         struct LandWorld {
             owner: Uuid,

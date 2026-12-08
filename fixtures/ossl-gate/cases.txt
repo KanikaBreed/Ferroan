@@ -494,6 +494,126 @@ presence 00000000-0000-0000-0000-000000000001:d
 gate true VeryLow
 test VeryLow osX denied osX permission denied
 end
+case estate-owner-grants-the-item-owner
+ini [OSSL]\nAllow_osX = ESTATE_OWNER\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000002 none
+gridgods none
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX ok
+end
+case estate-owner-refuses-the-host-owner
+ini [OSSL]\nAllow_osX = ESTATE_OWNER\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000001 none
+gridgods none
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX denied osX permission denied
+end
+case estate-manager-grants-the-item-owner
+ini [OSSL]\nAllow_osX = ESTATE_MANAGER\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000002
+gridgods none
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX ok
+end
+case estate-manager-refuses-the-host-owner
+ini [OSSL]\nAllow_osX = ESTATE_MANAGER\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 00000000-0000-0000-0000-000000000001
+gridgods none
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX denied osX permission denied
+end
+case grid-god-grants-the-item-owner
+ini [OSSL]\nAllow_osX = GRID_GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods 00000000-0000-0000-0000-000000000002
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX ok
+end
+case grid-god-refuses-the-host-owner
+ini [OSSL]\nAllow_osX = GRID_GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods 00000000-0000-0000-0000-000000000001
+admins none
+presence none
+gate true VeryLow
+test VeryLow osX denied osX permission denied
+end
+case god-grants-the-item-owner
+ini [OSSL]\nAllow_osX = GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins 00000000-0000-0000-0000-000000000002
+presence none
+gate true VeryLow
+test VeryLow osX ok
+end
+case god-refuses-the-host-owner
+ini [OSSL]\nAllow_osX = GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins 00000000-0000-0000-0000-000000000001
+presence none
+gate true VeryLow
+test VeryLow osX denied osX permission denied
+end
+case active-god-grants-the-item-owner
+ini [OSSL]\nAllow_osX = ACTIVE_GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins none
+presence 00000000-0000-0000-0000-000000000002:g
+gate true VeryLow
+test VeryLow osX ok
+end
+case active-god-refuses-the-host-owner
+ini [OSSL]\nAllow_osX = ACTIVE_GOD\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-00000000000c 00000000-0000-0000-0000-000000000000 0
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins none
+presence 00000000-0000-0000-0000-000000000001:g
+gate true VeryLow
+test VeryLow osX denied osX permission denied
+end
 case creators-ok
 ini [OSSL]\nCreators_osX = 00000000-0000-0000-0000-00000000000c\n
 host 00000000-0000-0000-0000-000000000001 12.5 40 23
