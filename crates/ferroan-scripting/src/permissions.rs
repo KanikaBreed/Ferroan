@@ -274,6 +274,25 @@ mod tests {
         rec
     }
 
+    /// The two budget tests read the same diag counter, and the tests run in
+    /// parallel threads; this serializes them so each one's delta is its own.
+    static BUDGET_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// How many times the dispatch-slice budget (`script.perms-slices`) has
+    /// refused, read from the diag counters. Only the two budget tests drive
+    /// the budget out, and `BUDGET_LOCK` keeps their deltas apart.
+    fn slices_refusals() -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| {
+                let rest = line.strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"script.perms-slices\",action=\"refuse\"} ",
+                )?;
+                rest.trim().parse().ok()
+            })
+            .unwrap_or(0)
+    }
+
     /// The row's pass: `permissions.lsl` runs on Ferroan's bound engine
     /// through the real script thread, and the run matches the P4.19h
     /// recording field for field — the events in order, the script's two
@@ -476,6 +495,7 @@ mod tests {
     /// declaration in a for initializer.)
     #[test]
     fn a_run_time_permissions_that_does_not_finish_seals_the_session() {
+        let _budget = BUDGET_LOCK.lock().unwrap();
         let script = b"default {
     state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
     run_time_permissions(integer mask) {
@@ -487,13 +507,17 @@ mod tests {
         thread
             .open_permissions(14, script, TEST_TASK, TEST_OWNER)
             .unwrap();
+        let before = slices_refusals();
         let err = thread
             .answer_permissions(14, TEST_OWNER, 4)
             .unwrap_err()
             .to_string();
         assert_eq!(err, "run_time_permissions did not finish");
+        // The budget ran out, and the bound reports on its own id.
+        assert_eq!(slices_refusals(), before + 1);
         // The session is sealed: the second answer is refused without
-        // dispatching on the unfinished handler.
+        // dispatching on the unfinished handler, and the seal does not
+        // report the budget a second time.
         let err = thread
             .answer_permissions(14, TEST_OWNER, 4)
             .unwrap_err()
@@ -502,7 +526,38 @@ mod tests {
             err,
             "the session's last run_time_permissions did not finish"
         );
+        assert_eq!(slices_refusals(), before + 1);
         assert!(thread.close_permissions(14).unwrap());
+        thread.stop().unwrap();
+    }
+
+    /// The open phase's drive takes the same slice budget: a `state_entry`
+    /// that never returns fails the open with its own reason, and the bound
+    /// reports on its own id. The failed open leaves no session behind, so
+    /// the id is free again.
+    #[test]
+    fn a_state_entry_that_does_not_finish_fails_the_open_and_reports_the_budget() {
+        let _budget = BUDGET_LOCK.lock().unwrap();
+        let script = b"default {
+    state_entry() { integer i = 0; while (1) { i = i + 1; } }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        let before = slices_refusals();
+        let err = thread
+            .open_permissions(15, script, TEST_TASK, TEST_OWNER)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "state_entry did not finish");
+        assert_eq!(slices_refusals(), before + 1);
+        thread
+            .open_permissions(
+                15,
+                b"default { state_entry() { llSay(0, \"x\"); } }",
+                TEST_TASK,
+                TEST_OWNER,
+            )
+            .unwrap();
+        assert!(thread.close_permissions(15).unwrap());
         thread.stop().unwrap();
     }
 

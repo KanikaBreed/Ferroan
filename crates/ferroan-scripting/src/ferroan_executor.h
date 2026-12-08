@@ -225,14 +225,19 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * lines appear once the run has them, and the question line stays after the
  * answer. FERROAN_PERMS_KEY_BYTES bounds one host-supplied key string;
  * FERROAN_PERMS_SAYS and FERROAN_PERMS_EVENTS bound the logs
- * (script.perms-says, script.perms-events). Returns 0, 1 on failure with the
- * reason in err, or 2 when the log does not fit (*out_len is the full
- * length). The session is opened, answered, read and closed on the thread
- * that opened it; a call from another thread fails.
+ * (script.perms-says, script.perms-events). FERROAN_PERMS_SLICES bounds the
+ * slices one state_entry or one run_time_permissions dispatch takes
+ * (script.perms-slices): when the budget runs out the call fails with its
+ * reason, and a non-null slices_hit pointer receives 1. Returns 0, 1 on
+ * failure with the reason in err, or 2 when the log does not fit (*out_len
+ * is the full length). The session is opened, answered, read and closed on
+ * the thread that opened it; an answer or a read from another thread is
+ * refused.
  */
 #define FERROAN_PERMS_KEY_BYTES 64
 #define FERROAN_PERMS_SAYS 64
 #define FERROAN_PERMS_EVENTS 64
+#define FERROAN_PERMS_SLICES 8
 
 typedef struct FerroanPerms FerroanPerms;
 
@@ -243,20 +248,26 @@ typedef struct FerroanPerms FerroanPerms;
  * non-empty and at most FERROAN_PERMS_KEY_BYTES. sim_fps and
  * time_dilation are what GetRegionFPS and GetRegionTimeDilation return
  * inside the run. Null on failure. The source is not read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES.
+ * FERROAN_EXECUTOR_CHUNK_BYTES. slices_hit, when not null, receives 1 when
+ * the state_entry drive used its FERROAN_PERMS_SLICES budget without
+ * finishing (script.perms-slices).
  */
 FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size_t len, const char *task_id,
                                           size_t task_len, const char *owner_id, size_t owner_len,
-                                          float sim_fps, float time_dilation, char *err, size_t err_cap);
+                                          float sim_fps, float time_dilation, char *err, size_t err_cap,
+                                          uint8_t *slices_hit);
 
 /*
  * The host's answer to the pending question: the granter key the answering
  * client carries, non-empty and at most FERROAN_PERMS_KEY_BYTES, and the mask
  * the viewer allowed. Fails when no question is pending, as the pin's answer
- * path drops an answer for a question no longer waiting.
+ * path drops an answer for a question no longer waiting. slices_hit, when
+ * not null, receives 1 when the run_time_permissions dispatch used its
+ * FERROAN_PERMS_SLICES budget without finishing (script.perms-slices); the
+ * session is then sealed, as nothing may dispatch on an unfinished handler.
  */
 int ferroan_executor_perms_answer(FerroanPerms *session, const char *granter, size_t granter_len,
-                                  int32_t answer, char *err, size_t err_cap);
+                                  int32_t answer, char *err, size_t err_cap, uint8_t *slices_hit);
 
 /* Writes the run's observations. See the block above for the lines. */
 int ferroan_executor_perms_readout(FerroanPerms *session, uint8_t *out, size_t out_cap, size_t *out_len,

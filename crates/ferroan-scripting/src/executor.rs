@@ -29,7 +29,7 @@ use std::ptr;
 
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
-    SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1272,6 +1272,7 @@ unsafe extern "C" {
         time_dilation: f32,
         err: *mut c_char,
         err_cap: usize,
+        slices_hit: *mut u8,
     ) -> *mut FerroanPerms;
     fn ferroan_executor_perms_answer(
         session: *mut FerroanPerms,
@@ -1280,6 +1281,7 @@ unsafe extern "C" {
         answer: i32,
         err: *mut c_char,
         err_cap: usize,
+        slices_hit: *mut u8,
     ) -> c_int;
     fn ferroan_executor_perms_readout(
         session: *mut FerroanPerms,
@@ -1531,6 +1533,13 @@ pub const PERMS_SAYS: u64 = 64;
 /// `script.perms-events`.
 pub const PERMS_EVENTS: u64 = 64;
 
+/// Slices one `state_entry` or one `run_time_permissions` dispatch takes.
+/// `FERROAN_PERMS_SLICES` in `ferroan_executor.h` is the same number; the
+/// bound reports as `script.perms-slices` when the budget runs out, as
+/// `script.quanta-resumes` does for the quanta resumes. A handler that never
+/// returns cannot hold the script thread past one second per slice.
+pub const PERMS_SLICES: u64 = 8;
+
 /// The readout buffer one readout writes into. The session bounds the log:
 /// [`PERMS_SAYS`] says of at most the pin's 1024 chat bytes each (2048 hex
 /// digits and the line's other fields), [`PERMS_EVENTS`] events and the state
@@ -1635,7 +1644,9 @@ impl PermsSession {
         // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
         // `FERROAN_EXECUTOR_CHUNK_BYTES`. The keys are at most
         // `PERMS_KEY_BYTES`, which is `FERROAN_PERMS_KEY_BYTES`. `err.len()`
-        // is the capacity the shim writes.
+        // is the capacity the shim writes. `slices_hit` is this value's own
+        // byte, borrowed for the call.
+        let mut slices_hit = 0u8;
         let raw = unsafe {
             ferroan_executor_perms_open(
                 source.as_ptr(),
@@ -1648,9 +1659,19 @@ impl PermsSession {
                 clock.time_dilation,
                 err.as_mut_ptr().cast::<c_char>(),
                 err.len(),
+                &mut slices_hit,
             )
         };
         if raw.is_null() {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
             return Err(ExecError::Engine(message_from(&err)));
         }
         // The readout runs before the session value exists, so the failure
@@ -1690,7 +1711,9 @@ impl PermsSession {
         // from another thread.
         // Bounds: `granter` is at most `PERMS_KEY_BYTES`, which is
         // `FERROAN_PERMS_KEY_BYTES`. `err.len()` is the capacity the shim
-        // writes.
+        // writes. `slices_hit` is this value's own byte, borrowed for the
+        // call.
+        let mut slices_hit = 0u8;
         let code = unsafe {
             ferroan_executor_perms_answer(
                 self.raw,
@@ -1699,9 +1722,19 @@ impl PermsSession {
                 answer,
                 err.as_mut_ptr().cast::<c_char>(),
                 err.len(),
+                &mut slices_hit,
             )
         };
         if code != 0 {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
             return Err(ExecError::Engine(message_from(&err)));
         }
         self.readout()

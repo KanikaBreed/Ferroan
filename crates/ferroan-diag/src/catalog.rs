@@ -245,6 +245,7 @@ pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
 pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
 pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
 pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
+pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

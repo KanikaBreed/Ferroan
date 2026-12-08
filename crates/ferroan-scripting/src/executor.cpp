@@ -2519,7 +2519,7 @@ bool read_perm_constants(PermsRecord &record, char *err, size_t err_cap) {
 // run did: the pin's tap logs each completed event as ran or dropped, and a
 // script with no state_entry handler has its event dropped
 // (PhloxExecutionScheduler.cs 1813, FindEventHandler null).
-int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
+int drive_state_entry(PermsSession &session, uint8_t *slices_hit, char *err, size_t err_cap) {
     Script &script = *session.script;
     PermsRecord &record = session.record;
     RunResult result;
@@ -2530,7 +2530,8 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
     // of `result` run only under `ran`. The struct's default value is never
     // relied on.
     bool ran = false;
-    for (int slice = 0; slice < 8; slice += 1) {
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
         int event = Luau::LSLEvent::None;
         if (!script.isHandlerActive()) {
             const bool entry_pending =
@@ -2551,6 +2552,7 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
             result = script.resumeEventHandler();
         }
         ran = true;
+        slices += 1;
         if (result.status == HandlerRunStatus::Ok && dispatched && !logged) {
             log_perm_event(record, "STATE_ENTRY", true);
             logged = true;
@@ -2577,6 +2579,16 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
             return 1;
         }
         if (result.status != HandlerRunStatus::Ok) {
+            // The budget ran out when every slice's run window expired on a
+            // handler still mid-run; any other unfinished finish (a state
+            // change this session does not pump) is not the budget. The Rust
+            // side reports script.perms-slices on the flag.
+            if (slices_hit != nullptr) {
+                *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                               result.status == HandlerRunStatus::Preempted)
+                                  ? 1
+                                  : 0;
+            }
             write_cstr(err, err_cap, "state_entry did not finish");
             return 1;
         }
@@ -2596,7 +2608,8 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
 // item's mask (LSLSystemAPI.cs 3318-3320) and the scheduler runs it on its
 // next pass. An event no handler takes is dropped, as the pin drops it
 // (PhloxExecutionScheduler.cs 1813).
-int dispatch_run_time_permissions(PermsSession &session, int32_t mask, char *err, size_t err_cap) {
+int dispatch_run_time_permissions(PermsSession &session, int32_t mask, uint8_t *slices_hit,
+                                  char *err, size_t err_cap) {
     Script &script = *session.script;
     PermsRecord &record = session.record;
     const uint64_t bit = Luau::LSLEventBit::RunTimePermissions;
@@ -2608,13 +2621,15 @@ int dispatch_run_time_permissions(PermsSession &session, int32_t mask, char *err
     int32_t value = mask;
     RunResult result;
     bool logged = false;
-    for (int slice = 0; slice < 8; slice += 1) {
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
         RunWindow window(script, 1.0);
         if (slice == 0) {
             result = script.callEventHandler(Luau::LSLEvent::RunTimePermissions, push_perm_mask, &value);
         } else {
             result = script.resumeEventHandler();
         }
+        slices += 1;
         if (result.status == HandlerRunStatus::Ok) {
             log_perm_event(record, "RUN_TIME_PERMISSIONS", true);
             logged = true;
@@ -2635,8 +2650,16 @@ int dispatch_run_time_permissions(PermsSession &session, int32_t mask, char *err
     if (result.status != HandlerRunStatus::Ok && result.status != HandlerRunStatus::NotRun) {
         // The handler is mid-run - preempted past the slices, or a state
         // change this session does not pump. Seal the session: a later answer
-        // must not dispatch on top of an unfinished handler.
+        // must not dispatch on top of an unfinished handler. The budget ran
+        // out only when every slice's run window expired on the handler; the
+        // Rust side reports script.perms-slices on the flag.
         record.unfinished = true;
+        if (slices_hit != nullptr) {
+            *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                           result.status == HandlerRunStatus::Preempted)
+                              ? 1
+                              : 0;
+        }
         write_cstr(err, err_cap, "run_time_permissions did not finish");
         return 1;
     }
@@ -2665,7 +2688,10 @@ extern "C" FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size
                                                      const char *task_id, size_t task_len,
                                                      const char *owner_id, size_t owner_len,
                                                      float sim_fps, float time_dilation, char *err,
-                                                     size_t err_cap) {
+                                                     size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
         return nullptr;
@@ -2741,7 +2767,7 @@ extern "C" FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size
             delete session;
             return nullptr;
         }
-        if (drive_state_entry(*session, err, err_cap) != 0) {
+        if (drive_state_entry(*session, slices_hit, err, err_cap) != 0) {
             delete session;
             return nullptr;
         }
@@ -2759,7 +2785,10 @@ extern "C" FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size
 
 extern "C" int ferroan_executor_perms_answer(FerroanPerms *handle, const char *granter,
                                              size_t granter_len, int32_t answer, char *err,
-                                             size_t err_cap) {
+                                             size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
     if (handle == nullptr) {
         write_cstr(err, err_cap, "missing session");
         return 1;
@@ -2808,7 +2837,7 @@ extern "C" int ferroan_executor_perms_answer(FerroanPerms *handle, const char *g
         record.granter = granted == 0 ? std::string() : std::string(granter, granter_len);
         record.question_pending = false;
         record.posted += 1;
-        int code = dispatch_run_time_permissions(*session, granted, err, err_cap);
+        int code = dispatch_run_time_permissions(*session, granted, slices_hit, err, err_cap);
         record.dispatched += 1;
         if (code != 0) {
             return code;
@@ -2842,6 +2871,13 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     }
     auto *session = reinterpret_cast<PermsSession *>(handle);
     PermsRecord &record = session->record;
+    // The readout reads the record and drains the drop counters, so it runs
+    // on the owning thread like the answer does; an off-thread read races
+    // the drain rather than failing, and the shim refuses it.
+    if (std::this_thread::get_id() != record.owner) {
+        write_cstr(err, err_cap, "the session is read off its thread");
+        return 1;
+    }
     std::string log;
     for (const auto &event : record.events) {
         log += "event " + event.first + (event.second ? " ran" : " dropped") + "\n";
