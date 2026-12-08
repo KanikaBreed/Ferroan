@@ -29,8 +29,8 @@ use std::ptr;
 
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
-    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT,
-    SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
 };
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
@@ -1192,6 +1192,18 @@ const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 #[cfg(feature = "conformance")]
 const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
 
+/// Recursion frames the copied recursive yieldable helper may descend
+/// (P4.28a4 third re-review self-review). The helper recurses once per unit
+/// of its count argument — a direct C++ call the deadline hook cannot cut in
+/// its frame chain — and a script passing a large count would drive the
+/// script thread's stack to a fault, a process abort rather than a reported
+/// limit. The shim refuses a count past this bound before the first descent,
+/// on `script.conformance-recursion-depth`, with the refused count as the
+/// observed value. `kConformanceRecursionDepthLimit` (1,024) in the shim is
+/// the same bound; the corpus's deepest recursion is 10.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RECURSION_DEPTH: u64 = 1024;
+
 /// One conformance script's run (P4.28a1).
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
@@ -1286,10 +1298,13 @@ impl ConformanceCase {
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
 /// before the shim copies it, a run whose resume loop passes
 /// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
-/// refused on `script.conformance-run-milliseconds`, and a run past
+/// refused on `script.conformance-run-milliseconds`, a run past
 /// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
 /// before the first resume, or a growth during the run — is refused on
-/// `script.conformance-memory-bytes`.
+/// `script.conformance-memory-bytes`, and a count past
+/// [`CONFORMANCE_RECURSION_DEPTH`] given to the recursive yieldable helper
+/// is refused before its first descent on
+/// `script.conformance-recursion-depth`.
 #[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(
     source: &[u8],
@@ -1394,6 +1409,23 @@ pub(crate) fn run_conformance(
         );
         return Err(ExecError::Engine(
             "conformance script exceeded its memory bound".to_owned(),
+        ));
+    }
+    if code == 5 {
+        // The shim's recursive yieldable helper refused a count past the
+        // depth bound: the refused count is the observed value. This runs
+        // before the result_len sanity check below, which the observed count
+        // need not satisfy against the 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+            Kind::Hard,
+            CONFORMANCE_RECURSION_DEPTH,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "yieldable recursion exceeds the depth bound".to_owned(),
         ));
     }
     if result_len > result.len() {

@@ -262,7 +262,12 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * that crossed the bound are in *result_len, nothing was written into
  * result, and the caller refuses the run on script.conformance-memory-bytes.
  * A breach reports even when the script caught the engine's memory error and
- * completed. Returns 0 when the script completed, and 1 when it faulted,
+ * completed. The return is 5 when the recursive yieldable helper refused a
+ * count past the depth bound before its first descent: the refused count is
+ * in *result_len, nothing was written into result, and the caller refuses
+ * the run on script.conformance-recursion-depth. A hit reports even when the
+ * script caught the helper's error and completed. Returns 0 when the script
+ * completed, and 1 when it faulted,
  * did not finish, or the source or environment was refused, with the text in
  * err when err is non-null and err_cap is at least 1. The source is not read
  * when len is above FERROAN_EXECUTOR_CHUNK_BYTES.

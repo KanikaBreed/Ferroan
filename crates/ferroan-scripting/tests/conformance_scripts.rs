@@ -701,6 +701,56 @@ fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
     worker.stop().unwrap();
 }
 
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review): the copied helper recurses once per unit of its count —
+/// a direct C++ call whose frame chain the wall-time bound cannot cut,
+/// because the deadline hook fires at VM safepoints and the frames between
+/// resumes are C++ — and a script passing a large count would drive the
+/// script thread's stack to a fault, a process abort rather than a reported
+/// limit. The bound refuses a count past 1,024 before the first descent, on
+/// `script.conformance-recursion-depth`; the corpus's deepest recursion is
+/// 10, a hundredfold under the bound. The in-range path still returns the
+/// pinned sum, and the follow-up run proves the thread survives.
+#[test]
+fn the_recursive_yieldable_refuses_past_its_depth_bound() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"return yieldable_recursive(function(i) return i end, 2000)\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the 2,000-deep recursion is past the 1,024-frame bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("depth bound"),
+        "the refusal names the bound: {text}"
+    );
+    // A caught hit still reports: the script completes with OK, and the
+    // bound was still hit.
+    let error = worker
+        .run_conformance(
+            b"pcall(function() yieldable_recursive(function(i) return i end, 2000) end)\nreturn \"OK\"\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the caught depth hit still leaves the readout");
+    assert!(
+        error.to_string().contains("depth bound"),
+        "the refusal names the bound: {error}"
+    );
+    // The pinned path still passes: the corpus's own depth, 10.
+    let run = worker
+        .run_conformance(
+            b"return tostring(yieldable_recursive(function(i) return i end, 10))\n",
+            "depth.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the in-range recursion runs");
+    assert_eq!(run.result, b"55");
+    worker.stop().unwrap();
+}
+
 /// The resume loop resumes after every break, as the pinned loop does
 /// (`tests/SLConformance.test.cpp` 331-338): the third re-review's scenario —
 /// voluntary `breaker()` calls past the eight-resume cap this entry used to

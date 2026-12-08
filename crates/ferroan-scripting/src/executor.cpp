@@ -2450,9 +2450,40 @@ DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
     return 1;
 }
 
+// The recursion depth bound for the copied recursive yieldable helper
+// (P4.28a4 third re-review self-review). test_yieldable_recursive_sum
+// recurses once per unit of n — a direct C++ call whose frame chain the
+// deadline hook cannot cut (the hook fires at VM safepoints, and the
+// frames between resumes are C++) — and a script passing a large count
+// drives the script thread's stack to a fault, a process abort rather
+// than a reported limit. The bound refuses a count past
+// kConformanceRecursionDepthLimit at the read every level's isInit()
+// makes: each deeper level reads the level above's count minus one, so
+// a count inside the bound keeps the whole chain inside it. The flag
+// records the hit for the entry, which reports it through
+// script.conformance-recursion-depth even when the script catches the
+// error, as the memory bound does. The state is thread-local like the
+// section's other conformance statics: the helper runs on the thread
+// resuming the VM, which is the script thread calling the entry, and two
+// script threads can run a case at once. The corpus's deepest recursion
+// is 10 (lyieldable.luau), a hundredfold under the bound; 1,024 frames
+// at a few hundred bytes each stay far inside the script thread's stack
+// on every platform CI builds.
+const int32_t kConformanceRecursionDepthLimit = 1024;
+const char kConformanceRecursionBoundMessage[] = "yieldable recursion exceeds the depth bound";
+thread_local int32_t conformance_recursion_depth_hit = 0;
+
+void conformance_check_recursion(lua_State *L, int32_t n) {
+    if (n > kConformanceRecursionDepthLimit) {
+        conformance_recursion_depth_hit = n;
+        luaL_error(L, kConformanceRecursionBoundMessage);
+    }
+}
+
 // Recursive helper: calls callback(n), accumulates result, then recurses
 // with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
-// 1511-1553, copied as shipped.
+// 1511-1553, copied as shipped except the depth bound the check above
+// adds at the read (P4.28a4 third re-review self-review).
 static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
     YIELDABLE_RETURNS_VOID;
     enum class Phase : uint8_t {
@@ -2468,6 +2499,9 @@ static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots,
 
     if (slots.isInit()) {
         n = luaL_checkinteger(L, 3);
+        // The depth bound before the first descent (P4.28a4 third re-review
+        // self-review; the comment above gives the gap).
+        conformance_check_recursion(L, n);
     }
 
     YIELD_DISPATCH_BEGIN(phase, slots);
@@ -3253,6 +3287,9 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         uint64_t elapsed_millis = 0;
         bool memory_breached = false;
         size_t memory_observed = 0;
+        // The recursive helper's depth bound records its hit here; reset it
+        // for this run (P4.28a4 third re-review self-review).
+        conformance_recursion_depth_hit = 0;
         {
             ConformanceMemoryGuard memory_guard(handler, script.get(), *image);
             ConformanceDeadlineGuard guard(handler);
@@ -3309,6 +3346,19 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             *result_len = static_cast<size_t>(elapsed_millis);
             write_cstr(err, err_cap, kConformanceTimeBoundMessage);
             return 3;
+        }
+        if (conformance_recursion_depth_hit != 0) {
+            // The recursive yieldable helper refused a count past the depth
+            // bound (P4.28a4 third re-review self-review). The hit reports
+            // through script.conformance-recursion-depth: the refused count
+            // goes out in result_len, as the other bounds put their observed
+            // values there, and the return code tells the caller to refuse
+            // the run on that id. It reports even when the script caught the
+            // helper's error and completed: a limit hit always leaves a
+            // readout.
+            *result_len = static_cast<size_t>(conformance_recursion_depth_hit);
+            write_cstr(err, err_cap, kConformanceRecursionBoundMessage);
+            return 5;
         }
         // A LUA_BREAK status cannot reach this point: the loop above ends
         // only on a non-break status or the deadline's cut, and the cut
