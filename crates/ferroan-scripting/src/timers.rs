@@ -107,7 +107,10 @@ mod tests {
                     panic!(
                         "section {} holds no {name} step at {elapsed} ms: {:?}",
                         self.name,
-                        self.steps.iter().map(|s| (&s.name, s.elapsed)).collect::<Vec<_>>()
+                        self.steps
+                            .iter()
+                            .map(|s| (&s.name, s.elapsed))
+                            .collect::<Vec<_>>()
                     )
                 })
         }
@@ -290,7 +293,12 @@ mod tests {
                 "section {} dropped an event",
                 part.name
             );
-            assert_eq!(part.queue.as_deref(), Some("0"), "section {} ends with a queue", part.name);
+            assert_eq!(
+                part.queue.as_deref(),
+                Some("0"),
+                "section {} ends with a queue",
+                part.name
+            );
             assert_eq!(
                 part.runstate.as_deref(),
                 Some("Waiting"),
@@ -319,13 +327,23 @@ mod tests {
         );
         let before = floor.step("step", 90);
         assert_eq!(
-            (before.ticks, before.handles, before.queue.as_str(), before.wake),
+            (
+                before.ticks,
+                before.handles,
+                before.queue.as_str(),
+                before.wake
+            ),
             (0, 1, "0", Some(100)),
             "the below-floor request ticked or lost its arm before the floor"
         );
         let at_floor = floor.step("step", 100);
         assert_eq!(
-            (at_floor.ticks, at_floor.handles, at_floor.armed_at, at_floor.wake),
+            (
+                at_floor.ticks,
+                at_floor.handles,
+                at_floor.armed_at,
+                at_floor.wake
+            ),
             (1, 1, Some(100), Some(200)),
             "the floor timer did not tick at the floor and re-arm at its delivery"
         );
@@ -355,13 +373,23 @@ mod tests {
         );
         let zero_step = stop.step("step", 1000);
         assert_eq!(
-            (zero_step.ticks, zero_step.handles, zero_step.queue.as_str(), zero_step.wake),
+            (
+                zero_step.ticks,
+                zero_step.handles,
+                zero_step.queue.as_str(),
+                zero_step.wake
+            ),
             (0, 0, "0", None),
             "the stopped timer ticked over twice its interval"
         );
         let neg_step = stop.step("step", 2000);
         assert_eq!(
-            (neg_step.ticks, neg_step.handles, neg_step.queue.as_str(), neg_step.wake),
+            (
+                neg_step.ticks,
+                neg_step.handles,
+                neg_step.queue.as_str(),
+                neg_step.wake
+            ),
             (0, 0, "0", None),
             "the stopped timer ticked after the negative request"
         );
@@ -418,7 +446,12 @@ mod tests {
         );
         let before = queued.step("step", 5099);
         assert_eq!(
-            (before.ticks, before.handles, before.queue.as_str(), before.wake),
+            (
+                before.ticks,
+                before.handles,
+                before.queue.as_str(),
+                before.wake
+            ),
             (1, 1, "0", Some(5100)),
             "the timer ticked before its re-armed wake"
         );
@@ -475,7 +508,12 @@ mod tests {
         );
         let before = replace.step("step", 5499);
         assert_eq!(
-            (before.ticks, before.handles, before.queue.as_str(), before.wake),
+            (
+                before.ticks,
+                before.handles,
+                before.queue.as_str(),
+                before.wake
+            ),
             (0, 1, "0", Some(5500)),
             "the new timer ticked before its wake"
         );
@@ -487,12 +525,7 @@ mod tests {
         );
         assert_eq!(
             replace.events,
-            [
-                "STATE_ENTRY ran",
-                "LISTEN ran",
-                "LISTEN ran",
-                "TIMER ran"
-            ],
+            ["STATE_ENTRY ran", "LISTEN ran", "LISTEN ran", "TIMER ran"],
             "the replace section's trace is not its start, its two requests and the new timer's tick: the replaced timer ran"
         );
         assert_eq!(replace.said, ["entry", "ten", "busy", "rearmed", "tick"]);
