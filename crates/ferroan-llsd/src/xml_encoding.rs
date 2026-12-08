@@ -219,6 +219,13 @@ pub(crate) fn decode_document<'a>(src: &'a [u8], budget: &mut Budget) -> Result<
                             push_char(&mut text, c);
                         }
                         text.extend_from_slice(&rest);
+                        // The decoded tail is copied and dropped: give back
+                        // what `decode` charged for it.
+                        if let Cow::Owned(tail) = rest {
+                            let held = tail.capacity();
+                            drop(tail);
+                            budget.release(held);
+                        }
                         Cow::Owned(text)
                     }
                 };
@@ -550,13 +557,13 @@ fn parse_declaration(current: Enc, u: &mut Units<'_, '_>) -> Result<Option<Decla
 /// `CheckEncoding`: the encoding a declared name switches to, with the
 /// names `Encoding.GetEncoding` knows when no code-page provider is
 /// registered (none is, in Tranquillity or OpenMetaverse).
+///
+/// The name is compared without case in place: it can be as long as the
+/// input, and a lower-case copy would be a second buffer of that size.
 fn check_encoding(current: Enc, name: &str) -> Result<Enc, Fail> {
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "ucs-2" | "utf-16" | "iso-10646-ucs-2" | "ucs-4"
-    ) {
-        if !matches!(current, Enc::Utf16 { .. }) && lower != "ucs-4" {
+    let is = |names: &[&str]| names.iter().any(|n| name.eq_ignore_ascii_case(n));
+    if is(&["ucs-2", "utf-16", "iso-10646-ucs-2", "ucs-4"]) {
+        if !matches!(current, Enc::Utf16 { .. }) && !is(&["ucs-4"]) {
             // "There is no Unicode byte order mark."
             return Err(Fail::Encoding);
         }
@@ -568,19 +575,49 @@ fn check_encoding(current: Enc, name: &str) -> Result<Enc, Fail> {
             current
         });
     }
-    Ok(match lower.as_str() {
-        "utf-8" => Enc::Utf8Throwing,
-        "unicode-1-1-utf-8" | "unicode-2-0-utf-8" => Enc::Utf8Replacing,
-        "utf-16le" | "unicode" => Enc::Utf16 { big_endian: false },
-        "utf-16be" | "unicodefffe" => Enc::Utf16 { big_endian: true },
-        "utf-32" | "utf-32le" => Enc::Utf32 { big_endian: false },
-        "utf-32be" => Enc::Utf32 { big_endian: true },
-        "ascii" | "us-ascii" | "us" | "ansi_x3.4-1968" | "ansi_x3.4-1986" | "cp367" | "csascii"
-        | "ibm367" | "iso-ir-6" | "iso646-us" | "iso_646.irv:1991" => Enc::Ascii,
-        "latin1" | "l1" | "iso-8859-1" | "iso_8859-1" | "iso_8859-1:1987" | "iso-ir-100"
-        | "cp819" | "ibm819" | "csisolatin1" => Enc::Latin1,
-        _ => return Err(Fail::Encoding),
-    })
+    const KNOWN: &[(&[&str], Enc)] = &[
+        (&["utf-8"], Enc::Utf8Throwing),
+        (&["unicode-1-1-utf-8", "unicode-2-0-utf-8"], Enc::Utf8Replacing),
+        (&["utf-16le", "unicode"], Enc::Utf16 { big_endian: false }),
+        (&["utf-16be", "unicodefffe"], Enc::Utf16 { big_endian: true }),
+        (&["utf-32", "utf-32le"], Enc::Utf32 { big_endian: false }),
+        (&["utf-32be"], Enc::Utf32 { big_endian: true }),
+        (
+            &[
+                "ascii",
+                "us-ascii",
+                "us",
+                "ansi_x3.4-1968",
+                "ansi_x3.4-1986",
+                "cp367",
+                "csascii",
+                "ibm367",
+                "iso-ir-6",
+                "iso646-us",
+                "iso_646.irv:1991",
+            ],
+            Enc::Ascii,
+        ),
+        (
+            &[
+                "latin1",
+                "l1",
+                "iso-8859-1",
+                "iso_8859-1",
+                "iso_8859-1:1987",
+                "iso-ir-100",
+                "cp819",
+                "ibm819",
+                "csisolatin1",
+            ],
+            Enc::Latin1,
+        ),
+    ];
+    KNOWN
+        .iter()
+        .find(|(names, _)| is(names))
+        .map(|&(_, enc)| enc)
+        .ok_or(Fail::Encoding)
 }
 
 /// A UTF-8 sequence cut short by the end of `src`: the .NET decoders keep
@@ -599,7 +636,7 @@ fn without_cut_tail(src: &[u8]) -> &[u8] {
 const BAD: u8 = 0xff;
 
 /// Decode all of `src` with `enc`, charging the output to `budget` before
-/// it is allocated.
+/// it is allocated. An owned result holds exactly its capacity in charge.
 fn decode<'a>(enc: Enc, src: &'a [u8], budget: &mut Budget) -> Result<Cow<'a, [u8]>, Fail> {
     let charge = |budget: &mut Budget, bytes: usize| budget.charge(bytes).map_err(Fail::TooLarge);
     Ok(match enc {
@@ -609,9 +646,19 @@ fn decode<'a>(enc: Enc, src: &'a [u8], budget: &mut Budget) -> Result<Cow<'a, [u
             if std::str::from_utf8(src).is_ok() {
                 Cow::Borrowed(src)
             } else {
-                // At most one U+FFFD (three bytes) per input byte.
-                charge(budget, src.len().saturating_mul(3))?;
-                Cow::Owned(String::from_utf8_lossy(src).into_owned().into_bytes())
+                // At most one U+FFFD (three bytes) per input byte. The
+                // buffer is the size charged, as `String::from_utf8_lossy`
+                // builds it.
+                let bytes = src.len().saturating_mul(3);
+                charge(budget, bytes)?;
+                let mut out = Vec::with_capacity(bytes);
+                for chunk in src.utf8_chunks() {
+                    out.extend_from_slice(chunk.valid().as_bytes());
+                    if !chunk.invalid().is_empty() {
+                        push_char(&mut out, '\u{fffd}');
+                    }
+                }
+                Cow::Owned(out)
             }
         }
         Enc::Utf16 { big_endian } => {
@@ -751,6 +798,43 @@ mod tests {
         let doc = utf16le("<?xml version=\"1.0\" encoding=\"utf-8\"?><a/>", true);
         let (text, end) = run(&doc).unwrap();
         assert_eq!(&text[end.unwrap()..end.unwrap() + 2], b"<\0");
+    }
+
+    /// After a declared encoding is transcoded, only the document that is
+    /// returned stays charged: the decoded tail it was copied from and the
+    /// declaration's characters are given back.
+    #[test]
+    fn a_transcoded_document_keeps_only_its_own_charge() {
+        let mut latin = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf".to_vec();
+        latin.extend_from_slice(&[0xe9, b'<', b'/', b'a', b'>']);
+        let mut budget = Budget::for_input(latin.len());
+        let before = budget.remaining();
+        let decoded = decode_document(&latin, &mut budget).unwrap();
+        let Cow::Owned(text) = &decoded.text else {
+            panic!("a Latin-1 document with a non-ASCII byte is copied");
+        };
+        assert_eq!(&text[43..], "<a>café</a>".as_bytes());
+        assert_eq!(before - budget.remaining(), text.capacity());
+
+        // Bytes UTF-8 refuses under a replacing decoder: the charge is the
+        // buffer's capacity too.
+        let doc = b"<?xml version=\"1.0\" encoding=\"ucs-4\"?><a>\xff</a>";
+        let mut budget = Budget::for_input(doc.len());
+        let before = budget.remaining();
+        let decoded = decode_document(doc, &mut budget).unwrap();
+        let Cow::Owned(text) = &decoded.text else {
+            panic!("replaced bytes are copied");
+        };
+        assert_eq!(before - budget.remaining(), text.capacity());
+    }
+
+    #[test]
+    fn encoding_names_match_without_case() {
+        assert!(run(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><a/>").is_ok());
+        assert!(run(b"<?xml version=\"1.0\" encoding=\"Iso_8859-1:1987\"?><a/>").is_ok());
+        assert!(run(b"<?xml version=\"1.0\" encoding=\"UCS-4\"?><a/>").is_ok());
+        assert!(run(b"<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>").is_err());
+        assert!(run(b"<?xml version=\"1.0\" encoding=\"utf-8x\"?><a/>").is_err());
     }
 
     #[test]
