@@ -42,6 +42,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -464,6 +465,339 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
         std::memcpy(message, record.message.data(), record.message.size());
     }
     return 0;
+}
+
+namespace {
+
+// The says one region-start run records. The record stops at the caps; the
+// run itself is not refused, and *truncated tells the caller the record is
+// not the whole set. The packed form is [int32 channel][uint32 length]
+// [bytes], little endian, one record per say.
+struct StartRecord {
+    bool bad = false;
+    bool off_thread = false;
+    bool truncated = false;
+    std::thread::id owner;
+    // `World.StatsReporter.LastReportedSimFPS` and `World.TimeDilation` as
+    // the script thread last stored them, the same pair the default-script
+    // run installs.
+    float sim_fps = 0.0f;
+    float time_dilation = 0.0f;
+    int count = 0;
+    size_t bytes = 0;
+    std::vector<uint8_t> packed;
+};
+
+void put_i32(uint8_t *out, int32_t value) {
+    uint32_t wide = static_cast<uint32_t>(value);
+    out[0] = static_cast<uint8_t>(wide & 0xff);
+    out[1] = static_cast<uint8_t>((wide >> 8) & 0xff);
+    out[2] = static_cast<uint8_t>((wide >> 16) & 0xff);
+    out[3] = static_cast<uint8_t>((wide >> 24) & 0xff);
+}
+
+void put_u32(uint8_t *out, uint32_t value) { put_i32(out, static_cast<int32_t>(value)); }
+
+int ll_start_say(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad || record->truncated) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return 0;
+    }
+    int is_integer = 0;
+    int channel = lua_tointegerx(L, 1, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr || text_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        record->bad = true;
+        return 0;
+    }
+    if (record->count >= FERROAN_EXECUTOR_START_SAYS ||
+        record->bytes + text_len > FERROAN_EXECUTOR_START_SAY_BYTES) {
+        record->truncated = true;
+        return 0;
+    }
+    size_t at = record->packed.size();
+    record->packed.resize(at + 8 + text_len);
+    put_i32(record->packed.data() + at, channel);
+    put_u32(record->packed.data() + at + 4, static_cast<uint32_t>(text_len));
+    memcpy(record->packed.data() + at + 8, text, text_len);
+    record->count += 1;
+    record->bytes += text_len;
+    return 0;
+}
+
+// The region-start pair reads this run's record, not the default-script one.
+float start_region_value(lua_State *L, bool fps) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0.0f;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || std::this_thread::get_id() != record->owner) {
+        return 0.0f;
+    }
+    return fps ? record->sim_fps : record->time_dilation;
+}
+
+int ll_start_region_fps(lua_State *L) {
+    luaSL_pushfloat(L, start_region_value(L, true));
+    return 1;
+}
+
+int ll_start_region_time_dilation(lua_State *L) {
+    luaSL_pushfloat(L, start_region_value(L, false));
+    return 1;
+}
+
+void register_start_say(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_start_say, "Say");
+        lua_rawsetfield(L, -2, "Say");
+        lua_pushcfunction(L, ll_start_region_fps, "GetRegionFPS");
+        lua_rawsetfield(L, -2, "GetRegionFPS");
+        lua_pushcfunction(L, ll_start_region_time_dilation, "GetRegionTimeDilation");
+        lua_rawsetfield(L, -2, "GetRegionTimeDilation");
+    }
+    lua_pop(L, 1);
+}
+
+// A region-start script sees the say pair, the memory functions and the
+// region clock pair, the same bindings the default-script run installs.
+void populate_start(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
+    register_start_say(L, "ll");
+    register_start_say(L, "llcompat");
+}
+
+// `changed(integer)` takes an LSL integer, the same push the memory
+// functions use (llsl.cpp 1374-1385).
+void push_start_change(lua_State *handler, void *ctx) {
+    luaSL_pushnativeinteger(handler, *static_cast<const int32_t *>(ctx));
+}
+
+// The start sequence of one compiled LSL asset. The queued events are the
+// state_entry every fresh start posts, plus changed only when the default
+// state handles it (PhloxExecutionScheduler posts changed under its
+// FindEvent check). A run drives the staged main first, then state_entry
+// when it is pending and handled, then changed(change) when the state
+// handles it. A state without state_entry() skips that post, as the pin's
+// delivery drops it. The one-second window and the slice cap are the
+// default-script run's; a script that does not finish is an error, and a
+// sleep is not parked here (the run-queue rows own waking).
+int region_start_compiled(const char *asset, size_t asset_len, int32_t change, bool run, float sim_fps,
+                          float time_dilation, StartRecord &record, int *queued_state_entry,
+                          int *queued_changed, int *ran_state_entry, int *ran_changed, char *err,
+                          size_t err_cap) {
+    Luau::BytecodeHeader header;
+    size_t bytecode_start = 0;
+    if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
+        write_cstr(err, err_cap, "asset header did not parse");
+        return 1;
+    }
+    if (!header.isLSL || header.apiVersion != 0) {
+        write_cstr(err, err_cap, "asset header does not match the environment");
+        return 1;
+    }
+
+    record.owner = std::this_thread::get_id();
+    record.sim_fps = sim_fps;
+    record.time_dilation = time_dilation;
+    HostCallbacks callbacks;
+    callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+    callbacks.populateEnvironment = populate_start;
+    auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+    auto environment = provisioner->createEnvironment(true, 0);
+    if (!environment || environment->getBaseState() == nullptr) {
+        write_cstr(err, err_cap, "script environment did not open");
+        return 1;
+    }
+
+    ImageConfig image_config;
+    image_config.asset = asset;
+    image_config.assetSize = asset_len;
+    image_config.name = "region-start";
+    auto image = provisioner->buildImage(std::move(environment), image_config);
+    if (!image || !image->isValid()) {
+        const char *why = image ? image->getError().c_str() : "script image did not build";
+        if (why == nullptr || why[0] == '\0') {
+            why = "script image did not build";
+        }
+        write_cstr(err, err_cap, why);
+        return 1;
+    }
+
+    ScriptConfig script_config;
+    script_config.hostContext = &record;
+    auto script = provisioner->instantiateScript(image, script_config);
+    if (!script || !script->loadDefaultState()) {
+        write_cstr(err, err_cap, "default state did not load");
+        return 1;
+    }
+
+    // The default state's handler set is known here: LSL takes it off the
+    // asset header (Script.cpp loadDefaultState).
+    const bool has_changed = (script->getEventHandlers() & Luau::LSLEventBit::Changed) != 0;
+    *queued_state_entry = 1;
+    *queued_changed = has_changed ? 1 : 0;
+    *ran_state_entry = 0;
+    *ran_changed = 0;
+    if (!run) {
+        return 0;
+    }
+
+    bool entry_run = false;
+    bool entry_skipped = false;
+    bool changed_done = false;
+    for (int slice = 0; slice < 16; slice += 1) {
+        int event = Luau::LSLEvent::None;
+        if (!script->isHandlerActive()) {
+            const uint64_t current = script->getEventHandlers();
+            if (!entry_run && !entry_skipped) {
+                const bool entry_pending = (script->getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0;
+                if (entry_pending && (current & Luau::LSLEventBit::StateEntry) != 0) {
+                    event = Luau::LSLEvent::StateEntry;
+                } else {
+                    entry_skipped = true;
+                }
+            }
+            if (event == Luau::LSLEvent::None && !changed_done && has_changed &&
+                (current & Luau::LSLEventBit::Changed) != 0) {
+                event = Luau::LSLEvent::Changed;
+            }
+            if (event == Luau::LSLEvent::None) {
+                break;
+            }
+        }
+        RunWindow window(*script, 1.0);
+        RunResult result;
+        if (event == Luau::LSLEvent::StateEntry) {
+            result = script->callEventHandler(event, nullptr);
+        } else if (event == Luau::LSLEvent::Changed) {
+            result = script->callEventHandler(event, push_start_change, &change);
+        } else {
+            result = script->resumeEventHandler();
+        }
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script->getFaultString().c_str();
+            write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
+            return 1;
+        }
+        if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
+            write_cstr(err, err_cap, "region start did not finish");
+            return 1;
+        }
+        if (result.status == HandlerRunStatus::Ok) {
+            if (event == Luau::LSLEvent::StateEntry) {
+                entry_run = true;
+                *ran_state_entry = 1;
+            } else if (event == Luau::LSLEvent::Changed) {
+                changed_done = true;
+                *ran_changed = 1;
+            }
+        }
+    }
+    if (record.off_thread) {
+        write_cstr(err, err_cap, "say ran off the calling thread");
+        return 1;
+    }
+    if (record.bad) {
+        write_cstr(err, err_cap, "say record is not valid");
+        return 1;
+    }
+    if (!entry_run && !entry_skipped) {
+        write_cstr(err, err_cap, "region start did not finish");
+        return 1;
+    }
+    if (has_changed && !changed_done) {
+        write_cstr(err, err_cap, "changed did not finish");
+        return 1;
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" int ferroan_executor_region_start(const uint8_t *source, size_t len, int32_t change, int run,
+                                             float sim_fps, float time_dilation, uint8_t *says,
+                                             size_t says_cap, size_t *says_len, int *truncated,
+                                             int *queued_state_entry, int *queued_changed, int *ran_state_entry,
+                                             int *ran_changed, char *err, size_t err_cap) {
+    if (says_len == nullptr || truncated == nullptr || queued_state_entry == nullptr ||
+        queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr) {
+        write_cstr(err, err_cap, "missing start record");
+        return 1;
+    }
+    *says_len = 0;
+    *truncated = 0;
+    *queued_state_entry = 0;
+    *queued_changed = 0;
+    *ran_state_entry = 0;
+    *ran_changed = 0;
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (run != 0 && run != 1) {
+        write_cstr(err, err_cap, "unknown run flag");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            return 1;
+        }
+        StartRecord record;
+        int code = region_start_compiled(asset.bytes, out_len, change, run != 0, sim_fps, time_dilation, record,
+                                         queued_state_entry, queued_changed, ran_state_entry, ran_changed, err,
+                                         err_cap);
+        if (code != 0) {
+            return code;
+        }
+        *truncated = record.truncated ? 1 : 0;
+        *says_len = record.packed.size();
+        if (says != nullptr) {
+            if (record.packed.size() > says_cap) {
+                write_cstr(err, err_cap, "say record exceeds the buffer");
+                return 2;
+            }
+            memcpy(says, record.packed.data(), record.packed.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "region start failed");
+        return 1;
+    }
 }
 
 double still_clock() { return 0.0; }

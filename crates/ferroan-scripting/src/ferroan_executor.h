@@ -3,6 +3,7 @@
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
+ * Another entry runs one fresh region start of a loaded prim's LSL item.
  * Separate entries read the memory account. Another entry runs one quanta
  * slice on the calling thread. A pair of entries keeps that script and
  * resumes it one window at a time. The Resident policy checks the injected
@@ -20,6 +21,11 @@ extern "C" {
 
 /* Keep this equal to CHUNK_BYTES in src/executor.rs. */
 #define FERROAN_EXECUTOR_CHUNK_BYTES 1048576
+
+/* Region-start say record caps. Keep these equal to START_SAYS and
+ * START_SAY_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_START_SAYS 8
+#define FERROAN_EXECUTOR_START_SAY_BYTES 4096
 
 typedef struct FerroanExecutor FerroanExecutor;
 
@@ -51,6 +57,28 @@ int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, size_t len,
 int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
                                 float sim_fps, float time_dilation, int32_t *channel, uint8_t *message, size_t message_cap,
                                 size_t *message_len, char *err, size_t err_cap);
+
+/*
+ * Fresh region start of one LSL script. Compiles the source, builds the
+ * image and instantiates the script; the queued events are the state_entry
+ * every fresh start posts plus changed when the default state handles it.
+ * run != 0 also runs the sequence: the staged main, then state_entry when
+ * it is pending and handled, then changed(change) when the state handles
+ * it. run == 0 leaves the script unrun, a parcel-paused start. Records the
+ * llSay messages packed as [int32 channel][uint32 length][bytes], at most
+ * FERROAN_EXECUTOR_START_SAYS of them and FERROAN_EXECUTOR_START_SAY_BYTES
+ * between them; *truncated is 1 when a say did not fit and recording
+ * stopped. sim_fps and time_dilation are what GetRegionFPS and
+ * GetRegionTimeDilation return inside the run. Returns 0 on success,
+ * 1 on a compile error or a fault (text in err), 2 when the record does
+ * not fit says_cap. The source is not read when len is above
+ * FERROAN_EXECUTOR_CHUNK_BYTES.
+ */
+int ferroan_executor_region_start(const uint8_t *source, size_t len, int32_t change, int run,
+                                  float sim_fps, float time_dilation, uint8_t *says, size_t says_cap,
+                                  size_t *says_len, int *truncated, int *queued_state_entry,
+                                  int *queued_changed, int *ran_state_entry, int *ran_changed,
+                                  char *err, size_t err_cap);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

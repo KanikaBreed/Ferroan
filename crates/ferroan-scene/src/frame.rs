@@ -99,6 +99,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
@@ -865,6 +866,16 @@ enum Request {
     DerezScript {
         id: u64,
         reply: oneshot::Sender<bool>,
+    },
+    /// One loaded prim's LSL item at this fresh region start. `source` is
+    /// the item's asset bytes, already fetched. `parcel_allows` is the
+    /// parcel's answer: false pauses the script with its events queued, as
+    /// `PauseForParcel` does at the pin. The reply is the outcome.
+    StartRegionScript {
+        item: RegionScriptItem,
+        source: Vec<u8>,
+        parcel_allows: bool,
+        reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -1977,6 +1988,43 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Start one loaded prim's LSL item at this fresh region start, on the
+    /// region's script thread. `source` is the item's asset bytes. Its
+    /// `state_entry` runs there, then `changed(CHANGED_REGION_START)` only
+    /// when the state has `changed()`. There is no `on_rez`: the pin posts
+    /// it only with `PostOnRez`, which a region start does not set.
+    ///
+    /// `parcel_allows` is the parcel's answer. False pauses the script with
+    /// those events queued, as `PauseForParcel` does at the pin; true runs
+    /// it. Until Phase 5 supplies parcel script rules the region passes
+    /// true.
+    ///
+    /// The frame answers [`RegionScriptOutcome::Stopped`] when the item's
+    /// `ScriptRunning` flag is off or the item is no longer stored, and
+    /// [`RegionScriptOutcome::MissingAsset`] when `source` is empty. A
+    /// source over `script.chunk-bytes` is answered at once with
+    /// [`RegionScriptOutcome::Refused`]; it is not copied and does not
+    /// reach the frame.
+    pub fn start_region_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            parcel_allows,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Block the frame thread. The next heartbeat measures the gap this leaves.
     #[cfg(test)]
     pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
@@ -2838,6 +2886,30 @@ fn answer(
                 .as_ref()
                 .is_some_and(|thread| thread.derez(id).unwrap_or(false));
             let _ = reply.send(removed);
+        }
+        Request::StartRegionScript {
+            item,
+            source,
+            parcel_allows,
+            reply,
+        } => {
+            // The frame re-reads the item: the region walked the stored
+            // groups before the fetch, and the part or item may have moved
+            // on since. A stopped or gone item is not started, and an empty
+            // source is the pin's missing asset.
+            let outcome = match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    match item_state(&scene.objects.groups, item.part_id, item.item_id) {
+                        None | Some(false) => RegionScriptOutcome::Stopped,
+                        Some(true) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        Some(true) => decide(thread, &source, parcel_allows),
+                    }
+                }
+                None => RegionScriptOutcome::Refused(
+                    "the region's script thread is not open".to_owned(),
+                ),
+            };
+            let _ = reply.send(outcome);
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -5715,6 +5787,7 @@ mod tests {
     use super::*;
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
+    use crate::region_start::INV_TYPE_LSL;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
     use uuid::Uuid;
@@ -6628,6 +6701,173 @@ mod tests {
             );
         }
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
+    }
+
+    /// One loaded prim's LSL item at a fresh region start. The running item
+    /// is started: `state_entry` runs, then `changed(CHANGED_REGION_START)`,
+    /// and there is no `on_rez`. The stopped item is not started. A denied
+    /// parcel pauses the item with its events queued. An empty source is the
+    /// pin's missing asset, and an oversize source is refused before the
+    /// frame, uncopied.
+    #[test]
+    fn a_fresh_region_start_starts_the_running_item_only() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(1, (string)change); } }";
+        let part_id = Uuid::from_u128(31);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(32);
+        let mut running = crate::xml::blank_item(1);
+        running.item_id = Uuid::from_u128(33);
+        running.inv_type = INV_TYPE_LSL;
+        running.running = true;
+        let mut stopped = crate::xml::blank_item(1);
+        stopped.item_id = Uuid::from_u128(34);
+        stopped.inv_type = INV_TYPE_LSL;
+        stopped.running = false;
+        part.items.push(running);
+        part.items.push(stopped);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let item = |id: u128| RegionScriptItem {
+            item_id: Uuid::from_u128(id),
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+
+        let started = frame
+            .start_region_script(item(33), source, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            started,
+            RegionScriptOutcome::Started {
+                ran_state_entry: true,
+                ran_changed: true,
+                says: vec![
+                    HostSay {
+                        channel: 0,
+                        message: b"entered".to_vec(),
+                    },
+                    HostSay {
+                        channel: 1,
+                        message: b"1024".to_vec(),
+                    },
+                ],
+                says_truncated: false,
+            }
+        );
+
+        let stopped_outcome = frame
+            .start_region_script(item(34), source, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(stopped_outcome, RegionScriptOutcome::Stopped);
+
+        let paused = frame
+            .start_region_script(item(33), source, false)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            paused,
+            RegionScriptOutcome::Paused {
+                queued_state_entry: true,
+                queued_changed: true,
+            }
+        );
+
+        let missing = frame
+            .start_region_script(item(33), b"", true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(missing, RegionScriptOutcome::MissingAsset);
+
+        let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
+        let refused = frame
+            .start_region_script(item(33), &long, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(refused, RegionScriptOutcome::Refused(_)));
+    }
+
+    /// An item whose state has no `changed()` runs `state_entry` alone, and
+    /// an item the frame no longer stores is not started.
+    #[test]
+    fn a_region_start_without_changed_runs_state_entry_alone() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let part_id = Uuid::from_u128(41);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(42);
+        let mut item_row = crate::xml::blank_item(1);
+        item_row.item_id = Uuid::from_u128(43);
+        item_row.inv_type = INV_TYPE_LSL;
+        item_row.running = true;
+        part.items.push(item_row);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let started = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(43),
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            started,
+            RegionScriptOutcome::Started {
+                ran_state_entry: true,
+                ran_changed: false,
+                says: vec![HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                }],
+                says_truncated: false,
+            }
+        );
+
+        // The item is gone from the stored part: the pin's lookup finds
+        // nothing, and the frame does not start it.
+        let gone = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(99),
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(gone, RegionScriptOutcome::Stopped);
     }
 
     #[test]
@@ -11685,6 +11925,7 @@ mod tests {
             group_permissions: PERM_ALL_EFFECTIVE,
             flags: 0,
             experience_id: Uuid::nil(),
+            running: true,
         }
     }
     /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.

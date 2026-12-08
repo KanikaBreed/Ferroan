@@ -1,0 +1,3 @@
+# Region start
+
+`start.txt` is what the fresh region start posts, as the oracle found it in the Tranquillity pin's `Scene.Inventory.cs`, `SceneObjectPartInventory.cs`, `IScriptInstance.cs`, `TaskInventoryItem.cs`, `PhloxExecutionScheduler.cs` and `PhloxEngine.cs`, and in the libopenmetaverse `InventoryType`. `start.sha256` is SHA-256 of that file. The Rust test checks the digest, then reads the numbers from it: the LSL item type, the `CHANGED_REGION_START` bit, and the gate rules the start path follows. The oracle does not run a script; the Phlox harness recording is a later row (P4.19).

@@ -62,6 +62,7 @@ use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
@@ -227,6 +228,22 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         );
     }
     let terrain = load_terrain(&config).await?;
+    // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
+    // item is fetched, compiled and started here, before the region
+    // advertises itself. A fetch failure skips the item, as the pin's
+    // StoreScriptError does. Until Phase 5 supplies parcel script rules,
+    // the parcel allows the script.
+    if let Some(frame) = &terrain {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .ok();
+        let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+        let records =
+            ferroan_region::region_scripts::start_loaded_scripts(frame, assets.as_ref()).await;
+        ferroan_region::region_scripts::log_summary(&records);
+    }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let region_settings = load_stored_settings(&mut config).await?;
     let region_environment = load_stored_environment(&config).await?;

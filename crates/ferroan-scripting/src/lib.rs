@@ -49,9 +49,11 @@
 //! arrays. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
-//! runs the default script on that thread. A command is refused once 64 are
-//! already waiting, and the source is copied only after the queue accepts it.
-//! An evaluation and the default script use that same refusal. A preempted
+//! runs the default script on that thread, and [`ScriptThread::region_start`]
+//! runs one fresh region start of a loaded prim's LSL item there too. A
+//! command is refused once 64 are already waiting, and the source is copied
+//! only after the queue accepts it. An evaluation, the default script and a
+//! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
 //! injected wake passes.
@@ -83,8 +85,9 @@ mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
-    QUANTA_RESUMES, QuantaRun, admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
+    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
+    admit_source_len,
 };
 
 pub use error::Failure;

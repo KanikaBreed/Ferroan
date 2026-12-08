@@ -9,6 +9,9 @@
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
 //! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
 //! The default-script run installs them beside `ll.Say`.
+//! [`region_start`] runs one fresh region start of a loaded prim's LSL item:
+//! `state_entry`, then `changed(CHANGED_REGION_START)` only when the state has
+//! `changed()`, with the says the run recorded.
 //! Used and free memory are read from an instantiated script. The memory
 //! account runs on that thread: one source, its own environment,
 //! then free.
@@ -22,7 +25,9 @@ use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
-use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, refuse};
+use ferroan_diag::{
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+};
 
 /// Bytes one chunk may contain.
 ///
@@ -46,6 +51,45 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
         return Err(ExecError::Chunk);
     }
     Ok(())
+}
+
+/// Says one region-start run records, and the message bytes between them.
+///
+/// The record stops at either cap and reports itself truncated; the script's
+/// events still ran. `FERROAN_EXECUTOR_START_SAYS` and
+/// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
+/// numbers.
+pub const START_SAYS: usize = 8;
+pub const START_SAY_BYTES: usize = 4096;
+
+/// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
+/// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
+/// and the post happens only when the state has `changed()`. The fixture
+/// `fixtures/region-start/start.txt` records both at the pin.
+pub const CHANGED_REGION_START: i32 = 0x400;
+
+/// One fresh region start of a loaded prim's LSL item.
+///
+/// The queued events are what the start posts: `state_entry` always, and
+/// `changed` only when the state has `changed()`. The ran events are the
+/// subset that ran to completion; a parcel-paused start ran nothing. The
+/// says are the `llSay` messages the run recorded, in order, and
+/// `says_truncated` is [`START_SAYS`] or [`START_SAY_BYTES`] stopped the
+/// record.
+#[derive(Debug, PartialEq)]
+pub struct RegionStart {
+    /// The start posts `state_entry`. Always true for a fresh start.
+    pub queued_state_entry: bool,
+    /// The start posts `changed(CHANGED_REGION_START)`: the state has `changed()`.
+    pub queued_changed: bool,
+    /// `state_entry` ran to completion.
+    pub ran_state_entry: bool,
+    /// `changed(CHANGED_REGION_START)` ran to completion.
+    pub ran_changed: bool,
+    /// The recorded `llSay` messages, in order.
+    pub says: Vec<HostSay>,
+    /// The say record stopped at a cap.
+    pub says_truncated: bool,
 }
 
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
@@ -163,6 +207,113 @@ pub(crate) fn run_script(
     }
     message.truncate(message_len);
     Ok(HostSay { channel, message })
+}
+
+/// Run one fresh region start of a loaded prim's LSL item through the shim.
+///
+/// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
+/// start). `run` false is the parcel-paused start: the source is compiled and
+/// the queued events reported, and nothing runs. The script thread is the
+/// caller. The source is bounded by [`CHUNK_BYTES`] before the call.
+pub(crate) fn region_start(
+    source: &[u8],
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+) -> Result<RegionStart, ExecError> {
+    admit_source_len(source.len())?;
+    let mut says = vec![0u8; START_SAYS * (8 + START_SAY_BYTES)];
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. `source` is borrowed for the call. `says` and `err` are
+    // ours, and the shim copies the record into `says`.
+    // Lifetime: the shim does not keep `source`, `says` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A say callback runs on this same thread, and the shim
+    // flags a say from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above.
+    // `says.len()` is `START_SAYS * (8 + START_SAY_BYTES)`, the record cap
+    // the shim packs into. `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_region_start(
+            source.as_ptr(),
+            source.len(),
+            change,
+            c_int::from(run),
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 2 {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if truncated != 0 {
+        drop_bound(
+            SCRIPT_START_SAYS,
+            Kind::Hard,
+            u64::try_from(START_SAYS).unwrap_or(u64::MAX),
+            u64::try_from(START_SAYS).unwrap_or(u64::MAX) + 1,
+            "script start",
+        );
+    }
+    Ok(RegionStart {
+        queued_state_entry: queued_state_entry != 0,
+        queued_changed: queued_changed != 0,
+        ran_state_entry: ran_state_entry != 0,
+        ran_changed: ran_changed != 0,
+        says: read_says(&says[..says_len.min(says.len())])?,
+        says_truncated: truncated != 0,
+    })
+}
+
+/// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,
+/// little endian, one record per say.
+fn read_says(packed: &[u8]) -> Result<Vec<HostSay>, ExecError> {
+    let mut says = Vec::new();
+    let mut at = 0usize;
+    while at < packed.len() {
+        if packed.len() - at < 8 {
+            return Err(ExecError::Engine("say record is truncated".to_owned()));
+        }
+        let channel =
+            i32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]);
+        let length = u32::from_le_bytes([
+            packed[at + 4],
+            packed[at + 5],
+            packed[at + 6],
+            packed[at + 7],
+        ]);
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        if packed.len() - at - 8 < length {
+            return Err(ExecError::Engine("say record is truncated".to_owned()));
+        }
+        let message = packed[at + 8..at + 8 + length].to_vec();
+        says.push(HostSay { channel, message });
+        at += 8 + length;
+    }
+    Ok(says)
 }
 
 /// The engine did not open, or the chunk did not return an integer.
@@ -701,6 +852,24 @@ unsafe extern "C" {
         message: *mut u8,
         message_cap: usize,
         message_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_region_start(
+        source: *const u8,
+        len: usize,
+        change: i32,
+        run: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;

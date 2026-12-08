@@ -57,3 +57,5 @@ tools/event-queue-oracle/bin/
 tools/event-queue-oracle/obj/
 tools/script-stats-oracle/bin/
 tools/script-stats-oracle/obj/
+tools/region-start-oracle/bin/
+tools/region-start-oracle/obj/

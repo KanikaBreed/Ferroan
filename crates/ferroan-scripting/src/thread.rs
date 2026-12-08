@@ -87,8 +87,8 @@ use ferroan_diag::{
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, admit_source_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script,
+    MemoryPair, QuantaRun, QuantaSlice, RegionStart, admit_source_len, memory_fault, memory_grow,
+    memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -197,6 +197,14 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
+    },
+    /// One fresh region start of a loaded prim's LSL item. `run` false is the
+    /// parcel-paused start: compiled and queued, not run.
+    RegionStart {
+        source: Receiver<Vec<u8>>,
+        change: i32,
+        run: bool,
+        reply: Sender<Result<RegionStart, ExecError>>,
     },
     Grow {
         source: Receiver<Vec<u8>>,
@@ -1024,6 +1032,48 @@ impl ScriptThread {
             .map_err(|_| ExecError::Open)
     }
 
+    /// One fresh region start of a loaded prim's LSL item on this thread.
+    ///
+    /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a
+    /// region start). `run` false is the parcel-paused start: the source is
+    /// compiled, the queued events are reported, and nothing runs. The
+    /// started script is not kept: no session holds it and `ActiveScripts`
+    /// does not count it. The length is checked before the source is copied
+    /// onto that thread, and the copy waits until the command queue accepts
+    /// the request.
+    pub fn region_start(
+        &self,
+        source: &[u8],
+        change: i32,
+        run: bool,
+    ) -> Result<RegionStart, ScheduleError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ScheduleError::Chunk);
+        }
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::RegionStart {
+            source: body_rx,
+            change,
+            run,
+            reply,
+        })?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv()
+            .map_err(|_| ScheduleError::Closed)?
+            .map_err(from_exec)
+    }
+
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
@@ -1322,6 +1372,25 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send(result);
             }
+            Command::RegionStart {
+                source,
+                change,
+                run,
+                reply,
+            } => {
+                let result = match source.recv() {
+                    Ok(source) => {
+                        let clock = RegionClock {
+                            sim_fps: account.region_fps(),
+                            time_dilation: account.region_time_dilation(),
+                        };
+                        executor::region_start(&source, change, run, clock)
+                    }
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(result);
+            }
             Command::Rez {
                 id,
                 source,
@@ -1584,6 +1653,157 @@ mod tests {
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = thread.run_quanta(&source, 0.001, 0.005).unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
+    }
+
+    // The region-start sources are test literals. The expected event shape is
+    // the fixture `fixtures/region-start/start.txt`, checked below.
+    const REGION_START_BOTH: &[u8] = b"default {\
+        state_entry() { llSay(0, \"entered\"); }\
+        changed(integer change) { llSay(1, (string)change); }\
+    }";
+    const REGION_START_ENTRY_ONLY: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } }";
+    const REGION_START_WITH_REZ: &[u8] = b"default {\
+        state_entry() { llSay(0, \"entered\"); }\
+        on_rez(integer param) { llSay(2, \"rez\"); }\
+        changed(integer change) { llSay(1, (string)change); }\
+    }";
+
+    #[test]
+    fn a_region_start_runs_state_entry_then_changed() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(REGION_START_BOTH, executor::CHANGED_REGION_START, true)
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(start.queued_changed);
+        assert!(start.ran_state_entry);
+        assert!(start.ran_changed);
+        assert!(!start.says_truncated);
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                },
+                HostSay {
+                    channel: 1,
+                    message: b"1024".to_vec(),
+                },
+            ]
+        );
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_posts_changed_only_when_the_state_has_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+            )
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(!start.queued_changed);
+        assert!(start.ran_state_entry);
+        assert!(!start.ran_changed);
+        assert_eq!(start.says.len(), 1);
+        assert_eq!(start.says[0].channel, 0);
+        assert_eq!(start.says[0].message, b"entered");
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_never_runs_on_rez() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(REGION_START_WITH_REZ, executor::CHANGED_REGION_START, true)
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert!(start.ran_changed);
+        assert_eq!(start.says.len(), 2);
+        assert!(start.says.iter().all(|say| say.message != b"rez"));
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_paused_region_start_runs_nothing_and_keeps_its_events() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = thread
+            .region_start(REGION_START_BOTH, executor::CHANGED_REGION_START, false)
+            .unwrap();
+        assert!(start.queued_state_entry);
+        assert!(start.queued_changed);
+        assert!(!start.ran_state_entry);
+        assert!(!start.ran_changed);
+        assert!(start.says.is_empty());
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn a_region_start_refuses_a_source_the_engine_refuses() {
+        let mut thread = ScriptThread::start().unwrap();
+        let error = thread
+            .region_start(b"this is not LSL", executor::CHANGED_REGION_START, true)
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        let paused = thread
+            .region_start(b"this is not LSL", executor::CHANGED_REGION_START, false)
+            .unwrap_err();
+        assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn an_oversize_region_start_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
+        let error = thread
+            .region_start(&source, executor::CHANGED_REGION_START, true)
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Chunk));
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn the_region_start_matches_the_pin_extract() {
+        let text = include_str!("../../../fixtures/region-start/start.txt");
+        let digest = include_str!("../../../fixtures/region-start/start.sha256");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
+        // The numbers the start path uses, read from the fixture.
+        let bit = fixture_value(text, "arrival-change CHANGED_REGION_START = ");
+        assert_eq!(bit, i64::from(executor::CHANGED_REGION_START));
+        assert_eq!(executor::CHANGED_REGION_START, 0x400);
+        assert_eq!(fixture_value(text, "lsl-item-type "), 10);
+        // The gates the start path follows, as the pin states them.
+        for rule in [
+            "rule if (invItem != null && !invItem.ScriptRunning)",
+            "rule if (req.PostOnRez)",
+            "rule (int)SupportedEventList.Events.CHANGED) != null",
+            "rule EvaluateParcelRule(req.ItemID);",
+            "rule sog.CreateScriptInstances(0, false, DefaultScriptEngine, 0);",
+            "rule RegionStart = 0,",
+        ] {
+            assert!(text.contains(rule), "{rule}");
+        }
+        assert!(text.contains("events state_entry changed"));
+        assert!(text.contains("on-rez posted only if req.PostOnRez"));
+        assert!(text.contains("changed-posted only when the state has changed()"));
+        assert!(text.contains("parcel-pause PauseForParcel: Pause, never stop or reset"));
+    }
+
+    fn fixture_value(text: &str, prefix: &str) -> i64 {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix}"));
+        let tail = &line[prefix.len()..];
+        let digits = tail.trim_end();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("bad value in {line}"))
     }
 
     #[test]
