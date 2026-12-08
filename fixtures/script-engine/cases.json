@@ -7,6 +7,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -18,6 +22,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -29,6 +37,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -40,6 +52,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -51,6 +67,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -62,6 +82,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": true,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -73,6 +97,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -84,6 +112,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -95,6 +127,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -106,6 +142,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -117,9 +157,28 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "header_with_replacement_char",
+      "source": "//YEngine:\uFFFD\nx",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
     },
     {
       "name": "yengine_header_not_loaded_falls_to_phlox_default",
@@ -128,6 +187,9 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": false,
       "phlox_loaded": true,
+      "module_order": [
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -139,6 +201,9 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": false,
+      "module_order": [
+        "YEngine"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -150,6 +215,9 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": false,
+      "module_order": [
+        "YEngine"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -161,6 +229,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": true,
       "phlox_state": false,
       "engine": "YEngine"
@@ -172,6 +244,10 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": true,
       "phlox_state": false,
       "engine": "YEngine"
@@ -183,9 +259,43 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": true,
       "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "saved_state_tie_phlox_registered_first",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "NoEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "InWorldz.Phlox",
+        "YEngine"
+      ],
+      "yengine_state": true,
+      "phlox_state": true,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "saved_state_tie_yengine_registered_first",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "NoEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": true,
+      "phlox_state": true,
+      "engine": "YEngine"
     },
     {
       "name": "yengine_default_engine",
@@ -194,6 +304,9 @@
       "default_engine": "YEngine",
       "yengine_loaded": true,
       "phlox_loaded": false,
+      "module_order": [
+        "YEngine"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "YEngine"
@@ -205,6 +318,10 @@
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
       "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": "InWorldz.Phlox"
@@ -216,6 +333,9 @@
       "default_engine": "YEngine",
       "yengine_loaded": false,
       "phlox_loaded": true,
+      "module_order": [
+        "InWorldz.Phlox"
+      ],
       "yengine_state": false,
       "phlox_state": false,
       "engine": null

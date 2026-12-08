@@ -24,6 +24,30 @@
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ScriptCompileTarget.cs')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing Source/OpenSim.Framework/ScriptCompileTarget.cs." />
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs." />
+  </Target>
+
+  <!-- The pinned resolver's source paths, so Program.cs can check the
+       verbatim blocks in PinnedResolver.cs against the pinned
+       Scene.Inventory.cs before it generates a fixture. -->
+  <PropertyGroup>
+    <PinnedSceneInventory>$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs</PinnedSceneInventory>
+    <PinnedResolverSource>$(MSBuildThisFileDirectory)PinnedResolver.cs</PinnedResolverSource>
+  </PropertyGroup>
+
+  <Target Name="WritePinnedPaths" BeforeTargets="BeforeBuild">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <!-- Each line is one item: the semicolons are escaped %3B, because a
+         raw ';' would split the Lines list into separate items. -->
+    <ItemGroup>
+      <_PinnedPathLine Include="namespace Ferroan.ScriptEngineOracle%3B" />
+      <_PinnedPathLine Include="static class PinnedPaths {" />
+      <_PinnedPathLine Include="    public const string SceneInventory = @&quot;$(PinnedSceneInventory)&quot;%3B" />
+      <_PinnedPathLine Include="    public const string ResolverSource = @&quot;$(PinnedResolverSource)&quot;%3B" />
+      <_PinnedPathLine Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(IntermediateOutputPath)PinnedPaths.g.cs" Overwrite="true" Lines="@(_PinnedPathLine)" />
   </Target>
 
   <ItemGroup>
@@ -33,5 +57,9 @@
          It sits outside the project directory, so the SDK does not glob it;
          Program.cs is globbed by default and is not listed here. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/ScriptCompileTarget.cs" />
+    <!-- The verbatim pinned ResolveScriptEngine and its stub rig, and the
+         generated pinned source paths. PinnedResolver.cs sits inside the
+         project directory and is globbed; the generated file is not. -->
+    <Compile Include="$(IntermediateOutputPath)PinnedPaths.g.cs" />
   </ItemGroup>
 </Project>

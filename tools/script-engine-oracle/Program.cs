@@ -6,11 +6,17 @@
 // The flag decode is the pinned `Source/OpenSim.Framework/ScriptCompileTarget.cs`
 // compiled as shipped (see the csproj): `ScriptEngineChoices.FromFlags`,
 // `NameFor`, `WithChoice` and `ScriptCompileTargets.FromFlags`, `WithTarget`.
-// The routing steps mirror `Scene.ResolveScriptEngine`
-// (`Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs` 108-202) over the
-// two engines Ferroan's routing considers, YEngine and Phlox, and are checked
-// against the pinned expectations in
-// `Tests/OpenSim.Region.Framework.Tests/Scenes/Tests/ScriptEngineChoiceSelectionTests.cs`.
+//
+// The routing is the pinned resolver itself: `PinnedResolver.cs` carries
+// `ResolveScriptEngine`, `AnotherEngineHoldsSavedState` and `HasHeaderAlias`
+// verbatim from `Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs`
+// (108-202, 243-252 and 254-265) with the original notice, over a stub rig
+// that hands them controlled engine lists. `VerifyPinned` checks each
+// verbatim block against the pinned file before a single case is generated,
+// so the expected routes come from the pinned code at the pinned revision.
+// The rig is then checked against the pinned selection-test expectations in
+// `Tests/OpenSim.Region.Framework.Tests/Scenes/Tests/ScriptEngineChoiceSelectionTests.cs`;
+// a disagreement fails the run before its output becomes a fixture.
 //
 // It writes `fixtures/script-engine/cases.json` and `digest.json`. Ferroan's
 // `ferroan-scripting` routing port is compared against those cases.
@@ -18,7 +24,11 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Ferroan.ScriptEngineOracle;
+using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
 
 static class Program
 {
@@ -47,8 +57,10 @@ static class Program
             return 2;
         }
 
-        // The harness must reproduce the pinned selection tests before its
-        // output is a fixture.
+        // The verbatim resolver must be the pinned code, and the rig must
+        // reproduce the pinned selection tests, before its output is a
+        // fixture.
+        VerifyPinned();
         Validate();
 
         var casesBytes = Encoding.UTF8.GetBytes(Serialize(BuildCases()));
@@ -88,144 +100,140 @@ static class Program
 
     static JsonSerializerOptions Options() => new() { WriteIndented = true };
 
-    // ---- the routing harness: Scene.ResolveScriptEngine, 108-202 ----
+    // ---- the verbatim resolver must be the pinned code ----
 
     /// <summary>
-    /// A loaded script engine as <c>ResolveScriptEngine</c> sees it: its
-    /// <c>ScriptEngineName</c>, its <c>HeaderAliases</c> (only an engine that
-    /// implements <c>IScriptEngineSelection</c> has any), and whether it holds
-    /// saved state for the item and asset. YEngine does not implement
-    /// <c>IScriptEngineSelection</c>, so it has no aliases and does not accept a
-    /// compile target; Phlox implements it, with the alias "Phlox"
-    /// (<c>PhloxEngineHeader.PhloxAlias</c>) and <c>AcceptsCompileTarget</c>
-    /// left at the interface's false default.
+    /// Checks each verbatim block in <c>PinnedResolver.cs</c> against the
+    /// pinned <c>Scene.Inventory.cs</c>, ordinal. A block the pinned file does
+    /// not carry fails the run before a case is generated, so the expected
+    /// routes can only come from the pinned resolver.
     /// </summary>
-    sealed class MockEngine
+    static void VerifyPinned()
     {
-        public string Name { get; }
-        public string[] Aliases { get; }
+        string pinned = File.ReadAllText(PinnedPaths.SceneInventory);
+        string source = File.ReadAllText(PinnedPaths.ResolverSource);
+        const string begin = "// ==== PINNED VERBATIM BEGIN: ";
+        const string end = "// ==== PINNED VERBATIM END ====";
+        var blocks = 0;
+        string name = null;
+        var block = new StringBuilder();
+        foreach (string raw in source.Split('\n'))
+        {
+            string line = raw.TrimEnd('\r');
+            if (name is null)
+            {
+                if (line.StartsWith(begin))
+                {
+                    name = line[begin.Length..];
+                    int close = name.LastIndexOf(" ====");
+                    if (close >= 0)
+                        name = name[..close];
+                    block.Clear();
+                }
+                continue;
+            }
+            if (line == end)
+            {
+                if (!pinned.Contains(block.ToString(), StringComparison.Ordinal))
+                    throw new InvalidOperationException(
+                        $"PinnedResolver.cs carries {name}, which the pinned Scene.Inventory.cs does not");
+                blocks += 1;
+                name = null;
+                continue;
+            }
+            block.Append(line).Append('\n');
+        }
+        if (name is not null || blocks != 3)
+            throw new InvalidOperationException(
+                $"PinnedResolver.cs carries {blocks} complete verbatim blocks, expected 3");
+        Console.WriteLine($"script-engine: {blocks} verbatim blocks match the pinned Scene.Inventory.cs");
+    }
+
+    // ---- the rig: controlled engine lists for the pinned resolver ----
+
+    /// <summary>
+    /// A loaded YEngine as the pinned resolver sees it: its
+    /// <c>ScriptEngineName</c> and whether it holds saved state for the item
+    /// and asset. It implements no <c>IScriptEngineSelection</c>, as
+    /// <c>Yengine</c> (XMREngine.cs 61) does.
+    /// </summary>
+    sealed class YEngineStub : IScriptModule, IScriptStateProvider
+    {
+        public string ScriptEngineName => YEngine;
         public bool HoldsState { get; }
 
-        public MockEngine(string name, string[] aliases, bool holdsState)
+        public YEngineStub(bool holdsState)
         {
-            Name = name;
-            Aliases = aliases;
             HoldsState = holdsState;
         }
 
-        public bool AcceptsCompileTarget(ScriptCompileTarget target) => false;
-
-        public bool HasHeaderAlias(string named)
-        {
-            foreach (var alias in Aliases)
-                if (alias == named)
-                    return true;
-            return false;
-        }
+        public bool HasSavedScriptState(UUID itemID, UUID assetID) => HoldsState;
     }
 
     /// <summary>
-    /// The engine <c>ResolveScriptEngine</c> gives a script, or null when no
-    /// loaded engine takes it. <paramref name="engines"/> are the loaded ones in
-    /// load order, YEngine stacked before Phlox as the selection tests stack
-    /// them. Steps 1 and 5 select nothing here, as the comments note.
+    /// A loaded Phlox as the pinned resolver sees it: its name, the "Phlox"
+    /// header alias (PhloxEngineHeader.cs 72) and whether it holds saved
+    /// state. It implements both optional interfaces, as PhloxEngine
+    /// (PhloxEngine.cs 65) does, with <c>ClaimsScript</c> false
+    /// (PhloxEngine.cs 139) and <c>AcceptsCompileTarget</c> at the interface's
+    /// false default.
+    /// </summary>
+    sealed class PhloxStub : IScriptModule, IScriptStateProvider, IScriptEngineSelection
+    {
+        public string ScriptEngineName => Phlox;
+        public IReadOnlyList<string> HeaderAliases { get; } = new[] { "Phlox" };
+        public bool HoldsState { get; }
+
+        public PhloxStub(bool holdsState)
+        {
+            HoldsState = holdsState;
+        }
+
+        public bool ClaimsScript(string scriptSource) => false;
+        public bool HasSavedScriptState(UUID itemID, UUID assetID) => HoldsState;
+    }
+
+    /// <summary>
+    /// The engine the pinned <c>ResolveScriptEngine</c> gives, or null when no
+    /// loaded engine takes the script. The rig hands it the loaded engines in
+    /// registration order (<paramref name="phloxFirst"/> stacks Phlox before
+    /// YEngine, as the tie cases do), the saved state each holds, and an item
+    /// carrying <paramref name="flags"/>.
     /// </summary>
     static string Resolve(
         string defaultEngine,
         string source,
         uint flags,
-        List<MockEngine> engines)
+        bool yLoaded,
+        bool pLoaded,
+        bool yState,
+        bool pState,
+        bool phloxFirst)
     {
-        // Step 1 (115-128): a viewer compile target. No loaded engine accepts a
-        // target -- YEngine does not implement IScriptEngineSelection and Phlox
-        // leaves AcceptsCompileTarget false -- so the step selects nothing and
-        // never reaches YEngine.
-        var target = ScriptCompileTargets.FromFlags(flags);
-        if (target != ScriptCompileTarget.Unspecified)
+        var y = new YEngineStub(yState);
+        var p = new PhloxStub(pState);
+        var order = new List<IScriptModule>();
+        if (phloxFirst)
         {
-            foreach (var engine in engines)
-            {
-                if (engine.AcceptsCompileTarget(target)
-                    && !AnotherEngineHoldsSavedState(engines, engine))
-                    return engine.Name;
-            }
+            if (pLoaded)
+                order.Add(p);
+            if (yLoaded)
+                order.Add(y);
         }
-
-        // Step 2 (135-142): the engine saved with the item, when loaded. The
-        // real flag decode. A choice for an engine that is not loaded falls
-        // through to the steps below.
-        string chosen = ScriptEngineChoices.NameFor(ScriptEngineChoices.FromFlags(flags));
-        if (chosen is not null)
+        else
         {
-            foreach (var engine in engines)
-                if (engine.Name == chosen)
-                    return engine.Name;
+            if (yLoaded)
+                order.Add(y);
+            if (pLoaded)
+                order.Add(p);
         }
-
-        // Step 3 (146-164): the first line "//Name:", when it names a loaded
-        // engine by name or header alias.
-        string named = HeaderEngine(source);
-        if (named is not null)
-        {
-            foreach (var engine in engines)
-                if (engine.Name == named || engine.HasHeaderAlias(named))
-                    return engine.Name;
-        }
-
-        // The default module (167-175): the loaded engine whose
-        // ScriptEngineName is the configured default.
-        MockEngine defaultModule = null;
-        foreach (var engine in engines)
-            if (engine.Name == defaultEngine)
-            {
-                defaultModule = engine;
-                break;
-            }
-
-        // Step 4 (177-188): saved state, the default engine first, then the
-        // other loaded engines in order.
-        if (defaultModule is not null && defaultModule.HoldsState)
-            return defaultModule.Name;
-        foreach (var engine in engines)
-            if (engine != defaultModule && engine.HoldsState)
-                return engine.Name;
-
-        // Step 5 (193-200): ClaimsScript. Phlox returns false and YEngine does
-        // not implement IScriptEngineSelection, so no engine claims the script.
-
-        // Step 6 (201): the default engine, which may be null.
-        return defaultModule?.Name;
+        var scene = new Scene(order);
+        var item = new TaskInventoryItem { Flags = flags, ItemID = new UUID(), AssetID = new UUID() };
+        IScriptModule chosen = scene.ResolveScriptEngine(defaultEngine, source, item);
+        return chosen?.ScriptEngineName;
     }
 
-    static bool AnotherEngineHoldsSavedState(List<MockEngine> engines, MockEngine except)
-    {
-        foreach (var engine in engines)
-            if (engine != except && engine.HoldsState)
-                return true;
-        return false;
-    }
-
-    /// <summary>
-    /// The first-line parse <c>ResolveScriptEngine</c> shares with YEngine
-    /// (146-165): a source starting "//" with a newline past index 5, the
-    /// trimmed slice up to the newline, a colon at index 3 or later, and the
-    /// text before the colon trimmed at the end.
-    /// </summary>
-    static string HeaderEngine(string source)
-    {
-        if (source is null || !source.StartsWith("//"))
-            return null;
-        int lineEnd = source.IndexOf('\n');
-        if (lineEnd <= 5)
-            return null;
-        string firstline = source.Substring(2, lineEnd - 2).Trim();
-        int colon = firstline.IndexOf(':');
-        if (colon < 3)
-            return null;
-        return firstline.Substring(0, colon).TrimEnd();
-    }
-
-    // ---- the harness is checked against the pinned selection tests ----
+    // ---- the rig is checked against the pinned selection tests ----
 
     /// <summary>
     /// The expectations in
@@ -251,31 +259,21 @@ static class Program
         foreach (var (choice, source, def, expected) in cases)
         {
             uint flags = ScriptEngineChoices.WithChoice(0u, choice);
-            string got = Resolve(def, source, flags, Loaded(true, true, false, false));
+            string got = Resolve(def, source, flags, true, true, false, false, false);
             if (got != expected)
                 throw new InvalidOperationException(
-                    $"harness disagrees with the pin: choice={choice} source={source} default={def}: got {got ?? "null"}, pinned {expected}");
+                    $"rig disagrees with the pin: choice={choice} source={source} default={def}: got {got ?? "null"}, pinned {expected}");
         }
 
         // A saved choice for an engine that is not loaded falls through to the
         // first line and the default; only YEngine is loaded here.
         uint phloxChoice = ScriptEngineChoices.WithChoice(0u, ScriptEngineChoices.Phlox);
-        string fallThrough = Resolve(YEngine, "x", phloxChoice, Loaded(true, false, false, false));
+        string fallThrough = Resolve(YEngine, "x", phloxChoice, true, false, false, false, false);
         if (fallThrough != YEngine)
             throw new InvalidOperationException($"fall-through: got {fallThrough ?? "null"}, pinned {YEngine}");
-        string fallThroughHeader = Resolve(YEngine, "//YEngine:\nx", phloxChoice, Loaded(true, false, false, false));
+        string fallThroughHeader = Resolve(YEngine, "//YEngine:\nx", phloxChoice, true, false, false, false, false);
         if (fallThroughHeader != YEngine)
             throw new InvalidOperationException($"fall-through header: got {fallThroughHeader ?? "null"}, pinned {YEngine}");
-    }
-
-    static List<MockEngine> Loaded(bool yengine, bool phlox, bool yState, bool pState)
-    {
-        var engines = new List<MockEngine>();
-        if (yengine)
-            engines.Add(new MockEngine(YEngine, Array.Empty<string>(), yState));
-        if (phlox)
-            engines.Add(new MockEngine(Phlox, new[] { "Phlox" }, pState));
-        return engines;
     }
 
     // ---- the fixture corpus ----
@@ -308,6 +306,12 @@ static class Program
         Add(cases, "no_choice_yengine_header_phlox_default", "//YEngine:\nx", Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
         Add(cases, "phlox_alias_header", "//Phlox:\nx", Choice(ScriptEngineChoices.None), YEngine, true, true, false, false);
 
+        // A header the pin parses after `Utils.BytesToString`
+        // (SceneObjectPartInventory.cs 553) replaced an invalid byte: the
+        // replacement character follows the engine name and the header still
+        // names it.
+        Add(cases, "header_with_replacement_char", "//YEngine:\uFFFD\nx", Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+
         // A header naming an engine that is not loaded falls through.
         Add(cases, "yengine_header_not_loaded_falls_to_phlox_default", "//YEngine:\nx", Choice(ScriptEngineChoices.None), Phlox, false, true, false, false);
         // A saved choice for an engine that is not loaded falls through.
@@ -318,6 +322,12 @@ static class Program
         Add(cases, "saved_yengine_state_phlox_default", "x", Choice(ScriptEngineChoices.None), Phlox, true, true, true, false);
         Add(cases, "saved_yengine_state_yengine_default", "x", Choice(ScriptEngineChoices.None), YEngine, true, true, true, false);
         Add(cases, "saved_phlox_state_yengine_default", "x", Choice(ScriptEngineChoices.None), YEngine, true, true, false, true);
+        // A saved-state tie with an unavailable default goes to the engine
+        // registered first: the pinned method iterates
+        // `RequestModuleInterfaces` (Scene.Inventory.cs 176-188), not a fixed
+        // engine order. "NoEngine" names no loaded engine.
+        Add(cases, "saved_state_tie_phlox_registered_first", "x", Choice(ScriptEngineChoices.None), "NoEngine", true, true, true, true, true);
+        Add(cases, "saved_state_tie_yengine_registered_first", "x", Choice(ScriptEngineChoices.None), "NoEngine", true, true, true, true, false);
 
         // A YEngine default engine (step 6), the fourth YEngine route.
         Add(cases, "yengine_default_engine", "x", Choice(ScriptEngineChoices.None), YEngine, true, false, false, false);
@@ -344,9 +354,25 @@ static class Program
         bool yLoaded,
         bool pLoaded,
         bool yState,
-        bool pState)
+        bool pState,
+        bool phloxFirst = false)
     {
-        string engine = Resolve(defaultEngine, source, flags, Loaded(yLoaded, pLoaded, yState, pState));
+        string engine = Resolve(defaultEngine, source, flags, yLoaded, pLoaded, yState, pState, phloxFirst);
+        var order = new List<string>();
+        if (phloxFirst)
+        {
+            if (pLoaded)
+                order.Add(Phlox);
+            if (yLoaded)
+                order.Add(YEngine);
+        }
+        else
+        {
+            if (yLoaded)
+                order.Add(YEngine);
+            if (pLoaded)
+                order.Add(Phlox);
+        }
         cases.Add(new Case
         {
             name = name,
@@ -355,6 +381,7 @@ static class Program
             default_engine = defaultEngine,
             yengine_loaded = yLoaded,
             phlox_loaded = pLoaded,
+            module_order = order,
             yengine_state = yState,
             phlox_state = pState,
             engine = engine,
@@ -374,6 +401,7 @@ static class Program
         public string default_engine { get; set; }
         public bool yengine_loaded { get; set; }
         public bool phlox_loaded { get; set; }
+        public List<string> module_order { get; set; }
         public bool yengine_state { get; set; }
         public bool phlox_state { get; set; }
         public string engine { get; set; }

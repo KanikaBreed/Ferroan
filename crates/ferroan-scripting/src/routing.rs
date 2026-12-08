@@ -743,16 +743,20 @@ mod tests {
             let flags = case["flags"].as_u64().expect("flags") as u32;
             let yengine_loaded = case["yengine_loaded"].as_bool().expect("yengine_loaded");
             let phlox_loaded = case["phlox_loaded"].as_bool().expect("phlox_loaded");
-            // The fixture does not carry a registration order yet: the oracle
-            // stacks YEngine before Phlox as the selection tests do, so the
-            // loaded engines take that order.
-            let mut module_order = Vec::new();
-            if yengine_loaded {
-                module_order.push(Engine::YEngine);
-            }
-            if phlox_loaded {
-                module_order.push(Engine::Phlox);
-            }
+            // The registration order the oracle stacked the loaded engines in,
+            // read from the fixture so the saved-state tie follows the pin.
+            let module_order: Vec<Engine> = case["module_order"]
+                .as_array()
+                .expect("module_order array")
+                .iter()
+                .map(|engine| match engine.as_str().expect("engine name") {
+                    "YEngine" => Engine::YEngine,
+                    "InWorldz.Phlox" => Engine::Phlox,
+                    other => {
+                        panic!("{name}: the fixture names an engine this does not know, {other:?}")
+                    }
+                })
+                .collect();
             let case_layout = EngineLayout {
                 default_engine: case["default_engine"].as_str().expect("default").to_owned(),
                 yengine_loaded,
