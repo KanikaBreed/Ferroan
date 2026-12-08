@@ -271,8 +271,13 @@ internal static class Program
     // Every result is one say on channel 7 as "label|value". The last
     // statement throws on purpose: Phlox kills the script there and shouts
     // the error on DEBUG_CHANNEL, and that shout is part of the recording.
-    // The ids below pin the asset the kill shout names.
-    private static readonly UUID StringsAsset = new("00000000-0000-0000-0000-000000005555");
+    // The ids below pin the asset the kill shout names. The asset id is
+    // unique across every run of one process: the harness's asset service
+    // is shared, and two runs that pin the same id leave the later run's
+    // load reading the earlier run's text — the strings run and Q336's
+    // modulus-zero kill run once both pinned …5555, and the kill run
+    // executed the strings script.
+    private static readonly UUID StringsAsset = new("00000000-0000-0000-0000-000000005557");
     private static readonly UUID StringsItem = new("00000000-0000-0000-0000-000000006666");
 
     // The overflow edges (Q341 review fix): the ids the kill shout names.
