@@ -2646,9 +2646,9 @@ impl VehicleController {
 
         let timescale = self.snap.float_at(params::F_BANK_TS);
         let efficiency = self.snap.float_at(params::F_BANK_EFF);
-        // Second Life: "must be enabled [the vertical attractor] in order for the
-        // banking behavior to function". InWorldz banks whenever the banking
-        // timescale allows, with no attractor.
+        // Second Life runs banking only while the vertical attractor is switched
+        // on (the Linden vehicle tutorial's rule, paraphrased). InWorldz banks
+        // whenever the banking timescale allows, with no attractor.
         if !self.settings.do_banking
             || efficiency == 0.0
             || timescale >= self.settings.max_attract_timescale
@@ -2935,7 +2935,8 @@ impl VehicleController {
         }
         self.apply_linear_velocity_change(body, om::add(friction_change, motor_change));
         // The motor's offset: under InWorldz it is the point every linear force acts
-        // at, under Second Life the page's "where the linear motor is applied".
+        // at; the Linden vehicle tutorial places the Second Life motor there
+        // (paraphrased).
         let offset_change = if self.inworldz() {
             om::add(friction_change, motor_change)
         } else {

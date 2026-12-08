@@ -35,6 +35,8 @@
 //! e'' = -w^2 e - 2 z w e' with w = 1 / T and z the efficiency, exactly over a
 //! step, so a span of time gives the same motion however it is cut into steps.
 
+use ferroan_diag::{Kind, PHYSICS_VEHICLE_SOLVER_PANELS, drop_bound};
+
 use crate::vehicle_laws::MAX_TIMESTEP_SCALE;
 
 /// A friction timescale at or above this is no friction on that axis: the
@@ -48,6 +50,12 @@ pub const FRICTION_OFF_TIMESTEP_SCALE: f64 = MAX_TIMESTEP_SCALE as f64;
 pub const MIN_TIMESTEP_SCALE: f64 = 0.001;
 
 const PANEL_SHARE_OF_TIMESTEP_SCALE: f64 = 0.5;
+
+/// The most Gauss-Legendre panels one motor step takes, as the pin caps them
+/// (`VehicleMotorSolver.cs` 47). The count comes from the host's step length and
+/// the script-held timescales, so a step past the cap integrates on this many
+/// wider panels and reports the drop (`physics.vehicle-solver-panels`) instead of
+/// running an unbounded loop; the pin caps silently, Ferroan leaves a readout.
 const MAX_PANELS: i32 = 256;
 
 // Four-point Gauss-Legendre nodes and weights on [-1, 1].
@@ -135,10 +143,19 @@ pub fn step(
     } else {
         f64::MAX
     });
-    let panels = (h / (shortest * PANEL_SHARE_OF_TIMESTEP_SCALE))
+    let raw_panels = (h / (shortest * PANEL_SHARE_OF_TIMESTEP_SCALE))
         .ceil()
-        .max(1.0)
-        .min(MAX_PANELS as f64) as i32;
+        .max(1.0);
+    let panels = raw_panels.min(MAX_PANELS as f64) as i32;
+    if raw_panels > MAX_PANELS as f64 {
+        drop_bound(
+            PHYSICS_VEHICLE_SOLVER_PANELS,
+            Kind::Hard,
+            u64::try_from(MAX_PANELS).unwrap_or(u64::MAX),
+            raw_panels as u64,
+            "vehicle-solver",
+        );
+    }
     let width = h / panels as f64;
     let mut integral = 0.0;
     for p in 0..panels {
@@ -262,6 +279,38 @@ pub fn move_over_general(e0: f64, v0: f64, k: f64, b: f64, h: f64) -> (f64, f64)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// A panel count past the cap reports the drop, as the Halcyon clock's does.
+    /// Record the report before any other report of this id: the ring keeps the
+    /// first hit of an id in full for a minute.
+    #[test]
+    fn a_panel_count_past_the_cap_is_reported() {
+        static GUARD: Mutex<Option<String>> = Mutex::new(None);
+        let report = {
+            let mut slot = GUARD.lock().unwrap_or_else(|poison| poison.into_inner());
+            if slot.is_none() {
+                // 1 s over the shortest timescale the solver takes: 2000 panels
+                // would fall due.
+                step(0.0, 10.0, 0.001, 0.001, 0.0, 1.0, 1.0, 0.0);
+                *slot = Some(ferroan_diag::render());
+            }
+            slot.clone().expect("the panel report")
+        };
+        assert!(
+            report.contains(
+                "limit physics.vehicle-solver-panels hard drop configured=256 observed=2000"
+            ),
+            "{report}"
+        );
+        let metrics = ferroan_diag::metrics();
+        assert!(
+            metrics.contains(
+                "ferroan_limit_hits_total{limit=\"physics.vehicle-solver-panels\",action=\"drop\"}"
+            ),
+            "{metrics}"
+        );
+    }
 
     #[test]
     fn grip_is_whole_at_zero_and_gone_at_infinity() {
