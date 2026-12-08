@@ -333,6 +333,16 @@ struct PureSay {
     std::string message;
 };
 
+// The print capture of a scheduled (quanta) run. It lives inside the
+// SayRecord below because a scheduled run's host context is that record:
+// the deprecated XOR binding writes `sleep_ms` through whatever the context
+// is, so every environment that installs the pure bindings needs a context
+// of this one type. The say fields stay unused in a scheduled run.
+struct PrintRecord {
+    std::string text;
+    bool bad = false;
+};
+
 struct SayRecord {
     bool have = false;
     bool bad = false;
@@ -365,6 +375,10 @@ struct SayRecord {
     // wake instead of adding to it (241-249), so the last write is the one.
     // Wiring that sleep to the run queue is P4.23's table.
     int32_t sleep_ms = 0;
+    // The scheduled run's print capture (PrintRecord above). A default
+    // script never prints through this record; a scheduled script's `print`
+    // lands here.
+    PrintRecord print;
 };
 
 // The pure string functions hand a lone unpaired UTF-16 unit on to the next
@@ -840,8 +854,10 @@ int ll_xor_base64_strings(lua_State *L) {
     // first statement of the call). The record keeps the last sleep the
     // run wrote; the sleep heap and the wake are P4.23's table, so the
     // trampoline records the number and does not park the script. The
-    // host context is the SayRecord of the run entry that installed these
-    // (populate_say); a null script or context records nothing.
+    // host context is the SayRecord of the run entry or the scheduled
+    // session that installed these (populate_say, populate_print) — the
+    // scheduled environment's context is a SayRecord too, so this write is
+    // valid in both; a null script or context records nothing.
     Script *script = Script::fromLuaState(L);
     if (script != nullptr) {
         if (auto *record = static_cast<SayRecord *>(script->getHostContext())) {
@@ -906,12 +922,32 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_rawsetfield(L, -2, name);
 }
 
+// Registers the nine base64 and URL functions of P4.F1.8 on a table. The
+// engine's embedded builtins file already declares all nine, so no
+// symbol-table extension is needed for them. The default-script environment
+// installs them through `register_pure` below; the scheduled environment
+// installs them through `populate_print`, so a script of either kind calls
+// the same names and none of them is nil where a script can call it.
+void register_base64_url(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        pure_set(L, "StringToBase64", ll_string_to_base64);
+        pure_set(L, "Base64ToString", ll_base64_to_string);
+        pure_set(L, "IntegerToBase64", ll_integer_to_base64);
+        pure_set(L, "Base64ToInteger", ll_base64_to_integer);
+        pure_set(L, "XorBase64Strings", ll_xor_base64_strings);
+        pure_set(L, "XorBase64StringsCorrect", ll_xor_base64_strings_correct);
+        pure_set(L, "XorBase64", ll_xor_base64);
+        pure_set(L, "EscapeURL", ll_escape_url);
+        pure_set(L, "UnescapeURL", ll_unescape_url);
+    }
+    lua_pop(L, 1);
+}
+
 // Registers the stripped names the LSL compiler imports on a table: the
 // eleven `ll` functions of P4.F1.7, the four `iw` functions whose LSL names
 // strip to the same shape (`SubStringIndex` is the dispatch entry), and the
-// nine base64 and URL functions of P4.F1.8, which the engine's embedded
-// builtins file already declares, so no symbol-table extension is needed
-// for them.
+// nine base64 and URL functions of P4.F1.8 through `register_base64_url`.
 void register_pure(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -929,17 +965,9 @@ void register_pure(lua_State *L, const char *table) {
         pure_set(L, "ReverseString", ll_reverse_string);
         pure_set(L, "Char2Int", ll_char2int);
         pure_set(L, "Int2Char", ll_int2char);
-        pure_set(L, "StringToBase64", ll_string_to_base64);
-        pure_set(L, "Base64ToString", ll_base64_to_string);
-        pure_set(L, "IntegerToBase64", ll_integer_to_base64);
-        pure_set(L, "Base64ToInteger", ll_base64_to_integer);
-        pure_set(L, "XorBase64Strings", ll_xor_base64_strings);
-        pure_set(L, "XorBase64StringsCorrect", ll_xor_base64_strings_correct);
-        pure_set(L, "XorBase64", ll_xor_base64);
-        pure_set(L, "EscapeURL", ll_escape_url);
-        pure_set(L, "UnescapeURL", ll_unescape_url);
     }
     lua_pop(L, 1);
+    register_base64_url(L, table);
 }
 
 // The `iw` table of D124, for SLua scripts. The engine does not create it;
@@ -2384,41 +2412,40 @@ struct ClockUse {
     ClockUse &operator=(const ClockUse &) = delete;
 };
 
-struct PrintRecord {
-    std::string text;
-    bool bad = false;
-};
-
 int capture_print(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     if (script == nullptr) {
         return 0;
     }
-    auto *record = static_cast<PrintRecord *>(script->getHostContext());
-    if (record == nullptr || record->bad) {
+    // The scheduled environment's host context is the SayRecord (see its
+    // PrintRecord member), the same type the deprecated XOR binding's sleep
+    // write expects there.
+    auto *record = static_cast<SayRecord *>(script->getHostContext());
+    if (record == nullptr || record->print.bad) {
         return 0;
     }
     if (lua_type(L, 1) != LUA_TSTRING) {
-        record->bad = true;
+        record->print.bad = true;
         return 0;
     }
     size_t text_len = 0;
     const char *text = lua_tolstring(L, 1, &text_len);
     if (text == nullptr) {
-        record->bad = true;
+        record->print.bad = true;
         return 0;
     }
-    size_t extra = record->text.empty() ? 0 : 1;
-    if (text_len > FERROAN_EXECUTOR_CHUNK_BYTES || record->text.size() + extra + text_len > 4096) {
-        record->bad = true;
+    size_t extra = record->print.text.empty() ? 0 : 1;
+    if (text_len > FERROAN_EXECUTOR_CHUNK_BYTES ||
+        record->print.text.size() + extra + text_len > 4096) {
+        record->print.bad = true;
         return 0;
     }
     if (extra != 0) {
-        record->text.push_back('\n');
+        record->print.text.push_back('\n');
     }
     // The print record is read back as strict UTF-8, so a lone surrogate a
     // pure function handed here becomes U+FFFD, the byte the pin writes.
-    record->text.append(strict_utf8_text(text, text_len));
+    record->print.text.append(strict_utf8_text(text, text_len));
     return 0;
 }
 
@@ -2427,10 +2454,14 @@ int capture_print(lua_State *L) {
 // `ll` and the four `iw` names the default script's environment carries
 // (populate_say) — the review's fault was a scheduled call to
 // iw.SubStringIndex faulting because this environment omitted the
-// registration. The say functions stay out: a scheduled script's output
-// is its `print` record.
+// registration. The nine base64 and URL functions of P4.F1.8 join them
+// here through `register_base64_url`, so a scheduled script calls
+// `ll.StringToBase64` and the other eight names the same way a default
+// script does, and none of them is nil. The say functions stay out: a
+// scheduled script's output is its `print` record.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
+    register_base64_url(L, "ll");
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");
@@ -2444,8 +2475,11 @@ std::mutex &quanta_mutex() {
 
 // One live script. The clock accumulates across resumes of this script only.
 // `record` is declared first so it outlives `script`, which holds its address.
+// It is a SayRecord so the deprecated XOR binding's sleep write has a valid
+// sleep-recording context here, as it does in the run entries; the session
+// reads its `print` member.
 struct QuantaSession {
-    PrintRecord record;
+    SayRecord record;
     StepClock clock;
     double quanta = 0.0;
     int status = 0;
@@ -2457,17 +2491,17 @@ struct QuantaSession {
 
 int copy_session_print(const QuantaSession *session, uint8_t *printed, size_t printed_cap, size_t *printed_len,
                        char *err, size_t err_cap) {
-    if (session->record.bad) {
+    if (session->record.print.bad) {
         write_cstr(err, err_cap, "print record is not a string");
         return 1;
     }
-    *printed_len = session->record.text.size();
-    if (printed == nullptr || session->record.text.size() > printed_cap) {
+    *printed_len = session->record.print.text.size();
+    if (printed == nullptr || session->record.print.text.size() > printed_cap) {
         write_cstr(err, err_cap, "print record exceeds the buffer");
         return 1;
     }
-    if (!session->record.text.empty()) {
-        std::memcpy(printed, session->record.text.data(), session->record.text.size());
+    if (!session->record.print.text.empty()) {
+        std::memcpy(printed, session->record.print.text.data(), session->record.print.text.size());
     }
     return 0;
 }
@@ -2562,7 +2596,10 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
             return 1;
         }
 
-        PrintRecord record;
+        // A SayRecord, as the kept sessions use: the deprecated XOR binding's
+        // sleep write has a valid sleep-recording context in this environment
+        // too, and the run reads its `print` member.
+        SayRecord record;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
         callbacks.quantaClockProvider = StepClock::read;
@@ -2646,18 +2683,18 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
             write_cstr(err, err_cap, "script did not finish");
             return 1;
         }
-        if (record.bad) {
+        if (record.print.bad) {
             write_cstr(err, err_cap, "print record is not a string");
             return 1;
         }
         *sleep_after = script->getSleep();
-        *printed_len = record.text.size();
-        if (printed == nullptr || record.text.size() > printed_cap) {
+        *printed_len = record.print.text.size();
+        if (printed == nullptr || record.print.text.size() > printed_cap) {
             write_cstr(err, err_cap, "print record exceeds the buffer");
             return 1;
         }
-        if (!record.text.empty()) {
-            std::memcpy(printed, record.text.data(), record.text.size());
+        if (!record.print.text.empty()) {
+            std::memcpy(printed, record.print.text.data(), record.print.text.size());
         }
         return 0;
     } catch (const std::exception &ex) {

@@ -2064,6 +2064,41 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The Q342 review's FIX: a scheduled script calls the nine base64 and
+    /// URL functions the same way a default script does. Before the fix the
+    /// names were nil in the scheduled environment and the first call
+    /// faulted; the deprecated XOR binding also needed a sleep-recording
+    /// context valid there, so its 300 ms write lands in the session's own
+    /// record instead of past it. The values are the Phlox recording's
+    /// (fixtures/script-oracle/base64.txt) and the functions.rs unit tests.
+    #[test]
+    fn a_scheduled_script_calls_the_base64_and_url_functions() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"\
+print(ll.StringToBase64(\"abc\"))
+print(ll.Base64ToString(\"YWJjZGVm\"))
+print(ll.IntegerToBase64(1))
+print(tostring(ll.Base64ToInteger(\"AB==\")))
+print(ll.XorBase64Strings(\"YWJj\", \"YWJk\"))
+print(ll.XorBase64StringsCorrect(\"YWJj\", \"YWJk\"))
+print(ll.XorBase64(\"YWJj\", \"YWJk\"))
+print(ll.EscapeURL(\"a b\"))
+print(ll.UnescapeURL(\"%FF%41\"))
+";
+        let mut slice = thread.begin_script(1, source, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while slice.status == 1 && steps < 16 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(slice.status, 0, "{}", slice.printed);
+        assert_eq!(
+            slice.printed,
+            "YWJj\nabcdef\nAAAAAQ==\n1048576\nAAAH\nAAAH\nAAAH\na%20b\n%FFA"
+        );
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn an_oversize_quanta_is_refused_before_it_is_queued() {
         let thread = ScriptThread::start().unwrap();
