@@ -2399,26 +2399,42 @@ seen = 1
     /// Rust-owned in existence. The script fills its heap with a string
     /// that leaves the closure's allocation over the limit, then calls a
     /// string-returning pure function: the run dies with the engine's
-    /// memory error, the say before it is kept, and the in-flight count
+    /// memory error, the says before it are kept, and the in-flight count
     /// returns to its baseline. N is the middle of the window a scan found
-    /// (stable over 40 runs): 128482 and below the call succeeds, 128522
-    /// and above `string.rep` itself is refused, and between them the
-    /// closure push is the refusal. With the old order the block was
-    /// allocated before the refused push and every run leaked one, which
-    /// moves the count by the number of pushes.
+    /// for this source: 128448 and below the whole run succeeds, 128490
+    /// and above `string.rep` itself is refused, and between them (the
+    /// scan's 128450 to 128488) the closure push is the refusal — the
+    /// scan ran three times with the same bounds. With the old order the
+    /// block was allocated before the refused push and every run leaked
+    /// one, which moves the count by the number of pushes.
+    ///
+    /// The say between `string.rep` and the pure call is the window
+    /// detector: the refusal point is not otherwise observable — a run
+    /// refused at `string.rep` faults with the same engine error and holds
+    /// no block either — so without it a platform whose accounting moves
+    /// the window would pass this test with the old order restored and the
+    /// closure order untested. The missing say fails the test instead.
     #[test]
     fn a_refused_closure_push_holds_no_block() {
         let source = b"ll.Say(7, \"before\")\n\
-                       local big = string.rep(\"a\", 128502)\n\
+                       local big = string.rep(\"a\", 128468)\n\
+                       ll.Say(7, \"mid\")\n\
                        local out = ll.ToUpper(\"x\")\n\
                        ll.Say(7, \"after\")";
         let pushes = 32u64;
         let before = pure_blocks_in_flight();
         for _ in 0..pushes {
             let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
-            assert_eq!(run.says.len(), 1, "only the say before the refused push");
+            assert_eq!(
+                run.says.len(),
+                2,
+                "the say before the pure call is kept; the refusal reached it only when \
+                 `string.rep` succeeded — a missing \"mid\" means the refusal window moved \
+                 and this run proves nothing about the closure order"
+            );
             assert_eq!(run.says[0].channel, 7);
             assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"mid");
             let fault = run.fault.expect("the refused push stopped the run");
             assert!(
                 fault.contains("not enough memory"),
