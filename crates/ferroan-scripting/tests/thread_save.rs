@@ -34,6 +34,13 @@ const SETTLE: Duration = Duration::from_millis(200);
 /// asleep inside its handler, on a shared machine.
 const SLEEP: &str = "0.3";
 
+/// One test asset id, apart from every test item id. The engine does not
+/// read it; the pin's kill shout names it, and a restored script killed
+/// mid-handler shouts it the same way (Q336).
+fn asset(id: u128) -> Uuid {
+    Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + id)
+}
+
 fn source(body: &str) -> Vec<u8> {
     format!("default {{ state_entry() {body} }}").into_bytes()
 }
@@ -55,6 +62,9 @@ fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> 
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => {
+                panic!("the session was killed: {message}")
+            }
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
         }
     }
@@ -97,7 +107,7 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
     let (sink, notes) = channel_sink();
 
     let start = thread
-        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .region_start(item, asset(9), &src, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert_eq!(
         start.says,
@@ -122,7 +132,7 @@ fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
     let item2 = Uuid::from_u128(0x28602);
     let (sink2, notes2) = channel_sink();
     let restored = thread
-        .restore_script(item2, &src, &saved[0].state, sink2)
+        .restore_script(item2, asset(1), &src, &saved[0].state, sink2)
         .unwrap();
     assert!(
         restored.sleep > 0.0,
@@ -181,10 +191,24 @@ fn save_scripts_saves_every_held_scripts_thread() {
     let (sink_a, _notes_a) = channel_sink();
     let (sink_b, _notes_b) = channel_sink();
     thread
-        .region_start(item_a, &src_a, CHANGED_REGION_START, true, sink_a)
+        .region_start(
+            item_a,
+            asset(10),
+            &src_a,
+            CHANGED_REGION_START,
+            true,
+            sink_a,
+        )
         .unwrap();
     thread
-        .region_start(item_b, &src_b, CHANGED_REGION_START, true, sink_b)
+        .region_start(
+            item_b,
+            asset(11),
+            &src_b,
+            CHANGED_REGION_START,
+            true,
+            sink_b,
+        )
         .unwrap();
 
     let saved = thread.save_scripts().unwrap();
@@ -211,10 +235,10 @@ fn save_scripts_saves_every_held_scripts_thread() {
     let (sink_a2, notes_a2) = channel_sink();
     let (sink_b2, notes_b2) = channel_sink();
     thread
-        .restore_script(item_a2, &src_a, &payload_a.state, sink_a2)
+        .restore_script(item_a2, asset(2), &src_a, &payload_a.state, sink_a2)
         .unwrap();
     thread
-        .restore_script(item_b2, &src_b, &payload_b.state, sink_b2)
+        .restore_script(item_b2, asset(3), &src_b, &payload_b.state, sink_b2)
         .unwrap();
 
     wait_finished(&thread, item_a2);
@@ -255,7 +279,7 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
     let item = Uuid::from_u128(0x28606);
     let (sink, notes) = channel_sink();
     thread
-        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .region_start(item, asset(12), &src, CHANGED_REGION_START, true, sink)
         .unwrap();
 
     // Submitted at once, so it races the scheduler's drives.
@@ -266,7 +290,7 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
     let item2 = Uuid::from_u128(0x28607);
     let (sink2, notes2) = channel_sink();
     thread
-        .restore_script(item2, &src, &saved[0].state, sink2)
+        .restore_script(item2, asset(4), &src, &saved[0].state, sink2)
         .unwrap();
     assert!(
         thread.region_state(item2).unwrap().is_some(),
@@ -296,13 +320,13 @@ fn restore_refuses_an_item_already_held() {
     let item = Uuid::from_u128(0x28608);
     let (sink, _notes) = channel_sink();
     thread
-        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .region_start(item, asset(13), &src, CHANGED_REGION_START, true, sink)
         .unwrap();
     let saved = thread.save_scripts().unwrap();
 
     let (sink2, _notes2) = channel_sink();
     let error = thread
-        .restore_script(item, &src, &saved[0].state, sink2)
+        .restore_script(item, asset(5), &src, &saved[0].state, sink2)
         .expect_err("the held item's restore is refused");
     assert_eq!(
         error,
@@ -316,7 +340,7 @@ fn restore_refuses_an_item_already_held() {
     let other = Uuid::from_u128(0x2860a);
     let (sink3, _notes3) = channel_sink();
     thread
-        .restore_script(other, &src, &saved[0].state, sink3)
+        .restore_script(other, asset(6), &src, &saved[0].state, sink3)
         .expect("an item the thread does not hold restores");
 
     thread.stop().unwrap();
@@ -331,7 +355,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
 
     let long_source = vec![b'x'; 1_048_577];
     let error = thread
-        .restore_script(item, &long_source, &state, channel_sink().0)
+        .restore_script(item, asset(7), &long_source, &state, channel_sink().0)
         .expect_err("the source is past the chunk cap");
     assert_eq!(
         error,
@@ -341,7 +365,7 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
 
     let long_state = vec![0u8; STATE_BYTES as usize + 1];
     let error = thread
-        .restore_script(item, b"default {}", &long_state, channel_sink().0)
+        .restore_script(item, asset(8), b"default {}", &long_state, channel_sink().0)
         .expect_err("the state is past the cap");
     assert_eq!(
         error,

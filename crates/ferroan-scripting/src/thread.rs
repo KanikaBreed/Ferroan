@@ -319,10 +319,13 @@ enum Command {
         reply: Sender<Result<Vec<SavedScript>, ScheduleError>>,
     },
     /// Restore one saved script as a held session, driven by the scheduler
-    /// from where its payload left it. The body carries the asset and the
-    /// payload; the caller copies them only after the queue admits it.
+    /// from where its payload left it. `asset` is the script asset's UUID
+    /// the pin's kill shout carries, as the region start's is (Q336). The
+    /// body carries the source and the payload; the caller copies them only
+    /// after the queue admits it.
     Restore {
         item: Uuid,
+        asset: Uuid,
         body: Receiver<(Vec<u8>, Vec<u8>)>,
         sink: RegionSink,
         reply: Sender<Result<RegionStart, ScheduleError>>,
@@ -1454,7 +1457,11 @@ impl ScriptThread {
     ///
     /// `source` is the item's own LSL text, compiled the way the fresh start
     /// compiles it, and `state` the payload [`Self::save_scripts`] saved for
-    /// it. The engine's `restoreState` rebuilds the instance from the
+    /// it. `asset` is the script asset's UUID, `TaskInventoryItem.AssetID`;
+    /// the engine does not read it, but the pin's kill shout speaks
+    /// `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475), and a
+    /// restored script killed mid-handler shouts it the same way (Q336). The
+    /// engine's `restoreState` rebuilds the instance from the
     /// payload: the registers come back as they were, a handler in flight
     /// resumes where it stopped, a pending state change is still pending,
     /// and a script asleep inside a handler parks on the sleep heap and
@@ -1466,6 +1473,7 @@ impl ScriptThread {
     pub fn restore_script(
         &self,
         item: Uuid,
+        asset: Uuid,
         source: &[u8],
         state: &[u8],
         sink: RegionSink,
@@ -1476,6 +1484,7 @@ impl ScriptThread {
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::Restore {
             item,
+            asset,
             body: body_rx,
             sink,
             reply,
@@ -1940,6 +1949,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::Restore {
                 item,
+                asset,
                 body,
                 sink,
                 reply,
@@ -1986,6 +1996,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             session,
                                             held_id,
                                             paused: false,
+                                            asset,
                                             sink,
                                             state: state.clone(),
                                         },

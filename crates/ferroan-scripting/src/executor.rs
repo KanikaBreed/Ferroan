@@ -792,6 +792,8 @@ pub(crate) fn region_restore(
         return Err(RegionFault {
             says: Vec::new(),
             error: ExecError::Engine(message_from(&err)),
+            // A refused restore never ran, so it cannot be a kill (Q336).
+            killed: false,
         });
     }
     // A restored session posts nothing and has run nothing: the queued and
