@@ -6997,11 +6997,27 @@ mod tests {
             !quiet_reports.iter().any(|report| report.persist),
             "the quiet drop forwarded a Persist"
         );
+        // Field-exact and in beat order: the two cases share every geometry
+        // key, so the simulation bits are the same and only the reports
+        // differ — every quiet Begin is the watched drop's Begin field for
+        // field, impulse aside. This is what proves the wants flag touches
+        // the report path only.
+        let drop_begins: Vec<&RecordedReport> = drop_reports
+            .iter()
+            .filter(|report| !report.persist)
+            .collect();
         assert_eq!(
-            drop_reports.iter().filter(|report| !report.persist).count(),
+            drop_begins.len(),
             quiet_reports.len(),
             "the Begin counts differ"
         );
+        for (index, (want, got)) in drop_begins.iter().zip(&quiet_reports).enumerate() {
+            assert_eq!(got.a, want.a, "quiet Begin {index}: pair a");
+            assert_eq!(got.b, want.b, "quiet Begin {index}: pair b");
+            assert_eq!(got.point, want.point, "quiet Begin {index}: point");
+            assert_eq!(got.normal, want.normal, "quiet Begin {index}: normal");
+            assert_eq!(got.speed, want.speed, "quiet Begin {index}: relative speed");
+        }
         let zero = 0.0f32.to_bits();
         assert!(
             quiet_reports.iter().all(|report| report.impulse == zero),
