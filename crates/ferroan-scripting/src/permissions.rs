@@ -49,7 +49,8 @@
 
 mod tests {
     use crate::{
-        PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SESSIONS, ScheduleError, ScriptThread,
+        PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SESSIONS, PERMS_SLICES, ScheduleError,
+        ScriptThread,
     };
 
     /// The keys the recording's prim and owner carry. The run test opens its
@@ -475,6 +476,26 @@ mod tests {
             .open_permissions(PERMS_SESSIONS as u64 + 1, script, TEST_TASK, TEST_OWNER)
             .unwrap();
         thread.stop().unwrap();
+    }
+
+    /// The session bounds are the documented literals: LIMITS.md lists
+    /// `script.perms-sessions` 64, `script.perms-says` 64,
+    /// `script.perms-events` 64, `script.perms-key` 64 and
+    /// `script.perms-slices` 8. The engine's header carries the same numbers
+    /// for the four the engine applies (`FERROAN_PERMS_*` in
+    /// `ferroan_executor.h`); the session count is the thread's own. The
+    /// bound tests derive their expectations from these constants, so a
+    /// constant that drifted from its row would leave them green; this test
+    /// is the pin. The chat cut's 1024 is pinned behaviorally instead: the
+    /// chat-cut test's fixture says are 1025 bytes, so a bound past 1024
+    /// cuts nothing and a smaller one cuts the fixtures' kept text.
+    #[test]
+    fn the_session_bounds_are_the_documented_literals() {
+        assert_eq!(PERMS_SESSIONS, 64);
+        assert_eq!(PERMS_SAYS, 64);
+        assert_eq!(PERMS_EVENTS, 64);
+        assert_eq!(PERMS_KEY_BYTES, 64);
+        assert_eq!(PERMS_SLICES, 8);
     }
 
     /// The thread's two session guards: an id it already holds is refused,
