@@ -1502,13 +1502,15 @@ mod tests {
         );
         // The same pair is one element to the two calls that compare boxed
         // objects instead of hashing them.
+        let just_pos = std::slice::from_ref(&pos);
+        let just_neg = std::slice::from_ref(&neg);
         assert_eq!(
-            iw_list_includes_elements(&[pos.clone()], &[neg.clone()], 1),
+            iw_list_includes_elements(just_pos, just_neg, 1),
             1,
             "`object.Equals` calls -0.0 and 0.0 equal"
         );
         assert!(
-            iw_list_remove_elements(&[neg.clone(), pos.clone()], &[pos.clone()], 0, 1)
+            iw_list_remove_elements(&[neg.clone(), pos.clone()], just_pos, 0, 1)
                 .expect("inside the cap")
                 .value
                 .is_empty(),
