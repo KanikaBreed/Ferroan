@@ -1,0 +1,1106 @@
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from this
+//     software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (identical at OpenSim-NGC/OpenSim-Tranquillity @
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a)
+// The service lane follows DeferServiceCall/EnsureServiceThread/ServiceLoop/
+// RunServiceCall/ProcessServiceDeadlines/EarliestServiceDeadline and the async
+// lane follows PerformAsyncCall/EnsureAsyncWorker/DrainAsyncQueue, with the
+// posted returns guarded by ProcessSyscallReturns. The C# sources are not
+// copied.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The service-call lane (P4.21).
+//!
+//! A host call that can leave the process parks the script instead of running
+//! inline on the script thread: the pin's shim defers such calls off the
+//! interpreter (`SyscallShim.cs` `Defer` 1125-1150) and the scheduler's lane
+//! runs them on dedicated threads, so a slow service stalls only the script
+//! that asked (`PhloxExecutionScheduler.cs` 184-190). This module is the
+//! scheduler side of that lane: the queues, the workers, the deadline and its
+//! sweep, the failure value, the async lane's cap of six in flight, and the
+//! sequence guard that keeps a late answer from landing in a later syscall.
+//!
+//! Two lanes, as the pin has them:
+//!
+//!   * The **service lane** (`Defer`) runs the calls that may reach a service
+//!     (`iwGetAgentData`, `llReadKeyValue`). A call carries a deadline
+//!     (`ServiceCallTimeoutMs` 35000, line 198) and a failure value; a worker
+//!     runs it (`ServiceLoop`/`RunServiceCall` 1147-1197), at most
+//!     `ServiceCallThreads` (4, line 199) live threads started on demand and
+//!     exiting after `ServiceThreadIdleMs` (30000, line 200) idle. The
+//!     scheduler thread sweeps the deadline (`ProcessServiceDeadlines`
+//!     1199-1217): a call past its deadline resumes the script with the
+//!     function's failure value, and the late answer is then dropped by the
+//!     sequence number.
+//!   * The **async lane** (`RunAsync`, `SyscallShim.cs` 1086-1106) runs the
+//!     long syscalls (`llRequestUsername`). It has no deadline and no failure
+//!     value: drain workers, at most `MAX_ASYNC_WORKERS` (6, line 209) in
+//!     flight, dequeue in strict FIFO order and exit when the queue empties
+//!     (`PerformAsyncCall`/`EnsureAsyncWorker`/`DrainAsyncQueue`
+//!     3480-3514).
+//!
+//! Both post their answer onto one return queue (`m_SyscallReturns` 179, the
+//! `SyscallReturn` record 182) that the scheduler thread drains with the pin's
+//! guards (`ProcessSyscallReturns` 3033-3078): skip a return whose script is
+//! gone, whose script is not parked in a syscall, or whose sequence number no
+//! longer matches. The answer's delay parks the script on the sleep heap; a
+//! zero delay puts it back on the run queue.
+//!
+//! The park itself is the C++ host function's (`executor.cpp`): it records the
+//! request and suspends the handler with `lua_break`, and the resume re-enters
+//! its continuation with the stored answer. The C boundary carries the request
+//! wire and the answer; this module owns everything past it.
+//!
+//! # Threading
+//!
+//! The script thread is the pin's scheduler thread: it alone owns the
+//! outstanding list, the parked map, the sweep and the guarded apply. The
+//! workers are `std::thread`s (D6: the engine and its lane run on their own
+//! threads, not as async tasks); they dequeue a call, run its body and post
+//! the return, then wake the script loop. [`LaneCore`] is the shared state
+//! behind an [`Arc`]; [`Lane`] is the script-thread side and is never `Send`.
+//!
+//! # Bounds
+//!
+//! Every call a script parks becomes one entry here, and a script parks in one
+//! call at a time (the C++ `lane_parked` flag refuses a second), so the queues
+//! hold no more than the [`REGION_HELD`](crate::REGION_HELD) held region
+//! sessions — the same bound the pin's per-interpreter registration implies,
+//! reported through that limit rather than a new one. The request wire is the
+//! script's own strings and keys, bounded by the engine's memory account before
+//! [`crate::executor`] copies it, and [`parse_request`] checks every length
+//! before it copies. The answer's bytes are the service's own answer, not
+//! outside input; its bound arrives with the service wiring.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use uuid::Uuid;
+
+/// Service lane threads, the pin's `ServiceCallThreads` code default
+/// (`PhloxExecutionScheduler.cs` 199). The recording's `threads` line is this.
+pub const SERVICE_CALL_THREADS: usize = 4;
+
+/// Service lane deadline in milliseconds, the pin's `ServiceCallTimeoutMs`
+/// code default (`PhloxExecutionScheduler.cs` 198). The recording's `timeout`
+/// and `deadline-delta` lines are this.
+pub const SERVICE_CALL_TIMEOUT_MS: u64 = 35_000;
+
+/// A service worker exits after this many idle milliseconds, the pin's
+/// `ServiceThreadIdleMs` (`PhloxExecutionScheduler.cs` 200).
+pub const SERVICE_THREAD_IDLE_MS: u64 = 30_000;
+
+/// Async lane workers in flight, the pin's `MAX_ASYNC_WORKERS`
+/// (`PhloxExecutionScheduler.cs` 209). The recording's `workers` line is this.
+pub const ASYNC_WORKERS: usize = 6;
+
+/// The deferral mode, the pin's `ServiceCallDeferralMode` (`PhloxEngine.cs` 63,
+/// read from the `ServiceCallDeferral` config at 328-335). The code default is
+/// [`LaneMode::Auto`]; the shipped ini leaves the line commented
+/// (`RegionServerDefaults.ini` 2590), so the recording's `mode` line is `auto`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LaneMode {
+    /// The advisor decides per call. The stub advisor defers every call; the
+    /// real per-function cache and presence rules (`LSLSystemAPI.NeedsService`
+    /// 91-177) arrive with the service wiring.
+    #[default]
+    Auto,
+    /// Defer every service-lane call.
+    Always,
+    /// Never defer: run every service-lane call inline on the script thread.
+    /// The pin keeps such calls fully inline (`PhloxExecutionScheduler.cs`
+    /// 274); here the host function has already suspended, so the script
+    /// yields once and resumes with the inline answer — a documented
+    /// divergence, not observable in the recording.
+    Never,
+}
+
+impl LaneMode {
+    /// The recording's `mode` line spelling.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LaneMode::Auto => "auto",
+            LaneMode::Always => "always",
+            LaneMode::Never => "never",
+        }
+    }
+}
+
+/// One argument on the request wire the host function packed
+/// (`executor.cpp` `LaneArgKind`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaneArg {
+    /// An LSL string.
+    String(Vec<u8>),
+    /// An LSL key, as its text.
+    Key(Vec<u8>),
+    /// An LSL integer.
+    Int(i64),
+}
+
+/// The value a lane call answers with, which the host function's continuation
+/// pushes (`executor.cpp` `LaneValueKind`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaneAnswer {
+    /// No value: the pin pushes nothing for a null result (`SyscallShim.cs`
+    /// `Defer` 1136-1143), so a void function answers nothing.
+    Void,
+    /// An LSL string.
+    String(Vec<u8>),
+    /// An LSL key, as its text; pushed the way the engine's key values are, so
+    /// the script's `query_id == gQuery` compares one representation.
+    Key(Vec<u8>),
+}
+
+impl LaneAnswer {
+    /// The wire kind byte the answer entry takes (`executor.cpp`
+    /// `LaneValueKind`).
+    pub(crate) fn kind(&self) -> u8 {
+        match self {
+            LaneAnswer::Void => 0,
+            LaneAnswer::String(_) => 1,
+            LaneAnswer::Key(_) => 2,
+        }
+    }
+
+    /// The answer's bytes, empty for [`LaneAnswer::Void`].
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            LaneAnswer::Void => &[],
+            LaneAnswer::String(b) | LaneAnswer::Key(b) => b,
+        }
+    }
+}
+
+/// The dataserver event a call's body posted (`LSLSystemAPI.llRequestUsername`
+/// 4900-4930, `PostDataserverEvent`), delivered after the value's handler runs:
+/// the query key, then the answer text (`builtins.txt` 1639).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneEvent {
+    /// The query key the script compares against.
+    pub key: Vec<u8>,
+    /// The answer text.
+    pub data: Vec<u8>,
+}
+
+/// What a lane call's body produced: the value to push, the sleep the answer
+/// carries (the pin's return `Delay`, `ProcessSyscallReturns` 3068-3077), and
+/// an optional dataserver event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneOutcome {
+    /// The value the script receives.
+    pub value: LaneAnswer,
+    /// The sleep the answer carries, in milliseconds; `0` resumes at once.
+    pub delay_ms: u32,
+    /// The dataserver event the body posted, if any.
+    pub event: Option<LaneEvent>,
+}
+
+/// A body's failure. The pin re-raises a deferred call's exception inside the
+/// script's next tick (`SetPendingFault`); the recording does not exercise a
+/// fault, so this module closes the session with the fault instead, a
+/// documented divergence for the service wiring to revisit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneFault {
+    /// The fault text.
+    pub message: String,
+}
+
+/// A call's body: the seam the test stubs and the service wiring sit behind.
+/// It runs on a lane worker (or, in [`LaneMode::Never`], on the script
+/// thread), so it is `Send + Sync`; the arguments are the request wire parsed.
+pub type LaneBody = Arc<dyn Fn(&[LaneArg]) -> Result<LaneOutcome, LaneFault> + Send + Sync>;
+
+/// Which lane runs a call, as the pin's shim chooses per function: `Defer` for
+/// the calls that may reach a service, `RunAsync` for the long syscalls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneKind {
+    /// The service lane: deadline, failure value, sweep.
+    Service,
+    /// The async lane: no deadline, drain workers capped at [`ASYNC_WORKERS`].
+    Async,
+}
+
+/// One function's registration: which lane runs it, the failure value the
+/// sweep posts, and its body. Keyed by the LSL function name the host
+/// function's closure carries.
+#[derive(Clone)]
+pub struct LaneRegistration {
+    /// Which lane the pin's shim routes this function to.
+    pub kind: LaneKind,
+    /// The failure value the script resumes with when the deadline wins
+    /// (`SyscallShim.cs` 5846 and 6916: `""` for `iwGetAgentData` and
+    /// `llReadKeyValue`). Unused on the async lane, which has no deadline.
+    pub failure: LaneAnswer,
+    /// The body the worker runs.
+    pub body: LaneBody,
+}
+
+/// One call the lane holds, shared between the queue a worker dequeues and the
+/// outstanding list the sweep reads (the pin's one `DeferredServiceCall`
+/// object, `SyscallContext.cs` 55-114). The `done` flag is the pin's
+/// `m_done`, flipped by `TryFinish` so the worker and the sweep do not both
+/// deliver.
+pub(crate) struct LaneCall {
+    /// The item whose script parked in this call.
+    item: Uuid,
+    /// The call's syscall sequence number (`SyscallContext.NextSeq`).
+    seq: u64,
+    /// The LSL function name, for the late-answer and deadline readouts.
+    function: String,
+    /// The lane clock millisecond this call's deadline is at (service only).
+    deadline: u64,
+    /// The pin's `TryFinish` gate: the sweep and the worker race to flip it.
+    done: AtomicBool,
+    /// The failure value the sweep posts (service only).
+    failure: LaneAnswer,
+    /// The body the worker runs.
+    body: LaneBody,
+    /// The parsed request arguments the body runs with.
+    args: Vec<LaneArg>,
+}
+
+impl LaneCall {
+    /// The pin's `DeferredServiceCall.IsFinished`.
+    fn is_finished(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+
+    /// The pin's `DeferredServiceCall.TryFinish` (`Interlocked.Exchange`):
+    /// true for the one caller that flips `done` from false, so the worker and
+    /// the sweep do not both deliver.
+    fn try_finish(&self) -> bool {
+        !self.done.swap(true, Ordering::AcqRel)
+    }
+}
+
+/// A posted return (`m_SyscallReturns` 179, the `SyscallReturn` record 182):
+/// the answer a worker or the sweep posted for one call, awaiting the guarded
+/// apply.
+#[derive(Clone, Debug)]
+pub(crate) struct LaneReturn {
+    /// The item whose script parked.
+    pub(crate) item: Uuid,
+    /// The call's sequence number; the apply's guard compares it.
+    pub(crate) seq: u64,
+    /// The value to push (void when the body faulted).
+    pub(crate) value: LaneAnswer,
+    /// The sleep the answer carries.
+    pub(crate) delay_ms: u32,
+    /// The dataserver event the body posted.
+    pub(crate) event: Option<LaneEvent>,
+    /// The body's fault, when it threw.
+    pub(crate) fault: Option<LaneFault>,
+}
+
+/// The lane's readout, for the recording match and the diagnostics. The fields
+/// the recording names are the ones it checks; the rest make a wrong
+/// implementation visible.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneStats {
+    /// The deferral mode (`mode`).
+    pub mode: LaneMode,
+    /// `SERVICE_CALL_THREADS` (`threads`).
+    pub service_call_threads: usize,
+    /// `SERVICE_CALL_TIMEOUT_MS` (`timeout`).
+    pub service_timeout_ms: u64,
+    /// `ASYNC_WORKERS`, the async cap.
+    pub async_workers_cap: usize,
+    /// The service calls handed to the lane and not yet swept (`outstanding`).
+    pub outstanding: usize,
+    /// The earliest unfinished service deadline minus now, in lane-clock
+    /// milliseconds (`deadline-delta`); `None` when nothing is outstanding.
+    pub earliest_deadline_delta: Option<u64>,
+    /// Live service worker threads (`service-threads`).
+    pub service_threads: usize,
+    /// Service workers blocked in the idle wait.
+    pub service_idle: usize,
+    /// Live async drain workers (`workers`, `workers after`).
+    pub async_workers: usize,
+    /// Calls waiting in the async queue (`queued`, `queued after`).
+    pub async_queued: usize,
+    /// Sessions parked in a lane call, service and async (`parked`, and the
+    /// `runstate Syscall` observations).
+    pub parked: usize,
+    /// Returns the deadline sweep posted (`sweep returns`, read as a delta).
+    pub sweep_posts: u64,
+    /// Late answers the worker dropped because the sweep already answered
+    /// (`late-handled`).
+    pub late_answer_dropped: u64,
+    /// Returns the apply's guard dropped: the script gone, not parked, or on a
+    /// newer call.
+    pub stale_returns_dropped: u64,
+}
+
+/// The lane's clock. The default is the script thread's monotonic clock, the
+/// same basis as the region sessions' wake times, so the loop can fold the
+/// earliest deadline into its wait. A test injects a cell it moves by hand, the
+/// pin harness's frozen clock (`Clock.SetSourceForTesting`), so a deadline is
+/// exact and the sweep is forced; an injected clock is not comparable with the
+/// monotonic wake times, so the loop does not fold it and the test drives the
+/// sweep with a command.
+#[derive(Clone)]
+pub(crate) enum LaneClock {
+    /// The script thread's monotonic clock since an epoch.
+    Monotonic {
+        /// The epoch, shared with the region sessions' wake times.
+        epoch: Instant,
+    },
+    /// A test cell the test moves by hand.
+    Injected {
+        /// The current lane time in milliseconds.
+        cell: Arc<AtomicU64>,
+    },
+}
+
+impl LaneClock {
+    /// The current lane time in milliseconds.
+    pub fn now(&self) -> u64 {
+        match self {
+            LaneClock::Monotonic { epoch } => {
+                u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }
+            LaneClock::Injected { cell } => cell.load(Ordering::Acquire),
+        }
+    }
+
+    /// Whether this clock shares the region sessions' monotonic basis, so the
+    /// loop may fold the earliest deadline into its wait.
+    pub fn is_monotonic(&self) -> bool {
+        matches!(self, LaneClock::Monotonic { .. })
+    }
+}
+
+/// The shared lane state, behind an [`Arc`]: the queues the workers dequeue,
+/// the return queue, the worker counts, the sequence counter, the readout
+/// counters and the wake that rouses the script loop. This is the pin's
+/// scheduler-thread-agnostic half (`m_ServiceQueue`, `m_AsyncQueue`,
+/// `m_SyscallReturns`, the thread counts and `SyscallContext.NextSeq`).
+pub(crate) struct LaneCore {
+    /// The service lane queue (`m_ServiceQueue` 191).
+    service_queue: Mutex<VecDeque<Arc<LaneCall>>>,
+    /// Rouses one idle service worker (`m_ServiceSignal` 192). The queue mutex
+    /// serialises the push against the wait, so a wake is never lost: a worker
+    /// checks the queue under the lock before it waits.
+    service_signal: Condvar,
+    /// Live service worker threads (`m_ServiceThreadCount` 193).
+    service_workers: AtomicUsize,
+    /// Service workers blocked in the idle wait (`m_ServiceThreadsIdle` 194).
+    service_idle: AtomicUsize,
+    /// The async lane queue (`m_AsyncQueue` 210).
+    async_queue: Mutex<VecDeque<Arc<LaneCall>>>,
+    /// Live async drain workers (`m_AsyncWorkers` 211).
+    async_workers: AtomicUsize,
+    /// The posted returns awaiting the guarded apply (`m_SyscallReturns` 179).
+    returns: Mutex<VecDeque<LaneReturn>>,
+    /// The next syscall sequence number (`SyscallContext.NextSeq`).
+    seq: AtomicU64,
+    /// Returns the deadline sweep posted (`sweep returns`).
+    sweep_posts: AtomicU64,
+    /// Late answers the worker dropped (`late-handled`).
+    late_answer_dropped: AtomicU64,
+    /// Returns the apply's guard dropped.
+    stale_returns_dropped: AtomicU64,
+    /// Set on stop: every worker exits.
+    stopping: AtomicBool,
+    /// The worker handles, joined on stop.
+    workers: Mutex<Vec<JoinHandle<()>>>,
+    /// Rouses the script loop when a return is posted, the pin's
+    /// `m_WorkArrived` (`PostSyscallReturn` 1116). A best-effort wake: the
+    /// loop runs the lane step at the top of every pass, so a wake that the
+    /// command queue refuses is picked up on the next pass anyway.
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl LaneCore {
+    /// A new lane core. `wake` rouses the script loop; it is built by the
+    /// script thread, which owns the command channel.
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Arc<LaneCore> {
+        Arc::new(LaneCore {
+            service_queue: Mutex::new(VecDeque::new()),
+            service_signal: Condvar::new(),
+            service_workers: AtomicUsize::new(0),
+            service_idle: AtomicUsize::new(0),
+            async_queue: Mutex::new(VecDeque::new()),
+            async_workers: AtomicUsize::new(0),
+            returns: Mutex::new(VecDeque::new()),
+            seq: AtomicU64::new(1),
+            sweep_posts: AtomicU64::new(0),
+            late_answer_dropped: AtomicU64::new(0),
+            stale_returns_dropped: AtomicU64::new(0),
+            stopping: AtomicBool::new(false),
+            workers: Mutex::new(Vec::new()),
+            wake,
+        })
+    }
+
+    /// The next syscall sequence number (`SyscallContext.NextSeq`).
+    pub fn next_seq(&self) -> u64 {
+        // The counter starts at 1 and wraps only past u64::MAX, a count no
+        // region reaches; the wrap is benign (a reused number still matches
+        // its own parked call).
+        self.seq.fetch_add(1, Ordering::AcqRel)
+    }
+
+    /// Dequeues one service call, waiting up to the idle timeout. `None` when
+    /// the worker should exit: stopping, or idle past the timeout with an empty
+    /// queue (`ServiceLoop` 1147-1174).
+    fn dequeue_service(&self) -> Option<Arc<LaneCall>> {
+        let mut queue = self.service_queue.lock().expect("lane service queue");
+        loop {
+            if self.stopping.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(call) = queue.pop_front() {
+                return Some(call);
+            }
+            // The queue is empty: wait for a call or the idle timeout, the
+            // pin's `m_ServiceSignal.Wait(ServiceThreadIdleMs)`. The idle
+            // count brackets the wait, as `ServiceLoop` does.
+            self.service_idle.fetch_add(1, Ordering::AcqRel);
+            let (waited, timeout) = self
+                .service_signal
+                .wait_timeout(queue, Duration::from_millis(SERVICE_THREAD_IDLE_MS))
+                .expect("lane service condvar");
+            self.service_idle.fetch_sub(1, Ordering::AcqRel);
+            queue = waited;
+            if timeout.timed_out() && queue.is_empty() && !self.stopping.load(Ordering::Acquire) {
+                // Idle long enough and nothing arrived: give the thread back.
+                return None;
+            }
+        }
+    }
+
+    /// Dequeues one async call, `None` when the queue is empty (`DrainAsyncQueue`
+    /// 3500-3514's `TryDequeue`).
+    fn dequeue_async(&self) -> Option<Arc<LaneCall>> {
+        self.async_queue.lock().expect("lane async queue").pop_front()
+    }
+
+    /// Runs one service call on this worker (`RunServiceCall` 1176-1197): a
+    /// call the deadline already answered is not run, a late answer is dropped,
+    /// and the answer is posted once.
+    fn run_service_call(&self, call: &LaneCall) {
+        // The deadline already answered the script: do not perform the call
+        // after the fact.
+        if call.is_finished() {
+            return;
+        }
+        let result = (call.body)(&call.args);
+        // The sweep may have answered the script while the body ran. The one
+        // caller that flips `done` delivers; a late answer is dropped, as the
+        // pin logs and returns.
+        if !call.try_finish() {
+            self.late_answer_dropped.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        self.post(match result {
+            Ok(outcome) => LaneReturn {
+                item: call.item,
+                seq: call.seq,
+                value: outcome.value,
+                delay_ms: outcome.delay_ms,
+                event: outcome.event,
+                fault: None,
+            },
+            Err(fault) => LaneReturn {
+                item: call.item,
+                seq: call.seq,
+                value: LaneAnswer::Void,
+                delay_ms: 0,
+                event: None,
+                fault: Some(fault),
+            },
+        });
+    }
+
+    /// Runs one async call on this worker. The async lane has no deadline and
+    /// no sweep, so the wrapper always posts exactly one return, as the pin's
+    /// `RunAsync` `CompleteSyscall` does (`SyscallShim.cs` 1086-1106).
+    fn run_async_call(&self, call: &LaneCall) {
+        let result = (call.body)(&call.args);
+        self.post(match result {
+            Ok(outcome) => LaneReturn {
+                item: call.item,
+                seq: call.seq,
+                value: outcome.value,
+                delay_ms: outcome.delay_ms,
+                event: outcome.event,
+                fault: None,
+            },
+            Err(fault) => LaneReturn {
+                item: call.item,
+                seq: call.seq,
+                value: LaneAnswer::Void,
+                delay_ms: 0,
+                event: None,
+                fault: Some(fault),
+            },
+        });
+    }
+
+    /// Posts a return and rouses the script loop (`PostSyscallReturn`
+    /// 1112-1116).
+    fn post(&self, ret: LaneReturn) {
+        self.returns.lock().expect("lane returns").push_back(ret);
+        (self.wake)();
+    }
+
+    /// Takes the next posted return for the guarded apply, `None` when the
+    /// queue is empty (`ProcessSyscallReturns` 3033-3078's drain).
+    pub fn dequeue_return(&self) -> Option<LaneReturn> {
+        self.returns.lock().expect("lane returns").pop_front()
+    }
+
+    /// Counts a return the apply's guard dropped.
+    pub fn note_stale_return(&self) {
+        self.stale_returns_dropped.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Counts a return the deadline sweep posted.
+    pub fn note_sweep_post(&self) {
+        self.sweep_posts.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Posts a return the deadline sweep produced: onto the return queue,
+    /// counted for the `sweep returns` readout, and waking the loop
+    /// (`ProcessServiceDeadlines` 1212's `PostSyscallReturn`).
+    pub(crate) fn post_sweep(&self, ret: LaneReturn) {
+        self.post(ret);
+        self.note_sweep_post();
+    }
+
+    /// The number of returns waiting to be applied.
+    pub fn pending_returns(&self) -> usize {
+        self.returns.lock().expect("lane returns").len()
+    }
+
+    /// Stops every worker and joins them. The script thread calls this on its
+    /// way out; a worker blocked in a body (a test gate the run never opened)
+    /// is the run's to release, not this method's.
+    pub fn stop_and_join(&self) {
+        self.stopping.store(true, Ordering::Release);
+        // Rouse the idle service workers so they see the stop and exit.
+        self.service_signal.notify_all();
+        let workers = std::mem::take(&mut *self.workers.lock().expect("lane workers"));
+        for worker in workers {
+            let _ = worker.join();
+        }
+    }
+
+    /// Reads the counters for the [`LaneStats`] the script thread assembles.
+    pub(crate) fn snapshot(&self) -> CoreCounters {
+        CoreCounters {
+            service_threads: self.service_workers.load(Ordering::Acquire),
+            service_idle: self.service_idle.load(Ordering::Acquire),
+            async_workers: self.async_workers.load(Ordering::Acquire),
+            async_queued: self.async_queue.lock().expect("lane async queue").len(),
+            sweep_posts: self.sweep_posts.load(Ordering::Acquire),
+            late_answer_dropped: self.late_answer_dropped.load(Ordering::Acquire),
+            stale_returns_dropped: self.stale_returns_dropped.load(Ordering::Acquire),
+        }
+    }
+
+    /// Whether a stop was requested (the workers exit on it).
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+}
+
+/// Hands a service-lane call to the lane: queue it, start a worker if the cap
+/// allows, and rouse an idle one (`DeferServiceCall` 1122-1129).
+pub(crate) fn defer(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
+    core.service_queue.lock().expect("lane service queue").push_back(call);
+    ensure_service_thread(core);
+    // The pin releases the signal after starting a thread; the rouse wakes an
+    // idle worker to take the call.
+    core.service_signal.notify_one();
+}
+
+/// Hands an async-lane call to the lane: queue it and start a drain worker if
+/// the cap allows (`PerformAsyncCall` 3480-3484).
+pub(crate) fn perform(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
+    core.async_queue.lock().expect("lane async queue").push_back(call);
+    ensure_async_worker(core);
+}
+
+/// The counters [`LaneCore::snapshot`] reads.
+struct CoreCounters {
+    service_threads: usize,
+    service_idle: usize,
+    async_workers: usize,
+    async_queued: usize,
+    sweep_posts: u64,
+    late_answer_dropped: u64,
+    stale_returns_dropped: u64,
+}
+
+/// Starts a service worker unless one is idle or the cap is reached
+/// (`EnsureServiceThread` 1131-1145): an idle worker is roused by the caller's
+/// signal, otherwise a thread is started while under [`SERVICE_CALL_THREADS`],
+/// one at a time so a burst cannot exceed the cap.
+fn ensure_service_thread(core: &Arc<LaneCore>) {
+    if core.service_idle.load(Ordering::Acquire) > 0 {
+        // An idle worker is already waiting; the caller's rouse reaches it.
+        return;
+    }
+    loop {
+        let current = core.service_workers.load(Ordering::Acquire);
+        if current >= SERVICE_CALL_THREADS {
+            return;
+        }
+        if core
+            .service_workers
+            .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let spawned = Arc::clone(core);
+            let handle = std::thread::Builder::new()
+                .name("ferroan-service".to_owned())
+                .spawn(move || service_worker(spawned));
+            match handle {
+                Ok(handle) => core.workers.lock().expect("lane workers").push(handle),
+                Err(_) => {
+                    // The thread did not start: give the count back so the
+                    // next defer can try again.
+                    core.service_workers.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            // The pin starts one thread per call and returns; the CAS loop
+            // re-checks only on a lost race.
+            return;
+        }
+    }
+}
+
+/// Starts an async drain worker unless the cap is reached (`EnsureAsyncWorker`
+/// 3486-3500): a CAS loop so a burst of posts can never exceed
+/// [`ASYNC_WORKERS`], one worker per call while the queue is not empty.
+fn ensure_async_worker(core: &Arc<LaneCore>) {
+    while !core.async_queue.lock().expect("lane async queue").is_empty() {
+        let current = core.async_workers.load(Ordering::Acquire);
+        if current >= ASYNC_WORKERS {
+            return;
+        }
+        if core
+            .async_workers
+            .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let spawned = Arc::clone(core);
+            let handle = std::thread::Builder::new()
+                .name("ferroan-async".to_owned())
+                .spawn(move || async_worker(spawned));
+            match handle {
+                Ok(handle) => core.workers.lock().expect("lane workers").push(handle),
+                Err(_) => {
+                    core.async_workers.fetch_sub(1, Ordering::AcqRel);
+                    return;
+                }
+            }
+            return;
+        }
+    }
+}
+
+/// One service worker's loop (`ServiceLoop` 1147-1174): dequeue and run until
+/// stopping or idle past the timeout, then give the thread back and re-kick if
+/// a call landed meanwhile.
+fn service_worker(core: Arc<LaneCore>) {
+    while let Some(call) = core.dequeue_service() {
+        core.run_service_call(&call);
+    }
+    // The pin's `finally`: decrement the live count, and re-kick so a call
+    // that landed between the empty check and the decrement is never stranded.
+    core.service_workers.fetch_sub(1, Ordering::AcqRel);
+    if !core.stopping.load(Ordering::Acquire)
+        && !core.service_queue.lock().expect("lane service queue").is_empty()
+    {
+        ensure_service_thread(&core);
+    }
+}
+
+/// One async drain worker's loop (`DrainAsyncQueue` 3500-3514): dequeue in
+/// strict FIFO order and run until the queue empties, then exit so an idle
+/// region holds no thread, re-kicking if a call landed meanwhile.
+fn async_worker(core: Arc<LaneCore>) {
+    while let Some(call) = core.dequeue_async() {
+        if core.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        core.run_async_call(&call);
+    }
+    // The pin's `finally`: decrement, and re-kick so an item that landed
+    // between the failed dequeue and the decrement cannot strand.
+    core.async_workers.fetch_sub(1, Ordering::AcqRel);
+    if !core.stopping.load(Ordering::Acquire)
+        && !core.async_queue.lock().expect("lane async queue").is_empty()
+    {
+        ensure_async_worker(&core);
+    }
+}
+
+/// The function name's bound, the same as `kLaneFunctionBytes` in
+/// `executor.cpp`: LSL function names are short identifiers, and the record
+/// holds the name the closure was registered under.
+const MAX_LANE_FUNCTION_BYTES: usize = 128;
+
+/// The request wire's argument kinds (`executor.cpp` `LaneArgKind`).
+const WIRE_ARG_STRING: u8 = 0;
+const WIRE_ARG_KEY: u8 = 1;
+const WIRE_ARG_INT: u8 = 2;
+
+/// Parses the request wire the host function packed
+/// (`[u32 fn_len][fn bytes][u32 count][args...]`, each argument
+/// `[u8 kind][u32 len][bytes]` or `[u8 kind][i64 value]`, little endian).
+/// Every length is checked against the wire before it is copied, so a wire the
+/// shim could not have produced is a clean fault, not an out-of-bounds read.
+/// The wire is the script's own strings and keys, bounded by the engine's
+/// memory account before the shim copied it.
+pub(crate) fn parse_request(wire: &[u8]) -> Result<(String, Vec<LaneArg>), LaneFault> {
+    let truncated = || LaneFault {
+        message: "lane request is truncated".to_owned(),
+    };
+    let mut at = 0usize;
+    let read_u32 = |at: &mut usize| -> Result<u32, LaneFault> {
+        if wire.len().saturating_sub(*at) < 4 {
+            return Err(truncated());
+        }
+        let value = u32::from_le_bytes([wire[*at], wire[*at + 1], wire[*at + 2], wire[*at + 3]]);
+        *at += 4;
+        Ok(value)
+    };
+    let fn_len = usize::try_from(read_u32(&mut at)?).map_err(|_| truncated())?;
+    if fn_len > MAX_LANE_FUNCTION_BYTES {
+        return Err(LaneFault {
+            message: "lane function name is too long".to_owned(),
+        });
+    }
+    if wire.len().saturating_sub(at) < fn_len {
+        return Err(truncated());
+    }
+    let function = String::from_utf8_lossy(&wire[at..at + fn_len]).into_owned();
+    at += fn_len;
+    let count = read_u32(&mut at)?;
+    let mut args = Vec::new();
+    // Every argument consumes at least its kind byte plus a length or value,
+    // so a count the wire cannot carry faults on the first short argument.
+    for _ in 0..count {
+        if wire.len().saturating_sub(at) < 1 {
+            return Err(truncated());
+        }
+        let kind = wire[at];
+        at += 1;
+        match kind {
+            WIRE_ARG_STRING | WIRE_ARG_KEY => {
+                let len = usize::try_from(read_u32(&mut at)?).map_err(|_| truncated())?;
+                if wire.len().saturating_sub(at) < len {
+                    return Err(truncated());
+                }
+                let bytes = wire[at..at + len].to_vec();
+                at += len;
+                args.push(if kind == WIRE_ARG_STRING {
+                    LaneArg::String(bytes)
+                } else {
+                    LaneArg::Key(bytes)
+                });
+            }
+            WIRE_ARG_INT => {
+                if wire.len().saturating_sub(at) < 8 {
+                    return Err(truncated());
+                }
+                let value = i64::from_le_bytes([
+                    wire[at],
+                    wire[at + 1],
+                    wire[at + 2],
+                    wire[at + 3],
+                    wire[at + 4],
+                    wire[at + 5],
+                    wire[at + 6],
+                    wire[at + 7],
+                ]);
+                at += 8;
+                args.push(LaneArg::Int(value));
+            }
+            _ => {
+                return Err(LaneFault {
+                    message: "lane request has an unknown argument kind".to_owned(),
+                });
+            }
+        }
+    }
+    Ok((function, args))
+}
+
+/// What handing a parked call to the lane decided.
+pub(crate) enum LanePark {
+    /// The call went to the lane (deferred on the service lane, or performed on
+    /// the async lane): the session stays parked until the lane's answer
+    /// resumes it.
+    Handed,
+    /// The call ran inline on the script thread, as [`LaneMode::Never`] keeps
+    /// every defer inline: store this outcome and resume the parked handler.
+    Inline(Result<LaneOutcome, LaneFault>),
+}
+
+/// The script thread's side of the lane: the outstanding service calls the
+/// sweep reads, the parked map the guarded apply checks, the registered bodies,
+/// the mode and the clock. It is never `Send` — the script thread owns it, as
+/// the pin owns `m_OutstandingServiceCalls` on its scheduler thread
+/// (`PhloxExecutionScheduler.cs` 196-197).
+pub(crate) struct Lane {
+    /// The shared queues, workers, returns and counters.
+    core: Arc<LaneCore>,
+    /// Service calls handed to the lane and not yet swept
+    /// (`m_OutstandingServiceCalls` 197).
+    outstanding: Vec<Arc<LaneCall>>,
+    /// The sessions parked in a lane call and their sequence numbers, the
+    /// apply guard's counterpart to the pin's `RunState == Syscall` and
+    /// `SyscallSeq` checks (`ProcessSyscallReturns` 3041-3050).
+    parked: HashMap<Uuid, u64>,
+    /// The registered bodies, keyed by the LSL function name.
+    registration: HashMap<String, LaneRegistration>,
+    /// The deferral mode.
+    mode: LaneMode,
+    /// The lane's clock.
+    clock: LaneClock,
+}
+
+impl Lane {
+    /// A new lane on the script thread.
+    pub(crate) fn new(core: Arc<LaneCore>, mode: LaneMode, clock: LaneClock) -> Lane {
+        Lane {
+            core,
+            outstanding: Vec::new(),
+            parked: HashMap::new(),
+            registration: HashMap::new(),
+            mode,
+            clock,
+        }
+    }
+
+    /// Registers the body one LSL function runs (the test seam and the service
+    /// wiring's seat).
+    pub(crate) fn register(&mut self, function: String, registration: LaneRegistration) {
+        self.registration.insert(function, registration);
+    }
+
+    /// The current lane time in milliseconds.
+    pub(crate) fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    /// Whether the lane clock shares the region sessions' monotonic basis, so
+    /// the loop may fold the earliest deadline into its wait.
+    pub(crate) fn clock_is_monotonic(&self) -> bool {
+        self.clock.is_monotonic()
+    }
+
+    /// The deferral mode.
+    pub(crate) fn mode(&self) -> LaneMode {
+        self.mode
+    }
+
+    /// Hands a parked call to the lane. The request's function name and parsed
+    /// arguments come from the wire the host function recorded; the
+    /// registration for that name decides the lane, the failure value and the
+    /// body. A function with no registration faults the session: the bodies
+    /// arrive with the service wiring, the seam the pin's shim bodies sit
+    /// behind.
+    pub(crate) fn defer(
+        &mut self,
+        item: Uuid,
+        function: &str,
+        args: Vec<LaneArg>,
+    ) -> Result<LanePark, LaneFault> {
+        let Some(registration) = self.registration.get(function).cloned() else {
+            return Err(LaneFault {
+                message: format!("no service body is registered for {function}"),
+            });
+        };
+        // The async lane (`RunAsync`) is not gated by the mode: it always runs
+        // on the drain workers.
+        if registration.kind == LaneKind::Async {
+            let seq = self.core.next_seq();
+            let call = Arc::new(LaneCall {
+                item,
+                seq,
+                function: function.to_owned(),
+                // The async lane has no deadline; the field is unused.
+                deadline: 0,
+                done: AtomicBool::new(false),
+                failure: LaneAnswer::Void,
+                body: registration.body,
+                args,
+            });
+            self.parked.insert(item, seq);
+            perform(&self.core, call);
+            return Ok(LanePark::Handed);
+        }
+        // The service lane (`Defer`): `Never` keeps every call inline, as the
+        // pin's null `DeferServiceCall` does (`PhloxExecutionScheduler.cs`
+        // 274); `Auto` and `Always` hand it to the lane, the stub advisor
+        // deferring every call.
+        if self.mode == LaneMode::Never {
+            return Ok(LanePark::Inline((registration.body)(&args)));
+        }
+        let seq = self.core.next_seq();
+        let deadline = self.clock.now().saturating_add(SERVICE_CALL_TIMEOUT_MS);
+        let call = Arc::new(LaneCall {
+            item,
+            seq,
+            function: function.to_owned(),
+            deadline,
+            done: AtomicBool::new(false),
+            failure: registration.failure,
+            body: registration.body,
+            args,
+        });
+        self.parked.insert(item, seq);
+        // The pin adds to the outstanding list before queueing
+        // (`DeferServiceCall` 1124-1127).
+        self.outstanding.push(Arc::clone(&call));
+        defer(&self.core, call);
+        Ok(LanePark::Handed)
+    }
+
+    /// The deadline sweep (`ProcessServiceDeadlines` 1199-1217), run on the
+    /// script thread: a finished call is dropped without a second delivery, a
+    /// call past its deadline resumes the script with the failure value, and
+    /// its late answer is then dropped by the sequence number.
+    pub(crate) fn sweep(&mut self, now: u64) {
+        if self.outstanding.is_empty() {
+            return;
+        }
+        let mut index = self.outstanding.len();
+        while index > 0 {
+            index -= 1;
+            let call = Arc::clone(&self.outstanding[index]);
+            if call.is_finished() {
+                // The worker already answered: drop it without delivering again.
+                self.outstanding.remove(index);
+                continue;
+            }
+            if now < call.deadline {
+                continue;
+            }
+            if call.try_finish() {
+                // The deadline won: the script resumes with the failure value.
+                self.core.post_sweep(LaneReturn {
+                    item: call.item,
+                    seq: call.seq,
+                    value: call.failure.clone(),
+                    delay_ms: 0,
+                    event: None,
+                    fault: None,
+                });
+            }
+            self.outstanding.remove(index);
+        }
+    }
+
+    /// The earliest unfinished service deadline minus `now`, the pin's
+    /// `EarliestServiceDeadline` (1219-1226) as a delta; `None` when nothing
+    /// is outstanding.
+    pub(crate) fn earliest_deadline_delta(&self, now: u64) -> Option<u64> {
+        self.outstanding
+            .iter()
+            .filter(|call| !call.is_finished())
+            .map(|call| call.deadline.saturating_sub(now))
+            .min()
+    }
+
+    /// The guarded apply's sequence check (`ProcessSyscallReturns`
+    /// 3041-3050): a return is applied when its script is still held and still
+    /// parked in the call the return's sequence number names. A return whose
+    /// script is gone, not parked, or parked in a newer call is dropped and
+    /// counted. `true` passes the guard and clears the parked entry.
+    pub(crate) fn guard_return(&mut self, ret: &LaneReturn, item_held: bool) -> bool {
+        if !item_held {
+            // The script is gone (derezzed or closed): the return has nowhere
+            // to land.
+            self.core.note_stale_return();
+            return false;
+        }
+        match self.parked.get(&ret.item) {
+            Some(&seq) if seq == ret.seq => {
+                self.parked.remove(&ret.item);
+                true
+            }
+            // Not parked, or parked in a newer call: a late answer for a call
+            // the script has left.
+            _ => {
+                self.core.note_stale_return();
+                false
+            }
+        }
+    }
+
+    /// Forgets a session the thread is closing (derezzed or faulted): its
+    /// parked entry goes, and a service call it still holds is left to the
+    /// sweep, whose return the guard then drops.
+    pub(crate) fn forget(&mut self, item: Uuid) {
+        self.parked.remove(&item);
+        self.outstanding.retain(|call| call.item != item);
+    }
+
+    /// The lane's readout.
+    pub(crate) fn stats(&self) -> LaneStats {
+        let now = self.clock.now();
+        let counters = self.core.snapshot();
+        LaneStats {
+            mode: self.mode,
+            service_call_threads: SERVICE_CALL_THREADS,
+            service_timeout_ms: SERVICE_CALL_TIMEOUT_MS,
+            async_workers_cap: ASYNC_WORKERS,
+            outstanding: self.outstanding.len(),
+            earliest_deadline_delta: self.earliest_deadline_delta(now),
+            service_threads: counters.service_threads,
+            service_idle: counters.service_idle,
+            async_workers: counters.async_workers,
+            async_queued: counters.async_queued,
+            parked: self.parked.len(),
+            sweep_posts: counters.sweep_posts,
+            late_answer_dropped: counters.late_answer_dropped,
+            stale_returns_dropped: counters.stale_returns_dropped,
+        }
+    }
+
+    /// The shared core, for the script thread's stop and stats paths.
+    pub(crate) fn core(&self) -> &Arc<LaneCore> {
+        &self.core
+    }
+}
