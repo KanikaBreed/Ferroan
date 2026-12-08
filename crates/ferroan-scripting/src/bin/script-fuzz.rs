@@ -35,12 +35,15 @@
 //!   arithmetic. Input outside that grammar, or past [`EVAL_MAX_OPS`] binary
 //!   operations, is refused on `script.eval-ops` before the VM call.
 //!
-//! The results are ignored: the contract is that no input panics, hangs or
-//! grows a buffer. The regression tests assert each refusal.
+//! The case results are ignored: the contract is that no input panics, hangs
+//! or grows a buffer. The target writes one outcome line to stdout — which
+//! case ran, or which refusal stopped it — so a regression test can tell a
+//! refusal from a dispatch; the fuzzer ignores the line. The regression tests
+//! assert each refusal and each dispatch.
 
-use std::io::Read;
+use std::io::{Read, Write};
 
-use ferroan_diag::{Kind, SCRIPT_EVAL_OPS, refuse};
+use ferroan_diag::{Kind, SCRIPT_EVAL_OPS, SCRIPT_EVENT_RETAIN, refuse};
 use ferroan_scripting::{
     CHUNK_BYTES, EVENT_RETAIN, EventQueue, Posted, RegionClock, ScriptThread, admit_source_len,
 };
@@ -117,6 +120,15 @@ fn eval_gate(input: &[u8]) -> Result<(), usize> {
 }
 
 fn main() {
+    // Write one outcome line to stdout so a regression test can tell a
+    // refusal from a dispatch. A closed pipe or a failed write is not a
+    // target failure, so the line is written leniently.
+    let outcome = run();
+    let _ = writeln!(std::io::stdout(), "{outcome}");
+}
+
+/// Read one bounded input, dispatch it, and return the outcome line.
+fn run() -> &'static str {
     let mut buf = Vec::new();
     // Read at most one byte past the cap: that is enough to tell an
     // admissible input from an oversize one without allocating more than the
@@ -126,19 +138,28 @@ fn main() {
         // A stdin failure is not a fuzz input. Report it and stop rather than
         // dispatch on a partial read.
         ferroan_diag::log_error("script.fuzz", &error);
-        return;
+        return "read-error";
     }
     if buf.len() > CHUNK_BYTES as usize {
         // Oversize input is refused before dispatch and reported on
         // `script.chunk-bytes`; it is not truncated into an admissible prefix.
         let _ = admit_source_len(buf.len());
-        return;
+        return "refused script.chunk-bytes";
     }
     match buf.first() {
-        None => {}
-        Some(&0) => queue_case(&buf[1..]),
-        Some(&1) => memory_case(&buf[1..]),
-        Some(&2) => clock_case(&buf[1..]),
+        None => "empty",
+        Some(&0) => {
+            queue_case(&buf[1..]);
+            "case queue"
+        }
+        Some(&1) => {
+            memory_case(&buf[1..]);
+            "case memory"
+        }
+        Some(&2) => {
+            clock_case(&buf[1..]);
+            "case clock"
+        }
         Some(_) => eval_case(&buf),
     }
 }
@@ -163,7 +184,19 @@ fn queue_case(rest: &[u8]) {
             _ => Posted::OtherAnswer,
         };
         let _ = queue.push(event);
-        debug_assert!(queue.len() <= EVENT_RETAIN);
+        if queue.len() > EVENT_RETAIN {
+            // The library's retain cap regressed: report it on
+            // `script.event-retain` and stop posting. The check runs in every
+            // build, not only in debug, so a release fuzz run cannot miss it.
+            refuse(
+                SCRIPT_EVENT_RETAIN,
+                Kind::Hard,
+                EVENT_RETAIN as u64,
+                queue.len() as u64,
+                "script.fuzz",
+            );
+            break;
+        }
         if index % 3 == 0 {
             let _ = queue.pop();
         }
@@ -207,7 +240,7 @@ fn clock_case(rest: &[u8]) {
     let _ = thread.run_script(DEFAULT_SCRIPT, true);
 }
 
-fn eval_case(input: &[u8]) {
+fn eval_case(input: &[u8]) -> &'static str {
     // Only bounded straight-line arithmetic reaches the VM. A chunk that
     // never returns (a loop, a call, a recursion) is refused here, on
     // `script.eval-ops`, before the synchronous native call.
@@ -219,11 +252,12 @@ fn eval_case(input: &[u8]) {
             ops as u64,
             "script.eval",
         );
-        return;
+        return "refused script.eval-ops";
     }
     if let Ok(thread) = ScriptThread::start() {
         let _ = thread.eval(input);
     }
+    "case eval"
 }
 
 #[cfg(test)]
