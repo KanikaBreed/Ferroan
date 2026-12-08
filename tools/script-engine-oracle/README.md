@@ -10,7 +10,14 @@ as shipped, so the engine-choice flag decode is the real `ScriptEngineChoices`
 table, `FromFlags`, `NameFor` and `WithChoice`, and the real
 `ScriptCompileTargets.FromFlags` and `WithTarget`. That file is self-contained
 (System only), so it compiles on its own; the tool does not reference the whole
-`OpenSim.Framework` project.
+`OpenSim.Framework` project. The one package it references is the pinned
+decoder: the raw-byte cases go through the `Utils.BytesToString` the rez path
+runs on the script asset (`SceneObjectPartInventory.cs` 553), which lives in
+`UtopiaSkye.OpenMetaverse.Types` 1.2.9 — the version the pin's
+`Directory.Build.props` references (libopenmetaverse `UtilsConversions.cs`
+1894–1902: one trailing NUL stripped, then `Encoding.UTF8.GetString` replacing
+ill-formed bytes). The package is not copied into this repository, and the
+`UUID` the rig names is that package's own.
 
 The routing is the pinned resolver itself, not a mirror of it.
 `PinnedResolver.cs` carries `ResolveScriptEngine`,
@@ -37,9 +44,18 @@ order the loaded engines were stacked in (`module_order`), and the engine
 `ResolveScriptEngine` gives. The saved-state tie cases (`saved_state_tie_*`)
 exercise the registration order: with an unavailable default and both engines
 holding state, the engine registered first takes the script, as the pin iterates
-`RequestModuleInterfaces` rather than a fixed order. `digest.json` carries the
-revision and the SHA-256 of `cases.json`. Ferroan's `ferroan-scripting` routing
-port (`crates/ferroan-scripting/src/routing.rs`) is compared against these
-cases; its own tests do not run this tool. The fixture is generated at the pin
-in [REFERENCES.md](../../docs/REFERENCES.md), which is Pin10 `7dbaf74dd6` for
-everything but the Jolt oracles.
+`RequestModuleInterfaces` rather than a fixed order. Five raw-byte cases
+(`raw_bytes_*`) also carry the asset's bytes as lowercase hex (`source_hex`)
+and the string the pinned `Utils.BytesToString` decoded them to: the replacement
+after the colon names YEngine; the replacement before the name matches no
+engine; the same bytes on a region whose default names no loaded engine reach no
+engine at all — which they would not have done had the byte decoded to nothing
+and left the name "YEngine"; valid multi-byte UTF-8 keeps the header check's
+character count; and a trailing NUL is the one the pinned decode strips. The
+Rust test compares its own decode against the captured string and routes the
+bytes, so the decoding is the pinned runtime's, not an assumption. `digest.json`
+carries the revision and the SHA-256 of `cases.json`. Ferroan's
+`ferroan-scripting` routing port (`crates/ferroan-scripting/src/routing.rs`) is
+compared against these cases; its own tests do not run this tool. The fixture is
+generated at the pin in [REFERENCES.md](../../docs/REFERENCES.md), which is
+Pin10 `7dbaf74dd6` for everything but the Jolt oracles.
