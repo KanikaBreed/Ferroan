@@ -1632,6 +1632,7 @@ impl PermsSession {
         check_perms_key(task)?;
         check_perms_key(owner)?;
         let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
         // SAFETY:
         // Ownership: the call allocates the one session handle; this value
         // owns it until `Drop`, and nowhere else stores it. `source`, `task`
@@ -1646,7 +1647,6 @@ impl PermsSession {
         // `PERMS_KEY_BYTES`, which is `FERROAN_PERMS_KEY_BYTES`. `err.len()`
         // is the capacity the shim writes. `slices_hit` is this value's own
         // byte, borrowed for the call.
-        let mut slices_hit = 0u8;
         let raw = unsafe {
             ferroan_executor_perms_open(
                 source.as_ptr(),
@@ -1702,6 +1702,7 @@ impl PermsSession {
     pub(crate) fn answer(&mut self, granter: &str, answer: i32) -> Result<PermsRun, ExecError> {
         check_perms_key(granter)?;
         let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
         // SAFETY:
         // Ownership: `raw` is the handle `open` returned and this value still
         // owns. The call does not free it. `granter` is borrowed for the call.
@@ -1713,7 +1714,6 @@ impl PermsSession {
         // `FERROAN_PERMS_KEY_BYTES`. `err.len()` is the capacity the shim
         // writes. `slices_hit` is this value's own byte, borrowed for the
         // call.
-        let mut slices_hit = 0u8;
         let code = unsafe {
             ferroan_executor_perms_answer(
                 self.raw,
