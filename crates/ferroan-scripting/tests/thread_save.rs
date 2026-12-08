@@ -1,0 +1,337 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Saves and restores held scripts through the script thread, the region
+//! stop's save half and the restart's restore half, end to end on the real
+//! path (P4.27a).
+//!
+//! The script thread owns the engine: a save runs on its command loop, which
+//! only runs between execute calls, so a script still inside an execute call
+//! waits until that call returns and the payload is read from a resting
+//! script. A script asleep inside a handler keeps the handler in flight and
+//! the sleep in the payload; restoring it onto the item's own source resumes
+//! it inside that handler, not at `state_entry` again. The payload is the
+//! executor state only (sleep, memory limit, fault, the state registers and
+//! the thread blob); host state is P4.27b and is not carried here.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, STATE_BYTES, ScheduleError, ScriptThread,
+};
+use uuid::Uuid;
+
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The window that proves nothing more arrived: a say is handed over once.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The sleep long enough that the save lands while the script is still
+/// asleep inside its handler, on a shared machine.
+const SLEEP: &str = "0.3";
+
+fn source(body: &str) -> Vec<u8> {
+    format!("default {{ state_entry() {body} }}").into_bytes()
+}
+
+/// A sink that hands every note to the test.
+fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    (sink, rx)
+}
+
+/// Every say that reaches the sink until `count` have, then the settle
+/// window, which must add nothing.
+fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while says.len() < count {
+        match notes.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Err(error) => panic!("only {} says arrived: {error}", says.len()),
+        }
+    }
+    if let Ok(note) = notes.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    says
+}
+
+/// The held record once the scheduler loop has finished the session.
+fn wait_finished(thread: &ScriptThread, item: Uuid) -> ferroan_scripting::RegionStart {
+    let until = Instant::now() + WAIT;
+    loop {
+        let state = thread
+            .region_state(item)
+            .unwrap()
+            .expect("the session is held");
+        if state.finished {
+            return state;
+        }
+        assert!(Instant::now() < until, "the session never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A script asleep inside a handler resumes inside that handler.
+///
+/// `state_entry` says `a`, sleeps, and would say `b`. The save captures the
+/// handler in flight and the sleep; the restore parks the new session on the
+/// sleep heap, and when the wake passes the scheduler resumes it inside
+/// `state_entry`, after the sleep — so the restored session says `b` and
+/// never says `a` again. The original session says `a` then `b`.
+#[test]
+fn a_script_asleep_inside_a_handler_resumes_inside_that_handler() {
+    let src = source(&format!(
+        "{{ llSay(0, \"a\"); llSleep({SLEEP}); llSay(0, \"b\"); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28601);
+    let (sink, notes) = channel_sink();
+
+    let start = thread
+        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    assert_eq!(
+        start.says,
+        vec![HostSay {
+            channel: 0,
+            message: b"a".to_vec(),
+        }],
+        "the start stops at the sleep"
+    );
+    assert!(start.sleep > 0.0, "the engine holds the script");
+    assert!(!start.finished, "the sleep parks the start");
+
+    // The save runs on the command loop, between execute calls: the script
+    // is resting, asleep inside its handler.
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert_eq!(saved[0].item, item, "the saved script is the held item");
+    assert!(!saved[0].state.is_empty(), "the payload is not empty");
+
+    // The restore rebuilds the instance from the payload onto the item's own
+    // source, and the scheduler drives it from where the payload left it.
+    let item2 = Uuid::from_u128(0x28602);
+    let (sink2, notes2) = channel_sink();
+    let restored = thread
+        .restore_script(item2, &src, &saved[0].state, sink2)
+        .unwrap();
+    assert!(
+        restored.sleep > 0.0,
+        "the restored script keeps the sleep: {}",
+        restored.sleep
+    );
+    assert!(
+        !restored.finished,
+        "the restored script keeps the handler in flight"
+    );
+
+    // The original finishes: `a` (before the sleep) then `b` (after it).
+    let held = wait_finished(&thread, item);
+    assert!(held.finished);
+    let says = says_then_settle(&notes, 2);
+    assert_eq!(
+        says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"a".to_vec(), b"b".to_vec()],
+        "the original says a then b"
+    );
+
+    // The restored session resumes inside the handler: it says `b`, and it
+    // never restarts at `state_entry` (which would say `a` again).
+    let held2 = wait_finished(&thread, item2);
+    assert!(held2.finished, "the restored session finishes");
+    let says2 = says_then_settle(&notes2, 1);
+    assert_eq!(
+        says2.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
+        vec![b"b".to_vec()],
+        "the restored session resumes inside the handler, after the sleep"
+    );
+
+    thread.stop().unwrap();
+}
+
+/// Region stop saves every script's thread, and each restores on its own.
+///
+/// Both scripts sleep inside `state_entry`, so both are held mid-handler when
+/// the save runs, and each carries a local the engine keeps on the thread's
+/// stack. The payloads are the scripts' own: each restores onto its own
+/// source, resumes inside the handler after the sleep, and says the local its
+/// own thread held — a payload with the other script's stack would say the
+/// other script's number.
+#[test]
+fn save_scripts_saves_every_held_scripts_thread() {
+    let src_a = source(&format!(
+        "{{ integer tag = 101; llSleep({SLEEP}); llSay(0, (string)tag); }}"
+    ));
+    let src_b = source(&format!(
+        "{{ integer tag = 202; llSleep({SLEEP}); llSay(0, (string)tag); }}"
+    ));
+    let mut thread = ScriptThread::start().unwrap();
+    let item_a = Uuid::from_u128(0x28603);
+    let item_b = Uuid::from_u128(0x28601);
+
+    let (sink_a, _notes_a) = channel_sink();
+    let (sink_b, _notes_b) = channel_sink();
+    thread
+        .region_start(item_a, &src_a, CHANGED_REGION_START, true, sink_a)
+        .unwrap();
+    thread
+        .region_start(item_b, &src_b, CHANGED_REGION_START, true, sink_b)
+        .unwrap();
+
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 2, "both held scripts are saved");
+    let items: Vec<Uuid> = saved.iter().map(|s| s.item).collect();
+    let mut sorted = items.clone();
+    sorted.sort();
+    assert_eq!(items, sorted, "the saved scripts come back sorted by item");
+    assert!(
+        saved.iter().all(|s| !s.state.is_empty()),
+        "each payload is not empty"
+    );
+    assert_ne!(
+        saved[0].state, saved[1].state,
+        "the two payloads carry the scripts' own stacks"
+    );
+
+    // Each restores onto its own source and keeps its own handler and local.
+    let item_a2 = Uuid::from_u128(0x28604);
+    let item_b2 = Uuid::from_u128(0x28605);
+    let payload_a = saved.iter().find(|s| s.item == item_a).unwrap();
+    let payload_b = saved.iter().find(|s| s.item == item_b).unwrap();
+
+    let (sink_a2, notes_a2) = channel_sink();
+    let (sink_b2, notes_b2) = channel_sink();
+    thread
+        .restore_script(item_a2, &src_a, &payload_a.state, sink_a2)
+        .unwrap();
+    thread
+        .restore_script(item_b2, &src_b, &payload_b.state, sink_b2)
+        .unwrap();
+
+    wait_finished(&thread, item_a2);
+    wait_finished(&thread, item_b2);
+    let says_a = says_then_settle(&notes_a2, 1);
+    let says_b = says_then_settle(&notes_b2, 1);
+    assert_eq!(
+        says_a[0].message,
+        b"101".to_vec(),
+        "the first payload resumes with its own local"
+    );
+    assert_eq!(
+        says_b[0].message,
+        b"202".to_vec(),
+        "the second payload resumes with its own local"
+    );
+
+    thread.stop().unwrap();
+}
+
+/// A save submitted while the thread is driving a long script still returns
+/// a payload that restores cleanly.
+///
+/// The command loop only runs between execute calls, so the save waits for
+/// the drive in flight to return; the payload is read from a resting script.
+/// Whether the loop had finished by the time the save was taken or not, the
+/// restored session is held and the scheduler drives it to rest without a
+/// fault — a save that had caught the script mid-call would be refused, and
+/// a corrupt payload would not restore.
+#[test]
+fn a_save_during_a_busy_drive_returns_a_consistent_payload() {
+    let src = source(
+        "{ integer i; integer n; for (i = 0; i < 20000000; i++) { n += i; } llSay(0, \"done\"); }",
+    );
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28606);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .unwrap();
+
+    // Submitted at once, so it races the scheduler's drives; the loop is long
+    // enough that the save lands while the script is still working.
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the held script is saved");
+    assert!(!saved[0].state.is_empty(), "the payload is not empty");
+
+    let item2 = Uuid::from_u128(0x28607);
+    let (sink2, notes2) = channel_sink();
+    thread
+        .restore_script(item2, &src, &saved[0].state, sink2)
+        .unwrap();
+    assert!(
+        thread.region_state(item2).unwrap().is_some(),
+        "the restored session is held"
+    );
+
+    // Both the original and the restored session reach rest without a fault.
+    let held = wait_finished(&thread, item);
+    assert!(held.finished, "the original finishes");
+    let held2 = wait_finished(&thread, item2);
+    assert!(held2.finished, "the restored session finishes");
+
+    // Drain both sinks; a fault would panic here, which is the point.
+    let _ = says_then_settle(&notes, 1);
+    let _ = says_then_settle(&notes2, 1);
+
+    thread.stop().unwrap();
+}
+
+/// A restored item takes the item's place in the held set: a second restore
+/// of a held item is refused.
+#[test]
+fn restore_refuses_an_item_already_held() {
+    let src = source("{ llSay(0, \"once\"); }");
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28608);
+    let (sink, _notes) = channel_sink();
+    thread
+        .region_start(item, &src, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    let saved = thread.save_scripts().unwrap();
+
+    let (sink2, _notes2) = channel_sink();
+    thread
+        .restore_script(item, &src, &saved[0].state, sink2)
+        .unwrap_err();
+
+    thread.stop().unwrap();
+}
+
+/// Both buffers are bounded before the bytes are copied, on their limit ids.
+#[test]
+fn restore_refuses_a_source_or_state_past_its_cap() {
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x28609);
+    let state = vec![0u8; 16];
+
+    let long_source = vec![b'x'; 1_048_577];
+    let error = thread
+        .restore_script(item, &long_source, &state, channel_sink().0)
+        .expect_err("the source is past the chunk cap");
+    assert_eq!(
+        error,
+        ScheduleError::Chunk,
+        "the source refusal is the chunk cap"
+    );
+
+    let long_state = vec![0u8; STATE_BYTES as usize + 1];
+    let error = thread
+        .restore_script(item, b"default {}", &long_state, channel_sink().0)
+        .expect_err("the state is past the cap");
+    assert_eq!(
+        error,
+        ScheduleError::Saved,
+        "the state refusal is the saved cap"
+    );
+
+    thread.stop().unwrap();
+}

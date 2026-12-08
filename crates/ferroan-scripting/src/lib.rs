@@ -100,9 +100,11 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, EVENT_MOVING_START, ExecError, Executor,
+    HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RUN_FAULT,
+    RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED, RUN_STATE_CHANGE, RegionStart,
+    START_SAY_BYTES, START_SAYS, STATE_BYTES, SavedRegisters, SavedRun, SavedThread,
+    admit_asset_len, admit_source_len, admit_state_len,
 };
 
 pub use error::Failure;
@@ -124,8 +126,8 @@ pub use stats::{
 };
 pub use thread::{
     DEBUG_CHANNEL, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP,
-    Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    ThreadError, Wake,
+    SavedScript, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME,
+    TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

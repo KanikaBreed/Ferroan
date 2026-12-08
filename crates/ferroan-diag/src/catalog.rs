@@ -241,6 +241,8 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
+pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
+pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
