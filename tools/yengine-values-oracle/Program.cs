@@ -294,7 +294,9 @@ static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names,
 // The input is bounded before the allocation: the manifest at 64 MiB, the
 // case count at 64, and each case's hex at twice the 8 MiB snapshot cap
 // (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
-// byte. Both file bounds are yengine.values-file-bytes.
+// byte. Both file bounds are yengine.values-file-bytes. A row that is null
+// or has no name or no hex field fails the run before it is measured or
+// decoded, the way an empty manifest does.
 const long MaxManifestBytes = 64 * 1024 * 1024;
 const int MaxCases = 64;
 const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
@@ -326,6 +328,11 @@ static int ReceiveFiles(string writtenDir, string outputDir, string[] names, str
     foreach (WrittenRow row in written)
     {
         byte[] bytes;
+        if (row is null || row.name is null || row.hex is null)
+        {
+            Console.Error.WriteLine(manifestPath + " holds a case without a name or a hex field");
+            return 1;
+        }
         if (row.hex.Length > MaxBlobHexChars)
         {
             Console.Error.WriteLine("yengine.migrate-bytes: " + row.name + " holds "
