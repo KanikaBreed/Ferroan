@@ -41,7 +41,7 @@
 
 use ferroan_diag::{Kind, LLSD_BINARY_DEPTH};
 
-use crate::dotnet_uri::uri_accepts;
+use crate::dotnet_uri::uri_accepts_within;
 use crate::number::{seconds_to_ticks, ticks_to_seconds};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
@@ -216,7 +216,7 @@ fn element(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd
             let text = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
             // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
             // becomes "Invalid Uri format detected".
-            if !uri_accepts(&text) {
+            if !uri_accepts_within(&text, budget)? {
                 return Err(LlsdError::Invalid("invalid binary LLSD URI"));
             }
             Llsd::Uri(text)

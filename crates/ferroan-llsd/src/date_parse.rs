@@ -30,6 +30,8 @@
 //! taken as UTC. A string with no date (only a time) takes today's date from
 //! the system clock, as `DateTime.Now` does.
 
+use crate::{Budget, LlsdError};
+
 /// 100-nanosecond ticks in one second.
 const TICKS_PER_SECOND: i64 = 10_000_000;
 const TICKS_PER_DAY: i64 = 86_400 * TICKS_PER_SECOND;
@@ -45,10 +47,20 @@ const MAX_NUMBER_DIGITS: isize = 8;
 const TWO_DIGIT_YEAR_MAX: i32 = 2049;
 
 /// `DateTime.TryParse` as ticks since the Unix epoch, or `None` where it
-/// returns false.
+/// returns false, for text a caller already holds (a built XML tree).
 pub(crate) fn parse_date_text(text: &str) -> Option<i64> {
     let units: Vec<u16> = text.encode_utf16().collect();
-    try_parse(&units, now_ticks()).map(|ticks| ticks - UNIX_EPOCH_TICKS)
+    parse_units(&units)
+}
+
+/// [`parse_date_text`] inside a parse: the UTF-16 copy is charged to
+/// `budget` before it is allocated, and given back after.
+pub(crate) fn parse_date_within(text: &str, budget: &mut Budget) -> Result<Option<i64>, LlsdError> {
+    budget.with_utf16_units(text, parse_units)
+}
+
+fn parse_units(units: &[u16]) -> Option<i64> {
+    try_parse(units, now_ticks()).map(|ticks| ticks - UNIX_EPOCH_TICKS)
 }
 
 /// The system clock in `DateTime` ticks (UTC, which is local time here).

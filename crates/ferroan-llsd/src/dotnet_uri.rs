@@ -39,6 +39,8 @@
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+use crate::{Budget, LlsdError};
+
 /// `ParsingError`. The order matters: everything up to
 /// `LastErrorOkayForRelativeUris` lets `RelativeOrAbsolute` fall back to a
 /// relative URI; the rest throw.
@@ -211,10 +213,17 @@ fn at(s: &[u16], i: usize) -> u16 {
 }
 
 /// Whether `new Uri(text, UriKind.RelativeOrAbsolute)` returns rather than
-/// throws on .NET 10.0.14 for Linux.
+/// throws on .NET 10.0.14 for Linux, for text a caller already holds (a
+/// built XML tree).
 pub(crate) fn uri_accepts(text: &str) -> bool {
     let s: Vec<u16> = text.encode_utf16().collect();
     accepts(&s)
+}
+
+/// [`uri_accepts`] inside a parse: the UTF-16 copy is charged to `budget`
+/// before it is allocated, and given back after.
+pub(crate) fn uri_accepts_within(text: &str, budget: &mut Budget) -> Result<bool, LlsdError> {
+    budget.with_utf16_units(text, accepts)
 }
 
 /// `CreateThis` and `InitializeUri` for `UriKind.RelativeOrAbsolute`.

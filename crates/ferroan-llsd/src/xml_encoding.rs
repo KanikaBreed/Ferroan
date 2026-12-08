@@ -169,7 +169,7 @@ pub(crate) fn decode_document<'a>(src: &'a [u8], budget: &mut Budget) -> Result<
         0
     };
     let body = &src[start..];
-    let (mut text, declaration_end) = match declaration(current, body)? {
+    let (mut text, declaration_end) = match declaration(current, body, budget)? {
         None => {
             // `ParseXmlDeclaration`'s no-declaration path: the ASCII decoder
             // gives way to throwing UTF-8.
@@ -197,16 +197,37 @@ pub(crate) fn decode_document<'a>(src: &'a [u8], budget: &mut Budget) -> Result<
                     .map(|&c| current.byte_count(c))
                     .sum::<usize>()
                     .min(body.len());
-                let head: String = decl.chars.iter().collect();
+                let head_len: usize = decl.chars.iter().map(|c| c.len_utf8()).sum();
                 let rest = decode(next, &body[resume..], budget)?;
-                budget.charge(head.len()).map_err(Fail::TooLarge)?;
-                let mut text = Vec::with_capacity(head.len() + rest.len());
-                text.extend_from_slice(head.as_bytes());
-                text.extend_from_slice(&rest);
-                (Cow::Owned(text), Some(head.len()))
+                let text = match rest {
+                    // The declaration's UTF-8 is the bytes it was read from
+                    // (ASCII under the byte-per-character decoder), and the
+                    // rest borrows the bytes after it: the text is a slice
+                    // of the input, with nothing to allocate.
+                    Cow::Borrowed(tail)
+                        if head_len == resume
+                            && tail.as_ptr() == body[resume..].as_ptr()
+                            && same_utf8(&decl.chars, &body[..resume]) =>
+                    {
+                        Cow::Borrowed(&body[..resume + tail.len()])
+                    }
+                    rest => {
+                        let len = head_len.saturating_add(rest.len());
+                        budget.charge(len).map_err(Fail::TooLarge)?;
+                        let mut text = Vec::with_capacity(len);
+                        for &c in &decl.chars {
+                            push_char(&mut text, c);
+                        }
+                        text.extend_from_slice(&rest);
+                        Cow::Owned(text)
+                    }
+                };
+                budget.release(decl.chars.capacity().saturating_mul(size_of::<char>()));
+                (text, Some(head_len))
             } else {
                 let text = decode(current, body, budget)?;
                 let end = decl.chars.iter().map(|c| c.len_utf8()).sum();
+                budget.release(decl.chars.capacity().saturating_mul(size_of::<char>()));
                 (text, Some(end))
             }
         }
@@ -225,8 +246,8 @@ pub(crate) fn decode_document<'a>(src: &'a [u8], budget: &mut Budget) -> Result<
     })
 }
 
-/// A parsed XML declaration: its characters through `?>`, and the
-/// encoding it switches to.
+/// A parsed XML declaration: its characters through `?>` (charged to the
+/// budget until the document is decoded), and the encoding it switches to.
 struct Declaration {
     chars: Vec<char>,
     encoding: Option<Enc>,
@@ -239,23 +260,67 @@ enum Unit {
     Bad,
 }
 
+/// Whether `chars` in UTF-8 are exactly `bytes`.
+fn same_utf8(chars: &[char], bytes: &[u8]) -> bool {
+    let mut at = 0;
+    chars.iter().all(|&c| {
+        let mut buf = [0u8; 4];
+        let enc = c.encode_utf8(&mut buf).as_bytes();
+        let same = bytes.get(at..at + enc.len()) == Some(enc);
+        at += enc.len();
+        same
+    }) && at == bytes.len()
+}
+
 /// Characters of `src` under `enc`, read only as far as the declaration
-/// parser asks.
-struct Units<'a> {
+/// parser asks. Each one read is charged to `budget` before it is kept;
+/// a refusal ends the input and is kept in `refused`. `charged` is what
+/// the buffers that end with the declaration parse took.
+struct Units<'a, 'b> {
     enc: Enc,
     src: &'a [u8],
     pos: usize,
     read: Vec<Unit>,
+    budget: &'b mut Budget,
+    refused: Option<LlsdError>,
+    charged: usize,
 }
 
-impl Units<'_> {
+impl Units<'_, '_> {
     fn at(&mut self, i: usize) -> Option<Unit> {
         while self.read.len() <= i {
+            if self.refused.is_some() {
+                return None;
+            }
             let (unit, used) = next_unit(self.enc, &self.src[self.pos..])?;
+            if self.read.len() == self.read.capacity() {
+                let grow = self.read.capacity().max(8);
+                let bytes = grow.saturating_mul(size_of::<Unit>());
+                if let Err(e) = self.budget.charge(bytes) {
+                    self.refused = Some(e);
+                    return None;
+                }
+                self.charged = self.charged.saturating_add(bytes);
+                self.read.reserve_exact(grow);
+            }
             self.pos += used;
             self.read.push(unit);
         }
         self.read.get(i).copied()
+    }
+
+    /// The characters `range` as a string, charged before it is built.
+    fn text(&mut self, range: std::ops::Range<usize>) -> Result<String, Fail> {
+        let bytes = range
+            .clone()
+            .filter_map(|i| self.char_at(i))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        self.budget.charge(bytes).map_err(Fail::TooLarge)?;
+        self.charged = self.charged.saturating_add(bytes);
+        let mut out = String::with_capacity(bytes);
+        out.extend(range.filter_map(|i| self.char_at(i)));
+        Ok(out)
     }
 
     fn char_at(&mut self, i: usize) -> Option<char> {
@@ -346,14 +411,35 @@ fn is_attribute_value_char(c: char) -> bool {
 
 /// `ParseXmlDeclaration` for a document (not a text declaration): `None`
 /// when the text does not start with `<?xml` and a character that cannot
-/// continue a name.
-fn declaration(current: Enc, body: &[u8]) -> Result<Option<Declaration>, Fail> {
+/// continue a name. What it reads is charged to `budget`; a declaration
+/// that does not fit is refused, whatever else is wrong with it.
+fn declaration(
+    current: Enc,
+    body: &[u8],
+    budget: &mut Budget,
+) -> Result<Option<Declaration>, Fail> {
     let mut u = Units {
         enc: current,
         src: body,
         pos: 0,
         read: Vec::new(),
+        budget,
+        refused: None,
+        charged: 0,
     };
+    let parsed = parse_declaration(current, &mut u);
+    let refused = u.refused.take();
+    let charged = u.charged;
+    drop(u);
+    // The characters read and the names and values are gone now.
+    budget.release(charged);
+    match refused {
+        Some(e) => Err(Fail::TooLarge(e)),
+        None => parsed,
+    }
+}
+
+fn parse_declaration(current: Enc, u: &mut Units<'_, '_>) -> Result<Option<Declaration>, Fail> {
     for (i, expect) in "<?xml".chars().enumerate() {
         if u.char_at(i) != Some(expect) {
             return Ok(None);
@@ -381,6 +467,9 @@ fn declaration(current: Enc, body: &[u8]) -> Result<Option<Declaration>, Fail> {
                         return bad("invalid XML declaration", pos);
                     }
                     pos += 2;
+                    u.budget
+                        .charge(pos.saturating_mul(size_of::<char>()))
+                        .map_err(Fail::TooLarge)?;
                     let mut chars = Vec::with_capacity(pos);
                     for i in 0..pos {
                         chars.push(u.char_at(i).ok_or(Fail::Encoding)?);
@@ -406,7 +495,7 @@ fn declaration(current: Enc, body: &[u8]) -> Result<Option<Declaration>, Fail> {
         while u.char_at(pos).is_some_and(crate::xml_llsd::is_name_char) {
             pos += 1;
         }
-        let name: String = (name_start..pos).filter_map(|i| u.char_at(i)).collect();
+        let name = u.text(name_start..pos)?;
         match (name.as_str(), state) {
             ("version", 0) => {}
             ("encoding", 1) => {}
@@ -443,7 +532,7 @@ fn declaration(current: Enc, body: &[u8]) -> Result<Option<Declaration>, Fail> {
             Some(Unit::Bad) => return Err(Fail::Encoding),
             Some(Unit::Char(_)) => return bad("invalid XML declaration", pos),
         }
-        let value: String = (value_start..pos).filter_map(|i| u.char_at(i)).collect();
+        let value = u.text(value_start..pos)?;
         match state {
             0 if value.starts_with("1.0") => state = 1,
             0 => return bad("invalid XML version", value_start),

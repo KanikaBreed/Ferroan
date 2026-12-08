@@ -43,8 +43,8 @@ use base64::Engine as _;
 use ferroan_diag::{Kind, LLSD_NOTATION_DEPTH};
 
 use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
-use crate::dotnet_uri::uri_accepts;
-use crate::number::{format_date, format_real, parse_date_text};
+use crate::dotnet_uri::uri_accepts_within;
+use crate::number::{format_date, format_real, parse_date_within};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
 /// Deepest nesting of arrays and maps a parse follows (`llsd.notation-depth`).
@@ -287,7 +287,7 @@ fn element(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Ll
             let text = delimited(r, b'"')?;
             // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
             // becomes "Invalid Uri format detected".
-            if !uri_accepts(&text) {
+            if !uri_accepts_within(&text, budget)? {
                 return Err(bad("invalid notation URI"));
             }
             budget.charge(text.len())?;
@@ -298,7 +298,7 @@ fn element(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Ll
                 return Err(LlsdError::Eof);
             }
             let text = delimited(r, b'"')?;
-            parse_date_text(&text)
+            parse_date_within(&text, budget)?
                 .map(Llsd::Date)
                 .ok_or(bad("invalid notation date"))
         }

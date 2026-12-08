@@ -44,8 +44,8 @@
 use base64::Engine as _;
 
 use crate::dotnet::{DOTNET_NAN, base64_decoded_len, from_base64, parse_double, parse_uuid};
-use crate::dotnet_uri::uri_accepts;
-use crate::number::{format_date, format_real, parse_date_text, push_ascii_low};
+use crate::dotnet_uri::{uri_accepts, uri_accepts_within};
+use crate::number::{format_date, format_real, parse_date_text, parse_date_within, push_ascii_low};
 use crate::xml::{Element, Node, XmlError};
 use crate::xml_encoding::{Fail as EncodingFail, decode_document};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
@@ -632,8 +632,8 @@ impl<'a> Reader<'a> {
 
     /// `XmlReader.ReadString`: on an element, step into it (an empty one
     /// gives "" and stays put); then join text, CDATA and white space until
-    /// some other node.
-    fn read_string(&mut self) -> Result<String, Fail> {
+    /// some other node. The joined text is charged to `budget` as it grows.
+    fn read_string(&mut self, budget: &mut Budget) -> Result<String, Fail> {
         if let Tok::Start { empty, .. } = self.tok {
             if empty {
                 return Ok(String::new());
@@ -645,10 +645,23 @@ impl<'a> Reader<'a> {
         }
         let mut out = String::new();
         while let Some(text) = self.tok.text() {
-            out.push_str(text);
+            budget.push_str(&mut out, text)?;
             self.read()?;
         }
         Ok(out)
+    }
+
+    /// [`Reader::read_string`] for a value that does not keep the text:
+    /// `f` reads it, and its charge is given back after.
+    fn read_scalar<R>(
+        &mut self,
+        budget: &mut Budget,
+        f: impl FnOnce(&str, &mut Budget) -> Result<R, Fail>,
+    ) -> Result<R, Fail> {
+        let text = self.read_string(budget)?;
+        let result = f(&text, budget);
+        budget.release(text.capacity());
+        result
     }
 
     fn attr(&self, name: &str) -> Option<&str> {
@@ -696,55 +709,69 @@ fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         }
         "boolean" => {
             r.read()?;
-            let text = r.read_string()?;
-            let text = text.trim();
-            Llsd::Boolean(text == "true" || text == "1")
+            r.read_scalar(budget, |text, _| {
+                let text = text.trim();
+                Ok(Llsd::Boolean(text == "true" || text == "1"))
+            })?
         }
         "integer" => {
             r.read()?;
-            Llsd::Integer(parse_int(r.read_string()?.trim()))
+            r.read_scalar(budget, |text, _| Ok(Llsd::Integer(parse_int(text.trim()))))?
         }
         "real" => {
             r.read()?;
-            let text = r.read_string()?.trim().to_lowercase();
-            Llsd::Real(if text == "nan" {
-                DOTNET_NAN
-            } else {
-                parse_double(&text).unwrap_or(0.0)
-            })
+            r.read_scalar(budget, |text, budget| {
+                let text = text.trim();
+                // Lower case takes at most one and a half times the bytes.
+                let lower_bytes = text.len().saturating_mul(2);
+                budget.charge(lower_bytes)?;
+                let text = text.to_lowercase();
+                let value = if text == "nan" {
+                    DOTNET_NAN
+                } else {
+                    parse_double(&text).unwrap_or(0.0)
+                };
+                budget.release(lower_bytes);
+                Ok(Llsd::Real(value))
+            })?
         }
         "uuid" => {
             r.read()?;
-            let text: Vec<u16> = r.read_string()?.encode_utf16().collect();
-            Llsd::Uuid(parse_uuid(&text).unwrap_or_default())
+            r.read_scalar(budget, |text, budget| {
+                let uuid = budget.with_utf16_units(text, parse_uuid)?;
+                Ok(Llsd::Uuid(uuid.unwrap_or_default()))
+            })?
         }
         "date" => {
             r.read()?;
-            Llsd::Date(parse_date_text(r.read_string()?.trim()).unwrap_or(0))
+            r.read_scalar(budget, |text, budget| {
+                Ok(Llsd::Date(
+                    parse_date_within(text.trim(), budget)?.unwrap_or(0),
+                ))
+            })?
         }
         "string" => {
             r.read()?;
-            let text = r.read_string()?;
-            budget.charge(text.len())?;
-            Llsd::String(text)
+            // The text was charged as it was read, and the value keeps it.
+            Llsd::String(r.read_string(budget)?)
         }
         "binary" => {
             if r.attr("encoding").is_some_and(|e| e != "base64") {
                 return Err(Fail::Binary);
             }
             r.read()?;
-            let text = r.read_string()?;
-            let text = text.trim();
-            budget.charge(base64_decoded_len(text))?;
-            Llsd::Binary(from_base64(text).ok_or(Fail::Binary)?)
+            r.read_scalar(budget, |text, budget| {
+                let text = text.trim();
+                budget.charge(base64_decoded_len(text))?;
+                Ok(Llsd::Binary(from_base64(text).ok_or(Fail::Binary)?))
+            })?
         }
         "uri" => {
             r.read()?;
-            let text = r.read_string()?;
-            if !uri_accepts(&text) {
+            let text = r.read_string(budget)?;
+            if !uri_accepts_within(&text, budget)? {
                 return Err(Fail::Uri);
             }
-            budget.charge(text.len())?;
             Llsd::Uri(text)
         }
         "map" => return map(r, budget),
@@ -814,12 +841,13 @@ fn map(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         if !matches!(&r.tok, Tok::Start { local, .. } if local == "key") {
             return Err(Fail::Llsd("expected <key>"));
         }
-        let key = r.read_string()?;
+        // The key text is charged as it is read.
+        let key = r.read_string(budget)?;
         if !r.tok.is_end("key") {
             return Err(Fail::Llsd("expected </key>"));
         }
         r.read()?;
-        budget.charge(MAP_ENTRY_COST.saturating_add(key.len()))?;
+        budget.charge(MAP_ENTRY_COST)?;
         let value = element(r, budget)?;
         entries.insert(key, value);
     }
@@ -1284,9 +1312,18 @@ mod tests {
             from_xml_within(doc, budget),
             Err(LlsdError::TooLarge)
         ));
+        // Each integer's text ("1") is charged while it is read and given
+        // back after, so the last one needs one byte beside the slots.
         let mut budget = Budget::for_input(0);
         let room = budget.remaining();
         budget.charge(room - 4 * VALUE_COST).unwrap();
+        assert!(matches!(
+            from_xml_within(doc, budget),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 4 * VALUE_COST - 1).unwrap();
         assert!(from_xml_within(doc, budget).is_ok());
         // A map entry costs its key besides the entry.
         let doc = b"<llsd><map><key>k</key><integer>1</integer></map></llsd>";
@@ -1311,6 +1348,85 @@ mod tests {
             from_xml_within(&utf16, budget),
             Err(LlsdError::TooLarge)
         ));
+    }
+
+    /// A budget with only `left` bytes still free.
+    fn budget_with(left: usize) -> Budget {
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - left).unwrap();
+        budget
+    }
+
+    #[test]
+    fn a_declared_utf8_document_is_read_in_place() {
+        // 55 bytes. Nothing is copied, and what reading the declaration
+        // took is given back once it is read.
+        let doc = b"<?xml version=\"1.0\"?><llsd><integer>42</integer></llsd>";
+        assert_eq!(doc.len(), 55);
+        let mut budget = budget_with(4096);
+        let decoded = decode_document(doc, &mut budget).unwrap();
+        assert!(matches!(decoded.text, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(decoded.text.len(), 55);
+        assert_eq!(budget.remaining(), 4096);
+        assert_eq!(
+            from_xml_within(doc, budget_with(1024)).unwrap(),
+            Llsd::Integer(42)
+        );
+        // A declaration that changes the bytes (UTF-16 naming UTF-8) is
+        // copied, and the copy is charged before it is built.
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><a/>"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        assert!(matches!(
+            from_xml_within(&utf16, budget_with(100)),
+            Err(LlsdError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn a_long_declaration_is_charged_as_it_is_read() {
+        let mut doc = b"<?xml version=\"1.0".to_vec();
+        doc.extend(std::iter::repeat_n(b'0', 4096));
+        doc.extend_from_slice(b"\"?><llsd><integer>1</integer></llsd>");
+        assert!(matches!(
+            from_xml_within(&doc, budget_with(1024)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert_eq!(from_xml(&doc).unwrap(), Llsd::Integer(1));
+    }
+
+    #[test]
+    fn date_uuid_and_uri_copies_are_charged() {
+        let uri = format!("<llsd><uri>http://x/{}</uri></llsd>", "b".repeat(4096));
+        // The URI text (4105 bytes) fits; its UTF-16 copy beside it does not.
+        assert!(matches!(
+            from_xml_within(uri.as_bytes(), budget_with(VALUE_COST + 8192)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(matches!(
+            from_xml_within(uri.as_bytes(), budget_with(VALUE_COST + 4105 + 8210)),
+            Ok(Llsd::Uri(_))
+        ));
+        for kind in ["date", "uuid"] {
+            let doc = format!("<llsd><{kind}>{}</{kind}></llsd>", "x".repeat(4096));
+            assert!(matches!(
+                from_xml_within(doc.as_bytes(), budget_with(VALUE_COST + 4096 + 8191)),
+                Err(LlsdError::TooLarge)
+            ));
+            assert!(from_xml_within(doc.as_bytes(), budget_with(VALUE_COST + 4096 + 8192)).is_ok());
+        }
+        // Text a scalar does not keep, and its UTF-16 copy, are given back:
+        // ten dates fit where ten times 30 bytes would not.
+        let mut doc = String::from("<llsd><array>");
+        for _ in 0..10 {
+            doc.push_str("<date>2020-01-02</date>");
+        }
+        doc.push_str("</array></llsd>");
+        assert!(from_xml_within(doc.as_bytes(), budget_with(12 * VALUE_COST + 30)).is_ok());
     }
 
     #[test]

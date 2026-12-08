@@ -163,6 +163,44 @@ impl Budget {
     pub(crate) fn charge_values(&mut self, n: usize) -> Result<(), LlsdError> {
         self.charge(n.saturating_mul(VALUE_COST))
     }
+
+    /// Give back `bytes` charged for a buffer the parse has dropped.
+    pub(crate) fn release(&mut self, bytes: usize) {
+        self.used = self.used.saturating_sub(bytes);
+    }
+
+    /// Run `f` on the UTF-16 code units of `text`, the .NET string the
+    /// date, URI and UUID readers walk. The copy is charged before it is
+    /// allocated and given back once `f` is done with it.
+    pub(crate) fn with_utf16_units<R>(
+        &mut self,
+        text: &str,
+        f: impl FnOnce(&[u16]) -> R,
+    ) -> Result<R, LlsdError> {
+        let count = text.encode_utf16().count();
+        let bytes = count.saturating_mul(size_of::<u16>());
+        self.charge(bytes)?;
+        let mut units = Vec::with_capacity(count);
+        units.extend(text.encode_utf16());
+        let result = f(&units);
+        drop(units);
+        self.release(bytes);
+        Ok(result)
+    }
+
+    /// Append `add` to `out`, charging any growth of its buffer before the
+    /// buffer grows. The buffer at least doubles, so joining many short
+    /// pieces stays linear.
+    pub(crate) fn push_str(&mut self, out: &mut String, add: &str) -> Result<(), LlsdError> {
+        let needed = out.len().saturating_add(add.len());
+        if needed > out.capacity() {
+            let grown = needed.max(out.capacity().saturating_mul(2));
+            self.charge(grown - out.capacity())?;
+            out.reserve_exact(grown - out.len());
+        }
+        out.push_str(add);
+        Ok(())
+    }
 }
 
 fn per_byte_allowance(len: usize) -> usize {
