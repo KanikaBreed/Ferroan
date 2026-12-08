@@ -604,17 +604,24 @@ impl OsslGate {
             }
         }
         let parsed = self.parse_perms(function);
-        {
+        let full = {
             let mut cache = lock(&self.perms);
             if let Some(hit) = cache.get(function) {
                 return Arc::clone(hit);
             }
             if cache.len() >= OSSL_FUNCTIONS {
-                let cap = OSSL_FUNCTIONS as u64;
-                drop_bound(OSSL_FUNCTIONS_ID, Kind::Soft, cap, cap + 1, ROUTE);
-                return parsed;
+                true
+            } else {
+                cache.insert(function.to_owned(), Arc::clone(&parsed));
+                false
             }
-            cache.insert(function.to_owned(), Arc::clone(&parsed));
+        };
+        if full {
+            // The readout runs with no gate lock held, as the other two
+            // bounds do: ferroan-diag takes its own lock and may log.
+            let cap = OSSL_FUNCTIONS as u64;
+            drop_bound(OSSL_FUNCTIONS_ID, Kind::Soft, cap, cap + 1, ROUTE);
+            return parsed;
         }
         parsed
     }
