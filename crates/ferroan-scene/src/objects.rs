@@ -284,6 +284,12 @@ pub struct InventoryItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub experience_id: Uuid,
+    /// `TaskInventoryItem.ScriptRunning`: the Running checkbox and
+    /// `llSetScriptState`. True on every loaded item: it is this bool's
+    /// default, the stores never keep it, and the engine's stop and start
+    /// that write it are a later row. A fresh region start does not start an
+    /// item whose flag is off.
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1359,6 +1365,7 @@ fn build_item(row: &SqliteRow) -> Option<InventoryItem> {
         group_permissions: required_u32(row, "groupPermissions").ok()?,
         flags: required_u32(row, "flags").ok()?,
         experience_id: experience_id(row)?,
+        running: true,
     })
 }
 
@@ -1990,6 +1997,7 @@ fn mysql_item(row: &MySqlRow, prim: Uuid) -> Option<InventoryItem> {
         group_permissions: mysql_u32_column(row, "groupPermissions", 0)?,
         flags,
         experience_id: mysql_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
+        running: true,
     })
 }
 
@@ -2717,6 +2725,7 @@ fn pg_item(row: &PgRow, prim: Uuid) -> Option<InventoryItem> {
         group_permissions: pg_u32_req(row, "groupPermissions").ok()?,
         flags,
         experience_id: pg_uuid(row, "experienceID").unwrap_or(Uuid::nil()),
+        running: true,
     })
 }
 

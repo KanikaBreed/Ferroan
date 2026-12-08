@@ -112,6 +112,7 @@ mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+mod region_start;
 mod rez;
 mod row_cell;
 mod script_clock;
@@ -146,6 +147,10 @@ pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
+// The frame's script-thread types cross to the region walk through the
+// scene's own API (`RegionScriptOutcome`), so the walk names them here and
+// the engine stays linked through the scene alone (P4.17, D123).
+pub use ferroan_scripting::{HostSay, RegionNote, RegionSink};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
@@ -179,6 +184,7 @@ pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
+pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
