@@ -24,8 +24,8 @@
 //! [`ShapeStore::create_compound_shape`] (the compound a linkset builds),
 //! [`ShapeStore::create_hull_compound_shape`] and
 //! [`ShapeStore::get_shape_volume`], with `AddShapeRef` and
-//! `ReleaseShape`'s reference count (P3.3e, Q391). The region scene wires
-//! them into prim placement in the cook rows (P3.71, Q134, Q142); this
+//! `ReleaseShape`'s reference count (P3.3e, Q391). The region scene will
+//! wire them into prim placement in the cook rows (P3.71, Q134, Q142); this
 //! module ports them and proves the cooked volume bits against
 //! `fixtures/jolt-record/hull-cells.txt`.
 //!
