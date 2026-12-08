@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records two runs:
+// pumped by hand. It records three runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -12,10 +12,14 @@
 //   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
 //                mixed with timer and on_rez): which posts were queued, which
 //                were dropped, and the queue the script is left with.
+//   detect.txt   P4.5's detect script (P4.19a): a touch through the scene's own
+//                grab path and the script's own link message, and the detect
+//                record each posted event carries, beside what the script's
+//                llDetected* getters read of it.
 //
-// digest.txt is SHA-256 of default.txt and flood.txt joined. --yengine stands
-// YEngine up first, as a region running both engines does; the files must not
-// change.
+// digest.txt is SHA-256 of default.txt, flood.txt and detect.txt joined.
+// --yengine stands YEngine up first, as a region running both engines does; the
+// files must not change.
 
 using System.Collections;
 using System.Globalization;
@@ -51,11 +55,44 @@ internal static class Program
     private static readonly Vector3 NearAt = new(12.5f, 50f, 23f);
     private static readonly Vector3 FarAt = new(100f, 200f, 23f);
 
+    // The detect run's toucher (P4.19a): a presence the scene knows, so the touch
+    // record's key and owner are its agent id and its name and group are the
+    // presence's (Helpers.cs Populate, PhloxEngine.cs BuildTouchDetectParams).
+    private static readonly UUID ToucherId = new("00000000-0000-0000-0000-000000005555");
+    private static readonly Vector3 ToucherAt = new(12.5f, 45f, 23f);
+
     private const string FloodScript =
         "default\n{\n    state_entry()\n    {\n        llSleep(600.0);\n    }\n"
         + "    touch_start(integer n)\n    {\n    }\n"
         + "    timer()\n    {\n    }\n"
         + "    on_rez(integer p)\n    {\n    }\n}\n";
+
+    // P4.5's detect script (P4.19a): what a touch carries and what a link message
+    // carries. touch_start reads index 0 of the one record the touch posted; the
+    // script then messages itself, and link_message reads index 0 of the empty
+    // array the message posted, which is out of range (GetDetect, LSLSystemAPI.cs
+    // 5196-5211, answers TOUCH_INVALID_FACE and TOUCH_INVALID_TEXCOORD there).
+    private const string DetectScript =
+        "// P4.5's detect script: what a touch carries and what a link message carries.\n"
+        + "default\n{\n"
+        + "    touch_start(integer num_detected)\n    {\n"
+        + "        llSay(0, \"touch key \" + llDetectedKey(0));\n"
+        + "        llSay(0, \"touch owner \" + llDetectedOwner(0));\n"
+        + "        llSay(0, \"touch linknum \" + (string)llDetectedLinkNumber(0));\n"
+        + "        llSay(0, \"touch face \" + (string)llDetectedTouchFace(0));\n"
+        + "        llSay(0, \"touch st \" + (string)llDetectedTouchST(0));\n"
+        + "        llSay(0, \"touch uv \" + (string)llDetectedTouchUV(0));\n"
+        + "        llMessageLinked(LINK_SET, 257, \"detect\", NULL_KEY);\n"
+        + "    }\n"
+        + "    link_message(integer sender_num, integer num, string str, key id)\n    {\n"
+        + "        llSay(0, \"link face \" + (string)llDetectedTouchFace(0));\n"
+        + "        llSay(0, \"link st \" + (string)llDetectedTouchST(0));\n"
+        + "        llSay(0, \"link uv \" + (string)llDetectedTouchUV(0));\n"
+        + "        llSay(0, \"link key \" + llDetectedKey(0));\n"
+        + "        llSay(0, \"link owner \" + llDetectedOwner(0));\n"
+        + "        llSay(0, \"link linknum \" + (string)llDetectedLinkNumber(0));\n"
+        + "    }\n"
+        + "}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
@@ -93,10 +130,12 @@ internal static class Program
 
         string defaults;
         string flood;
+        string detect;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
+            detect = RunDetect(revision, yengine);
         }
         catch (Exception e)
         {
@@ -107,12 +146,15 @@ internal static class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).ToArray())) + "\n";
+        byte[] detectBytes = utf8.GetBytes(detect);
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(detectBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
             ("flood.txt", floodBytes),
             ("flood.lsl", utf8.GetBytes(FloodScript)),
+            ("detect.txt", detectBytes),
+            ("detect.lsl", utf8.GetBytes(DetectScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -374,6 +416,108 @@ internal static class Program
         return sb.ToString();
     }
 
+    // ── The detect record ─────────────────────────────────────────────────────
+
+    // P4.19a: the P4.5 detect script on Phlox. A touch goes through the scene's own
+    // grab path, so the engine builds the detect record itself (BuildTouchDetectParams
+    // and ConvertDetectParams, PhloxEngine.cs 1168-1189 and 2477-2510); the script's
+    // llMessageLinked posts the link_message with the empty detect array the engine
+    // gives it (LSLSystemAPI.cs 3076-3089). The file carries both layers: what each
+    // posted event holds, and what the script's getters read of it.
+    private static string RunDetect(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        // A presence the scene knows, so BuildTouchDetectParams takes the Populate path:
+        // the record's key and owner are the toucher's agent id, and its name, group and
+        // position come from the presence (Helpers.cs Populate).
+        var presence = SceneHelpers.AddScenePresence(h.Scene, ToucherId);
+        presence.AbsolutePosition = ToucherAt;
+        if (Vector3.Distance(presence.AbsolutePosition, ToucherAt) > 0.01f)
+            throw new InvalidOperationException("toucher " + ToucherId + " is at " + presence.AbsolutePosition + ", not " + ToucherAt);
+        var toucher = (TestClient)presence.ControllingClient;
+
+        // The surface data a viewer's touch carries: the region reads it from the grab's
+        // SurfaceTouchEventArgs, and DetectParams' write-only setter copies it into the
+        // record (Helpers.cs). Null would leave the TOUCH_INVALID defaults; the run gives
+        // real values so the record shows the copy, and the out-of-range link_message reads
+        // show the defaults the row names.
+        var surface = new SurfaceTouchEventArgs
+        {
+            FaceIndex = 2,
+            STCoord = new Vector3(0.25f, 0.75f, 0f),
+            UVCoord = new Vector3(0.5f, 0.25f, 0f),
+        };
+
+        string source = DetectScript;
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the detect script did not finish state_entry: " + h.Diagnose(item));
+
+        // The scene's own touch path: EventManager.TriggerObjectGrab into the engine's
+        // OnObjectGrab (PhloxEngine.cs 1115-1127). PostObjectEvent delivers on a pool
+        // lane, so the run waits for the post to land before any DoWork: the tap then
+        // wraps the event before the scheduler runs it.
+        h.Scene.EventManager.TriggerObjectGrab(part.LocalId, part.LocalId, Vector3.Zero, toucher, surface);
+        if (!tap.PumpUntilPosted(SupportedEventList.Events.TOUCH_START, Cap))
+            throw new InvalidOperationException("the touch was not posted to the script");
+        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.TOUCH_START) && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the touch did not finish: " + h.Diagnose(item));
+
+        // The script's own llMessageLinked posts link_message with an empty detect array;
+        // it arrives on the same pool lane while the touch is still running or just after.
+        if (!tap.PumpUntilPosted(SupportedEventList.Events.LINK_MESSAGE, Cap))
+            throw new InvalidOperationException("the link message was not posted to the script");
+        if (!tap.PumpUntil(() => tap.Finished(SupportedEventList.Events.LINK_MESSAGE) && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the link message did not finish: " + h.Diagnose(item));
+        // A fixed window after it, so an event that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the detect script is " + h.RunStateOf(item));
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
+        Line(sb, "toucher " + ToucherId + " at " + V(ToucherAt));
+        foreach (string e in tap.Log) Line(sb, "event " + e);
+        foreach (PostedEvent evt in tap.Seen())
+        {
+            if (evt.EventType != SupportedEventList.Events.TOUCH_START
+                && evt.EventType != SupportedEventList.Events.LINK_MESSAGE) continue;
+            DetectVariables[] vars = evt.DetectVars ?? Array.Empty<DetectVariables>();
+            Line(sb, "detect " + evt.EventType + " " + vars.Length);
+            for (int i = 0; i < vars.Length; i++)
+            {
+                DetectVariables d = vars[i];
+                Line(sb, "detect " + evt.EventType + " " + i
+                     + " key " + (d.Key ?? "(null)")
+                     + " owner " + (d.Owner ?? "(null)")
+                     + " group " + (d.Group ?? "(null)")
+                     + " linknum " + d.LinkNumber
+                     + " face " + d.TouchFace
+                     + " st " + V3(d.TouchST)
+                     + " uv " + V3(d.TouchUV));
+            }
+        }
+        foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private static void RequireEngines(SchedulerHarness h, bool yengine)
@@ -386,6 +530,9 @@ internal static class Program
     private static void Line(StringBuilder sb, string line) => sb.Append(line).Append('\n');
 
     private static string V(Vector3 v) => F(v.X) + " " + F(v.Y) + " " + F(v.Z);
+
+    /// <summary>A vector as one comma-separated token, so a detect line's fields stay unambiguous.</summary>
+    private static string V3(Vector3 v) => F(v.X) + "," + F(v.Y) + "," + F(v.Z);
 
     private static string F(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
@@ -412,6 +559,7 @@ internal sealed class EventTap
     private readonly MethodInfo m_exeWork;
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
+    private readonly List<PostedEvent> m_order = new();
     private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
 
     public EventTap(SchedulerHarness h, UUID item)
@@ -434,6 +582,51 @@ internal sealed class EventTap
     public bool Finished(SupportedEventList.Events type)
     {
         lock (m_done) return m_done.Any(d => d.Type == type);
+    }
+
+    /// <summary>The events the tap saw, in the order they arrived.</summary>
+    public IReadOnlyList<PostedEvent> Seen()
+    {
+        lock (m_order) return m_order.ToArray();
+    }
+
+    /// <summary>
+    /// Waits until an event of <paramref name="type"/> for the tapped script has landed on the
+    /// scheduler's pending queue, or the tap has already seen it, without running any DoWork.
+    /// A post that arrives while the pump is idle must be waited for before the next pass: the
+    /// tap wraps every pending event just before the scheduler's DoWork, and an event the
+    /// scheduler ran without the tap would never be logged as finished.
+    /// </summary>
+    public bool PumpUntilPosted(SupportedEventList.Events type, TimeSpan cap)
+    {
+        var until = DateTime.UtcNow + cap;
+        while (!Posted(type))
+        {
+            if (DateTime.UtcNow >= until) return false;
+            Thread.Sleep(1);
+        }
+        return true;
+    }
+
+    private bool Posted(SupportedEventList.Events type)
+    {
+        lock (m_order)
+        {
+            foreach (PostedEvent evt in m_order)
+                if (evt.EventType == type) return true;
+        }
+        object queue = m_pending.GetValue(m_exe)!;
+        lock (queue)
+        {
+            foreach (object pe in (IEnumerable)queue)
+            {
+                var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
+                if (item != m_item) continue;
+                var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
+                if (evt.EventType == type) return true;
+            }
+        }
+        return false;
     }
 
     public bool PumpUntil(Func<bool> done, TimeSpan cap)
@@ -480,6 +673,7 @@ internal sealed class EventTap
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
                 if (item != m_item || !m_seen.Add(evt)) continue;
+                lock (m_order) m_order.Add(evt);
                 Action earlier = evt.Completed;
                 evt.Completed = () =>
                 {

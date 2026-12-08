@@ -253,10 +253,11 @@ mod tests {
     fn the_flood_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let detect = include_str!("../../../fixtures/script-oracle/detect.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}").as_bytes()),
+            sha256(format!("{defaults}{text}{detect}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
