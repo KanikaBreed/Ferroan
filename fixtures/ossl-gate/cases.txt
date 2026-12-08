@@ -73,6 +73,17 @@ admins none
 presence none
 construct-error
 end
+case garbage-owner-boolean
+ini [OSSL]\nPermissionErrorToOwner = 1\n
+host 00000000-0000-0000-0000-000000000001 12.5 40 23
+item none
+land none
+estate 00000000-0000-0000-0000-000000000000 none
+gridgods none
+admins none
+presence none
+construct-error
+end
 case threat-Low
 ini [OSSL]\nOSFunctionThreatLevel = Low\n
 host 00000000-0000-0000-0000-000000000001 12.5 40 23

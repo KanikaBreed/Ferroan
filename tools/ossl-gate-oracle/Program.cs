@@ -203,6 +203,9 @@ internal static class Program
         yield return CaseSensitiveSection();
         // A garbage boolean is rejected by the constructor.
         yield return GarbageBoolean();
+        // PermissionErrorToOwner is read by the same Nini GetBoolean, so a
+        // value that is neither true nor false is rejected there too.
+        yield return GarbageOwnerBoolean();
         // The OSFunctionThreatLevel words, including the missing Nuisance case.
         yield return ThreatWord("Low", "Low");
         yield return ThreatWord("VeryHigh", "VeryHigh");
@@ -305,6 +308,13 @@ internal static class Program
     {
         Id = "garbage-boolean",
         Ini = "[OSSL]\nAllowOSFunctions = yes\n",
+        ExpectConstructError = true,
+    };
+
+    private static Case GarbageOwnerBoolean() => new()
+    {
+        Id = "garbage-owner-boolean",
+        Ini = "[OSSL]\nPermissionErrorToOwner = 1\n",
         ExpectConstructError = true,
     };
 

@@ -1350,20 +1350,31 @@ mod tests {
 
     #[test]
     fn a_line_stops_at_its_entry_bound() {
-        // One UUID plus 300 junk entries: the bound drops the entries past
-        // 256, the UUID still grants, and the verdict holds.
-        let mut line = String::from("00000000-0000-0000-0000-000000000001");
-        for _ in 0..300 {
-            line.push_str(",junk");
-        }
-        let gate = gate_from(&format!("[OSSL]\nAllow_osTest = {line}\n"));
         let context = caller(id(HOST_TEXT));
+        // A granting UUID past the entry bound is dropped with it, so no
+        // OWNERUUID flag is set and the line refuses with the pin's text.
+        // Raising or removing the bound reads the UUID and grants instead,
+        // so this observes both the bound and its readout.
+        let mut past = String::new();
+        for _ in 0..OSSL_LIST_ENTRIES {
+            past.push_str("junk,");
+        }
+        past.push_str(HOST_TEXT);
+        let gate = gate_from(&format!("[OSSL]\nAllow_osTest = {past}\n"));
+        match gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld) {
+            Err(OsslError::Denied { message }) => {
+                assert_eq!(message, "osTest disabled in region configuration")
+            }
+            other => panic!("{other:?}"),
+        }
         assert!(
-            gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld)
-                .is_ok()
+            ferroan_diag::metrics()
+                .contains("ferroan_limit_hits_total{limit=\"ossl.list-entries\",action=\"drop\"}"),
+            "the entry bound must report its drop"
         );
-        // A junk entry inside the bound sets no flag but keeps the others.
-        let gate = gate_from("[OSSL]\nAllow_osTest = 00000000-0000-0000-0000-000000000001,junk\n");
+        // A UUID inside the bound is read and grants; trailing junk sets no
+        // flag but keeps the grant.
+        let gate = gate_from(&format!("[OSSL]\nAllow_osTest = {HOST_TEXT},junk,junk\n"));
         assert!(
             gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld)
                 .is_ok()
