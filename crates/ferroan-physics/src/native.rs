@@ -1247,9 +1247,10 @@ impl RegionScene {
     /// the previous shape handle once the new body holds the new shape
     /// (`ReleaseShape` 1997-2014). A cook that fails leaves the held terrain in
     /// place, as the C# cook throws before the body swap. A body the engine
-    /// refuses leaves no terrain and is reported; the refusal of a swap that
-    /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
-    /// `pad_heightfield` stores.
+    /// refuses leaves no terrain and is reported, and the previous shape pair is
+    /// released either way, as Pin9 releases `_terrainShape` after the swap
+    /// attempt; the refusal of a swap that cannot allocate is `physics.max-bodies`
+    /// (P3.63). The pad is the one `pad_heightfield` stores.
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
@@ -1264,7 +1265,10 @@ impl RegionScene {
         // ref each. A held terrain body and its two shapes are removed and
         // destroyed here once the new body is created; the new shapes are stored
         // on this scene until the next swap or `Drop`. On a failed cook nothing
-        // is touched; on a refused body both new shapes are destroyed here.
+        // is touched; on a refused body both new shapes are destroyed here, and
+        // the previous pair is released as well because its body is already
+        // removed, as the C# scene releases the previous shape after the swap
+        // attempt either way.
         // Lifetime: the old body is removed before its shapes are destroyed, so
         // no step or query reaches either afterwards.
         // Threading: the physics thread holds `system_lock`, so no `Update2`,
@@ -1315,6 +1319,17 @@ impl RegionScene {
                 Err(error) => {
                     JPH_Shape_Destroy(wrapper);
                     JPH_Shape_Destroy(inner);
+                    // The refused attempt still released the previous pair, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` after the
+                    // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
+                    // the old body is removed above, so the old wrapper and inner
+                    // shape have no holder left and `Drop` cannot reach them.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
                     return Err(error);
                 }
             }
