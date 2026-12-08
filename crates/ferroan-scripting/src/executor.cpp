@@ -2209,6 +2209,10 @@ struct PermsRecord : SayRecord {
     uint64_t dropped_events = 0;
     int32_t take_controls_bit = 0; // PERMISSION_TAKE_CONTROLS
     int32_t debug_channel = 0; // DEBUG_CHANNEL
+    // A run_time_permissions dispatch that did not finish inside its slices
+    // leaves the handler mid-run; the session refuses further answers, as
+    // nothing may be dispatched on top of an unfinished handler.
+    bool unfinished = false;
 };
 
 // One say the session log keeps. The text is the script's own, cut as the pin
@@ -2629,6 +2633,10 @@ int dispatch_run_time_permissions(PermsSession &session, int32_t mask, char *err
         return 1;
     }
     if (result.status != HandlerRunStatus::Ok && result.status != HandlerRunStatus::NotRun) {
+        // The handler is mid-run - preempted past the slices, or a state
+        // change this session does not pump. Seal the session: a later answer
+        // must not dispatch on top of an unfinished handler.
+        record.unfinished = true;
         write_cstr(err, err_cap, "run_time_permissions did not finish");
         return 1;
     }
@@ -2768,6 +2776,10 @@ extern "C" int ferroan_executor_perms_answer(FerroanPerms *handle, const char *g
     }
     if (record.bad) {
         write_cstr(err, err_cap, "a permission call took a bad argument");
+        return 1;
+    }
+    if (record.unfinished) {
+        write_cstr(err, err_cap, "the session's last run_time_permissions did not finish");
         return 1;
     }
     if (!record.question_pending) {

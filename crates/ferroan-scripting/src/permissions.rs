@@ -438,6 +438,74 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The thread's two session guards: an id it already holds is refused,
+    /// and an answer to an id it does not hold — never opened or closed — is
+    /// refused as one for a session that is not open.
+    #[test]
+    fn the_thread_refuses_a_duplicate_id_and_an_answer_to_a_closed_session() {
+        let script = b"default { state_entry() { llSay(0, \"x\"); } }";
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .open_permissions(15, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        let err = thread
+            .open_permissions(15, script, TEST_TASK, TEST_OWNER)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "script is already open");
+        let err = thread
+            .answer_permissions(99, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "script is not open");
+        assert!(thread.close_permissions(15).unwrap());
+        let err = thread
+            .answer_permissions(15, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "script is not open");
+        thread.stop().unwrap();
+    }
+
+    /// A `run_time_permissions` that does not finish inside the dispatch's
+    /// slices seals the session: the handler is mid-run, and a later answer
+    /// must not dispatch on top of an unfinished handler. The handler never
+    /// returns, so the true preemption path runs - every slice's run window
+    /// expires and the handler comes back preempted eight times. (The loop
+    /// variable is declared before the loop: the engine's grammar takes no
+    /// declaration in a for initializer.)
+    #[test]
+    fn a_run_time_permissions_that_does_not_finish_seals_the_session() {
+        let script = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        integer i = 0;
+        while (1) { i = i + 1; }
+    }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .open_permissions(14, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        let err = thread
+            .answer_permissions(14, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "run_time_permissions did not finish");
+        // The session is sealed: the second answer is refused without
+        // dispatching on the unfinished handler.
+        let err = thread
+            .answer_permissions(14, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            "the session's last run_time_permissions did not finish"
+        );
+        assert!(thread.close_permissions(14).unwrap());
+        thread.stop().unwrap();
+    }
+
     /// The host-supplied key is bounded before it is copied: a task key past
     /// [`PERMS_KEY_BYTES`] is refused with the Rust-side reason — the shim's
     /// own rejection text is different, so the equality pins the refusal to
