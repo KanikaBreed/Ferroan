@@ -115,9 +115,8 @@ use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
-    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair,
-    run_script,
+    MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
+    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -452,7 +451,10 @@ impl fmt::Display for ScheduleError {
                 f,
                 "script thread already holds {REGION_HELD} loaded scripts"
             ),
-            Self::Perms => write!(f, "script thread holds {PERMS_SESSIONS} permission sessions"),
+            Self::Perms => write!(
+                f,
+                "script thread holds {PERMS_SESSIONS} permission sessions"
+            ),
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
             Self::Chunk => f.write_str("script chunk is too long"),

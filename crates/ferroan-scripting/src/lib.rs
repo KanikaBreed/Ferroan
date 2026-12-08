@@ -102,8 +102,7 @@ pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
     MemoryHost, MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun,
-    QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS, admit_source_len,
 };
 
 pub use error::Failure;
