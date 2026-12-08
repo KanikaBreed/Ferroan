@@ -46,7 +46,7 @@ pub const DEFAULT_BUDGET_MS: f64 = 30.0;
 pub const CLOCK_FREQUENCY: i64 = 1_000;
 
 /// `PhysicsBackendSettings.DefaultRayCastSimulatorBudgetMs` (`IPhysicsBackend.cs` 1139).
-const DEFAULT_SIMULATOR_BUDGET_MS: f32 = 5.0;
+pub(crate) const DEFAULT_SIMULATOR_BUDGET_MS: f32 = 5.0;
 
 /// `JoltScene.RayClipMargin`, `RayClipMinZ` and `RayClipMaxZ` (2409–2413).
 const RAY_CLIP_MARGIN: f32 = 8.0;
@@ -214,10 +214,17 @@ pub(crate) fn cast(
     ) else {
         return queue_miss();
     };
-    closest(hits[..found.kept].iter().map(|hit| CameraHit {
+    closest(hits[..found.kept].iter().map(|hit| shaped(hit, from)))
+}
+
+/// `CastAll`'s `ContactResult` shaping (`JoltScene.cs` 2437–2446): the depth
+/// is the distance from the caller's start, and the `ConsumerID` is the struck
+/// child of a welded linkset where the ray hit one, else the body's part. The
+/// arrival ray's cast (`landing_ray.rs`) shapes its hits the same way; the
+/// camera fixtures (`camera-linkset`) pin the child branch.
+pub(crate) fn shaped(hit: &crate::native::SceneRayHit, from: f32) -> CameraHit {
+    CameraHit {
         depth: from + hit.distance,
-        // `ConsumerID`: the struck child of a welded linkset, else the
-        // body's part (`JoltScene.cs` 2440–2445).
         id: if hit.child_user_data != 0 {
             hit.child_user_data
         } else {
@@ -225,12 +232,13 @@ pub(crate) fn cast(
         },
         position: hit.point,
         normal: hit.normal,
-    }))
+    }
 }
 
 /// `CastAll`'s checks, the unit direction and `ClipRay` (2421–2432). Returns
-/// the clipped start, the unit direction and `[from, to]`.
-fn clipped(ray: &CameraRay) -> Option<([f32; 3], [f32; 3], f32, f32)> {
+/// the clipped start, the unit direction and `[from, to]`. The arrival ray's
+/// cast (`landing_ray.rs`) sends the same `CastAll` port.
+pub(crate) fn clipped(ray: &CameraRay) -> Option<([f32; 3], [f32; 3], f32, f32)> {
     let CameraRay {
         origin,
         direction,

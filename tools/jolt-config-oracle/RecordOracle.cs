@@ -168,6 +168,7 @@ static partial class RecordOracle
         manifest.Append("camera-bounce").Append('\n');
         manifest.Append("camera-tip").Append('\n');
         manifest.Append("camera-unlink").Append('\n');
+        manifest.Append("landing-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -233,6 +234,9 @@ static partial class RecordOracle
         string cameraUnlink = CameraUnlinkText();
         RejectMachinePaths(cameraUnlink, reference);
         File.WriteAllText(Path.Combine(directory, "camera-unlink.txt"), cameraUnlink);
+        string landingRay = LandingRayText();
+        RejectMachinePaths(landingRay, reference);
+        File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
     }
 
 

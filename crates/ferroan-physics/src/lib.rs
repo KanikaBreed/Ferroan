@@ -98,6 +98,7 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+mod landing_ray;
 mod live_flags;
 mod mesh;
 mod mesh_cache;
@@ -173,6 +174,11 @@ pub use hull_cells::{
 pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
+};
+pub use landing_ray::{
+    Arrival, Landing, LandingHit, LANDING_FILTER_BITS, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
+    PHYS_SEARCH_HEIGHT, PHYS_SKIP_GAP_DELTA, TELEPORT_VIA_HG_LOGIN, TELEPORT_VIA_LOCATION,
+    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, arrival_landing,
 };
 pub use live_flags::{
     collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
