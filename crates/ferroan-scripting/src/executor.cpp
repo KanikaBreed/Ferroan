@@ -1963,3 +1963,276 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
     std::lock_guard<std::mutex> guard(quanta_mutex());
     delete reinterpret_cast<QuantaSession *>(handle);
 }
+
+// ---------------------------------------------------------------------------
+// Test-only conformance host (P4.28a1).
+//
+// The functions in this section are ported from tests/SLConformance.test.cpp
+// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. That file's
+// notice: "This file is part of the Luau programming language and is licensed
+// under MIT License; see LICENSE.txt for details". The tree is MIT, named by
+// its LICENSE.txt (NOTICE.md). These run only for the conformance cases of
+// the Phase 4 plan's conformance paragraph, on Ferroan's Executor host
+// through this shim, and are not part of the region host.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ConformanceRecord {
+    std::string result;
+    bool have_result = false;
+};
+
+// The conformance host runs the script above the engine's 128 KiB default.
+// The bare VM ran these scripts with no limit, and the conformance paragraph
+// gives a no-limit script the limit its test used through the script's limit
+// setter. The engine's public setMemoryLimit only lowers (it refuses a value
+// above the current limit, Script.cpp 1163-1172), so the raised limit is the
+// host-configured one: instantiateScript keeps whatever ScriptConfig carries,
+// and a first load keeps it. Measured on this host: slfunctions.lua, the
+// largest of the four, returns OK at 320 KiB and faults at 256 KiB, so 512
+// KiB is the next power of two above the peak with room over it. A script
+// past the limit faults, and the row sees the fault.
+const int kConformanceMemoryLimit = 512 * 1024;
+
+// lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
+// make an integer, so the conformance scripts get this helper. It takes a
+// number, or a decimal string for values a double can't hold.
+int conformance_integer(lua_State *L) {
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        lua_pushinteger64(L, strtoll(lua_tostring(L, 1), nullptr, 10));
+    } else {
+        lua_pushinteger64(L, static_cast<int64_t>(luaL_checknumber(L, 1)));
+    }
+    return 1;
+}
+
+// lua_collectgarbage, SLConformance.test.cpp 147-171.
+int conformance_collectgarbage(lua_State *L) {
+    static const char *const opts[] = {"stop",
+                                       "restart",
+                                       "collect",
+                                       "count",
+                                       "isrunning",
+                                       "step",
+                                       "setgoal",
+                                       "setstepmul",
+                                       "setstepsize",
+                                       nullptr};
+    static const int optsnum[] = {LUA_GCSTOP,
+                                  LUA_GCRESTART,
+                                  LUA_GCCOLLECT,
+                                  LUA_GCCOUNT,
+                                  LUA_GCISRUNNING,
+                                  LUA_GCSTEP,
+                                  LUA_GCSETGOAL,
+                                  LUA_GCSETSTEPMUL,
+                                  LUA_GCSETSTEPSIZE};
+
+    int o = luaL_checkoption(L, 1, "collect", opts);
+    int ex = luaL_optinteger(L, 2, 0);
+    int res = lua_gc(L, optsnum[o], ex);
+    switch (optsnum[o]) {
+    case LUA_GCSTEP:
+    case LUA_GCISRUNNING: {
+        lua_pushboolean(L, res);
+        return 1;
+    }
+    default: {
+        lua_pushnumber(L, res);
+        return 1;
+    }
+    }
+}
+
+// give_uuid, SLConformance.test.cpp 362-371. The doctest REQUIRE lines become
+// script errors, so a check that fails faults the case with a readable
+// message instead of ending the process.
+int give_uuid(lua_State *L) {
+    luaSL_pushuuidstring(L, "12345678-9abc-def0-1234-56789abcdef0");
+    bool compressed = false;
+    const char *uuid = luaSL_checkuuid(L, -1, &compressed);
+    if (!compressed) {
+        luaL_error(L, "give_uuid: the pushed uuid is not compressed");
+    }
+    // Check the in-memory form of the UUID
+    if (std::memcmp(uuid, "\x12\x34\x56\x78\x9a\xbc\xde\xf0\x12\x34\x56\x78\x9a\xbc\xde\xf0", 16) != 0) {
+        luaL_error(L, "give_uuid: the pushed uuid has the wrong in-memory form");
+    }
+    return 1;
+}
+
+// give_quaternion, SLConformance.test.cpp 381-385.
+int give_quaternion(lua_State *L) {
+    luaSL_pushquaternion(L, 1.0, 2.0, 3.0, 4.0);
+    return 1;
+}
+
+// conformance_main wraps the staged main chunk. The bare VM reads the chunk's
+// return value off the resumed thread's stack; the Executor drops it when the
+// handler completes, so the wrapper records the first return value here. A
+// script error longjmps to the resume's protection point, which is how the
+// engine turns it into a fault, as the bare VM's checkStatus fails the case.
+// The wrapper holds no objects with destructors across the call.
+int conformance_main(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_call(L, 0, 1);
+    if (record != nullptr && !record->have_result) {
+        size_t len = 0;
+        const char *text = lua_tolstring(L, -1, &len);
+        if (text != nullptr) {
+            record->result.assign(text, len);
+            record->have_result = true;
+        }
+    }
+    lua_pop(L, 1);
+    return 0;
+}
+
+// The conformance environment. The bare VM opens the libraries, then calls
+// luaSL_set_constant_globals, then registers collectgarbage and integer
+// before the chunk; the test library helpers come from luaopen_ll's testing
+// flag, the same pull CLI/src/Harness.cpp makes. The Executor's openVM runs
+// before this callback, and loadDefaultState leaves LLEvents and LLTimers to
+// the Executor. The shim does not set GL->userdata.
+void populate_conformance(IEnvironment &, lua_State *L) {
+    luaSL_set_constant_globals(L);
+    luaopen_ll(L, true);
+    lua_pop(L, 1);
+    lua_pushcfunction(L, conformance_integer, "integer");
+    lua_setglobal(L, "integer");
+    lua_pushcfunction(L, conformance_collectgarbage, "collectgarbage");
+    lua_setglobal(L, "collectgarbage");
+    lua_pushcfunction(L, give_uuid, "give_uuid");
+    lua_setglobal(L, "give_uuid");
+    lua_pushcfunction(L, give_quaternion, "give_quaternion");
+    lua_setglobal(L, "give_quaternion");
+}
+
+} // namespace
+
+extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+                                            size_t result_cap, size_t *result_len, char *err,
+                                            size_t err_cap) {
+    if (result_len == nullptr) {
+        write_cstr(err, err_cap, "missing conformance record");
+        return 1;
+    }
+    *result_len = 0;
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t asset_len = 0;
+        FreeBuf asset;
+        asset.bytes = luau_compile_asset(text, len, nullptr, 0, &asset_len);
+        if (asset.bytes == nullptr || asset_len == 0) {
+            write_cstr(err, err_cap, "compile failed");
+            return 1;
+        }
+        if (static_cast<unsigned char>(asset.bytes[0]) == 0) {
+            write_err(err, err_cap, asset.bytes + 1, asset_len - 1);
+            return 1;
+        }
+
+        ConformanceRecord record;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_conformance;
+        auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = provisioner->createEnvironment(false, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            return 1;
+        }
+
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = asset_len;
+        image_config.name = "conformance";
+        auto image = provisioner->buildImage(std::move(environment), image_config);
+        if (!image || !image->isValid()) {
+            const char *why = image ? image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            return 1;
+        }
+
+        ScriptConfig script_config;
+        script_config.hostContext = &record;
+        script_config.memoryLimit = kConformanceMemoryLimit;
+        auto script = provisioner->instantiateScript(image, script_config);
+        if (!script || !script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            return 1;
+        }
+
+        // loadDefaultState stages the chunk on the handler thread: the
+        // instance stack holds that thread at 1 and the handler holds the
+        // main closure at 1. Replace it with the recording wrapper and keep
+        // that staged shape, which is what the resume expects.
+        lua_State *instance = script->getInstanceState();
+        lua_State *handler = instance != nullptr ? lua_tothread(instance, 1) : nullptr;
+        if (handler == nullptr || !lua_isfunction(handler, 1)) {
+            write_cstr(err, err_cap, "the staged main is not a function");
+            return 1;
+        }
+        lua_pushcclosure(handler, conformance_main, "conformance_main", 1);
+
+        // The first resume is the staged main. A conformance script is a
+        // straight-line chunk that finishes in one window; the bound stops a
+        // preempted script from spinning this call.
+        RunResult outcome;
+        for (int slice = 0; slice < 8; slice += 1) {
+            RunWindow window(*script, 1.0);
+            outcome = script->resumeEventHandler();
+            if (outcome.status != HandlerRunStatus::Preempted) {
+                break;
+            }
+        }
+
+        if (outcome.status == HandlerRunStatus::Fault) {
+            const char *fault = script->getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (outcome.status != HandlerRunStatus::Ok) {
+            write_cstr(err, err_cap, "conformance script did not finish");
+            return 1;
+        }
+        // A chunk that returns no string leaves the record empty; the bare
+        // VM's REQUIRE(lua_isstring) fails that case, and so does a compare
+        // against the expected result.
+        *result_len = record.result.size();
+        if (!record.have_result || result == nullptr) {
+            return 0;
+        }
+        if (record.result.size() > result_cap) {
+            write_cstr(err, err_cap, "result record exceeds the buffer");
+            return 2;
+        }
+        if (!record.result.empty()) {
+            std::memcpy(result, record.result.data(), record.result.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "conformance script failed");
+        return 1;
+    }
+}

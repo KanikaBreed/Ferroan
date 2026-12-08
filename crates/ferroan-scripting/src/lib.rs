@@ -65,6 +65,9 @@
 //! is not still asleep. A sleep leaves the run queue and returns when the
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
+//! [`ScriptThread::run_conformance`] runs one conformance script on that
+//! thread through the shim's test-only host and records the script's first
+//! return value (P4.28a1).
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! The memory account runs on that thread. Ordinary evaluation installs the
@@ -94,9 +97,9 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ConformanceRun, ExecError, Executor, HostSay, MemoryFault,
+    MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES,
+    START_SAYS, admit_source_len,
 };
 
 pub use error::Failure;

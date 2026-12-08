@@ -1119,6 +1119,68 @@ pub(crate) fn run_quanta(
     })
 }
 
+/// Bytes one conformance result may hold. The say and print records use the
+/// same shape: the length is reported in full, and an overlong record is an
+/// error rather than a cut.
+const CONFORMANCE_RESULT_BYTES: usize = 4096;
+
+/// One conformance script's run (P4.28a1).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConformanceRun {
+    /// The bytes the chunk returned. Empty when the chunk returned no string
+    /// or number; the bare VM's `REQUIRE(lua_isstring)` fails that case, and
+    /// so does a compare against the expected result.
+    pub result: Vec<u8>,
+}
+
+/// Run one conformance script on the Executor host through the shim.
+///
+/// The script thread is the caller. The shim compiles the source with
+/// `luau_compile_asset`, builds the image, instantiates the script and runs
+/// its staged main under the Resident policy, with the test-only helpers of
+/// the conformance paragraph registered. The script's first return value is
+/// the result. A fault is an `ExecError::Engine` carrying the engine's fault
+/// text; the source is bounded by [`CHUNK_BYTES`].
+pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+    bound_source(source)?;
+    let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
+    let mut result_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment, image and script and
+    // frees them before returning. `source` is borrowed for the call.
+    // `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `result` or `err`. The
+    // record the wrapper writes lives in this call's frame.
+    // Threading: the script thread is the caller. The Resident policy checks
+    // the clock on this thread and does not start a watchdog, and no other
+    // thread reaches this environment.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
+    // capacities the shim writes, including the trailing NUL in `err`.
+    let code = unsafe {
+        ferroan_executor_conformance(
+            source.as_ptr(),
+            source.len(),
+            result.as_mut_ptr(),
+            result.len(),
+            &mut result_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 2 || result_len > result.len() {
+        return Err(ExecError::Engine(
+            "result record exceeds the buffer".to_owned(),
+        ));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    result.truncate(result_len);
+    Ok(ConformanceRun { result })
+}
+
 fn message_from(buf: &[u8]) -> String {
     let bytes = CStr::from_bytes_until_nul(buf)
         .map(|text| text.to_bytes())
@@ -1247,6 +1309,15 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_conformance(
+        source: *const u8,
+        len: usize,
+        result: *mut u8,
+        result_cap: usize,
+        result_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_memory_grow(
         source: *const u8,
         len: usize,

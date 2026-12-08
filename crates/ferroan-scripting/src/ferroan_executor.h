@@ -194,6 +194,24 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
+/*
+ * Runs one conformance script (P4.28a1) on the Executor host: the source is
+ * compiled with luau_compile_asset, the image is built, the script is
+ * instantiated and its staged main runs under the Resident policy. The
+ * test-only part of the shim registers integer, collectgarbage, give_uuid and
+ * give_quaternion, and the environment carries the constant globals and the
+ * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
+ * The script's first return value is recorded when it is a string or a
+ * number, and its bytes are written into result: *result_len is the full
+ * length, and the return is 2 when that does not fit result_cap. Returns 0
+ * when the script completed, and 1 when it faulted, did not finish, or the
+ * source or environment was refused, with the text in err when err is
+ * non-null and err_cap is at least 1. The source is not read when len is
+ * above FERROAN_EXECUTOR_CHUNK_BYTES.
+ */
+int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+                                 size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+
 #ifdef __cplusplus
 }
 #endif
