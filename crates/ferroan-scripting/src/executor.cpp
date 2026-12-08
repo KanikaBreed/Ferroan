@@ -784,6 +784,24 @@ void push_parsed(lua_State *L, const ParsedValue &value) {
 // `XMRInstAbstract.cs` 52) — so the value the staged main left tells them
 // apart here: a string value loaded into such a global goes in as a key
 // userdata (`luaSL_pushuuidlstring`, llsl.h 100), keeping the declared type.
+//
+// A null value keeps the staged main's typed default. The pin's restore path
+// can leave null in a slot: `XMRInstCtor.cs` allocates the arrays
+// (`strings = new string[tmpVars.Count]` 863), restores without global
+// initialization (`doGblInit = false` 1105) and installs the decoded arrays
+// (1116), so a stream whose slots are null restores with null and the codec
+// decodes a null string element as `Value::Null` (`store_element`: null
+// becomes the default). The compiled code cannot read nil — `if (k)` raises
+// the type error above, and a concat or cast on a nil string ends the run —
+// so writing the nil would reproduce the failure this function's key path
+// fixes. The staged main already installed the declared type's LSL default
+// for every declared global (`getDefaultValue` LSLCompiler.cpp 530;
+// `init_default_values` builtins.cc 51-58: integer 0, float 0.0, string "",
+// key "" — the `uuid` builtin makes it the uncompressed empty-text key, not
+// NULL_KEY, per the comment at builtins.cc 54-55 — vector <0, 0, 0>,
+// quaternion <0, 0, 0, 1>), and the pin's own initialization path uses
+// those same defaults, so keeping the staged value is the closest typed
+// equivalent of the null the pin holds.
 int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char *err,
                   size_t err_cap) {
     lua_State *L = script.getInstanceState();
@@ -792,6 +810,9 @@ int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char
         return 1;
     }
     for (const ParsedGlobal &global : globals) {
+        if (global.value.kind == 0) {
+            continue; // the null keeps the staged main's typed default
+        }
         if (global.value.kind == 3) {
             lua_getglobal(L, global.name.c_str());
             const bool key_global = lua_touserdatatagged(L, -1, UTAG_UUID) != nullptr;

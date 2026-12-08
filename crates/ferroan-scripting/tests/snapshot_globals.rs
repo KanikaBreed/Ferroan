@@ -550,6 +550,45 @@ default {\n\
     );
 }
 
+/// A null held value keeps the staged main's typed default. The pin's restore
+/// path can leave null in a slot: `XMRInstCtor.cs` allocates the arrays (863),
+/// restores without global initialization (`doGblInit = false` 1105) and
+/// installs the decoded arrays (1116), so a stream whose slots are null
+/// restores with null, and the codec decodes a null string element as
+/// `Value::Null` (`store_element`: null becomes the default). The compiled
+/// code cannot read nil: `if (k)` raises the `lsl.is_key_truthy` type error
+/// (`llsl.cpp` 909-925), and a concat on a nil string ends the run. The shim
+/// therefore keeps the staged main's value for a null entry: an unset `key`
+/// reads as the engine's own default key, which is not NULL_KEY — the
+/// uncompressed empty-text key (`init_default_values`' comment, builtins.cc
+/// 54-55: "Default value is _not_ NULL_KEY, even though you might logically
+/// think that"; the default goes through the `uuid` builtin, `lsl_key_ctor`
+/// llsl.cpp 102-122, into `luaSL_pushuuidlstring` 1231-1253) — so `(string)`
+/// gives "" and `if` is falsy; an unset `string` reads as "" (`getDefaultValue`
+/// LSLCompiler.cpp 530). A nil write ends this run in an engine type error.
+#[test]
+fn a_null_entry_keeps_the_staged_main_default() {
+    let source = b"key gK;\n\
+string gS;\n\
+default {\n\
+    state_entry() {\n\
+        string truthy = \"f\";\n\
+        if (gK) truthy = \"t\";\n\
+        llSay(0, \"k=\" + (string)gK\n\
+              + \";kt=\" + truthy\n\
+              + \";s=\" + gS);\n\
+    }\n\
+}\n";
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&2u32.to_le_bytes());
+    entry(&mut blob, "_ggK", 0, |_| {});
+    entry(&mut blob, "_ggS", 0, |_| {});
+    let thread = ScriptThread::start().unwrap();
+    let (say, _) = thread.run_snapshot_script(source, &blob).unwrap();
+    assert_eq!(say.channel, 0);
+    assert_eq!(String::from_utf8_lossy(&say.message), "k=;kt=f;s=");
+}
+
 #[test]
 fn a_truncated_blob_is_refused() {
     let blob = hand_blob();
