@@ -130,7 +130,8 @@ pub(crate) enum PrimSet {
     /// (`NonFiniteGuard.Rejected`, `JoltPrim.cs` 1297, 1387, 1396, 1441).
     Rejected,
     /// The value equalled the stored one, so nothing ran and nothing woke
-    /// (`SetContactMaterial`'s early return, `JoltPrim.cs` 1413–1415).
+    /// (`SetContactMaterial`, `Density` and `GravModifier`'s early returns,
+    /// `JoltPrim.cs` 1413–1415, 1300 and 1443).
     Unchanged,
     /// `SetMaterial`'s index was outside the table and the call is ignored
     /// (`JoltPrim.cs` 1406–1408).
@@ -460,6 +461,22 @@ mod replay {
             assert_eq!(hex(&line[4]), restitution);
         }
 
+        // An entry that names no placed part is not found, whatever the
+        // index: the preset's table lookup must not swallow it before the
+        // placement check, or the batch count claims a part that does not
+        // exist. The recording has no unplaced prim — C# calls `SetMaterial`
+        // on the prim itself — so this asserts the API contract the other
+        // three setters keep.
+        for input in [8i32, 0] {
+            assert_eq!(
+                physics
+                    .set_scene_prim_presets(vec![(5999, input)])
+                    .expect("presets"),
+                0,
+                "unplaced local with index {input}"
+            );
+        }
+
         // The clamps, in order, each from the last.
         for (value, friction) in [
             (300.0f32, true),
@@ -640,8 +657,36 @@ mod replay {
                     watched_reads(&physics).iter().all(|awake| !*awake),
                     "beat {k} was not the sleep beat"
                 );
+                // An equal density runs nothing: `Density`'s unchanged early
+                // return (`JoltPrim.cs` 1300), the stored value and the mass
+                // stay, and the body stays asleep. These read now, before the
+                // setters below wake their bodies.
+                let density_same = beat("nowake weight density ");
+                assert_eq!(
+                    physics
+                        .set_scene_prim_density(vec![(5208, bits(&density_same[3]))])
+                        .expect("density"),
+                    1
+                );
+                let weight_same = read_one(&physics, 5208);
+                assert_eq!(hex(&density_same[3]), weight_same.sim_density.to_bits());
+                assert_eq!(Some(bits(&density_same[4])), weight_same.mass);
+                assert!(!weight_same.active, "an equal density woke the weight");
+                // An equal gravity multiplier runs nothing either: the same
+                // early return at `JoltPrim.cs` 1443.
+                let grav_same = beat("nowake modulus grav ");
+                assert_eq!(
+                    physics
+                        .set_scene_prim_gravity_modifiers(vec![(5209, bits(&grav_same[3]))])
+                        .expect("gravity"),
+                    1
+                );
+                let modulus_same = read_one(&physics, 5209);
+                assert_eq!(hex(&grav_same[3]), modulus_same.gravity_modifier.to_bits());
+                assert_eq!(hex(&grav_same[4]), modulus_same.gravity_factor.to_bits());
+                assert!(!modulus_same.active, "an equal gravity woke the modulus");
                 // A static slab's new friction wakes the load resting on it.
-                let wake = beat("wake ");
+                let wake = beat("wake slab friction ");
                 assert_eq!(
                     physics
                         .set_scene_prim_friction(vec![(5201, bits(&wake[3]))])
@@ -649,7 +694,7 @@ mod replay {
                     1
                 );
                 // An equal pair runs nothing: the early return, and no wake.
-                let nowake = beat("nowake ");
+                let nowake = beat("nowake slab2 friction ");
                 assert_eq!(
                     physics
                         .set_scene_prim_friction(vec![(5203, bits(&nowake[3]))])

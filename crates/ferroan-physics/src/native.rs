@@ -2140,6 +2140,12 @@ impl RegionScene {
     /// table is ignored and changes nothing. The row runs through
     /// [`Self::set_contact_material`], so an equal row wakes nothing.
     pub(crate) fn set_prim_preset(&mut self, local: u32, material: i32) -> PrimSet {
+        // Placement first, as in the other three setters: an entry that names
+        // no placed part is `Missing` whatever the index is, and the batch
+        // counts must not claim a part that does not exist.
+        if self.stored_actor(local).is_none() {
+            return PrimSet::Missing;
+        }
         let Some((friction, restitution)) =
             crate::materials::preset_material(self.settings.basic_forces, material)
         else {

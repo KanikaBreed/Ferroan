@@ -141,6 +141,26 @@ static partial class RecordOracle
         // once, on the live state.
         void WakePhase()
         {
+            // An equal density and an equal gravity multiplier also run
+            // nothing: the unchanged early returns of `Density` and
+            // `GravModifier` (`JoltPrim.cs` 1300 and 1443), and no wake.
+            // These read first, before the setters below wake their bodies.
+            weight.Density = weight.Density;
+            beats.Append("nowake weight density ").Append(F(weight.Density))
+                .Append(' ').Append(F(MaterialsMass(BodyState(weight).Record)))
+                .Append(' ').Append(OnOff(Awake(weight)))
+                .Append('\n');
+            if (Awake(weight))
+                throw new InvalidOperationException("an equal density woke the weight");
+
+            modulus.GravModifier = modulus.GravModifier;
+            beats.Append("nowake modulus grav ").Append(F(modulus.GravModifier))
+                .Append(' ').Append(F(MaterialsGravityFactor(BodyState(modulus).Record)))
+                .Append(' ').Append(OnOff(Awake(modulus)))
+                .Append('\n');
+            if (Awake(modulus))
+                throw new InvalidOperationException("an equal gravity woke the modulus");
+
             // A static part's new friction wakes what rests on it.
             slab.Friction = 0.9f;
             beats.Append("wake slab friction ").Append(F(0.9f))

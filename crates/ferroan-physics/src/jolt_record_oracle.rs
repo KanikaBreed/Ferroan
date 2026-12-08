@@ -412,6 +412,8 @@ fn drop_recording_keeps_the_pinned_structure() {
         "preset reject grav ",
         "lchild grav ",
         "weld lroot ",
+        "nowake weight density ",
+        "nowake modulus grav ",
         "wake slab friction ",
         "nowake slab2 friction ",
         "child preset 6 ",
