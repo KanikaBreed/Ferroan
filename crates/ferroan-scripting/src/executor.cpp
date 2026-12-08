@@ -27,6 +27,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
                                     bool *is_error);
 
 #include "Luau/BytecodeHeader.h"
+#include "Luau/Common.h"
 #include "Luau/Compiler.h"
 #include "Luau/Executor.h"
 #include "Luau/LSLBuiltins.h"
@@ -2138,17 +2139,23 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     // library and the ares library here. luaopen_base merges into the existing
     // _G — luaL_register finds it under _LOADED["_G"] (laux.cpp) — so the
     // re-open restores getfenv and setfenv exactly as luaL_openlibs leaves
-    // them and re-registers the other base globals to the same functions. It
-    // also puts the base gcinfo and print back over the Executor's
-    // replacements: the bare VM runs those, the Executor replaces them for
-    // per-script accounting, and no conformance case reads either. The
-    // conformance host runs one script per VM, so the VM-wide gcinfo would
-    // report the same script. luaopen_eris registers the global `ares`
+    // them and re-registers the other base globals to the same functions.
+    // The re-open would also put the base gcinfo over the Executor's
+    // per-script replacement (Executor.cpp 44-54 and 74-75), and the Ares
+    // Scavenger case walks the globals and round-trips every function it
+    // finds, gcinfo included (ares_scavenger.lua 69 and 146), so the host
+    // keeps the Executor's binding: the saved gcinfo rides on the stack below
+    // the re-open's own values — luaL_register works at relative indices —
+    // and goes back into the global right after. The re-registered print is
+    // the same base function the environment already carries; nothing in the
+    // Executor replaces print. luaopen_eris registers the global `ares`
     // (persist, unpersist, settings); openVM then sets its strict mode as
     // usual, after this callback. Neither call copies a C function: both are
     // the engine's own openers, declared in lualib.h.
+    lua_getglobal(L, "gcinfo"); // the Executor's per-script replacement
     luaopen_base(L);
     lua_pop(L, 1);
+    lua_setglobal(L, "gcinfo");
     luaopen_eris(L);
     lua_pop(L, 1);
     luaSL_set_constant_globals(L);
@@ -2165,6 +2172,24 @@ void populate_conformance(IEnvironment &, lua_State *L) {
 }
 
 } // namespace
+
+// The pinned suite runs dangerouslyexecuterequiredmodule.lua under both
+// values of FFlag::LuauCoroutineFinally (SLConformance.test.cpp 1038-1045):
+// the flag selects the finish path the yield rejection takes (lcorolib.cpp
+// 666-669, auxsandboxedfinishy versus auxsandboxedfinish) and the coroutine
+// table's shape at VM open (800-814: the `finally` global only under the
+// flag). The flag is a process-wide VM global defined with a false default
+// (lapi.cpp 27), and the engine never sets it — only the pinned test tree's
+// ScopedFastFlag does (ScopedFlags.h assigns FValue<bool>::value and
+// restores it at scope exit). The second configuration therefore runs in
+// its own test process, which sets the flag before the script thread
+// starts; this entry is that set. The extern declaration is the macro the
+// tree's own readers use (lcorolib.cpp 18).
+LUAU_FASTFLAG(LuauCoroutineFinally)
+
+extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
+    FFlag::LuauCoroutineFinally.value = set != 0;
+}
 
 extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
                                             size_t result_cap, size_t *result_len, char *err,

@@ -220,6 +220,21 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
 #ifdef FERROAN_CONFORMANCE
 int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
                                  size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+
+/*
+ * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host
+ * (P4.28a3). The pinned suite runs dangerouslyexecuterequiredmodule.lua
+ * under both values of the flag (tests/SLConformance.test.cpp 1038-1045):
+ * the flag selects the finish path the yield rejection takes and the
+ * coroutine table's shape at VM open. The flag is a process-wide VM global
+ * the engine never sets itself, so the second configuration runs in its own
+ * test process, which sets the flag before the script thread starts.
+ * Nonzero sets, zero clears.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+void ferroan_executor_conformance_coroutine_finally(int set);
 #endif
 
 #ifdef __cplusplus

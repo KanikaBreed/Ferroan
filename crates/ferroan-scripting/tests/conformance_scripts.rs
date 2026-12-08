@@ -36,7 +36,11 @@
 //! `quaternion`, `uuid` and `lljson` are already there. The two the safe
 //! subset withholds — `getfenv` and the global `ares` — the test-only part
 //! re-opens with the engine's own `luaopen_base` and `luaopen_eris`, the
-//! same pull `runConformance`'s `luaL_openlibs` makes. The with-breaks
+//! same pull `runConformance`'s `luaL_openlibs` makes, and the re-open keeps
+//! the Executor's per-script `gcinfo` binding. The require case runs under
+//! both values of `FFlag::LuauCoroutineFinally` the pinned suite runs it:
+//! the engine's default here, and the flag's true value in
+//! `conformance_coroutine_finally.rs`, its own test process. The with-breaks
 //! companion of 1035 and the interrupt-count cases stay on P4.28b.
 
 #![cfg(feature = "conformance")]
@@ -200,18 +204,41 @@ fn llcompat_passes_with_ok() {
 // 556, opened by kSafeLuaLibs), and vector, quaternion, uuid and lljson come
 // from the Executor's environment. The test-only part re-opens the base
 // library, which restores the getfenv the Executor nils (Executor.cpp
-// kGlobalsToRemove), and the ares library, whose kSafeLuaLibs entry is
-// commented out — the pull runConformance's luaL_openlibs makes on the bare
-// VM. The bare VM runs dangerouslyexecuterequiredmodule.lua under both values
-// of FFlag::LuauCoroutineFinally (1038-1045); the host runs it under the
-// engine's default, the flag this build never sets (lapi.cpp 27), one of the
-// two configurations the pinned script proves itself under. Its with-breaks
-// companion (1048) stays on P4.28b.
+// kGlobalsToRemove) while keeping the Executor's per-script gcinfo, and the
+// ares library, whose kSafeLuaLibs entry is commented out — the pull
+// runConformance's luaL_openlibs makes on the bare VM. The bare VM runs
+// dangerouslyexecuterequiredmodule.lua under both values of
+// FFlag::LuauCoroutineFinally (1038-1045); this suite runs the engine's
+// default, the flag this build never sets (lapi.cpp 27), and
+// conformance_coroutine_finally.rs runs the flag's true value in its own
+// process, because the flag is a process-wide VM global and the suite runs
+// its tests in parallel threads of one process. Its with-breaks companion
+// (1048) stays on P4.28b.
 
 /// dangerouslyexecuterequiredmodule (tests/SLConformance.test.cpp 1035).
 #[test]
 fn dangerouslyexecuterequiredmodule_passes_with_ok() {
     runs_ok("dangerouslyexecuterequiredmodule.lua");
+}
+
+/// The control for the coroutine-finally configuration: this suite's process
+/// runs the flag's default, and the VM opens the coroutine library with the
+/// deprecated table when the flag is false (lcorolib.cpp 800-814), so the
+/// table carries no `finally`. The dedicated process's probe asserts the
+/// opposite; together the two probes prove the two checks run in the two
+/// configurations the pinned suite's subcase pair names, and a check that
+/// silently ran the wrong one goes red here.
+#[test]
+fn the_default_configuration_has_no_coroutine_finally() {
+    let mut worker = ScriptThread::start().unwrap();
+    let probe = worker
+        .run_conformance(b"return tostring(type(coroutine.finally))\n")
+        .expect("the coroutine table probe runs");
+    assert_eq!(
+        probe.result, b"nil",
+        "the default configuration must not carry the finally table"
+    );
+    worker.stop().unwrap();
 }
 
 /// Fake require() (tests/SLConformance.test.cpp 1056).
@@ -230,6 +257,47 @@ fn sl_ares_passes_with_ok() {
 #[test]
 fn ares_scavenger_passes_with_ok() {
     runs_ok("ares_scavenger.lua");
+}
+
+/// The host keeps the Executor's per-script `gcinfo` when it re-opens the
+/// base library (the review's second finding). The Ares Scavenger walks the
+/// globals and round-trips every function it finds, `g/gcinfo` included
+/// (ares_scavenger.lua 69 and 146), so the binding the host carries is part
+/// of what the case proves. The two functions are observably different: the
+/// Executor's replacement reports the calling script's used memory in
+/// fractional KiB (Executor.cpp 44-54 and 74-75 — the script's own objects
+/// plus its charged bytecode, Script.cpp 1147-1161), while the base
+/// library's VM-wide `luaB_gcinfo` reports the whole VM's GC count in whole
+/// KiB (lbaselib.cpp 192-196). The review measured 2.38 KiB for the
+/// per-script function on this host and 305 for the VM-wide one; this probe
+/// is smaller than the scavenger, and the bound below sits between the two
+/// measurements with room on both sides. A host that let the re-open's base
+/// `gcinfo` replace the Executor's reports the whole VM and fails it.
+#[test]
+fn the_host_keeps_the_executors_per_script_gcinfo() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(b"return gcinfo()\n")
+        .expect("the gcinfo probe runs");
+    assert!(
+        !run.result.is_empty(),
+        "gcinfo() returned no value: the Executor's per-script function \
+         reports the running script's memory, so an empty record means it \
+         did not find one"
+    );
+    let text = std::str::from_utf8(&run.result).expect("the recorded value is utf-8");
+    let kib: f64 = text.trim().parse().expect("gcinfo() returned a number");
+    assert!(
+        kib > 0.0,
+        "gcinfo() reported {kib}, which is not the probe's used memory"
+    );
+    assert!(
+        kib < 64.0,
+        "gcinfo() reported {kib} KiB: the base library's VM-wide function \
+         replaced the Executor's per-script one (the review measured 305 \
+         KiB for the whole VM on this host)"
+    );
+    worker.stop().unwrap();
 }
 
 // The three review fixes below are regression tests for the pinned rule the
