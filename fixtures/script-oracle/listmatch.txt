@@ -1,0 +1,327 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script e330419becb5e13d345c0a0dc6494e3c544185da4eac2cd534db2da7bcb8edc2
+shoutscript dc8a620d9f41066c867bfea0e00a27e44d6c69ccd86096118efb6f16fbc0ba09
+section values
+nan-source 6c6c4c69737432466c6f6174285b302e30202f20302e305d2c203029
+nan-vector 3c6c6c4c69737432466c6f6174285b302e30202f20302e305d2c2030292c20302e302c20302e303e
+case 1 match-equal-two-empty
+case 1 in match - - i-1
+case 1 shout -
+case 1 out 1
+case 2 match-equal-one-empty
+case 2 in match i1 - i-1
+case 2 shout -
+case 2 out 0
+case 3 match-regex-one-empty
+case 3 in match - i1 i2
+case 3 shout -
+case 3 out 0
+case 4 match-equal-same
+case 4 in match i1,i2,i3 i1,i2,i3 i-1
+case 4 shout -
+case 4 out 1
+case 5 match-equal-value
+case 5 in match i1,i2,i3 i1,i2,i4 i-1
+case 5 shout -
+case 5 out 0
+case 6 match-equal-length
+case 6 in match i1,i2 i1,i2,i3 i-1
+case 6 shout -
+case 6 out 0
+case 7 match-head
+case 7 in match i1,i2,i3 i1,i2 i0
+case 7 shout -
+case 7 out 1
+case 8 match-head-not
+case 8 in match i1,i2,i3 i3,i2 i0
+case 8 shout -
+case 8 out 0
+case 9 match-tail
+case 9 in match i1,i2,i3 i2,i3 i1
+case 9 shout -
+case 9 out 1
+case 10 match-tail-not
+case 10 in match i1,i2,i3 i1,i3 i1
+case 10 shout -
+case 10 out 0
+case 11 match-int-float
+case 11 in match i1 f3f800000 i-1
+case 11 shout -
+case 11 out 0
+case 12 match-float-text
+case 12 in match f3fc00000 f3fc00000 i-1
+case 12 shout -
+case 12 out 1
+case 13 match-nan
+case 13 in match fffc00000 fffc00000 i-1
+case 13 shout -
+case 13 out 0
+case 14 match-vector
+case 14 in match v3f8000004000000040400000 v3f8000004000000040400000 i-1
+case 14 shout -
+case 14 out 1
+case 15 match-rotation
+case 15 in match q0000000000000000000000003f800000 q0000000000000000000000003f800000 i-1
+case 15 shout -
+case 15 out 1
+case 16 match-mixed-types
+case 16 in match i1,s61,v3f8000004000000040400000 i1,s61,v3f8000004000000040400000 i-1
+case 16 shout -
+case 16 out 1
+case 17 match-mixed-wrong-type
+case 17 in match i1,s61,v3f8000004000000040400000 i1,s61,v3f8000004000000040600000 i-1
+case 17 shout -
+case 17 out 0
+case 18 match-key-case
+case 18 in match s31316638616139632d623037312d343234322d383336622d313362376162653064343839 s31314638414139432d423037312d343234322d383336422d313342374142453044343839 i-1
+case 18 shout -
+case 18 out 0
+case 19 match-include-type
+case 19 in match i1,i2 i1,i2 i-2
+case 19 shout -
+case 19 out 0
+case 20 match-regex-shout
+case 20 in match i1,i2 i1,i2 i2
+case 20 shout 536372697074206572726f723a2049575f4d415443485f5245474558206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+case 20 out 0
+case 21 match-count-shout
+case 21 in match i1,i2 i1,i2 i3
+case 21 shout 536372697074206572726f723a2049575f4d415443485f434f554e54206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+case 21 out 0
+case 22 match-count-regex-shout
+case 22 in match i1,i2 i1,i2 i4
+case 22 shout 536372697074206572726f723a2049575f4d415443485f434f554e545f5245474558206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+case 22 out 0
+case 23 includes-int-float
+case 23 in includes i1,i2 f3f800000 i1
+case 23 shout -
+case 23 out 0
+case 24 includes-any-hit
+case 24 in includes i1,i2,i3 i2,i9 i1
+case 24 shout -
+case 24 out 1
+case 25 includes-any-miss
+case 25 in includes i1,i2,i3 i4 i1
+case 25 shout -
+case 25 out 0
+case 26 includes-all-yes
+case 26 in includes i1,i2,i3 i3,i1 i0
+case 26 shout -
+case 26 out 1
+case 27 includes-all-no
+case 27 in includes i1,i2,i3 i3,i4 i0
+case 27 shout -
+case 27 out 0
+case 28 includes-empty-elements
+case 28 in includes i1 - i1
+case 28 shout -
+case 28 out 0
+case 29 includes-empty-src
+case 29 in includes - i1 i0
+case 29 shout -
+case 29 out 0
+case 30 includes-any-2
+case 30 in includes i1,i2 i1,i2 i2
+case 30 shout -
+case 30 out 1
+case 31 includes-nan
+case 31 in includes fffc00000,i1 fffc00000 i1
+case 31 shout -
+case 31 out 1
+case 32 includes-string-case
+case 32 in includes s61,s41 s41 i1
+case 32 shout -
+case 32 out 1
+case 33 reverse-stride-2
+case 33 in reverse i1,i2,i3,i4 i2
+case 33 shout -
+case 33 out 4
+case 33 elem 0 1 33
+case 33 elem 1 1 34
+case 33 elem 2 1 31
+case 33 elem 3 1 32
+case 34 reverse-stride-0
+case 34 in reverse i1,i2,i3,i4 i0
+case 34 shout -
+case 34 out 4
+case 34 elem 0 1 34
+case 34 elem 1 1 33
+case 34 elem 2 1 32
+case 34 elem 3 1 31
+case 35 reverse-stride-negative
+case 35 in reverse i1,i2,i3 i-1
+case 35 shout -
+case 35 out 3
+case 35 elem 0 1 33
+case 35 elem 1 1 32
+case 35 elem 2 1 31
+case 36 reverse-stride-1
+case 36 in reverse i1,i2,i3 i1
+case 36 shout -
+case 36 out 3
+case 36 elem 0 1 33
+case 36 elem 1 1 32
+case 36 elem 2 1 31
+case 37 reverse-stride-whole
+case 37 in reverse i1,i2,i3,i4 i4
+case 37 shout -
+case 37 out 4
+case 37 elem 0 1 31
+case 37 elem 1 1 32
+case 37 elem 2 1 33
+case 37 elem 3 1 34
+case 38 reverse-bad-stride
+case 38 in reverse i1,i2,i3,i4 i3
+case 38 shout 536372697074206572726f723a204572726f723a2073747269646520617267756d656e7420697320332c2062757420736f75726365206c697374206c656e677468206973206e6f7420646976697369626c652062792033
+case 38 out 0
+case 39 reverse-one
+case 39 in reverse i7 i2
+case 39 shout -
+case 39 out 1
+case 39 elem 0 1 37
+case 40 reverse-empty
+case 40 in reverse - i2
+case 40 shout -
+case 40 out 0
+case 41 reverse-mixed
+case 41 in reverse s61,i1,v3f8000004000000040400000,f40200000 i2
+case 41 shout -
+case 41 out 4
+case 41 elem 0 5 3c312e3030303030302c20322e3030303030302c20332e3030303030303e
+case 41 elem 1 2 322e353030303030
+case 41 elem 2 3 61
+case 41 elem 3 1 31
+case 42 remove-mode0-one-run
+case 42 in remove i1,i2,i3,i2,i3,i4 i2,i3 i-1 i0
+case 42 shout -
+case 42 out 1
+case 42 elem 0 1 31
+case 43 remove-mode0-count-1
+case 43 in remove i2,i3,i2,i3 i2,i3 i1 i0
+case 43 shout -
+case 43 out 1
+case 43 elem 0 1 32
+case 44 remove-mode0-count-0
+case 44 in remove i2,i3,i2,i3 i2,i3 i0 i0
+case 44 shout -
+case 44 out 0
+case 45 remove-mode0-tail
+case 45 in remove i1,i2,i3,i4 i3,i4,i5 i-1 i0
+case 45 shout -
+case 45 out 2
+case 45 elem 0 1 31
+case 45 elem 1 1 32
+case 46 remove-mode0-longer-pattern
+case 46 in remove i1,i2,i3 i1,i2,i3,i4 i-1 i0
+case 46 shout -
+case 46 out 0
+case 47 remove-mode0-overlapping
+case 47 in remove i1,i1,i1 i1,i1 i-1 i0
+case 47 shout -
+case 47 out 0
+case 48 remove-mode0-count-spent
+case 48 in remove i9,i2,i3,i2,i3 i2,i3 i1 i0
+case 48 shout -
+case 48 out 2
+case 48 elem 0 1 39
+case 48 elem 1 1 32
+case 49 remove-mode1-count-1
+case 49 in remove i1,i2,i3 i2 i1 i1
+case 49 shout -
+case 49 out 1
+case 49 elem 0 1 31
+case 50 remove-mode1-count-0
+case 50 in remove i1,i2,i3 i2 i0 i1
+case 50 shout -
+case 50 out 2
+case 50 elem 0 1 31
+case 50 elem 1 1 33
+case 51 remove-mode1-all
+case 51 in remove i1,i2,i3 i1,i2,i3 i-1 i1
+case 51 shout -
+case 51 out 0
+case 52 remove-mode-negative-count
+case 52 in remove i1,i2,i3 i9 i-2 i1
+case 52 shout -
+case 52 out 0
+case 53 remove-empty-src
+case 53 in remove - i1 i-1 i0
+case 53 shout -
+case 53 out 0
+case 54 remove-empty-elements
+case 54 in remove i1,i2 - i-1 i1
+case 54 shout -
+case 54 out 2
+case 54 elem 0 1 31
+case 54 elem 1 1 32
+case 55 remove-nan
+case 55 in remove fffc00000,i1 fffc00000 i-1 i1
+case 55 shout -
+case 55 out 1
+case 55 elem 0 1 31
+case 56 remove-string-case
+case 56 in remove s61,s41,s61 s61 i-1 i1
+case 56 shout -
+case 56 out 1
+case 56 elem 0 3 41
+case 57 dupes-strings
+case 57 in dupes s61,s62,s61,s63,s62
+case 57 shout -
+case 57 out 3
+case 57 elem 0 3 61
+case 57 elem 1 3 62
+case 57 elem 2 3 63
+case 58 dupes-one
+case 58 in dupes i7
+case 58 shout -
+case 58 out 1
+case 58 elem 0 1 37
+case 59 dupes-empty
+case 59 in dupes -
+case 59 shout -
+case 59 out 0
+case 60 dupes-mixed-types
+case 60 in dupes i1,f3f800000,s31,i1
+case 60 shout -
+case 60 out 3
+case 60 elem 0 1 31
+case 60 elem 1 2 312e303030303030
+case 60 elem 2 3 31
+case 61 dupes-nan
+case 61 in dupes fffc00000,fffc00000,i1
+case 61 shout -
+case 61 out 2
+case 61 elem 0 2 4e614e
+case 61 elem 1 1 31
+case 62 dupes-vector
+case 62 in dupes v3f8000004000000040400000,v3f8000004000000040400000,v3f8000004000000040800000
+case 62 shout -
+case 62 out 2
+case 62 elem 0 5 3c312e3030303030302c20322e3030303030302c20332e3030303030303e
+case 62 elem 1 5 3c312e3030303030302c20322e3030303030302c20342e3030303030303e
+case 63 dupes-nan-vector
+case 63 in dupes vffc000000000000000000000,vffc000000000000000000000,i1
+case 63 shout -
+case 63 out 3
+case 63 elem 0 5 3c4e614e2c20302e3030303030302c20302e3030303030303e
+case 63 elem 1 5 3c4e614e2c20302e3030303030302c20302e3030303030303e
+case 63 elem 2 1 31
+section shouts
+shout match-regex
+shout match-regex text 536372697074206572726f723a2049575f4d415443485f5245474558206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+shout match-regex wake 15
+shout match-regex runstate Sleeping
+shout match-count
+shout match-count text 536372697074206572726f723a2049575f4d415443485f434f554e54206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+shout match-count wake 15
+shout match-count runstate Sleeping
+shout match-count-regex
+shout match-count-regex text 536372697074206572726f723a2049575f4d415443485f434f554e545f5245474558206e6f7420696d706c656d656e74656420666f722069774d617463684c6973742e
+shout match-count-regex wake 15
+shout match-count-regex runstate Sleeping
+shout reverse-stride
+shout reverse-stride text 536372697074206572726f723a204572726f723a2073747269646520617267756d656e7420697320332c2062757420736f75726365206c697374206c656e677468206973206e6f7420646976697369626c652062792033
+shout reverse-stride wake 15
+shout reverse-stride runstate Sleeping
+shout script kept running yes

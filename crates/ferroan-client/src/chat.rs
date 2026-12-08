@@ -893,10 +893,12 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let listmatch = include_str!("../../../fixtures/script-oracle/listmatch.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
-                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{parse}").as_bytes()
+                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{parse}{listmatch}")
+                    .as_bytes()
             ),
             digest.trim()
         );

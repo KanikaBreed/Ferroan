@@ -80,12 +80,16 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let listmatch = include_str!("../../../fixtures/script-oracle/listmatch.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{text}{int}{int_kill}{parse}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{reset}{text}{int}{int_kill}{parse}{listmatch}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
 

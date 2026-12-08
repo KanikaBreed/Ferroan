@@ -258,11 +258,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let listmatch = include_str!("../../../fixtures/script-oracle/listmatch.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{text}{reset}{permissions}{int}{int_kill}{parse}").as_bytes()
+                format!("{defaults}{text}{reset}{permissions}{int}{int_kill}{parse}{listmatch}")
+                    .as_bytes()
             ),
             digest.trim()
         );
@@ -390,11 +392,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let listmatch = include_str!("../../../fixtures/script-oracle/listmatch.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{permissions}{int}{int_kill}{parse}").as_bytes()
+                format!("{defaults}{flood}{text}{permissions}{int}{int_kill}{parse}{listmatch}")
+                    .as_bytes()
             ),
             digest.trim()
         );
