@@ -617,9 +617,8 @@ fn a_script_above_the_memory_bound_before_resuming_is_refused() {
     // script then allocates nothing during the run, so only the initial
     // charge can catch it.
     let literal = "x".repeat(560_000);
-    let source = format!(
-        "local s = \"{literal}\"\nreturn type(s) == \"string\" and \"OK\" or \"BAD\"\n"
-    );
+    let source =
+        format!("local s = \"{literal}\"\nreturn type(s) == \"string\" and \"OK\" or \"BAD\"\n");
     let started = std::time::Instant::now();
     let error = worker
         .run_conformance(source.as_bytes(), "literal.lua", ConformanceCase::Value)
