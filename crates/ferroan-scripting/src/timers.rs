@@ -219,13 +219,13 @@ mod tests {
                             let queue = rest[at + 1..queue_end].join(" ");
                             let (wake_at, mut at) = wake(rest, queue_end + 1);
                             let mut armed_at = None;
-                            if rest.get(at) == Some(&&"armed-at") {
+                            if rest.get(at).copied() == Some("armed-at") {
                                 let (value, next) = number(rest, at + 1, "armed-at");
                                 armed_at = Some(value as u64);
                                 at = next;
                             }
                             let mut interval = None;
-                            if rest.get(at) == Some(&&"interval") {
+                            if rest.get(at).copied() == Some("interval") {
                                 let (value, next) = number(rest, at + 1, "interval");
                                 interval = Some(value);
                                 at = next;
