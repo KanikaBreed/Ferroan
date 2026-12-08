@@ -73,7 +73,8 @@
 //! `Encoding.UTF8.GetString` replaces each invalid sequence with U+FFFD,
 //! `Uri.EscapeDataString` keeps only `A-Z a-z 0-9 - _ . ~` and escapes every
 //! other character's UTF-8 bytes in uppercase, and `Uri.UnescapeDataString`
-//! on .NET 10 leaves a bad `%` sequence unchanged instead of throwing. The
+//! on .NET 10 leaves a bad `%` sequence unchanged instead of throwing, and
+//! an invalid subpart of a run leaves with the spelling the script wrote. The
 //! `i2ctable` and `c2itable` pair is not a base64 round trip: the encoder
 //! and the decoder are not inverses, and the padding quirks
 //! `llXorBase64Strings` documents are the behaviour (docs/found/Q342.md).
@@ -662,21 +663,28 @@ pub fn escape_url(src: &[u8]) -> Vec<u8> {
 
 /// `llUnescapeURL` (16026): `Uri.UnescapeDataString` with no catch. On .NET
 /// 10 a bad `%` sequence comes back unchanged. Each maximal run of `%XX`
-/// decodes as UTF-8; an invalid subpart of a run leaves as its own `%XX`
-/// text, the way the pin leaves `%FF`, `%C3` and `%2` alone while `%C3%A9`
-/// becomes `é`. A `+` is a `+`. A null is `""`. Nothing throws.
+/// decodes as UTF-8; an invalid subpart of a run leaves as its own original
+/// `%XX` text — the three characters the script wrote, spelling and all, so
+/// `"%aF%65"` says `"%aFe"` — the way the pin leaves `%FF`, `%C3` and `%2`
+/// alone while `%C3%A9` becomes `é`. A `+` is a `+`. A null is `""`. Nothing
+/// throws.
 pub fn unescape_url(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len());
     let mut i = 0usize;
     while i < src.len() {
         if starts_run(src, i) {
             let mut run: Vec<u8> = Vec::new();
+            // The original three characters of each byte of the run, so an
+            // undecodable byte leaves with its own spelling (docs/found/
+            // Q342.md, the review's probe).
+            let mut original: Vec<u8> = Vec::new();
             while starts_run(src, i) {
                 let byte = (hex_value(src[i + 1]) << 4) | hex_value(src[i + 2]);
                 run.push(byte);
+                original.extend_from_slice(&src[i..i + 3]);
                 i += 3;
             }
-            flush_run(&mut out, &run);
+            flush_run(&mut out, &run, &original);
         } else {
             out.push(src[i]);
             i += 1;
@@ -843,15 +851,17 @@ fn hex_value(b: u8) -> u8 {
 }
 
 /// Emits one `%XX` run: the bytes decode as UTF-8, and an invalid subpart
-/// leaves as its own `%XX` text, which is what .NET 10's
-/// `UnescapeDataString` does with `%FF` while decoding `%C3%A9` to `é`.
-fn flush_run(out: &mut Vec<u8>, run: &[u8]) {
+/// leaves as its own original `%XX` text — the three source characters of
+/// each undecodable byte, in `original`, spelling and all. That is what
+/// .NET 10's `UnescapeDataString` does with `%FF` while decoding `%C3%A9`
+/// to `é`, and what the pin's runtime says `"%aF%65"`: `"%aFe"`.
+fn flush_run(out: &mut Vec<u8>, run: &[u8], original: &[u8]) {
     let mut done = 0usize;
     while done < run.len() {
         let rest = &run[done..];
         match std::str::from_utf8(rest) {
-            Ok(text) => {
-                out.extend_from_slice(text.as_bytes());
+            Ok(decoded) => {
+                out.extend_from_slice(decoded.as_bytes());
                 done = run.len();
             }
             Err(err) => {
@@ -865,11 +875,9 @@ fn flush_run(out: &mut Vec<u8>, run: &[u8]) {
                 // `error_len` is `None` only for a sequence cut by the end
                 // of the run, which leaves as its own text as well.
                 let invalid = err.error_len().unwrap_or(rest.len() - valid);
-                for &b in &run[done..done + invalid] {
-                    out.push(b'%');
-                    out.push(HEX_UPPER[(b >> 4) as usize]);
-                    out.push(HEX_UPPER[(b & 0xF) as usize]);
-                }
+                // The undecodable bytes leave with the spelling the script
+                // wrote, not an uppercase re-encoding of them.
+                out.extend_from_slice(&original[done * 3..(done + invalid) * 3]);
                 done += invalid;
             }
         }
@@ -1814,5 +1822,15 @@ mod tests {
         assert_eq!(unescape_url(b"%E0%80%80"), b"%E0%80%80");
         assert_eq!(unescape_url(b"%2525"), b"%25");
         assert_eq!(unescape_url(b"a+b"), b"a+b");
+        // The review's probe: an undecodable byte leaves with its own
+        // spelling while the adjacent valid escape decodes.
+        assert_eq!(unescape_url(b"%aF%65"), b"%aFe");
+        assert_eq!(unescape_url(b"%65%aF"), b"e%aF");
+        // A run cut by the end of the string, and a lowercase valid leading
+        // byte with an invalid continuation, keep the written spelling.
+        assert_eq!(unescape_url(b"%c3"), b"%c3");
+        assert_eq!(unescape_url(b"%c3%28"), b"%c3(");
+        // A lowercase valid run still decodes.
+        assert_eq!(unescape_url(b"%c3%a9"), "\u{E9}".as_bytes());
     }
 }

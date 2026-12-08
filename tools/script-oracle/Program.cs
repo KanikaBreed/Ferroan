@@ -307,6 +307,12 @@ internal static class Program
                 llSay(7, "unesc.uni|" + llUnescapeURL("%C3%A9"));
                 llSay(7, "unesc.ff|" + llUnescapeURL("%FF"));
                 llSay(7, "unesc.plus|" + llUnescapeURL("a+b"));
+                // The review's probe: an undecodable byte leaves with the
+                // spelling the script wrote, while the adjacent valid escape
+                // decodes.
+                llSay(7, "unesc.spelling|" + llUnescapeURL("%aF%65"));
+                llSay(7, "unesc.spelling2|" + llUnescapeURL("%65%aF"));
+                llSay(7, "unesc.spelling3|" + llUnescapeURL("%c3"));
 
                 // The no-sleep xors: the same inputs on both Correct forms.
                 llSay(7, "cor.two|" + llXorBase64StringsCorrect("YWJj", "YWJk"));
