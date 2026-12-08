@@ -254,7 +254,6 @@ pub(crate) fn run_script(
     Ok(HostSay { channel, message })
 }
 
-
 /// One kept region-start session on the script thread.
 ///
 /// The shim keeps the instance the fresh start made, as Phlox keeps the
@@ -1630,16 +1629,16 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
         PURE_TO_UPPER => checked(1, 0).map(|()| Outcome::Str(to_upper(str_at(0)))),
         PURE_TO_LOWER => checked(1, 0).map(|()| Outcome::Str(to_lower(str_at(0)))),
-        PURE_GET_SUB_STRING => checked(1, 2)
-            .map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1)))),
-        PURE_DELETE_SUB_STRING => checked(1, 2)
-            .map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1)))),
+        PURE_GET_SUB_STRING => {
+            checked(1, 2).map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1))))
+        }
+        PURE_DELETE_SUB_STRING => {
+            checked(1, 2).map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1))))
+        }
         PURE_INSERT_STRING => {
             checked(2, 1).map(|()| Outcome::Str(insert_string(str_at(0), int_at(0), str_at(1))))
         }
-        PURE_STRING_TRIM => {
-            checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0))))
-        }
+        PURE_STRING_TRIM => checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0)))),
         PURE_SUB_STRING_INDEX => {
             checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
         }
@@ -1711,12 +1710,8 @@ pub unsafe extern "C" fn ferroan_pure_call(
                 }
             }
         }),
-        PURE_IW_REVERSE_STRING => {
-            checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0))))
-        }
-        PURE_IW_CHAR2INT => {
-            checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0))))
-        }
+        PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
+        PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
         _ => {
             write_err(err, err_cap, "pure call without a function id");

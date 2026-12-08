@@ -439,10 +439,7 @@ fn same_unit(a: u16, b: u16, fold: bool) -> bool {
     // excludes U+017F (long s) from it: the invariant upper of U+017F is
     // `S`, yet the comparison matches it with nothing but itself. Probed
     // over every pair of BMP units on .NET 10 (docs/found/Q341.md).
-    fold
-        && a != 0x017F
-        && b != 0x017F
-        && fold_mapped(a) == fold_mapped(b)
+    fold && a != 0x017F && b != 0x017F && fold_mapped(a) == fold_mapped(b)
 }
 
 /// One unit through .NET's invariant casing — the casing
@@ -985,7 +982,12 @@ mod tests {
         let mut src = vec![b'a'; 2000];
         src.extend_from_slice(&[b'z'; 100]);
         let err = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 0).unwrap_err();
-        assert!(matches!(err, ReplaceError::Over { observed: 2_048_100 }));
+        assert!(matches!(
+            err,
+            ReplaceError::Over {
+                observed: 2_048_100
+            }
+        ));
         // The bound counts only the hits the count replaces: a count of -512
         // replaces the last 512 hits, so the result stays under the cap
         // where count 0 refuses. 100 kept + 1488 pattern units + 512×1024
@@ -1009,7 +1011,12 @@ mod tests {
         assert_eq!(out.len(), 1024 * 1024);
         assert!(out.iter().all(|&byte| byte == b'b'));
         let err = replace_sub_string(&vec![b'a'; 1025], b"a", &rep, 0).unwrap_err();
-        assert!(matches!(err, ReplaceError::Over { observed: 1_049_600 }));
+        assert!(matches!(
+            err,
+            ReplaceError::Over {
+                observed: 1_049_600
+            }
+        ));
     }
 
     /// The pin's checked `Math.Abs` throws `OverflowException` at
@@ -1043,10 +1050,7 @@ mod tests {
         );
         // An empty source or an empty pattern returns the source even at
         // the edge count: the empty-input checks come first, as the pin's.
-        assert_eq!(
-            replace_sub_string(b"", b"a", b"x", i32::MIN).unwrap(),
-            b""
-        );
+        assert_eq!(replace_sub_string(b"", b"a", b"x", i32::MIN).unwrap(), b"");
         assert_eq!(
             replace_sub_string(b"aba", b"", b"x", i32::MIN).unwrap(),
             b"aba"

@@ -116,8 +116,8 @@ use uuid::Uuid;
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
     MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
-    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair,
-    run_script, run_script_says,
+    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    run_script_says,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
