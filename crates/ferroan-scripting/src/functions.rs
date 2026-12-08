@@ -181,18 +181,46 @@ pub fn sub_string_index(source: &[u8], pattern: &[u8]) -> i32 {
     found(&s, &p, 0, false)
 }
 
+/// The largest result [`replace_sub_string`] builds, in UTF-16 code units.
+/// The pin builds it with no cap — `LSLSystemAPI.cs` 15681-15731 appends to
+/// a `StringBuilder` — and the engine's memory limit bounds what a script
+/// holds but not this Rust-side output: two bounded strings drive the match
+/// count times the replacement length past a billion units, 40,000 hits of a
+/// 40,000-unit replacement being 1.6 billion units, and Rust aborts a failed
+/// allocation. Ferroan refuses past this count — the same 1,048,576
+/// `FERROAN_EXECUTOR_CHUNK_BYTES` and `SAY_LIST_BYTES` use — and reports the
+/// refusal on `script.replace-chars` (`docs/LIMITS.md`).
+pub const REPLACE_MAX_CHARS: u64 = 1_048_576;
+
+/// The refusal [`replace_sub_string`] returns past [`REPLACE_MAX_CHARS`]:
+/// `observed` is the length the result would have been, in UTF-16 code
+/// units, and the readout reports it as the value that crossed the cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplaceOver {
+    pub observed: u64,
+}
+
 /// `llReplaceSubString` (15681-15731): a count of 0 replaces every match, a
 /// positive count replaces from the front, a negative count replaces from the
 /// end, and an empty pattern or an empty source returns the source. The
 /// search is ordinal. The pin's `Math.Abs` wraps at `i32::MIN`, which leaves
 /// its skip at 0, so a count of `i32::MIN` replaces every match there too;
 /// the saturating subtraction below gives the same answer. No oracle case
-/// reaches that edge (docs/found/Q341.md).
-pub fn replace_sub_string(src: &[u8], pattern: &[u8], replacement: &[u8], count: i32) -> Vec<u8> {
+/// reaches that edge (docs/found/Q341.md). The result is bounded by
+/// [`REPLACE_MAX_CHARS`]: the length it would be is computed, with
+/// saturating arithmetic, before anything is built, and a result past that
+/// cap comes back as [`ReplaceOver`] instead of an allocation a script can
+/// drive to gigabytes.
+pub fn replace_sub_string(
+    src: &[u8],
+    pattern: &[u8],
+    replacement: &[u8],
+    count: i32,
+) -> Result<Vec<u8>, ReplaceOver> {
     let s = units(src);
     let p = units(pattern);
     if s.is_empty() || p.is_empty() {
-        return src.to_vec();
+        return Ok(src.to_vec());
     }
     let r = units(replacement);
     let mut hits = Vec::new();
@@ -202,9 +230,32 @@ pub fn replace_sub_string(src: &[u8], pattern: &[u8], replacement: &[u8], count:
         pos = at + p.len();
     }
     if hits.is_empty() {
-        return src.to_vec();
+        return Ok(src.to_vec());
     }
-    let mut out = Vec::with_capacity(s.len());
+    // The hits this count replaces: 0 replaces every one, a positive count
+    // the first that many from the front, a negative count the last that
+    // many from the end. `Math.Abs` wraps at `i32::MIN`, whose unsigned
+    // value is past every hit count, so every hit is replaced there too —
+    // the same rule the loop below applies per hit.
+    let replaced = match count {
+        0 => hits.len(),
+        c if c > 0 => (c as usize).min(hits.len()),
+        c => (c.unsigned_abs() as usize).min(hits.len()),
+    };
+    // The length the result would be, before anything is built: the source
+    // text the matches do not cover, plus what every hit adds in its place —
+    // the replacement for a replaced hit, the pattern for one the count
+    // leaves. Saturating, because this product is the unbounded side: the
+    // engine's memory limit bounds the two input strings, not this output.
+    let kept = (s.len() as u64).saturating_sub(hits.len() as u64 * p.len() as u64);
+    let added = (hits.len() as u64 - replaced as u64).saturating_mul(p.len() as u64);
+    let total = kept
+        .saturating_add(added)
+        .saturating_add(replaced as u64 * r.len() as u64);
+    if total > REPLACE_MAX_CHARS {
+        return Err(ReplaceOver { observed: total });
+    }
+    let mut out = Vec::with_capacity(total as usize);
     let mut pos = 0usize;
     for (i, at) in hits.iter().enumerate() {
         out.extend_from_slice(&s[pos..*at]);
@@ -221,7 +272,7 @@ pub fn replace_sub_string(src: &[u8], pattern: &[u8], replacement: &[u8], count:
         pos = at + p.len();
     }
     out.extend_from_slice(&s[pos..]);
-    bytes(&out)
+    Ok(bytes(&out))
 }
 
 /// `llChar` (16027-16034): a negative returns `""`, 0 returns a NUL, and any
@@ -703,10 +754,12 @@ mod ffi {
     use std::ffi::c_char;
     use std::ffi::c_int;
 
+    use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
+
     use super::{
-        PastEnd, char_from_code_point, char_to_int, delete_sub_string, get_sub_string,
-        insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string, string_length,
-        string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+        PastEnd, REPLACE_MAX_CHARS, char_from_code_point, char_to_int, delete_sub_string,
+        get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
+        string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
     };
 
     /// The function ids the shim passes. They match the `FERROAN_PURE_*`
@@ -822,12 +875,35 @@ mod ffi {
                 checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
             }
             PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
-                Outcome::Str(replace_sub_string(
-                    str_at(0),
-                    str_at(1),
-                    str_at(2),
-                    int_at(0),
-                ))
+                match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
+                    Ok(value) => Outcome::Str(value),
+                    Err(over) => {
+                        // The bound refuses before the grow loop, so a
+                        // script cannot drive a multi-gigabyte allocation
+                        // on the script thread. The readout is
+                        // `script.replace-chars`; the script dies with the
+                        // text below, the way the pin's exception stops it
+                        // (the `Outcome::Throw` path). The cap is Ferroan's
+                        // own — the pin builds the result with no cap.
+                        refuse(
+                            SCRIPT_REPLACE_CHARS,
+                            Kind::Hard,
+                            REPLACE_MAX_CHARS,
+                            over.observed,
+                            "script.replace",
+                        );
+                        write_err(
+                            err,
+                            err_cap,
+                            &format!(
+                                "llReplaceSubString: the result would be {} UTF-16 code \
+                                 units, over the {} cap ({})",
+                                over.observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                            ),
+                        );
+                        Outcome::Throw
+                    }
+                }
             }),
             PURE_CHAR => checked(0, 1).map(|()| Outcome::Str(char_from_code_point(int_at(0)))),
             PURE_ORD => checked(1, 1).map(|()| Outcome::Int(ordinal_at(str_at(0), int_at(0)))),
@@ -1042,20 +1118,63 @@ mod tests {
     fn replace_sub_string_counts() {
         let s = b"aXbXcX";
         // count 0 replaces every match.
-        assert_eq!(replace_sub_string(s, b"X", b"__", 0), b"a__b__c__");
+        assert_eq!(replace_sub_string(s, b"X", b"__", 0).unwrap(), b"a__b__c__");
         // A positive count replaces from the front.
-        assert_eq!(replace_sub_string(s, b"X", b"__", 1), b"a__bXcX");
+        assert_eq!(replace_sub_string(s, b"X", b"__", 1).unwrap(), b"a__bXcX");
         // A negative count replaces from the end.
-        assert_eq!(replace_sub_string(s, b"X", b"__", -2), b"aXb__c__");
+        assert_eq!(replace_sub_string(s, b"X", b"__", -2).unwrap(), b"aXb__c__");
         // An empty pattern or an empty source returns the source.
-        assert_eq!(replace_sub_string(b"abc", b"", b"-", 0), b"abc");
-        assert_eq!(replace_sub_string(b"", b"X", b"-", 0), b"");
+        assert_eq!(replace_sub_string(b"abc", b"", b"-", 0).unwrap(), b"abc");
+        assert_eq!(replace_sub_string(b"", b"X", b"-", 0).unwrap(), b"");
         // A missing pattern returns the source.
-        assert_eq!(replace_sub_string(b"abc", b"z", b"-", 3), b"abc");
+        assert_eq!(replace_sub_string(b"abc", b"z", b"-", 3).unwrap(), b"abc");
         // The replacement is empty: the matches go.
-        assert_eq!(replace_sub_string(b"aXbXc", b"X", b"", 0), b"abc");
+        assert_eq!(replace_sub_string(b"aXbXc", b"X", b"", 0).unwrap(), b"abc");
         // A count past the hits replaces what there is.
-        assert_eq!(replace_sub_string(b"aXb", b"X", b"-", 9), b"a-b");
+        assert_eq!(replace_sub_string(b"aXb", b"X", b"-", 9).unwrap(), b"a-b");
+    }
+
+    /// The bound refuses before the grow loop: the length the result would
+    /// be is the kept source text plus what every replaced hit adds, and a
+    /// result past [`REPLACE_MAX_CHARS`] comes back as [`ReplaceOver`] with
+    /// that length, never as an allocation. The pin builds it with no cap
+    /// (docs/found/Q341.md); this is Ferroan's own bound.
+    #[test]
+    fn replace_sub_string_refuses_past_the_output_cap() {
+        // 2000 hits of a 1024-unit replacement in a 2100-unit source: the
+        // result would be 100 kept units plus 2000×1024 replaced units —
+        // 2,048,100, past the cap. The observed value separates this length
+        // from the wrong products: the source length alone (2100), the hits
+        // without the kept tail (2,048,000), or the hits times the pattern
+        // (2000).
+        let mut src = vec![b'a'; 2000];
+        src.extend_from_slice(&[b'z'; 100]);
+        let err = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 0).unwrap_err();
+        assert_eq!(err.observed, 2_048_100);
+        // The bound counts only the hits the count replaces: a count of -512
+        // replaces the last 512 hits, so the result stays under the cap
+        // where count 0 refuses. 100 kept + 1488 pattern units + 512×1024
+        // replacement units = 525,876.
+        let out = replace_sub_string(&src, b"a", &vec![b'b'; 1024], -512).unwrap();
+        assert_eq!(out.len(), 525_876);
+        // A positive count that replaces few enough hits also stays under:
+        // the first 1000 replaced hits carry 1000×1024 units.
+        let out = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 1000).unwrap();
+        assert_eq!(out.len(), 100 + 1000 * 1024 + 1000);
+    }
+
+    /// The bound plus one past it: a result at the cap is kept, one unit
+    /// over refuses. 1024 hits of a 1024-unit replacement is exactly
+    /// 1,048,576 units.
+    #[test]
+    fn replace_sub_string_keeps_a_result_at_the_cap() {
+        let src = vec![b'a'; 1024];
+        let rep = vec![b'b'; 1024];
+        let out = replace_sub_string(&src, b"a", &rep, 0).expect("the cap is kept");
+        assert_eq!(out.len(), 1024 * 1024);
+        assert!(out.iter().all(|&byte| byte == b'b'));
+        let err = replace_sub_string(&vec![b'a'; 1025], b"a", &rep, 0).unwrap_err();
+        assert_eq!(err.observed, 1025 * 1024);
     }
 
     #[test]

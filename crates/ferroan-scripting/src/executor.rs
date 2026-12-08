@@ -1958,6 +1958,38 @@ seen = 1
         assert_say_list_refused(error, SAY_LIST_BYTES, 1_080_000);
     }
 
+    /// The `script.replace-chars` bound through the real path: a script
+    /// driving the match-count-times-replacement product of two strings the
+    /// VM's memory limit allows is refused before the result is built, the
+    /// run dies with the refusal text, and the limit leaves its readout in
+    /// ferroan-diag. The pin builds the same result with no cap
+    /// (`LSLSystemAPI.cs` 15681-15731), so no recording carries this
+    /// refusal; the bound is Ferroan's own.
+    #[test]
+    fn a_replace_past_the_output_cap_is_refused() {
+        // The review's shape: two 40,000-unit strings — 80,000 bytes, well
+        // under the VM's 131,072-byte memory limit — drive 40,000 hits of a
+        // 40,000-unit replacement, 1.6 billion units, past the 1,048,576
+        // cap. The refused call says nothing, and the fault carries the
+        // limit id.
+        let source = b"local s = string.rep(\"a\", 40000)\n\
+                       local r = string.rep(\"b\", 40000)\n\
+                       ll.Say(7, ll.ReplaceSubString(s, \"a\", r, 0))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
+        );
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line.starts_with(
+                "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"}"
+            )),
+            "the replace refusal is not in the metrics"
+        );
+    }
+
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
