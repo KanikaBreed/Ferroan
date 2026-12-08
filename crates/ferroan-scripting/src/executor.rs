@@ -700,13 +700,7 @@ pub(crate) fn lane_answer(
 ) -> Result<(), ExecError> {
     let mut err = [0u8; 512];
     let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
-        Some((key, data)) => (
-            1,
-            key.as_ptr(),
-            key.len(),
-            data.as_ptr(),
-            data.len(),
-        ),
+        Some((key, data)) => (1, key.as_ptr(), key.len(), data.as_ptr(), data.len()),
         None => (0, ptr::null(), 0, ptr::null(), 0),
     };
     // SAFETY:

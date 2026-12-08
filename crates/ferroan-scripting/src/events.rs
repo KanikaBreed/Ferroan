@@ -691,7 +691,11 @@ mod tests {
             .filter(|(name, _)| name.starts_with("async-"))
             .map(|(_, body)| body.as_str())
             .collect();
-        assert_eq!(async_scripts.len(), 8, "the recording's eight async scripts");
+        assert_eq!(
+            async_scripts.len(),
+            8,
+            "the recording's eight async scripts"
+        );
         replay_async_cap(&section_lines("async-cap"), &async_scripts, &mut matched);
 
         // What stays pending Q273, by its recorded line: the pin's parked call names
@@ -924,7 +928,9 @@ mod tests {
             .region_start(item, script, CHANGED_REGION_START, true, sink)
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
-        lane_poll("the parked call to reach the gate", || gate.enter_count() > 0);
+        lane_poll("the parked call to reach the gate", || {
+            gate.enter_count() > 0
+        });
 
         // The parked section: the script is parked in Syscall, the lane holds one
         // call with its deadline still ahead, one service thread runs it, and the
@@ -934,7 +940,11 @@ mod tests {
             match key {
                 "call" => {}
                 "runstate" => {
-                    assert_eq!(value, runstate(&held_state(&thread, item)), "parked runstate");
+                    assert_eq!(
+                        value,
+                        runstate(&held_state(&thread, item)),
+                        "parked runstate"
+                    );
                     matched.push(format!("parked|{line}"));
                 }
                 "outstanding" => {
@@ -1008,7 +1018,10 @@ mod tests {
                 }
                 "runstate" => {
                     assert_eq!(value, "Waiting", "the recorded runstate is Waiting");
-                    assert!(!held_state(&thread, item).lane_parked, "the script is still parked");
+                    assert!(
+                        !held_state(&thread, item).lane_parked,
+                        "the script is still parked"
+                    );
                     matched.push(format!("worker-first|{line}"));
                 }
                 "sweep" => {
@@ -1016,7 +1029,11 @@ mod tests {
                     matched.push(format!("worker-first|{line}"));
                 }
                 "outstanding" => {
-                    assert_eq!(observed, after.outstanding.to_string(), "worker-first {line}");
+                    assert_eq!(
+                        observed,
+                        after.outstanding.to_string(),
+                        "worker-first {line}"
+                    );
                     matched.push(format!("worker-first|{line}"));
                 }
                 other => panic!("unhandled worker-first line: {other}"),
@@ -1092,10 +1109,9 @@ mod tests {
         thread
             .region_start(item, script, CHANGED_REGION_START, true, sink)
             .expect("the deadline-first start opens");
-        lane_poll(
-            "the first call to reach the gate",
-            || first_gate.enter_count() > 0,
-        );
+        lane_poll("the first call to reach the gate", || {
+            first_gate.enter_count() > 0
+        });
 
         // The deadline passes while the gate holds the call: the sweep answers the
         // script with the failure value ("") and it parks in its second call.
@@ -1120,7 +1136,11 @@ mod tests {
         // second call still gets its own name and the late answer never lands.
         first_gate.open();
         lane_poll("the late answer to be handled", || {
-            thread.lane_stats().expect("the stats read").late_answer_dropped > 0
+            thread
+                .lane_stats()
+                .expect("the stats read")
+                .late_answer_dropped
+                > 0
         });
         let runstate_when_late = runstate(&held_state(&thread, item)).to_owned();
         let transcript_late: Vec<String> = notes.lock().expect("lane notes").clone();
@@ -1128,10 +1148,17 @@ mod tests {
         // The second call's own name.
         second_gate.open();
         lane_poll("the second call to deliver", || {
-            notes.lock().expect("lane notes").iter().any(|s| s == "done")
+            notes
+                .lock()
+                .expect("lane notes")
+                .iter()
+                .any(|s| s == "done")
         });
         let transcript: Vec<String> = notes.lock().expect("lane notes").clone();
-        let late_dropped = thread.lane_stats().expect("the stats read").late_answer_dropped;
+        let late_dropped = thread
+            .lane_stats()
+            .expect("the stats read")
+            .late_answer_dropped;
         let answers = transcript.iter().filter(|s| s.starts_with('T')).count();
 
         for line in lines {
@@ -1152,7 +1179,10 @@ mod tests {
                     matched.push(format!("deadline-first|{line}"));
                 }
                 line if line == "said done" => {
-                    assert!(transcript.contains(&"done".to_owned()), "deadline-first said done");
+                    assert!(
+                        transcript.contains(&"done".to_owned()),
+                        "deadline-first said done"
+                    );
                     matched.push(format!("deadline-first|{line}"));
                 }
                 line if line == "late-handled yes" => {
@@ -1172,7 +1202,11 @@ mod tests {
         }
         // The late answer did not land: the transcript was one line when it was
         // handled, and exactly the three says at the end.
-        assert_eq!(transcript_late, vec!["T1 []".to_owned()], "the late answer landed");
+        assert_eq!(
+            transcript_late,
+            vec!["T1 []".to_owned()],
+            "the late answer landed"
+        );
         assert_eq!(
             transcript,
             vec![
@@ -1245,7 +1279,9 @@ mod tests {
         // queued, all 8 scripts parked.
         lane_poll("the async lane to saturate", || {
             let stats = thread.lane_stats().expect("the stats read");
-            stats.async_workers == 6 && stats.async_queued == 2 && stats.parked == 8
+            stats.async_workers == 6
+                && stats.async_queued == 2
+                && stats.parked == 8
                 && gate.enter_count() == 6
         });
         let saturated = thread.lane_stats().expect("the stats read");
@@ -1274,11 +1310,19 @@ mod tests {
             let observed = value.rsplit(' ').next().unwrap_or(value);
             match key {
                 "workers" if value == "6" => {
-                    assert_eq!(value, saturated.async_workers.to_string(), "async-cap workers");
+                    assert_eq!(
+                        value,
+                        saturated.async_workers.to_string(),
+                        "async-cap workers"
+                    );
                     matched.push(format!("async-cap|{line}"));
                 }
                 "queued" if value == "2" => {
-                    assert_eq!(value, saturated.async_queued.to_string(), "async-cap queued");
+                    assert_eq!(
+                        value,
+                        saturated.async_queued.to_string(),
+                        "async-cap queued"
+                    );
                     matched.push(format!("async-cap|{line}"));
                 }
                 "parked" => {

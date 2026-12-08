@@ -507,17 +507,16 @@ impl LaneCore {
             // pin's `m_ServiceSignal.Wait(ServiceThreadIdleMs)`. The idle
             // count brackets the wait, as `ServiceLoop` does.
             self.service_idle.fetch_add(1, Ordering::AcqRel);
-            let (waited, timeout) =
-                match self
-                    .service_signal
-                    .wait_timeout(queue, Duration::from_millis(SERVICE_THREAD_IDLE_MS))
-                {
-                    Ok(pair) => pair,
-                    // The queue mutex is never poisoned across the wait (the
-                    // lane recovers a poison everywhere else), so the guard is
-                    // taken from the poison as it is.
-                    Err(poisoned) => poisoned.into_inner(),
-                };
+            let (waited, timeout) = match self
+                .service_signal
+                .wait_timeout(queue, Duration::from_millis(SERVICE_THREAD_IDLE_MS))
+            {
+                Ok(pair) => pair,
+                // The queue mutex is never poisoned across the wait (the
+                // lane recovers a poison everywhere else), so the guard is
+                // taken from the poison as it is.
+                Err(poisoned) => poisoned.into_inner(),
+            };
             self.service_idle.fetch_sub(1, Ordering::AcqRel);
             queue = waited;
             if timeout.timed_out() && queue.is_empty() && !self.stopping.load(Ordering::Acquire) {
@@ -759,9 +758,7 @@ fn service_worker(core: Arc<LaneCore>) {
     // The pin's `finally`: decrement the live count, and re-kick so a call
     // that landed between the empty check and the decrement is never stranded.
     core.service_workers.fetch_sub(1, Ordering::AcqRel);
-    if !core.stopping.load(Ordering::Acquire)
-        && !lane_lock(&core.service_queue).is_empty()
-    {
+    if !core.stopping.load(Ordering::Acquire) && !lane_lock(&core.service_queue).is_empty() {
         ensure_service_thread(&core);
     }
 }
@@ -779,9 +776,7 @@ fn async_worker(core: Arc<LaneCore>) {
     // The pin's `finally`: decrement, and re-kick so an item that landed
     // between the failed dequeue and the decrement cannot strand.
     core.async_workers.fetch_sub(1, Ordering::AcqRel);
-    if !core.stopping.load(Ordering::Acquire)
-        && !lane_lock(&core.async_queue).is_empty()
-    {
+    if !core.stopping.load(Ordering::Acquire) && !lane_lock(&core.async_queue).is_empty() {
         ensure_async_worker(&core);
     }
 }

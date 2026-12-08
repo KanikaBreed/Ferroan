@@ -901,9 +901,11 @@ fn lane_step(
                 event,
             ) {
                 Ok(()) => held.state.lane_parked = false,
-                Err(error) => fault = Some(LaneFault {
-                    message: error.to_string(),
-                }),
+                Err(error) => {
+                    fault = Some(LaneFault {
+                        message: error.to_string(),
+                    })
+                }
             }
         }
         let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
@@ -1868,7 +1870,8 @@ fn script_main(
         // test-injected clock is moved by hand and stepped with `LaneStep`.
         let deadline_wake = if lane.clock_is_monotonic() {
             let now = region_clock(epoch);
-            lane.earliest_deadline_delta(now).map(|delta| now.saturating_add(delta))
+            lane.earliest_deadline_delta(now)
+                .map(|delta| now.saturating_add(delta))
         } else {
             None
         };
@@ -1975,20 +1978,17 @@ fn script_main(
                                         // cannot take faults the session, as
                                         // a faulted drive leaves nothing
                                         // held.
-                                        match hand_parked_call(
-                                            &mut lane,
-                                            &mut session,
-                                            item,
-                                        ) {
+                                        match hand_parked_call(&mut lane, &mut session, item) {
                                             Ok(LanePark::Handed) => {}
                                             Ok(LanePark::Inline(Ok(outcome))) => {
                                                 // `LaneMode::Never` ran the
                                                 // body inline: store the
                                                 // answer so the next drive
                                                 // resumes the handler.
-                                                let event = outcome.event.as_ref().map(|e| {
-                                                    (e.key.as_slice(), e.data.as_slice())
-                                                });
+                                                let event = outcome
+                                                    .event
+                                                    .as_ref()
+                                                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
                                                 match executor::lane_answer(
                                                     &mut session,
                                                     outcome.value.kind(),
@@ -2001,8 +2001,7 @@ fn script_main(
                                                     }
                                                 }
                                             }
-                                            Ok(LanePark::Inline(Err(fault)))
-                                            | Err(fault) => {
+                                            Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
                                                 lane_fault = Some(fault.message);
                                             }
                                         }
@@ -2515,7 +2514,13 @@ mod tests {
             }\
         }";
         let start = thread
-            .region_start(item(100), source, executor::CHANGED_REGION_START, true, none())
+            .region_start(
+                item(100),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
         assert!(!start.finished, "a parked script has not finished");
@@ -2576,16 +2581,18 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(101), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(101),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         let says = collect_says(&notes, 3);
         assert_eq!(
             says,
-            vec![
-                say(0, b"ask"),
-                say(0, b"got [First User]"),
-                say(0, b"done"),
-            ],
+            vec![say(0, b"ask"), say(0, b"got [First User]"), say(0, b"done"),],
             "the answer did not resume the handler with the value"
         );
         thread.stop().unwrap();
@@ -3825,4 +3832,3 @@ mod tests {
             .collect()
     }
 }
-

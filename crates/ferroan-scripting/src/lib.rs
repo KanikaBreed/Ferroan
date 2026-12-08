@@ -103,9 +103,9 @@ pub use executor::{
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use lane::{
-    ASYNC_WORKERS, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS, SERVICE_THREAD_IDLE_MS,
-    LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode, LaneOutcome,
-    LaneRegistration, LaneStats,
+    ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
+    LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
+    SERVICE_THREAD_IDLE_MS,
 };
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
