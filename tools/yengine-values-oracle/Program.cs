@@ -296,66 +296,136 @@ static int ReceiveFiles(string writtenDir, string outputDir, string[] names, str
     // The input is bounded before the allocation: the manifest at 64 MiB, the
     // case count at 64, and each case's hex at twice the 8 MiB snapshot cap
     // (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
-    // byte. Both file bounds are yengine.values-file-bytes. A row that is null
-    // or has no name or no hex field fails the run before it is measured or
-    // decoded, the way an empty manifest does.
+    // byte. Both file bounds are yengine.values-file-bytes. The manifest comes
+    // from one open stream and the read stops at the cap, so a file that grows
+    // between the check and the read cannot push the bytes past the bound;
+    // the parse stops at the 65th row, so no row past the case cap is ever
+    // allocated. A row that is null or has no name or no hex field fails the
+    // run before it is measured or decoded, the way an empty manifest does,
+    // and a manifest that is not valid JSON fails with the file named instead
+    // of a stack trace.
     const long MaxManifestBytes = 64 * 1024 * 1024;
     const int MaxCases = 64;
     const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
 
     string manifestPath = Path.Combine(writtenDir, "written.json");
-    long manifestBytes = new FileInfo(manifestPath).Length;
-    if (manifestBytes > MaxManifestBytes)
+    byte[] manifest;
+    try
     {
-        Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " is "
-            + manifestBytes + " bytes, past the " + MaxManifestBytes + " byte cap");
+        using var stream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[1 << 16];
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            if (buffer.Length + read > MaxManifestBytes)
+            {
+                Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " is past the "
+                    + MaxManifestBytes + " byte cap");
+                return 1;
+            }
+            buffer.Write(chunk, 0, read);
+        }
+        manifest = buffer.ToArray();
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine("could not read " + manifestPath + ": " + ex.Message);
         return 1;
     }
-    string manifest = File.ReadAllText(manifestPath);
-    var written = JsonSerializer.Deserialize<List<WrittenRow>>(manifest);
-    if (written is null || written.Count == 0)
+
+    var rows = new List<ReceivedRow>();
+    bool closed;
+    try
+    {
+        var json = new Utf8JsonReader(manifest);
+        closed = false;
+        if (!json.Read() || json.TokenType != JsonTokenType.StartArray)
+        {
+            Console.Error.WriteLine(manifestPath + " holds no cases");
+            return 1;
+        }
+        while (json.Read())
+        {
+            if (json.TokenType == JsonTokenType.EndArray)
+            {
+                closed = true;
+                break;
+            }
+            if (rows.Count == MaxCases)
+            {
+                Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " holds more than "
+                    + MaxCases + " cases, past the " + MaxCases + " case cap");
+                return 1;
+            }
+            WrittenRow row;
+            try
+            {
+                row = JsonSerializer.Deserialize<WrittenRow>(ref json);
+            }
+            // The reader's own exception type is not public in the net10.0
+            // reference assemblies, so the truncated case is told from the
+            // runtime type name.
+            catch (JsonException ex) when (ex.GetType().Name == "JsonReaderException")
+            {
+                Console.Error.WriteLine(manifestPath + " is truncated or malformed");
+                return 1;
+            }
+            catch (JsonException)
+            {
+                Console.Error.WriteLine(manifestPath + " holds a row that is not a complete JSON object");
+                return 1;
+            }
+            if (row is null || row.name is null || row.hex is null)
+            {
+                Console.Error.WriteLine(manifestPath + " holds a case without a name or a hex field");
+                return 1;
+            }
+            if (row.hex.Length > MaxBlobHexChars)
+            {
+                Console.Error.WriteLine("yengine.migrate-bytes: " + row.name + " holds "
+                    + row.hex.Length + " hex characters, past twice the 8 MiB snapshot cap");
+                return 1;
+            }
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromHexString(row.hex);
+            }
+            catch (FormatException)
+            {
+                Console.Error.WriteLine(row.name + ": hex is not hex");
+                return 1;
+            }
+            CaseRow received = Receive(row.name, row.refusal, row.lead, names, fields, bytes);
+            rows.Add(new ReceivedRow { name = received.name, text = received.text });
+        }
+    }
+    catch (JsonException ex) when (ex.GetType().Name == "JsonReaderException")
+    {
+        Console.Error.WriteLine(manifestPath + " is truncated or malformed");
+        return 1;
+    }
+    catch (JsonException)
+    {
+        Console.Error.WriteLine(manifestPath + " holds a manifest that is not valid JSON");
+        return 1;
+    }
+    if (!closed)
+    {
+        Console.Error.WriteLine(manifestPath + " is truncated");
+        return 1;
+    }
+    if (rows.Count == 0)
     {
         Console.Error.WriteLine(manifestPath + " holds no cases");
         return 1;
     }
-    if (written.Count > MaxCases)
-    {
-        Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " holds "
-            + written.Count + " cases, past the " + MaxCases + " case cap");
-        return 1;
-    }
-    var rows = new List<ReceivedRow>();
-    foreach (WrittenRow row in written)
-    {
-        byte[] bytes;
-        if (row is null || row.name is null || row.hex is null)
-        {
-            Console.Error.WriteLine(manifestPath + " holds a case without a name or a hex field");
-            return 1;
-        }
-        if (row.hex.Length > MaxBlobHexChars)
-        {
-            Console.Error.WriteLine("yengine.migrate-bytes: " + row.name + " holds "
-                + row.hex.Length + " hex characters, past twice the 8 MiB snapshot cap");
-            return 1;
-        }
-        try
-        {
-            bytes = Convert.FromHexString(row.hex);
-        }
-        catch (FormatException)
-        {
-            Console.Error.WriteLine(row.name + ": hex is not hex");
-            return 1;
-        }
-        CaseRow received = Receive(row.name, row.refusal, row.lead, names, fields, bytes);
-        rows.Add(new ReceivedRow { name = received.name, text = received.text });
-    }
     Directory.CreateDirectory(outputDir);
-    var json = new JsonSerializerOptions { WriteIndented = true };
+    var options = new JsonSerializerOptions { WriteIndented = true };
     File.WriteAllText(
         Path.Combine(outputDir, "received.json"),
-        JsonSerializer.Serialize(new ReceivedFile { runtime = Pins.Runtime, pin = Pins.Pin, cases = rows }, json) + "\n");
+        JsonSerializer.Serialize(new ReceivedFile { runtime = Pins.Runtime, pin = Pins.Pin, cases = rows }, options) + "\n");
     Console.WriteLine(rows.Count + " received");
     return 0;
 }
