@@ -10,3 +10,4 @@ ab6af29c9605efb0721830003f19ca24bc45a3c9879b3c9363c6b8f6cb7144f6  yielded-handle
 a570e9ecc2ebe7ea859254c5fb5eb4240b944d8d2f420d4a702e20dc6ee7a025  yielded-main/exec3.0-ares7.0.sluac
 3fc94823e51dfbb447faffc1ef24500f19735a245eeac27fb97037aaa76ff243  yielded-main/exec3.0-ares7.0.state
 d26562344f2c3a610993b586fe2a1f6ff10543a4598d2c8b395d998a8db2e546  yielded-main/source.lua
+10a919dc991ea4de7f35794becc704f309c91e32bef0f6eff9db27e44b5e4c2d  verify-excerpt.cpp
