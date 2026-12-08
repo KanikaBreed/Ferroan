@@ -2844,6 +2844,28 @@ mod tests {
             assert!(table.first().is_none_or(|t| t.0 <= t.1));
             assert!(table.last().is_none_or(|t| t.1 <= 0x10FFFF));
         }
+        // The decomposition table backs `decompose`'s binary search and its
+        // unchecked slice: the keys must be strictly sorted and the offsets
+        // must cover every slice, or a malformed paste panics the walk on a
+        // key the spot checks below never reach.
+        assert!(
+            DECOMP_KEYS.windows(2).all(|w| w[0] < w[1]),
+            "the decomposition keys are strictly sorted"
+        );
+        assert_eq!(
+            DECOMP_OFF.len(),
+            DECOMP_KEYS.len() + 1,
+            "one offset per key plus the end"
+        );
+        assert!(
+            DECOMP_OFF.windows(2).all(|w| w[0] < w[1]),
+            "the offsets strictly increase, so every slice is non-empty"
+        );
+        assert_eq!(
+            DECOMP_OFF[DECOMP_KEYS.len()] as usize,
+            DECOMP_VALS.len(),
+            "the offsets end exactly at the values"
+        );
         for run in CASE_UP.iter().chain(CASE_LO.iter()) {
             assert!(run.0 <= run.1 && run.1 <= 0x10FFFF);
         }

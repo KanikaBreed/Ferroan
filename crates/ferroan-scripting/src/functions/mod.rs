@@ -307,27 +307,32 @@ pub fn iw_parse_string2_list(
     }
 
     // 16516-16518: separators first, then the kept spacers. The running total
-    // of the delimiter text units is bounded as it is built: each formatted
-    // entry is appended before its length is counted, so one entry's worth of
-    // text past the cap can be allocated before the refusal.
+    // of the delimiter text units is bounded as it is built. A string entry's
+    // text is the string itself, so its units are measured before `display`
+    // copies it and the refusal precedes that copy; the other kinds format to
+    // a few dozen units their grammars bound, and are counted as formatted.
     let mut delimiter_units = 0u64;
     let mut delimiters: Vec<String> = Vec::new();
     for sep in separators.iter().chain(spacers_kept.iter().copied()) {
-        let text = display(sep);
-        delimiter_units += text.encode_utf16().count() as u64;
-        if delimiter_units > PARSE_DELIMITER_UNITS {
-            refuse(
-                SCRIPT_PARSE_DELIMITER_UNITS,
-                Kind::Hard,
-                PARSE_DELIMITER_UNITS,
-                delimiter_units,
-                "script.parse",
-            );
-            return Err(IwParseError::OverBudget {
-                id: SCRIPT_PARSE_DELIMITER_UNITS,
-                observed: delimiter_units,
-            });
-        }
+        let text = match sep {
+            LslValue::Str(value) => {
+                let observed = delimiter_units + value.encode_utf16().count() as u64;
+                if observed > PARSE_DELIMITER_UNITS {
+                    return Err(delimiter_refusal(observed));
+                }
+                delimiter_units = observed;
+                value.clone()
+            }
+            other => {
+                let text = display(other);
+                let observed = delimiter_units + text.encode_utf16().count() as u64;
+                if observed > PARSE_DELIMITER_UNITS {
+                    return Err(delimiter_refusal(observed));
+                }
+                delimiter_units = observed;
+                text
+            }
+        };
         delimiters.push(text);
     }
 
@@ -481,6 +486,23 @@ fn check_result_room(len: usize) -> Result<(), IwParseError> {
         });
     }
     Ok(())
+}
+
+/// The delimiter-budget refusal: reports the hit and builds the error. The
+/// observed value is the running total including the entry that would have
+/// been appended.
+fn delimiter_refusal(observed: u64) -> IwParseError {
+    refuse(
+        SCRIPT_PARSE_DELIMITER_UNITS,
+        Kind::Hard,
+        PARSE_DELIMITER_UNITS,
+        observed,
+        "script.parse",
+    );
+    IwParseError::OverBudget {
+        id: SCRIPT_PARSE_DELIMITER_UNITS,
+        observed,
+    }
 }
 
 /// The source text from a unit offset. A well-formed slice reads back as the
