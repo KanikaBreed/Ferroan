@@ -299,7 +299,7 @@ pub(crate) fn landing_cast(
     let Some(scene) = scene else {
         return Vec::new();
     };
-    // MakeRootAgent's fixed direction: `new(0f, 0f, -1f)` (1562).
+    // MakeRootAgent's fixed direction: `new(0f, 0f, -1f)` (1560).
     let ray = CameraRay {
         origin,
         direction: [0.0, 0.0, -1.0],
@@ -720,7 +720,7 @@ mod tests {
         assert!(outcome.landed, "the middle box lifts the avatar");
     }
 
-    /// The gate, branch by branch (`ScenePresence.cs` 1547–1552).
+    /// The gate, branch by branch (`ScenePresence.cs` 1542–1548).
     #[test]
     fn the_gate_casts_only_when_the_block_allows_it() {
         let hit = || {
