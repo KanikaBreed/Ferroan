@@ -99,7 +99,7 @@ mod tests {
         let mut prims: Vec<(&str, &str, &str, &str)> = Vec::new();
         let mut events: Vec<(String, String)> = Vec::new();
         let mut detects: Vec<(String, String)> = Vec::new();
-        let mut args: Vec<(String, &str, &str, &str, &str)> = Vec::new();
+        let mut args: Vec<(String, &str, &str, &str, &str, &str)> = Vec::new();
         let mut said: Vec<(i64, String)> = Vec::new();
         let mut queues: Vec<(String, String)> = Vec::new();
         for line in text.lines() {
@@ -130,8 +130,7 @@ mod tests {
                     detects.push(((*tag).to_owned(), format!("{name} {count}")))
                 }
                 ["args", tag, name, sender_link, num, str_hex, id] => {
-                    args.push(((*tag).to_owned(), *name, *sender_link, *num, *str_hex));
-                    assert!(looks_like_key(id), "the message id is not a key: {id}");
+                    args.push(((*tag).to_owned(), *name, *sender_link, *num, *str_hex, *id));
                 }
                 ["said", channel, hex] => said.push((channel.parse().unwrap(), text_of(hex))),
                 ["queue", tag, count] => queues.push(((*tag).to_owned(), (*count).to_owned())),
@@ -218,8 +217,13 @@ mod tests {
         // The params both posts carry: the sender's own link number (1, not the
         // child's 2), the num and str the sender sent, and the key it sent,
         // which the sender's source holds as written.
+        let key = "42424242-4242-4242-4242-424242424242";
+        assert!(
+            sender.contains(key),
+            "the sender's source does not hold the key"
+        );
         assert_eq!(args.len(), 2, "the recording holds {} posts", args.len());
-        for (tag, name, sender_link, num, str_hex) in &args {
+        for (tag, name, sender_link, num, str_hex, id) in &args {
             assert_eq!(*name, "LINK_MESSAGE");
             assert!(
                 *tag == "target" || *tag == "plain",
@@ -235,12 +239,8 @@ mod tests {
                 "hello",
                 "the str is not what the sender sent"
             );
+            assert_eq!(*id, key, "the recorded key is not the key the sender sent");
         }
-        let key = "42424242-4242-4242-4242-424242424242";
-        assert!(
-            sender.contains(key),
-            "the sender's source does not hold the key"
-        );
 
         // What the scripts said, in order: the three entries, the sender's
         // report that the call returned, and the target's read of the event's
