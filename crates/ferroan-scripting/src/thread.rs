@@ -156,12 +156,30 @@ const _: () = assert!(REGION_HELD <= RUN_QUEUE && REGION_HELD <= SLEEP_HEAP);
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegionNote {
     /// The `llSay` messages the drive made, in order. Each say is handed
-    /// over once.
+    /// over once. The pin's kill shout rides here too, as the say it is:
+    /// one chat message on [`DEBUG_CHANNEL`], not on channel 0.
     Says(Vec<HostSay>),
     /// A drive the scheduler ran faulted or the engine refused it. The
     /// session closed with it and is no longer held.
     Fault(String),
+    /// The script was killed by an unhandled error, as the pin's
+    /// `TerminateWithError` kills it (`PhloxExecutionScheduler.cs`
+    /// 3452-3476): the session closed with this note and the item is no
+    /// longer held, the pin's shout has already gone over as a
+    /// [`RegionNote::Says`] on [`DEBUG_CHANNEL`], and `message` is the
+    /// engine's error message the pin carries in the shout, its
+    /// `e.Message` (Q336).
+    Killed {
+        /// The engine's error message, the pin's `e.Message`.
+        message: String,
+    },
 }
+
+/// The chat channel the pin routes script error shouts on
+/// (`SlConst.cs` 77, `ShoutError` `LSLSystemAPI.cs` 658-662). A viewer
+/// routes it to the script-error window; the region's chat delivery
+/// carries it once that delivery knows the channel.
+pub const DEBUG_CHANNEL: i32 = 2147483647;
 
 /// Where a held region-start session's notes go: every drive's says, and a
 /// fault the scheduler met. It runs on the script thread, including inside
@@ -269,6 +287,7 @@ enum Command {
     /// `sink` takes every drive's says.
     RegionStart {
         item: Uuid,
+        asset: Uuid,
         source: Receiver<Vec<u8>>,
         change: i32,
         run: bool,
@@ -625,6 +644,9 @@ struct RegionHeld {
     session: RegionSession,
     held_id: u64,
     paused: bool,
+    /// The script asset's UUID, the one the pin's kill shout carries
+    /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
+    asset: Uuid,
     sink: RegionSink,
     state: RegionStart,
 }
@@ -693,6 +715,24 @@ fn report_slice_cap() {
     });
 }
 
+/// The pin's kill shout: `TerminateWithError` speaks
+/// `Script {asset} encountered a problem and was stopped: {message}`
+/// (`PhloxExecutionScheduler.cs` 3475), and `ShoutError` prefixes
+/// `Script error: ` and sends it on [`DEBUG_CHANNEL`]
+/// (`LSLSystemAPI.cs` 658-662). The pin cuts a shout as it cuts chat
+/// (`CapChatBytes`, 1024 bytes, `LSLSystemAPI.cs` 1563); the kill text is
+/// the engine's fixed message beside one key and stays far under the cap,
+/// so the shout is not cut (Q336).
+fn kill_shout(asset: Uuid, message: &str) -> HostSay {
+    HostSay {
+        channel: DEBUG_CHANNEL,
+        message: format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {message}"
+        )
+        .into_bytes(),
+    }
+}
+
 /// One drive of the held session `held_id`, the scheduler's timeslice. A
 /// paused session is not driven. The drive's says go to the sink once, and
 /// the session goes where the drive left it. A sleep's deadline is taken
@@ -703,7 +743,9 @@ fn report_slice_cap() {
 /// the script asked for however long the drives before it ran. A drive
 /// that faults or that the engine refuses hands the says it made before
 /// the fault to the sink, then the reason, closes the session and leaves
-/// the map, as a faulted start leaves nothing held.
+/// the map, as a faulted start leaves nothing held. A drive whose fault is
+/// the pin's `TerminateWithError` kill hands the pin's shout over as the
+/// say it is, then [`RegionNote::Killed`], in the pin's order (Q336).
 fn drive_held(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
@@ -743,7 +785,17 @@ fn drive_held(
                 if !fault.says.is_empty() {
                     (gone.sink)(RegionNote::Says(fault.says));
                 }
-                (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+                if fault.killed {
+                    // The pin's order: the script's own says ran first,
+                    // then TerminateWithError's shout on DEBUG_CHANNEL,
+                    // and the script is stopped with the engine's message
+                    // (Q336).
+                    let message = fault.error.to_string();
+                    (gone.sink)(RegionNote::Says(vec![kill_shout(gone.asset, &message)]));
+                    (gone.sink)(RegionNote::Killed { message });
+                } else {
+                    (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+                }
             }
         }
     }
@@ -1316,6 +1368,11 @@ impl ScriptThread {
     /// starting with this one's, and a fault a later drive meets; it runs on
     /// the script thread, so it must not wait on the caller.
     ///
+    /// `asset` is the script asset's UUID, `TaskInventoryItem.AssetID`. The
+    /// engine does not read it; a kill speaks it in the pin's shout, which
+    /// carries `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475,
+    /// Q336).
+    ///
     /// The started instance is kept by `item` until the thread stops or the
     /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
     /// `ActiveScripts` does not count it. The length is checked before the
@@ -1326,6 +1383,7 @@ impl ScriptThread {
     pub fn region_start(
         &self,
         item: Uuid,
+        asset: Uuid,
         source: &[u8],
         change: i32,
         run: bool,
@@ -1346,6 +1404,7 @@ impl ScriptThread {
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::RegionStart {
             item,
+            asset,
             source: body_rx,
             change,
             run,
@@ -1737,6 +1796,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionStart {
                 item,
+                asset,
                 source,
                 change,
                 run,
@@ -1782,6 +1842,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             session,
                                             held_id,
                                             paused: !run,
+                                            asset,
                                             sink,
                                             state: state.clone(),
                                         },
@@ -1791,9 +1852,18 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 Err(fault) => {
                                     // The says the first drive made before
                                     // the fault are handed on once, then
-                                    // the fault is the start's answer.
+                                    // the fault is the start's answer. A
+                                    // kill hands the pin's shout over as
+                                    // the say it is and then
+                                    // RegionNote::Killed, in the pin's
+                                    // order (Q336).
                                     if !fault.says.is_empty() {
                                         sink(RegionNote::Says(fault.says));
+                                    }
+                                    if fault.killed {
+                                        let message = fault.error.to_string();
+                                        sink(RegionNote::Says(vec![kill_shout(asset, &message)]));
+                                        sink(RegionNote::Killed { message });
                                     }
                                     Err(from_exec(fault.error))
                                 }
@@ -2164,6 +2234,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(341),
+                asset(341),
                 REGION_START_STRINGS,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2211,6 +2282,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
         Uuid::from_u128(id)
     }
 
+    /// One region-start test asset id, apart from every test item id. The
+    /// engine does not read it; a kill test names the asset its recording
+    /// shouts (Q336).
+    fn asset(id: u128) -> Uuid {
+        Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + id)
+    }
+
     /// The longest a test waits for the scheduler loop to hand over a note.
     const NOTE_WAIT: Duration = Duration::from_secs(20);
 
@@ -2242,6 +2320,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             match notes.recv_timeout(NOTE_WAIT) {
                 Ok(RegionNote::Says(more)) => says.extend(more),
                 Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
                 Err(error) => panic!("only {} says arrived: {error}", says.len()),
             }
         }
@@ -2277,6 +2356,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(1),
+                asset(1),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2312,6 +2392,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(2),
+                asset(2),
                 REGION_START_ENTRY_ONLY,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2334,6 +2415,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(3),
+                asset(3),
                 REGION_START_WITH_REZ,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2353,6 +2435,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(4),
+                asset(4),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2376,6 +2459,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let error = thread
             .region_start(
                 item(5),
+                asset(5),
                 b"this is not LSL",
                 executor::CHANGED_REGION_START,
                 true,
@@ -2389,6 +2473,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let paused = thread
             .region_start(
                 item(6),
+                asset(6),
                 b"this is not LSL",
                 executor::CHANGED_REGION_START,
                 false,
@@ -2407,6 +2492,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let error = thread
             .region_start(
                 item(7),
+                asset(7),
                 &source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2427,6 +2513,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread
             .region_start(
                 item(8),
+                asset(8),
                 REGION_START_ENTRY_ONLY,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2438,6 +2525,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(kept.unwrap().finished);
         let again = thread.region_start(
             item(8),
+            asset(8),
             REGION_START_ENTRY_ONLY,
             executor::CHANGED_REGION_START,
             true,
@@ -2469,6 +2557,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(9),
+                asset(9),
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2511,7 +2600,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(10), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(10),
+                asset(10),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
         assert!(!start.finished, "the sleep parks the start");
@@ -2540,7 +2636,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(13), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(13),
+                asset(13),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         assert!(start.ran_state_entry);
         assert!(!start.ran_changed, "the changed handler is asleep");
@@ -2566,7 +2669,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(14), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(14),
+                asset(14),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
         // a window overrun three times its quanta, and the engine then adds
@@ -2601,6 +2711,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(15),
+                asset(15),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2615,6 +2726,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread
             .region_start(
                 item(16),
+                asset(16),
                 busy,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2641,7 +2753,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
             b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(17), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(17),
+                asset(17),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
         assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
@@ -2660,7 +2779,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let source = b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(18), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(18),
+                asset(18),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
             RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
@@ -2681,7 +2807,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let source = b"recurse() { recurse(); } default { state_entry() { llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         let error = thread
-            .region_start(item(19), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(19),
+                asset(19),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -2731,6 +2864,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 session: slow_session,
                 held_id: 1,
                 paused: false,
+                asset: asset(40),
                 sink: slow_sink,
                 state: slow_state,
             },
@@ -2741,6 +2875,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 session,
                 held_id: 2,
                 paused: false,
+                asset: asset(41),
                 sink,
                 state,
             },
@@ -2779,6 +2914,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let error = thread
             .region_start(
                 item(11),
+                asset(11),
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2801,6 +2937,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             thread
                 .region_start(
                     item(1_000 + id),
+                    asset(1_000 + id),
                     source,
                     executor::CHANGED_REGION_START,
                     false,
@@ -2811,6 +2948,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let error = thread
             .region_start(
                 item(2_000),
+                asset(2_000),
                 source,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2833,6 +2971,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let start = thread
             .region_start(
                 item(12),
+                asset(12),
                 source,
                 executor::CHANGED_REGION_START,
                 true,

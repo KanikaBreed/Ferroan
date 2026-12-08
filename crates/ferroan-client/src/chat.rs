@@ -892,11 +892,16 @@ mod tests {
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
-                format!("{text}{flood}{strings}{overflow}{reset}{permissions}{base64}").as_bytes()
+                format!(
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{base64}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
