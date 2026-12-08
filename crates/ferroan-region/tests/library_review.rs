@@ -6,10 +6,12 @@
 //! The Q400 review's four FIX cases, each with the probe result of the
 //! pinned stack (nini-core 0.9.2.16, UtopiaSkye.OpenMetaverse 1.2.9,
 //! .NET 10.0.14) that fixes the expectation. The probe rounds are the
-//! `fix1-*` to `dtd-*` ids below; the harness that ran them is kept with
-//! the Q400 work (not committed). A case the pin refuses is
-//! [`LibraryError::Malformed`] and applies no section; a case the pin loads
-//! loads with the version and keys the probe printed.
+//! `fix1-*` to `dtd-*` ids below; the harness that ran them is
+//! `tools/nini-oracle`, and its recorded rounds are
+//! `fixtures/nini/round.txt`, so every expectation here is reproducible
+//! from the committed pin (see the tool's README). A case the pin refuses
+//! is [`LibraryError::Malformed`] and applies no section; a case the pin
+//! loads loads with the version and keys the probe printed.
 
 use std::fs;
 use std::path::PathBuf;
@@ -288,91 +290,107 @@ fn the_ucs4_declaration_is_ignored() {
     assert!(control(plain.as_bytes()).is_ok());
 }
 
-/// probe: enc8-*, encw-*, decode*, edge-utf16-over-utf32. The registry's
-/// exact alias set decides, case-insensitively: every name the pin's
-/// registry carries loads under its own encoding, and every name it does
-/// not carry is refused.
+/// probe: enc8-*, encw-*, odd-*, decode*, edge-utf16-over-utf32 and the
+/// alias lines of the oracle's round 20. The registry's exact alias set
+/// decides, case-insensitively. This test holds no list of its own:
+/// `tools/nini-oracle` ran every candidate name through the pinned
+/// reader over an eight-bit and a wide document and recorded each
+/// verdict in `fixtures/nini/round.txt`; Ferroan must give the pin's
+/// verdict on every line, and every registry key of the round's dump
+/// must carry a line.
 #[test]
 fn the_encoding_alias_table_matches_the_registry() {
-    // 8-bit documents under the 8-bit families.
-    for name in [
-        "utf-8",
-        "UTF-8",
-        "Utf-8",
-        "unicode-1-1-utf-8",
-        "us-ascii",
-        "ascii",
-        "ANSI_X3.4-1968",
-        "ansi_x3.4-1986",
-        "iso-ir-6",
-        "iso646-us",
-        "csascii",
-        "us",
-        "iso-8859-1",
-        "iso8859-1",
-        "latin1",
-        "Latin1",
-        "l1",
-        "cp819",
-        "ibm819",
-        "csisolatin1",
-        "iso-ir-100",
-        "iso_8859-1",
-        "iso_8859-1:1987",
-    ] {
-        let doc = format!(r#"{}{}"#, decl(name), key_doc("v"));
+    let fixture = oracle_fixture();
+    let rows = alias_rows(&fixture);
+    assert!(
+        rows.len() >= 100,
+        "the fixture's alias table looks truncated: {} rows",
+        rows.len()
+    );
+    for (name, layout, loads) in &rows {
+        let result = match layout.as_str() {
+            "8bit" => control(format!(r#"{}{}"#, decl(name), key_doc("v")).as_bytes()),
+            "wide" => control(&utf16(&(decl(name) + &key_doc("v")), true, true)),
+            other => panic!("the fixture carries an unknown layout {other} for {name}"),
+        };
+        if *loads {
+            assert!(
+                result.is_ok(),
+                "the pin loads {name} over a {layout} document; Ferroan refused: {result:?}"
+            );
+        } else {
+            refused(result);
+        }
+    }
+    for key in registry_keys(&fixture) {
         assert!(
-            control(doc.as_bytes()).is_ok(),
-            "the pin carries {name}; got refusal"
+            rows.iter()
+                .any(|(name, layout, _)| name == &key && layout == "8bit"),
+            "the registry key {key} carries no alias row"
         );
     }
-    // The names the registry does not carry.
-    for name in [
-        "utf8",
-        "csutf8",
-        "u-t-f-8",
-        "utf_8",
-        "utf 8",
-        "utf8 ",
-        " utf-8",
-        "us_ascii",
-        "ansix341968",
-        "ansi_x3.4_1968",
-        "iso646irv6",
-        "iso88591",
-        "latin",
-        "iso8859",
-        "utf16",
-        "utf_16",
-        "csunicode",
-        "unicodefeff",
-        "utf32",
-        "ucs-3",
-        "ucs-5",
-        "ucs",
-        "ucs_4",
-        "ucs4",
-        "us-3",
-        "utf-0",
-        "utf-9",
-        "utf-128",
-        "utf-4",
-        "csucs4",
-        "iso-ir-1",
-        "unicode-1-1-utf-16",
-        "utf-16-8",
-        "unicodefffe-1",
-        "ochar",
-        "iso-10646-UCS-4",
-        "windows-1252",
-        "cp1252",
-        "utf-7",
-        "unicode-1-1-utf-7",
-        "x",
-    ] {
-        let doc = format!(r#"{}{}"#, decl(name), key_doc("v"));
-        refused(control(doc.as_bytes()));
-    }
+}
+
+/// The oracle fixture every expectation in this file is reproducible
+/// from: `tools/nini-oracle`'s recorded round on the pinned stack.
+fn oracle_fixture() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/nini/round.txt");
+    fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "the nini oracle fixture is missing at {}: {error}; \
+             run `dotnet run --project tools/nini-oracle -c Release -- fixtures/nini`",
+            path.display()
+        )
+    })
+}
+
+/// The fixture's `alias|<name>|<layout>|OK ...` and
+/// `alias|<name>|<layout>|REFUSED|...` lines as (name, layout, the pin
+/// loads it).
+fn alias_rows(fixture: &str) -> Vec<(String, String, bool)> {
+    fixture
+        .lines()
+        .filter_map(|line| line.strip_prefix("alias|"))
+        .map(|rest| {
+            let mut parts = rest.split('|');
+            let name = parts.next().unwrap().to_owned();
+            let layout = parts.next().unwrap().to_owned();
+            let verdict = parts.next().unwrap();
+            let loads = if verdict.starts_with("OK") {
+                true
+            } else if verdict.starts_with("REFUSED") {
+                false
+            } else {
+                panic!("the fixture carries an unknown alias verdict {verdict} for {name}")
+            };
+            (name, layout, loads)
+        })
+        .collect()
+}
+
+/// The sorted keys of the fixture's `EncodingTable.s_nameToCodePage`
+/// dump.
+fn registry_keys(fixture: &str) -> Vec<String> {
+    let mut lines = fixture.lines();
+    let header = loop {
+        match lines.next() {
+            Some(line) if line.starts_with("registry EncodingTable.s_nameToCodePage keys ") => {
+                break line;
+            }
+            Some(_) => {}
+            None => panic!("the fixture carries no registry key dump"),
+        }
+    };
+    let count: usize = header
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .trim_end_matches(':')
+        .parse()
+        .expect("the registry key count");
+    (0..count)
+        .map(|_| lines.next().unwrap().to_owned())
+        .collect()
 }
 
 /// probe: decodeW-*, decode8-*, wide-*. The wide families: a native name

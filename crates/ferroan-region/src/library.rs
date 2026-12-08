@@ -746,11 +746,7 @@ fn declared_in_text(text: &str) -> Result<Option<String>, LibraryError> {
     }
     // The target must end at `xml`, by the name table; see
     // [`declared_in_bytes`].
-    if text[5..]
-        .chars()
-        .next()
-        .is_some_and(|ch| is_name_char(ch) || ch == ':')
-    {
+    if text[5..].chars().next().is_some_and(is_name_char) {
         return Ok(None);
     }
     let Some(end) = text.find("?>") else {
@@ -1500,9 +1496,10 @@ fn scan_start_tag<'a>(
 }
 
 /// One XML name: a name-start character and name characters, by the pin's
-/// table. A colon is a name character here (the pin's scanners allow it
-/// inside a name and [`split_qname`] checks the two parts), so `foo:bar`
-/// scans as one name.
+/// table. The continuation table carries the colon (0x0030–0x003A), so
+/// `foo:bar` scans as one name and [`split_qname`] checks the two parts;
+/// the start table carries no colon, so a name cannot begin with one
+/// (probe: colon-start).
 fn scan_name(text: &str) -> Option<(&str, usize)> {
     let mut chars = text.char_indices();
     let (first_at, first) = chars.next()?;
@@ -1511,7 +1508,7 @@ fn scan_name(text: &str) -> Option<(&str, usize)> {
     }
     let mut end = first_at + first.len_utf8();
     for (at, ch) in chars {
-        if !(is_name_char(ch) || ch == ':') {
+        if !is_name_char(ch) {
             break;
         }
         end = at + ch.len_utf8();
@@ -1540,15 +1537,21 @@ fn part_starts(part: &str) -> bool {
 }
 
 /// The pin's reader checks name characters one UTF-16 code unit at a time
-/// against .NET's table (`XmlCharType.CharProperties` in System.Private.Xml,
-/// the XML 4th-edition name productions it carries): a start character and a
-/// continuation character. These ranges are that table, dumped from the
-/// pinned .NET 10.0.14 and equal to the reader at every probed point
-/// (probes: fix1-name-times, fix1-name-middot, fix1-name-accent,
-/// fix1-name-pilcrow, name-cont-387, name-cont-36F). A code unit above
-/// U+FFFF carries no name property in the table, so no name character is
-/// outside the BMP; a colon is no table character and the name scanners
-/// allow it as a continuation only.
+/// against .NET's name productions (`XmlCharType.IsStartNCNameCharXml4e`
+/// and `IsNameCharXml4e` in System.Private.Xml 10.0.14): a start character
+/// and a continuation character. These two ranges are that table, swept
+/// over all 65536 code units by `tools/nini-oracle`'s name-table round and
+/// recorded in `fixtures/nini/round.txt` on .NET 10.0.14, where the reader
+/// agreed with the swept functions at every probed point (the round's
+/// `verify` lines; probes: fix1-name-times, fix1-name-middot,
+/// fix1-name-accent, fix1-name-pilcrow, name-cont-387, name-cont-36F). A
+/// unit test compares them against the fixture. A code unit above U+FFFF
+/// carries no name property in the table, so no name character is outside
+/// the BMP. The continuation table carries the colon inside 0x0030–0x003A
+/// and the start table carries no colon; an entity reference name refuses
+/// a colon on top of the table ([`reference_name`], probes:
+/// colon-ref-undeclared-attr, colon-ref-declared-attr-simple,
+/// colon-ref-declared-text).
 #[rustfmt::skip]
 const NAME_START_RANGES: &[(u32, u32)] = &[
    (0x0041,0x005A), (0x005F,0x005F), (0x0061,0x007A), (0x00C0,0x00D6), (0x00D8,0x00F6), (0x00F8,0x0131),
@@ -1590,7 +1593,7 @@ const NAME_START_RANGES: &[(u32, u32)] = &[
 
 #[rustfmt::skip]
 const NAME_CHAR_RANGES: &[(u32, u32)] = &[
-   (0x002D,0x002E), (0x0030,0x0039), (0x0041,0x005A), (0x005F,0x005F), (0x0061,0x007A), (0x00B7,0x00B7),
+   (0x002D,0x002E), (0x0030,0x003A), (0x0041,0x005A), (0x005F,0x005F), (0x0061,0x007A), (0x00B7,0x00B7),
    (0x00C0,0x00D6), (0x00D8,0x00F6), (0x00F8,0x0131), (0x0134,0x013E), (0x0141,0x0148), (0x014A,0x017E),
    (0x0180,0x01C3), (0x01CD,0x01F0), (0x01F4,0x01F5), (0x01FA,0x0217), (0x0250,0x02A8), (0x02BB,0x02C1),
    (0x02D0,0x02D1), (0x0300,0x0345), (0x0360,0x0361), (0x0386,0x038A), (0x038C,0x038C), (0x038E,0x03A1),
@@ -1663,8 +1666,9 @@ fn is_name_start(ch: char) -> bool {
     in_name_ranges(NAME_START_RANGES, ch)
 }
 
-/// A character after the first of a name. The pin's scanners allow a colon
-/// as a continuation on top of the table; [`scan_name`] adds it.
+/// A character after the first of a name. The table carries the colon
+/// inside 0x0030–0x003A; [`reference_name`] refuses it for entity
+/// reference names on top of this.
 fn is_name_char(ch: char) -> bool {
     in_name_ranges(NAME_CHAR_RANGES, ch)
 }
@@ -1714,9 +1718,16 @@ fn scan_text(text: &str, from: usize, ctx: &mut Ctx<'_>) -> Option<usize> {
 
 /// One `&...;` reference at `from`, with the text it contributes and the
 /// index past it. A predefined entity contributes its character; a numeric
-/// reference contributes its scalar, and one XML does not allow contributes
-/// U+FFFD, the way the pin's reader replaces it (probes: numref-attr,
-/// numref-zero, numref-surrogate, numref-huge). A declared internal entity
+/// reference contributes its scalar (probes: numref-attr, numref-zero).
+/// The pin's reader contributes the code unit itself where XML does not
+/// allow one — a lone surrogate arrives as the surrogate, an over-range
+/// reference as two U+DC00 units (probe: numref-codes; the round-1 rounds
+/// printed these lossily, and the console's U+FFFD is not the reader's
+/// value). A Rust `String` cannot carry a lone surrogate, so Ferroan
+/// contributes U+FFFD in its place — a forced divergence recorded in
+/// docs/found/Q400.md; the adjacent high/low pair the pin carries as one
+/// scalar outside the BMP is the open half of that divergence. A declared
+/// internal entity
 /// contributes its value with the value's own references resolved at the
 /// use, not at the declaration, so a forward reference and a chain below
 /// the depth bound load (probes: dtd-chain-10, fix2-entity-literal). An
@@ -1811,19 +1822,19 @@ fn scan_reference(
     Some((offset + semicolon + 1, decoded.to_owned()))
 }
 
-/// A named reference's name: a name-start character and name characters. A
-/// colon is no name character here — the pin's parser refuses it in a
-/// reference whether or not the subset declared it (probes:
-/// colon-ref-undeclared-attr, colon-ref-declared-attr-simple,
-/// colon-ref-declared-text) — and neither is a leading digit (probe:
-/// dtd-entity-digit-name-ref).
+/// A named reference's name: a name-start character and name characters.
+/// A colon is refused in a reference whether or not the subset declared it
+/// (probes: colon-ref-undeclared-attr, colon-ref-declared-attr-simple,
+/// colon-ref-declared-text) — the pin's name table carries a colon as a
+/// name character, so the reference grammar refuses it here on top of the
+/// table — and neither is a leading digit (probe: dtd-entity-digit-name-ref).
 fn reference_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) if is_name_start(first) => {}
         _ => return false,
     }
-    chars.all(is_name_char)
+    chars.all(|ch| is_name_char(ch) && ch != ':')
 }
 
 /// The text an entity's value contributes with the value's own references
@@ -2587,6 +2598,61 @@ mod tests {
         );
     }
 
+    /// The two name tables are the pinned reader's table, not a
+    /// transcription: `tools/nini-oracle`'s name-table round sweeps
+    /// `XmlCharType.IsStartNCNameCharXml4e` / `IsNameCharXml4e` over all
+    /// 65536 code units on .NET 10.0.14 and records the ranges in
+    /// `fixtures/nini/round.txt`, where the reader itself agreed with the
+    /// swept functions at every round-8 boundary point (the round's
+    /// `verify` lines, `verify mismatches: 0`).
+    #[test]
+    fn the_name_tables_match_the_nini_oracle_fixture() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/nini/round.txt");
+        let fixture = fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!(
+                "the nini oracle fixture is missing at {path}: {error}; \
+                 run `dotnet run --project tools/nini-oracle -c Release -- fixtures/nini`"
+            )
+        });
+        assert_eq!(
+            fixture_table(&fixture, "nametable start:"),
+            NAME_START_RANGES,
+            "NAME_START_RANGES differs from fixtures/nini/round.txt"
+        );
+        assert_eq!(
+            fixture_table(&fixture, "nametable char:"),
+            NAME_CHAR_RANGES,
+            "NAME_CHAR_RANGES differs from fixtures/nini/round.txt"
+        );
+        // The fixture must also carry the reader/function agreement the
+        // tables stand on.
+        assert!(
+            fixture.lines().any(|line| line == "verify mismatches: 0"),
+            "the fixture does not record the reader agreement"
+        );
+    }
+
+    /// One `nametable <kind>: <ranges>` line of the fixture as ranges.
+    fn fixture_table(fixture: &str, prefix: &str) -> Vec<(u32, u32)> {
+        let line = fixture
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the fixture has no {prefix} line"));
+        line[prefix.len()..]
+            .trim()
+            .split(' ')
+            .map(|token| {
+                let mut parts = token.split('-');
+                let lo = u32::from_str_radix(parts.next().unwrap(), 16).unwrap();
+                let hi = match parts.next() {
+                    Some(high) => u32::from_str_radix(high, 16).unwrap(),
+                    None => lo,
+                };
+                (lo, hi)
+            })
+            .collect()
+    }
+
     /// A `Section` without `Name`, a `Key` without `Name` or `Value`, and
     /// attribute names in another case throw past the pin's catch (probes:
     /// section-no-name, key-no-name, key-no-value, attr-lower, attr-upper).
@@ -2704,11 +2770,15 @@ mod tests {
 
     /// Character references in attribute values: the predefined entities
     /// decode (probe: predef-in-attr, entity-in-key-name), a numeric reference
-    /// decodes to its scalar, and one XML does not allow becomes U+FFFD rather
-    /// than an error (probes: numref-attr, numref-zero, numref-surrogate,
-    /// numref-huge). A reference to an undeclared name is refused in a value
-    /// and in character data (probes: undefined-entity-attr,
-    /// undefined-entity-text).
+    /// decodes to its scalar (probes: numref-attr, numref-zero), and one XML
+    /// does not allow becomes U+FFFD rather than an error. The pin
+    /// contributes the code unit itself there (probe: numref-codes — the
+    /// round-1 U+FFFD reading was the console's replacement, not the
+    /// reader's value); a Rust string cannot carry a lone surrogate, so the
+    /// substitution is Ferroan's forced divergence (docs/found/Q400.md),
+    /// and the assertion below pins Ferroan's side of it. A reference to an
+    /// undeclared name is refused in a value and in character data (probes:
+    /// undefined-entity-attr, undefined-entity-text).
     #[test]
     fn character_references_decode_or_replace_without_error() {
         let doc = "<Nini><Section Name=\"S&amp;T\"><Key Name=\"a&amp;b\" Value=\"&lt;&gt;&amp;&quot;&apos;\"/><Key Name=\"hex\" Value=\"&#x41;\"/><Key Name=\"nul\" Value=\"&#0;\"/><Key Name=\"bad\" Value=\"&#xD800;&#x110000;\"/></Section></Nini>";
