@@ -115,3 +115,44 @@ fn names_the_pins_table_allows_load() {
     }
     refused(control("<Nini><a¶b/></Nini>".as_bytes()));
 }
+
+/// probe: fix1-dup-attr-ns. Two attributes with the same local name and the
+/// same namespace URI under different prefixes are one attribute twice: the
+/// pin refuses "'q:x' is a duplicate attribute name" on the root, on a
+/// Section and on an ignored element.
+#[test]
+fn duplicate_attributes_by_expanded_name_are_refused() {
+    for doc in [
+        r#"<Nini xmlns:p="urn:a" xmlns:q="urn:a" p:x="1" q:x="2">"#.to_owned() + SEC429 + "</Nini>",
+        r#"<Nini xmlns:p="urn:a" xmlns:q="urn:a"><Section p:Name="S" q:Name="T"><Key Name="RootVersion" Value="429"/></Section></Nini>"#.to_owned(),
+        r#"<Nini xmlns:p="urn:a" xmlns:q="urn:a"><Foo p:x="1" q:x="2"/>"#.to_owned() + SEC429 + "</Nini>",
+    ] {
+        refused(control(doc.as_bytes()));
+    }
+}
+
+/// probe: fix1-dup-attr-other-uri, fix1-dup-attr-none-uri. Different URIs,
+/// or no namespace against a namespace, are not duplicates.
+#[test]
+fn attributes_with_different_expanded_names_are_not_duplicates() {
+    let other_uri = r#"<Nini xmlns:p="urn:a" xmlns:q="urn:b" p:x="1" q:x="2">"#.to_owned() + SEC429 + "</Nini>";
+    loaded(&control(other_uri.as_bytes()), 429);
+    let none_uri = r#"<Nini xmlns:p="urn:a" x="1" p:x="2">"#.to_owned() + SEC429 + "</Nini>";
+    loaded(&control(none_uri.as_bytes()), 429);
+    let xml_versus_plain =
+        r#"<Nini xml:x="1" x="2">"#.to_owned() + SEC429 + "</Nini>";
+    loaded(&control(xml_versus_plain.as_bytes()), 429);
+}
+
+/// probe: fix1-two-doctype. "Cannot have multiple DTDs": the second
+/// declaration refuses the file even behind a comment; one declaration
+/// beside comments and whitespace loads.
+#[test]
+fn a_second_doctype_is_refused() {
+    let two = "<!DOCTYPE Nini><!DOCTYPE Nini><Nini>".to_owned() + SEC429 + "</Nini>";
+    refused(control(two.as_bytes()));
+    let misc = "<!DOCTYPE Nini><!-- c --><!DOCTYPE Nini><Nini>".to_owned() + SEC429 + "</Nini>";
+    refused(control(misc.as_bytes()));
+    let one = "<!-- c --><!DOCTYPE Nini><!-- t --><Nini>".to_owned() + SEC429 + "</Nini>";
+    loaded(&control(one.as_bytes()), 429);
+}

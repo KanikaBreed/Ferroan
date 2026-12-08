@@ -46,7 +46,7 @@
 //! keeps its root-only library, and a refused folders or items file is logged
 //! and skipped beside the files that load.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -766,6 +766,9 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
 ///   closed by its own end tag, comments, processing instructions, CDATA
 ///   sections and a DOCTYPE well-formed, and character data free of bare
 ///   `&`, stray `]]>` and characters XML does not allow;
+/// - the DOCTYPE declaration appears at most once, and two attributes of one
+///   element do not share an expanded name — the same local name under the
+///   same namespace URI, whatever the prefix spelling;
 /// - the root element must be exactly `Nini`; its direct `Section` children
 ///   (exact case) become configs and must carry a `Name` attribute, and the
 ///   direct `Key` children of a config must carry `Name` and `Value`;
@@ -804,8 +807,9 @@ enum Role {
 struct Open<'a> {
     name: &'a str,
     role: Role,
-    /// The namespace prefixes this element declares with `xmlns:p`.
-    decls: Vec<&'a str>,
+    /// The namespace prefixes this element declares with `xmlns:p`, each
+    /// with the URI it binds.
+    decls: Vec<(&'a str, String)>,
 }
 
 struct Attr<'a> {
@@ -818,8 +822,9 @@ struct Attr<'a> {
 struct Tag<'a> {
     name: &'a str,
     attrs: Vec<Attr<'a>>,
-    /// The namespace prefixes this element declares.
-    decls: Vec<&'a str>,
+    /// The namespace prefixes this element declares, each with the URI it
+    /// binds.
+    decls: Vec<(&'a str, String)>,
     self_closing: bool,
     /// The index past the tag's `>`, absolute in the document.
     end: usize,
@@ -833,6 +838,7 @@ const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
 fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
     let mut state = State::Prolog;
+    let mut saw_doctype = false;
     let mut stack: Vec<Open<'_>> = Vec::new();
     let mut sections: Vec<HashMap<String, String>> = Vec::new();
     let mut current: Option<HashMap<String, String>> = None;
@@ -867,6 +873,14 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
                     // (probe: doctype-after-root).
                     return None;
                 }
+                if saw_doctype {
+                    // "Cannot have multiple DTDs": a second declaration
+                    // refuses the file even behind a comment (probe:
+                    // fix1-two-doctype); one declaration beside comments and
+                    // whitespace loads.
+                    return None;
+                }
+                saw_doctype = true;
                 index += scan_doctype(rest)?;
                 continue;
             }
@@ -1017,14 +1031,14 @@ fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
     }
 }
 
-/// The prefixes an element declares, with the rules the pin's reader
-/// enforces on the declarations themselves: one default `xmlns`, no
-/// `xmlns:xmlns`, no repeated prefix on one element, and `xmlns:xml` only
-/// with the XML namespace. The URIs are not compared further: Ferroan reads
-/// element and attribute names as written, so a URI is only ever a declared
-/// string here.
-fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<&'a str>> {
-    let mut decls: Vec<&str> = Vec::new();
+/// The prefixes an element declares, each with the URI it binds, with the
+/// rules the pin's reader enforces on the declarations themselves: one
+/// default `xmlns`, no `xmlns:xmlns`, no repeated prefix on one element, and
+/// `xmlns:xml` only with the XML namespace. The URIs are compared when an
+/// attribute's expanded name is built: two prefixes bound to one URI give
+/// their attributes one name, which a second one duplicates.
+fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<(&'a str, String)>> {
+    let mut decls: Vec<(&str, String)> = Vec::new();
     let mut saw_default = false;
     for attr in attrs {
         if attr.name == "xmlns" {
@@ -1039,22 +1053,35 @@ fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<&'a str>> {
             if local == "xml" && attr.value != XML_NAMESPACE {
                 return None;
             }
-            if decls.contains(&local) {
+            if decls.iter().any(|(prefix, _)| *prefix == local) {
                 return None;
             }
-            decls.push(local);
+            decls.push((local, attr.value.clone()));
         }
     }
     Some(decls)
 }
 
-/// True when `prefix` is bound: `xml` always, and anything else an `xmlns:p`
+/// The URI `prefix` resolves to: `xml` always, and anything else an `xmlns:p`
 /// declaration on this element or on an open ancestor. The pin's reader
 /// refuses an undeclared prefix (probe: undeclared-prefix).
-fn prefix_in_scope(prefix: &str, own: &[&str], stack: &[Open<'_>]) -> bool {
-    prefix == "xml"
-        || own.contains(&prefix)
-        || stack.iter().any(|open| open.decls.contains(&prefix))
+fn resolve_prefix<'a>(
+    prefix: &str,
+    own: &'a [(&str, String)],
+    stack: &'a [Open<'_>],
+) -> Option<&'a str> {
+    if prefix == "xml" {
+        return Some(XML_NAMESPACE);
+    }
+    if let Some((_, uri)) = own.iter().find(|(declared, _)| *declared == prefix) {
+        return Some(uri.as_str());
+    }
+    for open in stack.iter().rev() {
+        if let Some((_, uri)) = open.decls.iter().find(|(declared, _)| *declared == prefix) {
+            return Some(uri.as_str());
+        }
+    }
+    None
 }
 
 /// The value of the exact-case attribute `name`.
@@ -1136,15 +1163,29 @@ fn scan_start_tag<'a>(text: &'a str, start: usize, stack: &[Open<'_>]) -> Option
         });
     }
     let decls = declarations(&attrs)?;
-    if !split.0.is_empty() && !prefix_in_scope(split.0, &decls, stack) {
+    if !split.0.is_empty() && resolve_prefix(split.0, &decls, stack).is_none() {
         return None;
     }
+    // Two attributes whose expanded names agree — one local name under one
+    // URI, whatever the prefix spelling — are one attribute twice: the
+    // pin's reader refuses "'q:x' is a duplicate attribute name" wherever
+    // the element sits (probe: fix1-dup-attr-ns). A different URI, or no
+    // namespace against a namespace, is not a duplicate (probes:
+    // fix1-dup-attr-other-uri, fix1-dup-attr-none-uri). Every prefixed
+    // attribute must also resolve: an undeclared prefix is refused (probe:
+    // undeclared-prefix).
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for attr in &attrs {
         if attr.name == "xmlns" || attr.name.starts_with("xmlns:") {
             continue;
         }
-        let prefix = split_qname(attr.name)?.0;
-        if !prefix.is_empty() && !prefix_in_scope(prefix, &decls, stack) {
+        let (prefix, local) = split_qname(attr.name)?;
+        let uri = if prefix.is_empty() {
+            ""
+        } else {
+            resolve_prefix(prefix, &decls, stack)?
+        };
+        if !seen.insert((uri, local)) {
             return None;
         }
     }
