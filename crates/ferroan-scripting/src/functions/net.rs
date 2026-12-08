@@ -2,8 +2,18 @@
 // Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
 // Modified 2026 by Legion Builds.
 //
-// Source/InWorldz.Phlox/Util/LslConvert.cs carries (c) 2026 Legion Builds under
-// MPL-2.0 (licenses/MPL-2.0.txt in the pin); the port keeps its notice.
+// Source/InWorldz.Phlox/Util/LslConvert.cs 1-6 carries (c) 2026 Legion Builds
+// under the Mozilla Public License, v. 2.0 (licenses/MPL-2.0.txt in the pin);
+// the port keeps its notice:
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// GPL-3.0-or-later work.
 //
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/Util/Encoding.cs 45-83 (CastToInt), 128-138 (Fixed)
