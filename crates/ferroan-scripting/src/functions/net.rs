@@ -21,7 +21,8 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The .NET 10 rules below the ported code — the culture-aware IndexOf, the
 // float and int parse grammars — were probed against that pin's runtime and
-// are behaviour, not copied code; docs/found/Q362.md records the probes.
+// are behaviour, not copied code; the recorded tables live in dotnet_tables.rs
+// beside this file and docs/found/Q362.md records the probes.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
