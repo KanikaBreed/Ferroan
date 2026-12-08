@@ -621,11 +621,23 @@ impl ScriptThread {
     /// The length is checked before the chunk is copied onto that thread.
     /// The copy waits until the mailbox accepts the request.
     /// A second call uses the same environment and is refused.
+    ///
+    /// The eval path has no run window: the chunk runs to completion on the
+    /// script thread, so a chunk that never yields never returns. Region
+    /// script text does not come through here. It runs through
+    /// [`Self::run_script`], which bounds each state entry to eight
+    /// one-second slices and then refuses with the engine's message, and
+    /// through [`Self::run_quanta`], which bounds the resumes. The only
+    /// caller outside the crate is `tools/script-link`, which links the
+    /// fixed chunk `return 40 + 2`.
     pub fn eval(&self, chunk: &[u8]) -> Result<i32, ExecError> {
         self.drive(chunk).map(|(value, _)| value)
     }
 
     /// Run one chunk and report the thread that executed it.
+    ///
+    /// This is [`Self::eval`] with the running thread reported; the
+    /// no-run-window note there applies.
     pub fn eval_thread(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         self.drive(chunk)
     }
@@ -809,28 +821,38 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread.
+    /// Run the resize source on this thread. The source is a fixture
+    /// measurement input from `fixtures/script-memory`, not external text;
+    /// see [`Self::submit_source`] for why a source cannot stall the thread.
     pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
         self.submit_source(source, |source, reply| Command::Grow { source, reply })
     }
 
-    /// Run the host-function source on this thread.
+    /// Run the host-function source on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_host(&self, source: &[u8]) -> Result<MemoryHost, ExecError> {
         self.submit_source(source, |source, reply| Command::Host { source, reply })
     }
 
-    /// Run the two-script source on this thread.
+    /// Run the two-script source on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_pair(&self, source: &[u8]) -> Result<MemoryPair, ExecError> {
         self.submit_source(source, |source, reply| Command::Pair { source, reply })
     }
 
-    /// Run an uncaught allocation on this thread.
+    /// Run an uncaught allocation on this thread. The source is a fixture
+    /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
     }
 
     /// Take the mailbox slot, then copy. An overlong source is refused first
     /// and does not take the slot. A full mailbox is refused before the copy.
+    ///
+    /// The memory image's interrupt clock charges the allocation alone, so a
+    /// source that spins without allocating runs to completion before its
+    /// reply is sent. The fixture sources finish on their own, and no caller
+    /// outside the crate submits a source here.
     fn submit_source<T>(
         &self,
         source: &[u8],
