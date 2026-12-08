@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-testkit"
-description = "Dev-only test helpers: a temp-dir guard that removes its folder on drop"
+description = "Dev-only test helpers: temp dirs that leave nothing behind on drop and a panic-catching test body for database teardown"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
