@@ -1503,6 +1503,27 @@ impl RegionScene {
         Ok(())
     }
 
+    /// Refuses a material-setter batch past the scene's box slots before any
+    /// setter runs. Every entry of the batch APIs does native work — a
+    /// non-physical part's entry runs the `WakeWhatRestsOn` collide query
+    /// (`JoltScene.cs` 3439–3465) — and a batch larger than the table could
+    /// never have all of its entries find their prim, so the scene's own
+    /// capacity is the admission bound. `physics.material-batch`.
+    pub(crate) fn admit_batch(&self, entries: usize) -> Result<(), NativeError> {
+        let slots = self.settings.box_slots();
+        if entries > slots as usize {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_MATERIAL_BATCH,
+                ferroan_diag::Kind::Hard,
+                u64::from(slots),
+                entries as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        Ok(())
+    }
+
     /// Remove the restored prims in `remove`, then place each of `place`.
     /// A local already placed is replaced. A prim with a non-finite pose or
     /// size is skipped. Placement stops at the first prim past
@@ -2447,7 +2468,13 @@ impl RegionScene {
                 JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
             }
             // `WakeBody` (1370–1374): the root, when it is physical and not
-            // waiting for its first activation.
+            // waiting for its first activation. `root_physical` is the
+            // placement-time weld flag, and it is this body's live dynamic
+            // state: the scene never changes a body's motion type after
+            // placement — `rebuild` requires the weld and makes the body
+            // dynamic again, and holds and position sets live on the step
+            // owner's world, a separate native system — so `MayWake`'s
+            // selected clause (1376) has no input here.
             if root_physical && !pending {
                 JPH_BodyInterface_ActivateBody(self.bodies, id);
             }

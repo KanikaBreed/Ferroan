@@ -161,6 +161,8 @@ pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
+/// Entries one material-setter batch may carry: the scene's box slots.
+pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";

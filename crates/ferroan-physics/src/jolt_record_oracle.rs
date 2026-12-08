@@ -422,7 +422,13 @@ fn drop_recording_keeps_the_pinned_structure() {
         "linkset density ",
         "linkset rebuilt ",
     ] {
-        assert!(live.contains(prefix), "{prefix}");
+        // Per line, not `contains` on the whole text: the `nowake` rows carry
+        // `weight density ` and `modulus grav ` inside them, so a substring
+        // check would pass with either standalone row missing.
+        assert!(
+            live.lines().any(|line| line.starts_with(prefix)),
+            "{prefix}"
+        );
     }
     // The sleep beat is measured, and the wake reads follow it.
     let sleep: usize = value(&live, "sleep_index ")

@@ -802,6 +802,99 @@ mod replay {
         }
     }
 
+    /// The batch material APIs admit at most the scene's box slots
+    /// (`physics.material-batch`): a batch past it is refused before any
+    /// setter runs — including one naming the non-physical part, whose entry
+    /// would run the `WakeWhatRestsOn` collide query — and nothing is stored;
+    /// a batch at the cap runs and counts every entry. C# has no batch API
+    /// (the setters are per-prim properties, `JoltPrim.cs` 1292–1447), so
+    /// this is Ferroan's own worker bound.
+    #[test]
+    fn the_material_batches_stop_at_the_scene_box_slots() {
+        // `MaxBodies = 4`: terrain holds one slot, so the box slots are 3.
+        let physics =
+            unbudgeted("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 4\n");
+        let box_prim = |local: u32, physical: bool| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [10.0, 40.0, 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical,
+            convex: false,
+            dynamics: physical.then(|| crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.7,
+            restitution: 0.3,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![box_prim(7001, true), box_prim(7002, false)]
+                )
+                .expect("sync"),
+            2
+        );
+        let slots = 3usize;
+
+        // One entry past the cap: all five batch APIs refuse, and neither
+        // part's stored fields move. The friction batch names the static
+        // part, the entry whose refusal must precede its collide query.
+        let refused = [
+            physics
+                .set_scene_prim_friction(vec![(7002u32, 0.9f32); slots + 1])
+                .expect_err("oversized friction batch"),
+            physics
+                .set_scene_prim_restitution(vec![(7001u32, 0.9f32); slots + 1])
+                .expect_err("oversized restitution batch"),
+            physics
+                .set_scene_prim_presets(vec![(7001u32, 6i32); slots + 1])
+                .expect_err("oversized preset batch"),
+            physics
+                .set_scene_prim_density(vec![(7001u32, 1500.0f32); slots + 1])
+                .expect_err("oversized density batch"),
+            physics
+                .set_scene_prim_gravity_modifiers(vec![(7001u32, 2.0f32); slots + 1])
+                .expect_err("oversized gravity batch"),
+        ];
+        for error in refused {
+            assert!(
+                matches!(error, crate::native::NativeError::Bounds),
+                "{error:?}"
+            );
+        }
+        assert!(ferroan_diag::metrics().contains("physics.material-batch"));
+        let reads = physics.scene_prim_reads(&[7001, 7002]).expect("reads");
+        for read in reads.iter().flatten() {
+            assert_eq!(
+                (read.friction.to_bits(), read.restitution.to_bits()),
+                (0.7f32.to_bits(), 0.3f32.to_bits()),
+                "a refused batch stored a pair"
+            );
+            assert_eq!(read.sim_density.to_bits(), 1000.0f32.to_bits());
+            assert_eq!(read.gravity_modifier.to_bits(), 1.0f32.to_bits());
+        }
+
+        // At the cap: the batch runs and counts every entry, the repeated
+        // equal applications included.
+        assert_eq!(
+            physics
+                .set_scene_prim_friction(vec![(7001u32, 0.9f32); slots])
+                .expect("friction at the cap"),
+            slots
+        );
+        let read = physics.scene_prim_reads(&[7001]).expect("reads");
+        assert_eq!(read[0].as_ref().expect("read").friction, 0.9);
+    }
+
     /// The frame's physics with no ray budget, as the camera replays run it.
     fn unbudgeted(ini: &str) -> crate::Physics {
         let config = ferroan_config::Config::parse(ini).expect("config");
