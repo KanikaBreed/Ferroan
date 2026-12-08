@@ -82,6 +82,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod link_message;
 mod number;
 mod object;
 mod slots;
