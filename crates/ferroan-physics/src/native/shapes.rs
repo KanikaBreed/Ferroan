@@ -48,6 +48,10 @@
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 
+use ferroan_diag::{
+    Kind, MAX_LINKSET_PRIMS, PHYSICS_ASSET_HULL_LIMIT, PHYSICS_MESH_POINTS, PHYSICS_PRIM_POINTS,
+    REGION_LINKSET_PRIMS, refuse,
+};
 use oxijolt_sys::{
     JPH_CompoundShapeSettings_AddShape2, JPH_ConvexHullShapeSettings_Create,
     JPH_ConvexHullShapeSettings_CreateShape, JPH_IndexedTriangle, JPH_MeshShapeSettings_Create2,
@@ -57,11 +61,19 @@ use oxijolt_sys::{
 };
 
 use super::{NativeError, ensure_foundation, quat_of, vec3_of};
+use crate::mesh::MESH_POINTS;
+use crate::prim_rings::PRIM_POINTS;
 
 /// `DefaultConvexRadius` (`JoltPhysicsBackend.cs` 718): the convex radius of
 /// a cooked hull, the same 0.05 the profile cook in [`super::ellipsoid`]
 /// passes.
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
+
+/// `physics.asset-hull-limit`: an asset hull list never carries more than
+/// 256 hulls (`cook_select.rs` refuses the list past that extent) and a
+/// prim's cells never exceed 64 (`physics.prim-cells`), so a hull compound
+/// is bounded at 256 hulls before its list grows.
+const MAX_HULLS: usize = 256;
 
 /// `HandleTable.IndexBits` (5390): the low bits of a handle are the slot.
 const INDEX_BITS: u32 = 24;
@@ -143,12 +155,16 @@ struct ShapeRecord {
 /// C# locks the table only (`_gate`) and cooks without the step's lock.
 /// Ferroan confines the whole table to the physics thread: every method runs
 /// there (D6), between steps or inside one on that thread, and no lock is
-/// taken. The table grows by doubling like C#'s; nothing here bounds the
-/// number of shapes, because nothing outside the physics thread creates one.
-/// When the scene wires these methods, the point and index counts arrive
-/// from the mesher and the asset hull list, already bounded by
-/// `physics.prim-points`, `physics.mesh-points` and
-/// `physics.asset-hull-limit`, and the cell count by `physics.prim-cells`.
+/// taken. The table grows by doubling like C#'s. The cooks bound their
+/// input counts before any allocation, at the caps their producers already
+/// enforce and report: a hull's points stop at `physics.prim-points`
+/// (65,536), a mesh's vertices and triangles at `physics.mesh-points`
+/// (65,536 counted together), a linkset compound's children at
+/// `region.linkset-prims` (10,000, D42) and a hull compound's hulls at
+/// `physics.asset-hull-limit` (256). When the scene wires these methods,
+/// the point and index counts arrive from the mesher and the asset hull
+/// list, and the cell count from `physics.prim-cells`; the cook bounds are
+/// the outer bound a caller past any of those meets.
 ///
 /// Dropping the store drains the table and gives up the store's one
 /// reference on every live record, as `Dispose` does
@@ -192,15 +208,31 @@ impl ShapeStore {
     /// point never reaches the native hull builder (1747-1750).
     ///
     /// # Errors
-    /// [`NativeError::Invalid`] for fewer than four points or a non-finite
-    /// point, as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc
-    /// returns no shape, which `RequireCooked` turns into the same
+    /// [`NativeError::Invalid`] for fewer than four points, a non-finite
+    /// point or a list past `physics.prim-points` (65,536, the cap the
+    /// mesher and the asset decoder already enforce), reported before the
+    /// copy grows, as C#'s `ArgumentException`; [`NativeError::Cook`] when
+    /// joltc returns no shape, which `RequireCooked` turns into the same
     /// exception. The cook itself refuses too few, coplanar, collinear or
     /// coincident points, or a point error above 4x tolerance (1753-1754).
     pub fn create_convex_hull_shape(
         &mut self,
         points: &[[f32; 3]],
     ) -> Result<ShapeId, NativeError> {
+        // The points are one extrusion's output vertices or one decoded
+        // asset's hull points; both producers stop at their caps before a
+        // cook (`physics.prim-points`, `physics.mesh-points`), so the copy
+        // is bounded before it grows.
+        if points.len() > PRIM_POINTS {
+            refuse(
+                PHYSICS_PRIM_POINTS,
+                Kind::Hard,
+                PRIM_POINTS as u64,
+                points.len() as u64,
+                "physics.hull-cook",
+            );
+            return Err(NativeError::Invalid);
+        }
         if points.len() < 4 {
             return Err(NativeError::Invalid);
         }
@@ -253,9 +285,12 @@ impl ShapeStore {
     ///
     /// # Errors
     /// [`NativeError::Invalid`] for an index count past a triangle, a
-    /// non-finite vertex or an index outside `[0, vertices.len())`, as
-    /// C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns no
-    /// shape, which includes an empty triangle list after Sanitize (1788).
+    /// non-finite vertex, an index outside `[0, vertices.len())` or a mesh
+    /// past `physics.mesh-points` (65,536 vertices and triangles counted
+    /// together, the cap the decoder already enforces), reported before the
+    /// lists grow, as C#'s `ArgumentException`; [`NativeError::Cook`] when
+    /// joltc returns no shape, which includes an empty triangle list after
+    /// Sanitize (1788).
     pub fn create_mesh_shape(
         &mut self,
         vertices: &[[f32; 3]],
@@ -263,6 +298,31 @@ impl ShapeStore {
         two_sided: bool,
     ) -> Result<ShapeId, NativeError> {
         if !indices.len().is_multiple_of(3) {
+            return Err(NativeError::Invalid);
+        }
+        // A decoded asset counts its vertices and triangles together against
+        // `physics.mesh-points` before the lists reach a cook (`mesh.rs`'s
+        // budget). The bound is the asset's counts, not the two-sided copies
+        // below, and it stops the index copy and the triangle list before
+        // they grow.
+        let Some(used) = vertices.len().checked_add(indices.len() / 3) else {
+            refuse(
+                PHYSICS_MESH_POINTS,
+                Kind::Hard,
+                MESH_POINTS as u64,
+                u64::MAX,
+                "physics.mesh-cook",
+            );
+            return Err(NativeError::Invalid);
+        };
+        if used > MESH_POINTS {
+            refuse(
+                PHYSICS_MESH_POINTS,
+                Kind::Hard,
+                MESH_POINTS as u64,
+                used as u64,
+                "physics.mesh-cook",
+            );
             return Err(NativeError::Invalid);
         }
         if !vertices.iter().flatten().all(|value| value.is_finite()) {
@@ -352,14 +412,29 @@ impl ShapeStore {
     /// bits are the smallest `b` with `(1 << b) >= childCount` (1821-1823).
     ///
     /// # Errors
-    /// [`NativeError::Invalid`] for fewer than two children or a child that
-    /// is not a live registered shape, as C#'s `ArgumentException`;
-    /// [`NativeError::Cook`] when joltc returns no shape.
+    /// [`NativeError::Invalid`] for fewer than two children, a child that
+    /// is not a live registered shape or a list past `region.linkset-prims`
+    /// (10,000 prims in one linkset, D42), reported before the list grows,
+    /// as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns
+    /// no shape.
     pub fn create_compound_shape(
         &mut self,
         children: &[CompoundChild],
     ) -> Result<ShapeId, NativeError> {
         if children.len() < 2 {
+            return Err(NativeError::Invalid);
+        }
+        // A linkset holds at most 10,000 prims including the root
+        // (`region.linkset-prims`, D42); the link path refuses past it
+        // (`body_flags.rs`), so the child list is bounded before it grows.
+        if children.len() > MAX_LINKSET_PRIMS as usize {
+            refuse(
+                REGION_LINKSET_PRIMS,
+                Kind::Hard,
+                MAX_LINKSET_PRIMS,
+                children.len() as u64,
+                "physics.linkset-cook",
+            );
             return Err(NativeError::Invalid);
         }
         // C# checks each child as it adds it; a later refusal discards the
@@ -428,14 +503,30 @@ impl ShapeStore {
     ///
     /// # Errors
     /// [`NativeError::Invalid`] for fewer than two hulls, a hull that is not
-    /// a live registered shape, or a hull whose native type is not convex,
-    /// as C#'s `ArgumentException`; [`NativeError::Cook`] when joltc returns
-    /// no shape.
+    /// a live registered shape, a hull whose native type is not convex or a
+    /// list past `physics.asset-hull-limit` (256 hulls, the cap the asset
+    /// path already enforces), reported before the list grows, as C#'s
+    /// `ArgumentException`; [`NativeError::Cook`] when joltc returns no
+    /// shape.
     pub fn create_hull_compound_shape(
         &mut self,
         hulls: &[ShapeId],
     ) -> Result<ShapeId, NativeError> {
         if hulls.len() < 2 {
+            return Err(NativeError::Invalid);
+        }
+        // An asset hull list holds at most 256 hulls (`physics.asset-hull-
+        // limit`, refused in `cook_select.rs`) and a prim's cells at most
+        // 64 (`physics.prim-cells`), so the hull list is bounded before it
+        // grows.
+        if hulls.len() > MAX_HULLS {
+            refuse(
+                PHYSICS_ASSET_HULL_LIMIT,
+                Kind::Hard,
+                MAX_HULLS as u64,
+                hulls.len() as u64,
+                "physics.hull-compound",
+            );
             return Err(NativeError::Invalid);
         }
         let mut natives = Vec::with_capacity(hulls.len());
@@ -707,10 +798,16 @@ fn compound_index_bits(count: usize) -> u32 {
 mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
-    use crate::hull_cells::{build_candidates, materialize_cells};
-    use crate::prim_rings::{PrimRings, StraightPrim, straight_rings};
+    use ferroan_diag::{
+        MAX_LINKSET_PRIMS, PHYSICS_ASSET_HULL_LIMIT, PHYSICS_MESH_POINTS, PHYSICS_PRIM_POINTS,
+        REGION_LINKSET_PRIMS,
+    };
 
-    use super::{CompoundChild, NativeError, ShapeId, ShapeStore};
+    use crate::hull_cells::{build_candidates, materialize_cells};
+    use crate::mesh::MESH_POINTS;
+    use crate::prim_rings::{PRIM_POINTS, PrimRings, StraightPrim, straight_rings};
+
+    use super::{CompoundChild, MAX_HULLS, NativeError, ShapeId, ShapeStore};
 
     /// The C# recording of the five cook methods at Pin9: the box, cut box
     /// and hollow box cells, one unit-cube mesh and a two-hull linkset
@@ -1386,6 +1483,102 @@ mod tests {
             );
             store.release_shape(compound);
             assert_eq!(store.get_shape_volume(compound), 0.0);
+            Ok(())
+        });
+    }
+
+    /// Refusals counted for `id` so far, from the process-wide metrics text.
+    fn limit_hits(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The bounds the cooks enforce before they allocate: the point, vertex,
+    /// child and hull counts stop at the caps their producers already
+    /// enforce (`physics.prim-points`, `physics.mesh-points`,
+    /// `region.linkset-prims`, `physics.asset-hull-limit`) and report
+    /// through `ferroan_diag`. A list past its cap is refused before any
+    /// cook; a list at the cap is not a bound refusal — a linkset or hull
+    /// compound at the cap fails resolving its children, as C# does, and a
+    /// mesh at the cap cooks.
+    #[test]
+    fn the_cook_methods_bound_their_inputs_before_allocating() {
+        let _hold = hold_cooks();
+        run_on_physics(|store| {
+            let kid = |shape: ShapeId| CompoundChild {
+                shape,
+                position: [0.0; 3],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                user_data: 0,
+            };
+
+            // A hull past 65,536 points is refused and reported.
+            let before = limit_hits(PHYSICS_PRIM_POINTS);
+            let points = vec![[0.0f32; 3]; PRIM_POINTS + 1];
+            assert!(matches!(
+                store.create_convex_hull_shape(&points),
+                Err(NativeError::Invalid)
+            ));
+            assert!(limit_hits(PHYSICS_PRIM_POINTS) > before);
+
+            // A mesh past 65,536 vertices and triangles is refused and
+            // reported.
+            let before = limit_hits(PHYSICS_MESH_POINTS);
+            let vertices = vec![[0.0f32; 3]; MESH_POINTS];
+            assert!(matches!(
+                store.create_mesh_shape(&vertices, &[0, 1, 2], false),
+                Err(NativeError::Invalid)
+            ));
+            assert!(limit_hits(PHYSICS_MESH_POINTS) > before);
+
+            // A mesh at the cap is not a bound refusal: it passes the bound
+            // and cooks, reporting volume 0 as every mesh shape does.
+            let mut vertices: Vec<[f32; 3]> = (0..MESH_POINTS - 1)
+                .map(|index| [index as f32, 0.0, 0.0])
+                .collect();
+            vertices[1] = [1.0, 0.0, 0.0];
+            vertices[2] = [0.0, 1.0, 0.0];
+            let mesh = store
+                .create_mesh_shape(&vertices, &[0, 1, 2], false)
+                .expect("a mesh at the point cap cooks");
+            assert_eq!(store.get_shape_volume(mesh), 0.0);
+            store.release_shape(mesh);
+
+            // A linkset compound past 10,000 children is refused and
+            // reported; one at the cap is not a bound refusal — it fails
+            // resolving the child, as C# does.
+            let before = limit_hits(REGION_LINKSET_PRIMS);
+            let children = vec![kid(ShapeId::INVALID); MAX_LINKSET_PRIMS as usize + 1];
+            assert!(matches!(
+                store.create_compound_shape(&children),
+                Err(NativeError::Invalid)
+            ));
+            let over_cap = limit_hits(REGION_LINKSET_PRIMS);
+            assert!(over_cap > before);
+            let children = vec![kid(ShapeId::INVALID); MAX_LINKSET_PRIMS as usize];
+            assert!(matches!(
+                store.create_compound_shape(&children),
+                Err(NativeError::Invalid)
+            ));
+            assert_eq!(limit_hits(REGION_LINKSET_PRIMS), over_cap);
+
+            // A hull compound past 256 hulls is refused and reported; one at
+            // the cap is not a bound refusal.
+            let before = limit_hits(PHYSICS_ASSET_HULL_LIMIT);
+            assert!(matches!(
+                store.create_hull_compound_shape(&vec![ShapeId::INVALID; MAX_HULLS + 1]),
+                Err(NativeError::Invalid)
+            ));
+            let over_cap = limit_hits(PHYSICS_ASSET_HULL_LIMIT);
+            assert!(over_cap > before);
+            assert!(matches!(
+                store.create_hull_compound_shape(&vec![ShapeId::INVALID; MAX_HULLS]),
+                Err(NativeError::Invalid)
+            ));
+            assert_eq!(limit_hits(PHYSICS_ASSET_HULL_LIMIT), over_cap);
             Ok(())
         });
     }

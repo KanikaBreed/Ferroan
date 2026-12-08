@@ -52,7 +52,7 @@
 use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
 
 /// Vertices, triangles and the ring angles of one extrusion share this cap.
-const PRIM_POINTS: usize = 65_536;
+pub(crate) const PRIM_POINTS: usize = 65_536;
 
 /// `ProfileShape` lives in the low three bits of `ProfileCurve`.
 const PROFILE_SHAPE_MASK: u8 = 0x07;

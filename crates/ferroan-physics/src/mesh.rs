@@ -84,7 +84,7 @@ const TRIANGLE_KEYS: [&str; 4] = ["physics_shape", "physics_mesh", "medium_lod",
 
 /// Vertices, triangles and hull points in one asset. One submesh addresses
 /// vertices with a `u16`. `docs/LIMITS.md` lists this as `physics.mesh-points`.
-const MESH_POINTS: usize = 65_536;
+pub(crate) const MESH_POINTS: usize = 65_536;
 
 struct PointBudget {
     used: usize,
