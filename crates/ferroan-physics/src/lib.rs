@@ -111,7 +111,12 @@ mod target_body;
 mod targets;
 mod terrain;
 mod thread;
+mod vehicle_body;
+mod vehicle_laws;
+mod vehicle_math;
 mod vehicle_params;
+mod vehicle_solver;
+mod vehicle_step;
 
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
@@ -200,7 +205,14 @@ pub use thread::{
     BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
     Step, StockBox,
 };
-pub use vehicle_params::{VehicleLimits, VehicleParams};
+pub use vehicle_body::{
+    MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,
+    VehicleStepProvider,
+};
+pub use vehicle_laws::VehicleSettings;
+pub use vehicle_math::{Quat, Vec3};
+pub use vehicle_params::{Kind, VehicleLimits, VehicleParams};
+pub use vehicle_step::{DriverView, Dynamics, VehicleController};
 
 #[cfg(test)]
 mod character_oracle;
