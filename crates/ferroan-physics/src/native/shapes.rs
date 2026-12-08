@@ -61,6 +61,7 @@ use oxijolt_sys::{
 };
 
 use super::{NativeError, ensure_foundation, quat_of, vec3_of};
+use crate::cook_select::ASSET_HULL_LIMIT;
 use crate::mesh::MESH_POINTS;
 use crate::prim_rings::PRIM_POINTS;
 
@@ -68,12 +69,6 @@ use crate::prim_rings::PRIM_POINTS;
 /// a cooked hull, the same 0.05 the profile cook in [`super::ellipsoid`]
 /// passes.
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
-
-/// `physics.asset-hull-limit`: an asset hull list never carries more than
-/// 256 hulls (`cook_select.rs` refuses the list past that extent) and a
-/// prim's cells never exceed 64 (`physics.prim-cells`), so a hull compound
-/// is bounded at 256 hulls before its list grows.
-const MAX_HULLS: usize = 256;
 
 /// `HandleTable.IndexBits` (5390): the low bits of a handle are the slot.
 const INDEX_BITS: u32 = 24;
@@ -529,15 +524,16 @@ impl ShapeStore {
         if hulls.len() < 2 {
             return Err(NativeError::Invalid);
         }
-        // An asset hull list holds at most 256 hulls (`physics.asset-hull-
-        // limit`, refused in `cook_select.rs`) and a prim's cells at most
-        // 64 (`physics.prim-cells`), so the hull list is bounded before it
+        // An asset hull list holds at most `ASSET_HULL_LIMIT` hulls
+        // (`physics.asset-hull-limit`, the same value `cook_select.rs`
+        // refuses the asset list at) and a prim's cells at most 64
+        // (`physics.prim-cells`), so the hull list is bounded before it
         // grows.
-        if hulls.len() > MAX_HULLS {
+        if hulls.len() > ASSET_HULL_LIMIT {
             refuse(
                 PHYSICS_ASSET_HULL_LIMIT,
                 Kind::Hard,
-                MAX_HULLS as u64,
+                ASSET_HULL_LIMIT as u64,
                 hulls.len() as u64,
                 "physics.hull-compound",
             );
@@ -856,7 +852,8 @@ mod tests {
     use crate::mesh::MESH_POINTS;
     use crate::prim_rings::{PRIM_POINTS, PrimRings, StraightPrim, straight_rings};
 
-    use super::{CompoundChild, MAX_HULLS, MAX_SLOTS, NativeError, ShapeId, ShapeStore};
+    use super::{CompoundChild, MAX_SLOTS, NativeError, ShapeId, ShapeStore};
+    use crate::cook_select::ASSET_HULL_LIMIT;
 
     /// The C# recording of the five cook methods at Pin9: the box, cut box
     /// and hollow box cells, one unit-cube mesh and a two-hull linkset
@@ -1621,13 +1618,13 @@ mod tests {
             // the cap is not a bound refusal.
             let before = limit_hits(PHYSICS_ASSET_HULL_LIMIT);
             assert!(matches!(
-                store.create_hull_compound_shape(&vec![ShapeId::INVALID; MAX_HULLS + 1]),
+                store.create_hull_compound_shape(&vec![ShapeId::INVALID; ASSET_HULL_LIMIT + 1]),
                 Err(NativeError::Invalid)
             ));
             let over_cap = limit_hits(PHYSICS_ASSET_HULL_LIMIT);
             assert!(over_cap > before);
             assert!(matches!(
-                store.create_hull_compound_shape(&vec![ShapeId::INVALID; MAX_HULLS]),
+                store.create_hull_compound_shape(&vec![ShapeId::INVALID; ASSET_HULL_LIMIT]),
                 Err(NativeError::Invalid)
             ));
             assert_eq!(limit_hits(PHYSICS_ASSET_HULL_LIMIT), over_cap);

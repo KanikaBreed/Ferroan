@@ -32,6 +32,15 @@ use crate::mesh::{DecodedMesh, decode_mesh_asset};
 /// `JoltScene.SmallMeshSide`. A non-physical mesh under this on every side is a box.
 pub const SMALL_MESH_SIDE: f32 = 0.05;
 
+/// `physics.asset-hull-limit` (the ferroan-diag catalog id): the hull count
+/// an asset hull list may carry. Pin9's `JoltScene.MaxAssetHulls`
+/// (`JoltScene.cs` 2054) mirrors the Second Life viewer upload's cap, and
+/// `HullListWithinLimits` (2057–2065) refuses the whole list past it. The
+/// shape store's hull compound cook (`native/shapes.rs`) bounds its hull
+/// list at this same value, so the limit the refusal reports and the bound
+/// that refuses can never drift apart.
+pub(crate) const ASSET_HULL_LIMIT: usize = 256;
+
 /// One backend call, in the order `CookMeshShapeCore` makes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CookCall {
@@ -172,11 +181,11 @@ fn hull_list_choice(
     let extent = hulls
         .len()
         .max(hulls.iter().map(Vec::len).max().unwrap_or(0));
-    if extent > 256 {
+    if extent > ASSET_HULL_LIMIT {
         ferroan_diag::refuse(
             ferroan_diag::PHYSICS_ASSET_HULL_LIMIT,
             ferroan_diag::Kind::Hard,
-            256,
+            ASSET_HULL_LIMIT as u64,
             extent as u64,
             "physics.mesh",
         );
