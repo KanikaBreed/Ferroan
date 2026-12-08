@@ -1967,6 +1967,15 @@ impl TerrainFrame {
     /// [`RezError::Refused`]: the report named the object, the item and the
     /// reason once under `script.yengine-only`, and the script is not
     /// started (D125). Every other failure is an ordinary error.
+    ///
+    /// No production caller builds this `routing` yet: the region's
+    /// production start path ([`Self::start_region_script`], P4.1e) does not
+    /// carry the item's flags or the region's engine layout, and answers a
+    /// compile failure as an ordinary [`RegionScriptOutcome::Refused`]
+    /// carrying the compiler's reason, with no engine routing and no
+    /// `script.yengine-only` report. Wiring the refusal into that path is a
+    /// later row (Q294); until then this method is the script-start API the
+    /// refusal rides on, and its tests drive it.
     pub fn rez_script(
         &self,
         id: u64,
@@ -7007,9 +7016,10 @@ mod tests {
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
-    /// The production script-start path answers a YEngine-routed compile
-    /// failure with the refusal: the script is not started, and the answer
-    /// names the object, the item and the reason (D125, Q294).
+    /// The script-start API answers a YEngine-routed compile failure with
+    /// the refusal: the script is not started, and the answer names the
+    /// object, the item and the reason (D125, Q294). The region's production
+    /// start path does not carry the routing yet; see [`TerrainFrame::rez_script`].
     #[test]
     fn a_yengine_routed_compile_failure_is_refused_on_the_rez_path() {
         let frame = TerrainFrame::start_without_map().unwrap();
