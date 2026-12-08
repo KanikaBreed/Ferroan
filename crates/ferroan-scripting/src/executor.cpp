@@ -1282,6 +1282,18 @@ extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out,
             write_cstr(err, err_cap, "the engine refused the save");
             return 1;
         }
+        // The same byte cap the restore entries refuse their inputs with,
+        // applied to the payload this entry produces: the engine's own
+        // materialisation in `payload` is uncapped, so the C entry point
+        // refuses a payload past the cap before it writes the length or
+        // copies anything, rather than leaving the bound to the Rust
+        // caller. The refusal text is `SAVED_SAVE_CAP_REFUSAL` in
+        // src/executor.rs, which the caller recognises to report the
+        // `script.state-bytes` readout.
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
+            return 1;
+        }
         *out_len = payload.size();
         if (out == nullptr || payload.size() > cap) {
             return 2;
@@ -2601,10 +2613,19 @@ extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, s
     std::string payload;
     // The same serializeState as the region save: a failed allocation in the
     // payload string throws, and the catch keeps it from crossing the C
-    // boundary.
+    // boundary. The byte cap applies here as it does in the region save:
+    // the engine's own materialisation is uncapped, so the C entry point
+    // refuses a payload past the cap before it writes the length or copies
+    // anything. The refusal text is `SAVED_SAVE_CAP_REFUSAL` in
+    // src/executor.rs, which the caller recognises to report the
+    // `script.state-bytes` readout.
     try {
         if (!session->script->serializeState(payload)) {
             write_cstr(err, err_cap, "the engine refused the save");
+            return 1;
+        }
+        if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
             return 1;
         }
         *out_len = payload.size();

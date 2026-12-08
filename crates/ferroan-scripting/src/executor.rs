@@ -59,10 +59,40 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
 /// Bytes one saved thread payload may carry, saved out and restored in.
 ///
 /// The engine's `serializeState` writes the payload and `restoreState` reads
-/// one, and neither caps the size. This is the bound on both directions, so
-/// a payload Ferroan saves is one Ferroan reads back. `FERROAN_EXECUTOR_STATE_BYTES`
-/// in `ferroan_executor.h` is the same number.
+/// one, and neither caps the size: the engine materialises a save in an
+/// uncapped `std::string` and reads a restore buffer at the length it is
+/// handed. This is the bound on both directions, so a payload Ferroan saves
+/// is one Ferroan reads back. The shim enforces it on both sides — the
+/// restore entries refuse their input lengths, and the two save entries
+/// refuse a serialised payload past the cap before they write the length or
+/// copy — and the caller here refuses again on the lengths it is handed.
+/// `FERROAN_EXECUTOR_STATE_BYTES` in `ferroan_executor.h` is the same
+/// number.
 pub const STATE_BYTES: u64 = 8_388_608;
+
+/// The refusal text the shim's two save entries write when the payload they
+/// serialised is past [`STATE_BYTES`]: `ferroan_executor_region_save` and
+/// `ferroan_executor_saved_save` in `executor.cpp` write this exact text and
+/// return 1 before they write the length or copy, since the engine's own
+/// materialisation is uncapped. The shim cannot report the readout itself,
+/// so the caller recognises the exact text and reports it on
+/// `script.state-bytes`; the length the refusal does not carry is reported
+/// as the cap and one byte past it, the value that crossed, the way
+/// `region.cap-body-bytes` reports a body the reader stopped at the cap.
+const SAVED_SAVE_CAP_REFUSAL: &str = "the saved payload exceeds the byte cap";
+
+/// Reports the save-direction cap hit the shim refused, on the bound's
+/// readout. The shim writes the refusal text but not the length, so the
+/// observed value is the cap and one byte past it.
+fn refuse_saved_save_cap() {
+    refuse(
+        SCRIPT_STATE_BYTES,
+        Kind::Hard,
+        STATE_BYTES,
+        STATE_BYTES.saturating_add(1),
+        "script.saved-state",
+    );
+}
 
 /// Bytes one restored asset (compiled bytecode) may carry.
 ///
@@ -692,7 +722,11 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
             2 => {
                 // The payload does not fit `buf`. The engine always writes a
                 // header, so an empty payload cannot come back; the guard
-                // keeps a zero length from looping on the empty buffer.
+                // keeps a zero length from looping on the empty buffer. A
+                // payload past the cap never reaches this arm: the shim
+                // refuses it first, with code 1 and the text below. The
+                // check stays as the caller's own application of the bound,
+                // so this side does not depend on the shim's discipline.
                 if len == 0 {
                     return Ok(());
                 }
@@ -709,7 +743,17 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
                 }
                 buf.resize(len, 0);
             }
-            _ => return Err(ExecError::Engine(message_from(&err))),
+            _ => {
+                let message = message_from(&err);
+                if message == SAVED_SAVE_CAP_REFUSAL {
+                    // The shim refused the payload it serialised at the C
+                    // entry point, before it wrote the length; the bound's
+                    // readout is reported here.
+                    refuse_saved_save_cap();
+                    return Err(ExecError::Saved);
+                }
+                return Err(ExecError::Engine(message));
+            }
         }
     }
 }
@@ -1062,6 +1106,9 @@ impl SavedThread {
             match code {
                 0 => return Ok(()),
                 2 => {
+                    // As in the region save: the shim refuses a payload past
+                    // the cap before this length is written, and the check
+                    // stays as the caller's own application of the bound.
                     if len == 0 {
                         return Ok(());
                     }
@@ -1078,7 +1125,14 @@ impl SavedThread {
                     }
                     buf.resize(len, 0);
                 }
-                _ => return Err(ExecError::Engine(message_from(&err))),
+                _ => {
+                    let message = message_from(&err);
+                    if message == SAVED_SAVE_CAP_REFUSAL {
+                        refuse_saved_save_cap();
+                        return Err(ExecError::Saved);
+                    }
+                    return Err(ExecError::Engine(message));
+                }
             }
         }
     }
