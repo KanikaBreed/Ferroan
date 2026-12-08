@@ -1,0 +1,90 @@
+// Q341 (P4.F1.7): the fifteen string functions of the pure-function
+// plan, recorded on the pin. Non-ASCII strings are built at run time
+// with llChar, so this source stays ASCII. Every result is one say on
+// channel 7 as "label|value". The last statement throws on purpose.
+
+default {
+    state_entry() {
+        string emoji = llChar(128512);                     // U+1F600, one surrogate pair
+        string accented = "aBc" + llChar(231) + llChar(233);
+
+        llSay(7, "length.empty|" + (string)llStringLength(""));
+        llSay(7, "length.ascii|" + (string)llStringLength("abcdef"));
+        llSay(7, "length.pair|" + (string)llStringLength(emoji));
+
+        // The recorded characters are the ones the pin's culture and
+        // the Unicode case mappings agree on. A sharp s is not: the
+        // pin leaves it, the Unicode mapping expands it to SS, and
+        // question 5 of the plan leaves the closeness open
+        // (docs/found/Q341.md).
+        llSay(7, "upper.plain|" + llToUpper(accented));
+        llSay(7, "lower.plain|" + llToLower(accented));
+        llSay(7, "lower.upper|" + llToLower("STRASSE"));
+
+        llSay(7, "getsub.mid|" + llGetSubString("abcdef", 1, 3));
+        llSay(7, "getsub.neg|" + llGetSubString("abcdef", -2, -1));
+        llSay(7, "getsub.inv|" + llGetSubString("abcdef", 3, 1));
+        llSay(7, "getsub.past|" + llGetSubString("abcdef", 4, 9));
+        llSay(7, "getsub.wrap|" + llGetSubString("abcdef", 2, 1));
+
+        llSay(7, "del.mid|" + llDeleteSubString("abcdef", 1, 2));
+        llSay(7, "del.neg|" + llDeleteSubString("abcdef", -1, -1));
+        llSay(7, "del.inv|" + llDeleteSubString("abcdef", 3, 1));
+        llSay(7, "del.all|" + llDeleteSubString("abcdef", 0, 100));
+
+        llSay(7, "insert.mid|" + llInsertString("abc", 1, "XY"));
+        llSay(7, "insert.neg|" + llInsertString("abc", -1, "Z"));
+        llSay(7, "insert.past|" + llInsertString("abc", 10, "Z"));
+
+        llSay(7, "trim.none|" + llStringTrim("  hi  ", 0));
+        llSay(7, "trim.head|" + llStringTrim("  hi  ", 1));
+        llSay(7, "trim.tail|" + llStringTrim("  hi  ", 2));
+        llSay(7, "trim.both|" + llStringTrim("  hi  ", 3));
+        llSay(7, "trim.tab|" + llStringTrim("\t x \n", 3));
+
+        llSay(7, "index.mid|" + (string)llSubStringIndex("abcabc", "c"));
+        llSay(7, "index.miss|" + (string)llSubStringIndex("abc", "z"));
+        llSay(7, "index.empty|" + (string)llSubStringIndex("abc", ""));
+        llSay(7, "index.nosrc|" + (string)llSubStringIndex("", "x"));
+
+        llSay(7, "repl.zero|" + llReplaceSubString("aXbXcX", "X", "__", 0));
+        llSay(7, "repl.one|" + llReplaceSubString("aXbXcX", "X", "__", 1));
+        llSay(7, "repl.end|" + llReplaceSubString("aXbXcX", "X", "__", -1));
+        llSay(7, "repl.miss|" + llReplaceSubString("abc", "z", "__", 1));
+
+        llSay(7, "char.neg|" + llChar(-1));
+        llSay(7, "char.ascii|" + llChar(65));
+        llSay(7, "char.nul|" + llChar(0));
+        llSay(7, "char.pair|" + llChar(128512));
+
+        llSay(7, "ord.pair|" + (string)llOrd(emoji, 0));
+        llSay(7, "ord.neg|" + (string)llOrd(emoji, -1));
+        llSay(7, "ord.out|" + (string)llOrd(emoji, 7));
+
+        llSay(7, "rev.pair|" + iwReverseString(emoji));
+        llSay(7, "rev.plain|" + iwReverseString("abc"));
+
+        llSay(7, "c2i.pair|" + (string)iwChar2Int(emoji, 0));
+        llSay(7, "c2i.neg|" + (string)iwChar2Int(emoji, -1));
+        llSay(7, "c2i.out|" + (string)iwChar2Int(emoji, 9));
+        llSay(7, "c2i.empty|" + (string)iwChar2Int("", 0));
+
+        llSay(7, "i2c.neg|" + iwInt2Char(-1));
+        llSay(7, "i2c.big|" + iwInt2Char(65536));
+        llSay(7, "i2c.surro|" + iwInt2Char(55296));
+        llSay(7, "i2c.cjk|" + iwInt2Char(19968));
+
+        llSay(7, "ssi.cs|" + (string)iwSubStringIndex("aBc", "B", 0, 1));
+        llSay(7, "ssi.ci|" + (string)iwSubStringIndex("aBc", "b", 0, 0));
+        llSay(7, "ssi.cimiss|" + (string)iwSubStringIndex("aBc", "b", 0, 1));
+        llSay(7, "ssi.off|" + (string)iwSubStringIndex("abc", "c", 2, 0));
+        llSay(7, "ssi.negoff|" + (string)iwSubStringIndex("abc", "b", -5, 0));
+        llSay(7, "ssi.empty|" + (string)iwSubStringIndex("abc", "", 0, 0));
+
+        llSay(7, "done|before-throw");
+        // The kill: the offset is past the end. Phlox throws here,
+        // the script dies, and the error is shouted on
+        // DEBUG_CHANNEL. Nothing says after this line.
+        iwSubStringIndex("abc", "z", 99, 0);
+    }
+}

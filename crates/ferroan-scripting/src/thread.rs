@@ -114,9 +114,10 @@ use ferroan_diag::{
 use uuid::Uuid;
 
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
-    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
+    MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
+    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair,
+    run_script, run_script_says,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -256,6 +257,12 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
+    },
+    /// Like `Script`, but records every say the run made.
+    ScriptSays {
+        source: Receiver<Vec<u8>>,
+        lsl: bool,
+        reply: Sender<Result<HostScriptRun, ExecError>>,
     },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
@@ -932,6 +939,38 @@ impl ScriptThread {
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
+    /// Run one default script on this thread and record every `ll.Say` line.
+    ///
+    /// Like [`Self::run_script`], but a say loop is not cut off at the first
+    /// line: the run keeps every say up to [`crate::executor::SAY_LIST_COUNT`]
+    /// lines and [`crate::executor::SAY_LIST_BYTES`] message bytes, and a
+    /// script that faults keeps the says it made before the fault with the
+    /// fault text. The length is checked before the source is copied onto
+    /// that thread. The copy waits until the command queue accepts the
+    /// request. This call delivers nothing to the host.
+    pub fn run_script_says(&self, source: &[u8], lsl: bool) -> Result<HostScriptRun, ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::ScriptSays {
+            source: body_rx,
+            lsl,
+            reply: reply_tx,
+        })?;
+        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
     fn drive(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1480,6 +1519,28 @@ fn timed_run(account: &mut ScriptAccount, source: &[u8], lsl: bool) -> Result<Ho
     Ok(say)
 }
 
+/// One dispatched recorded run. Only a run that finished counts for time
+/// and one event. A run that faulted partway and a source the engine
+/// refuses count neither, the same as [`timed_run`] counts a refused
+/// source.
+fn timed_run_says(
+    account: &mut ScriptAccount,
+    source: &[u8],
+    lsl: bool,
+) -> Result<HostScriptRun, ExecError> {
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let started = Instant::now();
+    let run = run_script_says(source, lsl, clock)?;
+    if run.fault.is_none() {
+        let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        account.note_event(ticks);
+    }
+    Ok(run)
+}
+
 fn stopped() -> ExecError {
     ExecError::Engine("script thread stopped".to_owned())
 }
@@ -1663,6 +1724,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                         }
                         Err(error) => Err(error),
                     },
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
+            }
+            Command::ScriptSays { source, lsl, reply } => {
+                let result = match source.recv() {
+                    Ok(source) => timed_run_says(&mut account, &source, lsl),
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);

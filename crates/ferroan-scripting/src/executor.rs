@@ -28,7 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SAY_LIST, SCRIPT_START_SAYS,
+    drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -127,6 +128,17 @@ pub struct RegionStart {
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
+
+/// Say lines one recorded run keeps. Phlox has no cap on how many lines one
+/// script says. This stops a say loop from filling the script thread's
+/// memory, and reports through `script.say-list`.
+pub const SAY_LIST_COUNT: u64 = 256;
+
+/// Total message bytes one recorded run keeps. Each line adds its message
+/// plus 8 bytes of record, so [`SAY_LIST_COUNT`] records fit
+/// `SAY_LIST_BYTES + SAY_LIST_COUNT * 8`. Reports through
+/// `script.say-list`.
+pub const SAY_LIST_BYTES: u64 = CHUNK_BYTES;
 
 /// One resume of a script the worker is keeping.
 #[derive(Debug, PartialEq)]
@@ -240,6 +252,7 @@ pub(crate) fn run_script(
     message.truncate(message_len);
     Ok(HostSay { channel, message })
 }
+
 
 /// One kept region-start session on the script thread.
 ///
@@ -618,6 +631,156 @@ fn read_says(packed: &[u8]) -> Result<Vec<HostSay>, ExecError> {
     Ok(says)
 }
 
+/// One recorded run with every say, in order.
+#[derive(Debug, PartialEq)]
+pub struct HostScriptRun {
+    /// Every `ll.Say` line the script produced, in order.
+    pub says: Vec<HostSay>,
+    /// The fault text when the script stopped before finishing, and `None`
+    /// when it ran to the end. Says recorded before the fault are kept.
+    pub fault: Option<String>,
+}
+
+/// Run one LSL or Luau source through the shim and record every say.
+///
+/// The same shape as [`run_script`], but a say loop is not cut off at the
+/// first line: the run keeps every `ll.Say` up to [`SAY_LIST_COUNT`] lines
+/// and [`SAY_LIST_BYTES`] message bytes, and a script that faults keeps the
+/// says it made before the fault with the fault text. The script thread is
+/// the caller. This call does not keep the environment. `clock` is what
+/// `llGetRegionFPS` and `llGetRegionTimeDilation` return inside the run.
+pub(crate) fn run_script_says(
+    source: &[u8],
+    lsl: bool,
+    clock: crate::stats::RegionClock,
+) -> Result<HostScriptRun, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    // Each record adds 8 bytes of channel and length on top of its message,
+    // and each message is at most the total-bytes cap.
+    let out_cap = SAY_LIST_BYTES.saturating_add(SAY_LIST_COUNT.saturating_mul(8)) as usize;
+    let mut out = vec![0u8; out_cap];
+    let mut out_len = 0usize;
+    let mut says = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` is
+    // borrowed for the call. `out` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`
+    // or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. The caps are [`SAY_LIST_COUNT`] and
+    // [`SAY_LIST_BYTES`], and `out.len()` covers every record at those
+    // caps. `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_script_says(
+            source.as_ptr(),
+            source.len(),
+            c_int::from(lsl),
+            clock.sim_fps,
+            clock.time_dilation,
+            SAY_LIST_COUNT as usize,
+            SAY_LIST_BYTES as usize,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut out_len,
+            &mut says,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 3 {
+        let observed = SAY_LIST_COUNT.saturating_add(1);
+        refuse(
+            SCRIPT_SAY_LIST,
+            Kind::Hard,
+            SAY_LIST_COUNT,
+            observed,
+            "script.say",
+        );
+        return Err(ExecError::SayList);
+    }
+    if code != 0 {
+        // Code 1 is the script or a say failing. The recorded says before
+        // it are what the compare needs, so they come back as the fault.
+        let fault = message_from(&err);
+        if out_len > out.len() || says > SAY_LIST_COUNT as usize {
+            return Err(ExecError::Engine(
+                "say record exceeds the buffer".to_owned(),
+            ));
+        }
+        let says = parse_say_records(&out[..out_len], says)?;
+        return Ok(HostScriptRun {
+            says,
+            fault: Some(fault),
+        });
+    }
+    if out_len > out.len() || says > SAY_LIST_COUNT as usize {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    let says = parse_say_records(&out[..out_len], says)?;
+    Ok(HostScriptRun { says, fault: None })
+}
+
+/// Reads `count` little-endian records out of one buffer: an int32 channel,
+/// a uint32 byte length, then the message bytes. Every length is checked
+/// against what is left, and nothing past the last record is read.
+fn parse_say_records(buf: &[u8], count: usize) -> Result<Vec<HostSay>, ExecError> {
+    let mut says = Vec::with_capacity(count);
+    let mut rest = buf;
+    for _ in 0..count {
+        let (channel, tail) = read_le_i32(rest)?;
+        let (length, tail) = read_le_u32(tail)?;
+        let (message, tail2) = tail
+            .split_at_checked(length as usize)
+            .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+        says.push(HostSay {
+            channel,
+            message: message.to_vec(),
+        });
+        rest = tail2;
+    }
+    if !rest.is_empty() {
+        return Err(ExecError::Engine(
+            "say record has trailing bytes".to_owned(),
+        ));
+    }
+    Ok(says)
+}
+
+fn read_le_i32(rest: &[u8]) -> Result<(i32, &[u8]), ExecError> {
+    let (head, tail) = rest
+        .split_at_checked(4)
+        .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+    let value = <[u8; 4]>::try_from(head)
+        .map_err(|_| ExecError::Engine("say record is truncated".to_owned()))?;
+    Ok((i32::from_le_bytes(value), tail))
+}
+
+fn read_le_u32(rest: &[u8]) -> Result<(u32, &[u8]), ExecError> {
+    let (head, tail) = rest
+        .split_at_checked(4)
+        .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+    let value = <[u8; 4]>::try_from(head)
+        .map_err(|_| ExecError::Engine("say record is truncated".to_owned()))?;
+    Ok((u32::from_le_bytes(value), tail))
+}
+
 /// The engine did not open, or the chunk did not return an integer.
 #[derive(Debug)]
 pub enum ExecError {
@@ -635,6 +798,8 @@ pub enum ExecError {
     Resume,
     /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
     Backlog,
+    /// A recorded run said more than [`SAY_LIST_COUNT`] lines.
+    SayList,
 }
 
 impl fmt::Display for ExecError {
@@ -650,6 +815,10 @@ impl fmt::Display for ExecError {
                 formatter,
                 "script command queue is at {}",
                 crate::thread::COMMAND_QUEUE
+            ),
+            Self::SayList => write!(
+                formatter,
+                "script said more than {SAY_LIST_COUNT} lines in one run"
             ),
         }
     }
@@ -1201,6 +1370,21 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_run_script_says(
+        source: *const u8,
+        len: usize,
+        is_lsl: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        say_count_cap: usize,
+        say_bytes_cap: usize,
+        out: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+        says: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -1578,6 +1762,96 @@ seen = 1
         assert_ne!(ran_on, thread::current().id());
         assert_eq!(said.channel, 0);
         assert_eq!(said.message, b"Script running");
+    }
+
+    /// P4.F1.7 (Q341) strings against the Phlox recording (P4.19,
+    /// `tools/script-oracle`): a real Phlox engine ran the same source and
+    /// recorded every say in order, then its `TerminateWithError` killed the
+    /// script at the last statement (an `iwSubStringIndex` past the end) and
+    /// shouted the error on `DEBUG_CHANNEL`. The recorded says before that
+    /// shout must come back byte for byte and in order, the shout itself is
+    /// Phlox's and not the engine's, and the run's fault must carry the
+    /// pin's exception wording.
+    #[test]
+    fn the_strings_match_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let text = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                (Some("queue"), _) => {}
+                _ => panic!("unknown line in strings.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        assert!(says.len() > 1, "the recording has no says");
+
+        // The last say is Phlox's kill shout on DEBUG_CHANNEL, and its text
+        // carries the pin's exception wording after "stopped: ".
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");
+        (0..hex.len() / 2)
+            .map(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                    .unwrap_or_else(|e| panic!("bad hex {hex}: {e}"))
+            })
+            .collect()
     }
 
     #[test]

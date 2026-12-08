@@ -49,16 +49,18 @@
 //! arrays. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
-//! runs the default script on that thread, and [`ScriptThread::region_start`]
-//! opens one fresh region start of a loaded prim's LSL item there too and
-//! keeps that instance by item id, as the pin keeps its interpreter. The
-//! thread drives those sessions itself, as the pin's master scheduler loop
-//! does: a sleep parks the session on the thread's own sleep heap, unfinished
-//! work goes back on its own run queue, a parcel-paused session is never
-//! driven, every drive's says go to the session's [`RegionSink`] once, and
-//! [`ScriptThread::region_state`] reads the last drive's record. A
-//! command is refused once 64 are already waiting, and the source is copied
-//! only after the queue accepts it. An evaluation, the default script and a
+//! runs the default script on that thread, and
+//! [`ScriptThread::run_script_says`] runs it while recording every `ll.Say`
+//! line it makes, and [`ScriptThread::region_start`] opens one fresh region
+//! start of a loaded prim's LSL item there too and keeps that instance by
+//! item id, as the pin keeps its interpreter. The thread drives those
+//! sessions itself, as the pin's master scheduler loop does: a sleep parks
+//! the session on the thread's own sleep heap, unfinished work goes back on
+//! its own run queue, a parcel-paused session is never driven, every drive's
+//! says go to the session's [`RegionSink`] once, and
+//! [`ScriptThread::region_state`] reads the last drive's record. A command
+//! is refused once 64 are already waiting, and the source is copied only
+//! after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
@@ -72,7 +74,8 @@
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
-//! Unsafe is allowed only in the executor module.
+//! Unsafe is allowed only in the executor module and in the shim boundary of
+//! the functions module.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -82,6 +85,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod functions;
 mod number;
 mod object;
 mod slots;
@@ -91,9 +95,9 @@ mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault,
+    MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, SAY_LIST_BYTES,
+    SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_source_len,
 };
 
 pub use error::Failure;

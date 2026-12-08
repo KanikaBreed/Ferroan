@@ -253,11 +253,12 @@ mod tests {
     fn the_flood_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}").as_bytes()),
+            sha256(format!("{defaults}{text}{strings}{reset}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -379,11 +380,12 @@ mod tests {
     fn the_reset_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{strings}{text}").as_bytes()),
             digest.trim()
         );
 
