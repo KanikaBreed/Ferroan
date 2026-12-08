@@ -5,6 +5,21 @@
 // It is GPL-3.0-or-later and links the MIT engine. It does not go back
 // into that tree. The Rust crate calls only the functions in
 // ferroan_executor.h.
+//
+// The test-only conformance section ports code from Linden's SLua at
+// a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md):
+// tests/SLConformance.test.cpp (the test closures and helpers) and
+// VM/include/lyieldablemacros.h (the four yield status macros that
+// section redefines). Those files carry the notice
+// "This file is part of the Luau programming language and is licensed
+// under MIT License; see LICENSE.txt for details", and the tree's
+// LICENSE.txt copyright lines:
+// Copyright (c) 2025 Linden Lab
+// Copyright (c) 2019-2026 Roblox Corporation
+// Copyright (c) 1994–2019 Lua.org, PUC-Rio.
+// The licence text ships at licenses/slua-MIT.txt; NOTICE.md records
+// the port. The ported sections keep their upstream notice at the
+// section header below.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -1970,10 +1985,13 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 // Test-only conformance host (P4.28a1).
 //
 // The functions in this section are ported from tests/SLConformance.test.cpp
-// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. That file's
-// notice: "This file is part of the Luau programming language and is licensed
-// under MIT License; see LICENSE.txt for details". The tree is MIT, named by
-// its LICENSE.txt (NOTICE.md). These run only for the conformance cases of
+// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1, and the four
+// yield status macros redefined below from that tree's
+// VM/include/lyieldablemacros.h at the same revision. Those files' notice:
+// "This file is part of the Luau programming language and is licensed under
+// MIT License; see LICENSE.txt for details". The tree is MIT, named by its
+// LICENSE.txt (the copyright lines are in the file header; NOTICE.md). These
+// run only for the conformance cases of
 // the Phase 4 plan's conformance paragraph, on Ferroan's Executor host
 // through this shim, and are not part of the region host. The build defines
 // FERROAN_CONFORMANCE only for the crate's `conformance` feature, so the
