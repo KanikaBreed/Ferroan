@@ -648,8 +648,17 @@ internal static class Program
             foreach (PostedEvent evt in tap.Seen())
             {
                 if (evt.EventType != SupportedEventList.Events.LINK_MESSAGE) continue;
-                DetectVariables[] vars = evt.DetectVars ?? Array.Empty<DetectVariables>();
-                Line(sb, "detect " + tag + " " + evt.EventType + " " + vars.Length);
+                // The row names the empty detect array as one of its observations, so the
+                // recording tells an empty array from none at all: the engine's own post
+                // path always carries one (llMessageLinked builds new DetectParams[0],
+                // LSLSystemAPI.cs 3076-3089, and ConvertDetectParams, PhloxEngine.cs
+                // 2477-2479, turns even a null into Array.Empty), so a null here would
+                // mean the post did not come through that path. Record which of the two
+                // it is; never write none as the empty array.
+                string detect = evt.DetectVars == null
+                    ? "null"
+                    : evt.DetectVars.Length.ToString(CultureInfo.InvariantCulture);
+                Line(sb, "detect " + tag + " " + evt.EventType + " " + detect);
                 object[] args = evt.Args ?? Array.Empty<object>();
                 if (args.Length != 4)
                     throw new InvalidOperationException("the link_message event carries " + args.Length + " params");

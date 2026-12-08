@@ -127,7 +127,13 @@ mod tests {
                     events.push(((*tag).to_owned(), format!("{name} {outcome}")))
                 }
                 ["detect", tag, name, count] => {
-                    detects.push(((*tag).to_owned(), format!("{name} {count}")))
+                    // The count is the length the harness recorded from a real detect
+                    // array, or its `null` for a post that carried none at all: the row
+                    // names the empty detect array, and the match tells it from none.
+                    let length: usize = count.parse().unwrap_or_else(|_| {
+                        panic!("the detect count {count:?} is not a recorded array length")
+                    });
+                    detects.push(((*tag).to_owned(), format!("{name} {length}")))
                 }
                 ["args", tag, name, sender_link, num, str_hex, id] => {
                     args.push(((*tag).to_owned(), *name, *sender_link, *num, *str_hex, *id));
@@ -205,7 +211,10 @@ mod tests {
         assert_eq!(events.len(), 6, "the recording holds other events");
 
         // The empty detect array: both posts — the target's and the plain
-        // script's — carry no detect record, and only those two were posted.
+        // script's — carry a recorded detect array of length zero, the length the
+        // harness writes for a real array, and only those two were posted. A post
+        // that carried no detect array at all would be recorded `null`, which
+        // fails the parse above: the recording tells the empty array from none.
         assert_eq!(
             detects,
             vec![
