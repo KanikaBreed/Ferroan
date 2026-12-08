@@ -338,6 +338,10 @@ mod tests {
 
     #[test]
     fn cook_selection_matches_the_pinned_backend_calls() {
+        // The 257-hulls case reports `physics.asset-hull-limit`, an id the
+        // shape store's bound test counts with equality assertions under the
+        // crate-wide lock; every test that counts a shared id runs under it.
+        let _guard = crate::terrain::test_refusal_lock();
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/jolt-file/cook-select/calls.txt");
         let text = std::fs::read_to_string(&path).expect("cook-select fixture");
