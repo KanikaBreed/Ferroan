@@ -1524,6 +1524,44 @@ mod tests {
         assert!(warn_lines(&config).is_empty());
     }
 
+    /// The `[Jolt] CollisionSteps` clamp (Q413 F111): the loader accepts 1
+    /// through 64 and falls back to the default 6 with a warning otherwise,
+    /// including the finding's decoded 2,926,117,517, which fails the `i32`
+    /// parse. The `simulate` guard's debug trap rests on this clamp, and
+    /// this test runs in every profile.
+    #[test]
+    fn collision_steps_is_clamped_to_one_through_sixty_four() {
+        for (raw, expected, warned) in [
+            ("6", 6, false),
+            ("64", 64, false),
+            ("1", 1, false),
+            ("0", 6, true),
+            ("65", 6, true),
+            ("-3", 6, true),
+            ("2926117517", 6, true),
+            ("nope", 6, true),
+        ] {
+            let text = format!(
+                "[Startup]\nphysics = Jolt\nFrameTime = 0.0909\n[Jolt]\nCollisionSteps = {raw}\n"
+            );
+            let config = Config::parse(&text).unwrap();
+            let loaded = load(&config, 0.0909);
+            assert_eq!(loaded.config.collision_steps, expected, "{raw}");
+            let warning = format!(
+                "[Jolt] CollisionSteps = \"{raw}\" is invalid (expected an integer in [1, 64]); using the default 6."
+            );
+            if warned {
+                assert!(
+                    loaded.warnings.contains(&warning),
+                    "{raw}: {:?}",
+                    loaded.warnings
+                );
+            } else {
+                assert!(loaded.warnings.is_empty(), "{raw}: {:?}", loaded.warnings);
+            }
+        }
+    }
+
     fn warn_lines(config: &Config) -> Vec<String> {
         let store = WarnStore(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
         tracing::subscriber::with_default(store.clone(), || {

@@ -253,10 +253,11 @@ mod tests {
     fn the_flood_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}").as_bytes()),
+            sha256(format!("{defaults}{text}{reset}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -307,6 +308,246 @@ mod tests {
             left.push(event);
         }
         assert_eq!(left, kept);
+    }
+
+    /// Replays one section's queued posts into the Rust event queue. Every `queue`
+    /// line is a post the recording says Phlox queued and the Rust queue must accept,
+    /// in that order; the `queued` count must be the number of those posts; and the
+    /// queue the Rust path is left with must hold the same posts. The recorded lines
+    /// it matched go to `matched`.
+    fn replay_queued_posts(section: &str, lines: &[String], matched: &mut Vec<String>) {
+        let mut queue = EventQueue::new();
+        let mut posts = 0;
+        let mut recorded_count = None;
+        for line in lines {
+            if let Some(rest) = line.strip_prefix("queued ") {
+                recorded_count = Some(rest.parse::<usize>().expect("a count"));
+                matched.push(format!("{section}|{line}"));
+            } else if let Some(rest) = line
+                .strip_prefix("queue ")
+                .filter(|rest| !rest.starts_with("after "))
+            {
+                let (number, kind) = rest.split_once(' ').expect("a number and a kind");
+                assert_eq!(number.parse::<usize>().expect("a number"), posts + 1);
+                assert_eq!(kind, "TOUCH_START");
+                assert!(
+                    queue.push(Posted::Ordinary),
+                    "{section}: Phlox queued touch {}, the Rust queue refused it",
+                    posts + 1
+                );
+                posts += 1;
+                matched.push(format!("{section}|{line}"));
+            }
+        }
+        assert_eq!(
+            recorded_count,
+            Some(posts),
+            "{section}: the run counted {posts} queued posts, its line says {recorded_count:?}"
+        );
+        let mut left = Vec::new();
+        while let Some(event) = queue.pop() {
+            left.push(event);
+        }
+        assert_eq!(
+            left,
+            vec![Posted::Ordinary; posts],
+            "{section}: the Rust queue left a different queue"
+        );
+    }
+
+    /// P4.19g's reset and state change against the Phlox recording
+    /// (`tools/script-oracle`, P4.19g). The four scripts the recording names are
+    /// the four in `reset.lsl`, byte for byte. The Rust execution path makes one
+    /// class of observation from this recording: `EventQueue`'s admission of the
+    /// posts that queued behind a sleep. Those replay here and the answers are
+    /// compared.
+    ///
+    /// Every other observation is a behavior the Rust scheduler does not have yet:
+    /// the clear that drops the waiting touches and signals them completed,
+    /// `state_exit` before `state_entry`, the says, the listens gone, the timer
+    /// carried into the state that has `timer()` and dropped from the one that
+    /// has none, the global that does not survive a reset, and the throttle's
+    /// 5 s sleep. Those await P4.11/Q245, the row that implements the reset and
+    /// the state change; this recording is that row's pass rule, and TASKS.md
+    /// P4.19g ("Rust matches that file") and docs/plans/PHASE4-SCRIPTING.md
+    /// P4.19g name the match it owes. Each such line is listed in `pending`
+    /// below by its recorded line. The coverage checks fail when a recorded line
+    /// is neither matched nor pending, or when a pending line is no longer
+    /// recorded, so nothing is claimed as matched that the Rust path did not
+    /// produce and nothing unclassified is left.
+    #[test]
+    fn the_reset_matches_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let text = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        // The recording: pin and engine lines, the four script hashes, then the
+        // sections. Every line inside a section is kept, tagged with its section,
+        // for the coverage check at the end.
+        let mut engine = String::new();
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut sections: Vec<String> = Vec::new();
+        let mut recorded: Vec<String> = Vec::new();
+        let mut section = String::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("script ") {
+                let (name, sha) = rest.split_once(' ').expect("script line has a hash");
+                scripts.push((name.to_owned(), sha.to_owned()));
+            } else if let Some(name) = line.strip_prefix("section ") {
+                sections.push(name.to_owned());
+                section = name.to_owned();
+            } else if let Some(rest) = line.strip_prefix("engine ") {
+                engine = rest.to_owned();
+            } else if !section.is_empty() {
+                recorded.push(format!("{section}|{line}"));
+            }
+        }
+        assert_eq!(engine, "InWorldz.Phlox");
+        assert_eq!(
+            sections.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["state-change", "timer", "globals-reset", "reset-storm"]
+        );
+
+        // The four scripts behind the reset.lsl markers are the four the recording hashes.
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut name = String::new();
+        let mut body = String::new();
+        for line in lsl.lines() {
+            if let Some(rest) = line.strip_prefix("// == ") {
+                if !name.is_empty() {
+                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+                }
+                name = rest
+                    .strip_suffix(" ==")
+                    .expect("a marker ends with the name")
+                    .to_owned();
+                continue;
+            }
+            if !name.is_empty() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        parts.push((name, body));
+        assert_eq!(parts.len(), scripts.len());
+        for ((lsl_name, lsl_body), (name, sha)) in parts.iter().zip(&scripts) {
+            assert_eq!(lsl_name, name);
+            assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {name}");
+        }
+
+        // What the Rust execution path produces: the admission of the posts that
+        // queued behind a sleep. In the state change three touches queue behind the
+        // 30 s sleep; in the reset two touches queue behind the 1 s sleep. The Rust
+        // queue takes the same posts, in the same order, and is left with them.
+        let mut matched: Vec<String> = Vec::new();
+        let section_lines = |name: &str| -> Vec<String> {
+            recorded
+                .iter()
+                .filter(|line| line.starts_with(&format!("{name}|")))
+                .map(|line| line[name.len() + 1..].to_owned())
+                .collect()
+        };
+        replay_queued_posts("state-change", &section_lines("state-change"), &mut matched);
+        replay_queued_posts(
+            "globals-reset",
+            &section_lines("globals-reset"),
+            &mut matched,
+        );
+
+        // What awaits P4.11/Q245, by its recorded line. The groups are the
+        // behaviors the row names: the clear and the state order of the state
+        // change, the timer across the two state changes, the global that does
+        // not survive, and the storm's throttle. The recording carries the
+        // values; the Rust scheduler does not have the behaviors yet, and this
+        // row does not claim them. Each TIMER ran line is a handler the recorder
+        // captured as it ran, between the two state changes.
+        let pending: &[&str] = &[
+            // state-change: the listens of the state that left are released, the
+            // two waiting touches are dropped with the queue and the waking touch
+            // runs, state_exit then state_entry, and the four says.
+            "state-change|listens armed 1",
+            "state-change|event STATE_ENTRY ran",
+            "state-change|event TOUCH_START dropped",
+            "state-change|event TOUCH_START dropped",
+            "state-change|event TOUCH_START ran",
+            "state-change|event STATE_EXIT ran",
+            "state-change|event STATE_ENTRY ran",
+            "state-change|said entry",
+            "state-change|said touched",
+            "state-change|said exit",
+            "state-change|said quiet",
+            "state-change|listens after 0",
+            "state-change|queue after 0",
+            // timer: armed, ticked, carried into the state that has timer() and
+            // dropped from the one that has none.
+            "timer|timers armed 1",
+            "timer|ticks after arm 1",
+            "timer|timers kept 1",
+            "timer|ticks after keep 2",
+            "timer|timers dropped 0",
+            "timer|ticks after drop 2",
+            "timer|event STATE_ENTRY ran",
+            "timer|event TIMER ran",
+            "timer|event LISTEN ran",
+            "timer|event STATE_EXIT dropped",
+            "timer|event STATE_ENTRY ran",
+            "timer|event TIMER ran",
+            "timer|event LISTEN ran",
+            "timer|event STATE_EXIT dropped",
+            "timer|event STATE_ENTRY ran",
+            // globals-reset: the global set to 42 is back at 0, the two touches
+            // waiting on the queue are cleared without running, and no reset was
+            // throttled.
+            "globals-reset|said entry g 0",
+            "globals-reset|said set 42",
+            "globals-reset|said busy",
+            "globals-reset|cleared 2",
+            "globals-reset|said entry g 0",
+            "globals-reset|touched 0",
+            "globals-reset|reset-sleeps 0",
+            "globals-reset|event STATE_ENTRY ran",
+            "globals-reset|event LISTEN ran",
+            "globals-reset|event TOUCH_START dropped",
+            "globals-reset|event TOUCH_START dropped",
+            "globals-reset|event STATE_ENTRY ran",
+            // reset-storm: the sixth reset in one frozen clock second sleeps 5 s,
+            // once warned, and its fresh state_entry waits for the sleep.
+            "reset-storm|reset-sleeps before 0",
+            "reset-storm|resets 6",
+            "reset-storm|throttled-at 6",
+            "reset-storm|reset-sleeps 1",
+            "reset-storm|runstate Sleeping",
+            "reset-storm|wake 5000",
+            "reset-storm|warned yes",
+            "reset-storm|warned-count 1",
+            "reset-storm|entries 6",
+            "reset-storm|entries after wake 7",
+        ];
+
+        // Coverage: every recorded observation is matched by the Rust path or
+        // pending Q245, once each, and nothing else is claimed.
+        let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in pending {
+            *want.entry(*line).or_default() += 1;
+        }
+        for line in &matched {
+            *want.entry(line.as_str()).or_default() += 1;
+        }
+        let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in &recorded {
+            *got.entry(line.as_str()).or_default() += 1;
+        }
+        assert_eq!(
+            got, want,
+            "a recorded observation is neither matched by the Rust path nor pending Q245, \
+             or a pending line is no longer recorded"
+        );
     }
 
     struct Fixture {
