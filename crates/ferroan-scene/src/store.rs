@@ -375,30 +375,17 @@ pub async fn store_loaded_baked_terrain(
 }
 
 /// `EventManager_OnTerrainTick` when `m_tainted` is set (`TerrainModule.cs`
-/// 949–960): clear the flag, hand the map to the physics scene with
-/// `PhysicsScene.SetTerrain`, then `Scene.SaveTerrain`, which is
-/// `StoreTerrain` of the live heightmap (`Scene.cs` 2283–2286). The worker
-/// submission goes first, as the C# tick sets the terrain before it saves.
-/// `physics` is the region's worker when one runs; a path without a worker,
-/// such as an OAR load, passes `None` and only stores. A clear flag writes
-/// nothing and reaches no worker. The flag is cleared before the write, so a
-/// failed store is not retried on the next tick.
+/// 949–960): clear the flag, then `Scene.SaveTerrain`, which is
+/// `StoreTerrain` of the live heightmap (`Scene.cs` 2283–2286). A clear flag
+/// writes nothing. `PhysicsScene.SetTerrain` is not called. The flag is
+/// cleared before the write, so a failed store is not retried on the next tick.
 pub async fn save_terrain_on_tick(
     pool: &Pool,
     region: Uuid,
     map: &mut Heightmap,
-    physics: Option<&ferroan_physics::Physics>,
 ) -> Result<bool, TerrainError> {
     if !map.take_terrain_tick() {
         return Ok(false);
-    }
-    if let Some(physics) = physics {
-        // The worker cooks the map into the region field. A refusal is logged
-        // and the save still goes on, as the C# module logs the refused
-        // terrain body and saves either way.
-        if let Err(error) = physics.set_scene_terrain(map.cells()) {
-            log::error!("ferroan-scene: the terrain tick did not reach the worker: {error}");
-        }
     }
     store_terrain(pool, region, map).await?;
     Ok(true)
@@ -801,19 +788,11 @@ mod tests {
         assert_eq!(baked_rows[0].0, 23);
         assert_plain(&baked_rows[0].1, "oar-raw32/baked-row.bin");
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
-        assert!(
-            !save_terrain_on_tick(&pool, REGION, &mut map, None)
-                .await
-                .unwrap()
-        );
+        assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
 
         map.check_terrain_updates();
-        assert!(
-            save_terrain_on_tick(&pool, REGION, &mut map, None)
-                .await
-                .unwrap()
-        );
+        assert!(save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
         let after = rows(&pool, "terrain", REGION).await;
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].0, 23);
@@ -842,50 +821,8 @@ mod tests {
             .await
             .unwrap();
         map.check_terrain_updates();
-        assert!(
-            !save_terrain_on_tick(&pool, REGION, &mut map, None)
-                .await
-                .unwrap()
-        );
+        assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
-        pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Q114: the tainted tick hands the map to the physics worker before it
-    /// stores, as `EventManager_OnTerrainTick` calls `PhysicsScene.SetTerrain`
-    /// before `Scene.SaveTerrain` (`TerrainModule.cs` 955-959). The worker's
-    /// scene-owned field reads the swapped map through the bilinear query, so
-    /// a tick that only stored would leave the old field here.
-    #[tokio::test]
-    async fn the_terrain_tick_sends_the_map_to_the_worker() {
-        let physics = ferroan_physics::Physics::for_frame(0.0909).expect("physics worker");
-        // The old field on the worker: flat 21 m.
-        physics
-            .set_scene_terrain(&vec![21.0; 256 * 256])
-            .expect("the old field");
-        let (dir, connection) = scratch_store("oar-tick-worker");
-        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
-            .await
-            .unwrap();
-        let mut map = Heightmap::from_cells(256, 256, vec![21.0; 256 * 256]);
-        map.assign_cell(200, 200, 26.0);
-        map.check_terrain_updates();
-        assert!(
-            save_terrain_on_tick(&pool, REGION, &mut map, Some(&physics))
-                .await
-                .unwrap()
-        );
-        // The worker's retained field reads the edited cell and an untouched
-        // one: the tick's map is the field the scene cooked.
-        let edited = physics
-            .scene_terrain_height_at(200.0, 200.0)
-            .expect("the worker field");
-        assert_eq!(edited.to_bits(), 26.0f32.to_bits());
-        let untouched = physics
-            .scene_terrain_height_at(128.0, 128.0)
-            .expect("the worker field");
-        assert_eq!(untouched.to_bits(), 21.0f32.to_bits());
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
