@@ -252,3 +252,12 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
+
+/// Bytes in one OSSL gate function name.
+pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
+
+/// Per-function entries the OSSL gate caches.
+pub const OSSL_FUNCTIONS: &str = "ossl.functions";
+
+/// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
+pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
