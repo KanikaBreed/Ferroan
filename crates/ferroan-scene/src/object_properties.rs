@@ -703,9 +703,12 @@ mod tests {
     /// `input[1] = 0x55`, `0x55 % 5 = 0`, keeps that maximum. The generated
     /// test called the crate-private `cut_stored_text` with that maximum;
     /// with the clamp to `DESCRIPTION_LIMIT` the call returns the 69-byte
-    /// text whole in every profile. The caller widths cut to the osUTF8
-    /// lengths of `SceneObjectPart.cs:1192` and `:1201` at Pin10 (SitName
-    /// 36, TouchName 36), which the literal expectations pin.
+    /// text whole in every profile. The clamped maximum pins the osUTF8
+    /// length 127 of `SceneObjectPart.cs:1157` at Pin10 (Description), and
+    /// the caller widths cut to the osUTF8 lengths of `SceneObjectPart.cs
+    /// :1192` and `:1201` at Pin10 (SitName 36, TouchName 36); the literal
+    /// expectations pin all of them, so a change to `DESCRIPTION_LIMIT`
+    /// fails this test.
     #[test]
     fn f132_cut_stored_text_maximum() {
         const INPUT: &str = "2d55783b465756625867763d6651687340455f4441492d377250232d307d682854546222665d315e7656444831605750232d307d682854546222665d315e7656444831605750";
@@ -721,8 +724,10 @@ mod tests {
         // delegating, so only a direct call distinguishes `osutf8_len`'s
         // clamp: this fails in every profile if that clamp is removed —
         // debug and overflow-check builds panic on `max + 1`, a plain
-        // release build wraps and returns the 200-byte length.
-        assert_eq!(osutf8_len(&"s".repeat(200), usize::MAX), DESCRIPTION_LIMIT);
+        // release build wraps and returns the 200-byte length. The expected
+        // width is the osUTF8 length 127 of `SceneObjectPart.cs:1157` at
+        // Pin10, not the constant, so a wrong `DESCRIPTION_LIMIT` fails.
+        assert_eq!(osutf8_len(&"s".repeat(200), usize::MAX), 127);
         // The same maximum through the caller. `cut_stored_text`'s own clamp
         // is knowingly redundant for the add — `osutf8_len` clamps too — but
         // it keeps the `object.update-field` readout, `configured = 127`, on
@@ -731,7 +736,7 @@ mod tests {
         // caller passes such a width.
         assert_eq!(
             cut_stored_text("SitName", "s".repeat(200), usize::MAX).len(),
-            DESCRIPTION_LIMIT
+            127
         );
         // The caller widths still cut a stored row to the limit: the
         // osUTF8 lengths of `SceneObjectPart.cs:1192` and `:1201` at Pin10.
@@ -769,9 +774,13 @@ mod tests {
         // Pinning that readout needs the process-wide `ferroan-diag`
         // counter, which the single-test executable
         // `tests/stored_field_truncation.rs` keeps for exact-count checks.
+        // The expected width is the osUTF8 length 127 of
+        // `SceneObjectPart.cs:1157` at Pin10 plus the trailing NUL, written
+        // as the literal `128` the sibling below writes, so a wrong
+        // `DESCRIPTION_LIMIT` fails this test.
         assert_eq!(
             limited_text("Description", &"d".repeat(200), usize::MAX).len(),
-            DESCRIPTION_LIMIT + 1
+            128
         );
         // The caller widths still build the reply fields: empty is empty,
         // and 132 characters cut to the osUTF8 length 127 of
