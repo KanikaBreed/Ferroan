@@ -428,7 +428,8 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
     assert_eq!(saved.len(), 1, "the held script is saved");
 
     let before = restored_memory_refusals();
-    let raised = with_memory_limit(&saved[0].state, DEFAULT_MEMORY_LIMIT as u32 * 2);
+    let raised_limit = DEFAULT_MEMORY_LIMIT as u32 * 2;
+    let raised = with_memory_limit(&saved[0].state, raised_limit);
     let item2 = Uuid::from_u128(0x2860c);
     let (sink2, _notes2) = channel_sink();
     let error = thread
@@ -443,6 +444,12 @@ fn restore_refuses_a_payload_above_the_default_memory_limit() {
         restored_memory_refusals(),
         before + 1,
         "the refusal reports on script.restored-memory"
+    );
+    assert!(
+        ferroan_diag::render().contains(&format!(
+            "limit script.restored-memory hard refuse configured={DEFAULT_MEMORY_LIMIT} observed={raised_limit}"
+        )),
+        "the readout reports the payload's own limit"
     );
     assert!(
         thread.region_state(item2).unwrap().is_none(),

@@ -748,14 +748,30 @@ fn a_restored_memory_limit_above_the_default_is_refused() {
         "the fixture payload carries the engine default limit"
     );
     let before = restored_memory_refusals();
-    for raised in [DEFAULT_MEMORY_LIMIT as u32 + 1, i32::MAX as u32] {
-        let error = SavedThread::open(asset, &with_memory_limit(state, raised))
-            .expect_err("the payload's limit is above the default");
-        assert!(
-            matches!(error, ExecError::MemoryLimit),
-            "the refusal is the memory-limit one, got: {error}"
-        );
-    }
+    // The first refusal's readout carries the payload's own limit, not the
+    // cap: an implementation reporting the bound or a constant fails here.
+    // The diag ring keeps an id's first line and suppresses the later ones
+    // inside the minute, so the observed value is read from the first.
+    let first = DEFAULT_MEMORY_LIMIT as u32 + 1;
+    let error = SavedThread::open(asset, &with_memory_limit(state, first))
+        .expect_err("the payload's limit is above the default");
+    assert!(
+        matches!(error, ExecError::MemoryLimit),
+        "the refusal is the memory-limit one, got: {error}"
+    );
+    assert!(
+        ferroan_diag::render().contains(&format!(
+            "limit script.restored-memory hard refuse configured={DEFAULT_MEMORY_LIMIT} observed={first}"
+        )),
+        "the readout reports the payload's own limit"
+    );
+    // The engine's own parse ceiling, INT32_MAX, is above the default too.
+    let error = SavedThread::open(asset, &with_memory_limit(state, i32::MAX as u32))
+        .expect_err("the payload's limit is above the default");
+    assert!(
+        matches!(error, ExecError::MemoryLimit),
+        "the refusal is the memory-limit one, got: {error}"
+    );
     assert_eq!(
         restored_memory_refusals(),
         before + 2,
