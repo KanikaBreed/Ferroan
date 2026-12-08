@@ -831,7 +831,11 @@ internal static class Program
     /// answers with exactly what was asked (FireScriptAnswer, the viewer's
     /// ScriptAnswerYes path), and the pin grants the bit and posts
     /// run_time_permissions. The second llTakeControls proceeds and leaves the
-    /// Control record (RuntimeState.MiscAttr.Control) the take writes.
+    /// Control record (RuntimeState.MiscAttr.Control) the take writes. The
+    /// granter line carries the granter the engine noted for the answer
+    /// (NoteItemGrant notes it in the script's state), not the recorder's input
+    /// constant, so the recording is evidence the pin attributed the grant to
+    /// the owner that answered.
     /// </summary>
     private static string RunPermissions(string revision, bool yengine)
     {
@@ -884,12 +888,25 @@ internal static class Program
         if (record.Length != 3)
             throw new InvalidOperationException("the Control record holds " + record.Length + " values, not three");
 
+        // The granter the engine noted for the answer: PermsChange stores the
+        // answering client's agent id on the item (LSLSystemAPI.cs 3317), and
+        // GrantChanged notes the grant in the script's state through
+        // NoteItemGrant (LSLSystemAPI.cs 1285). The granter line below carries
+        // this observed value, not the recorder's input constant, so the
+        // recording is evidence the pin attributed the grant to the owner that
+        // answered; were the engine to attribute it elsewhere, the line would
+        // record that and the match test's granter assertion would go red.
+        object noted = state.GetType().GetField("PermsGranter")?.GetValue(state);
+        string notedGranter = noted as string;
+        if (string.IsNullOrEmpty(notedGranter))
+            throw new InvalidOperationException("the engine noted no granter for the grant");
+
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PermissionsScript))));
         Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
-        Line(sb, "granter " + Owner + " at " + V(GranterAt));
+        Line(sb, "granter " + notedGranter + " at " + V(GranterAt));
         foreach (string e in tap.Log) Line(sb, "event " + e);
         foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         Line(sb, "question " + taskID + " " + question);
