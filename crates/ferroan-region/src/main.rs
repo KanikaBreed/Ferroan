@@ -258,6 +258,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             frame,
             assets.as_ref(),
             scripts_disabled,
+            &config.script_engines,
             &mut chat,
         )
         .await;

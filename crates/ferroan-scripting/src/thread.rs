@@ -118,7 +118,7 @@ use crate::executor::{
     MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
-use crate::routing::{Refusal, RezRouting, refuse_yengine_only_if};
+use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -267,6 +267,9 @@ enum Command {
         change: i32,
         run: bool,
         sink: RegionSink,
+        /// The part, flags and engine layout the YEngine-only refusal names
+        /// and reads when the compile refuses.
+        routing: StartRouting,
         reply: Sender<Result<RegionStart, ScheduleError>>,
     },
     /// The record of the region-start session `item` keeps, if it is held.
@@ -390,6 +393,10 @@ pub enum ScheduleError {
     Resume,
     /// The engine rejected the slice. The text is the shim's message.
     Engine(String),
+    /// A loaded prim's script only YEngine can compile: it is not started,
+    /// and the report named the part, the item and the reason once under
+    /// [`crate::routing::YENGINE_ONLY_ROUTE`] (D125).
+    Refused(Refusal),
 }
 
 impl fmt::Display for ScheduleError {
@@ -408,6 +415,7 @@ impl fmt::Display for ScheduleError {
             Self::Clock => f.write_str("script clock is not finite"),
             Self::Resume => f.write_str("quanta resume did not finish"),
             Self::Engine(message) => f.write_str(message),
+            Self::Refused(refusal) => f.write_str(&refusal.message),
         }
     }
 }
@@ -1304,6 +1312,14 @@ impl ScriptThread {
     /// command queue accepts the request. The thread already holding `item`,
     /// or holding [`REGION_HELD`] sessions, is refused before the engine
     /// opens the source.
+    ///
+    /// `routing` carries the part that stores the item, the item's flags and
+    /// the region's engine layout. When the compile refuses a script the
+    /// region routes to YEngine, the answer is [`ScheduleError::Refused`]:
+    /// the report named the part, the item and the reason once under
+    /// [`crate::routing::YENGINE_ONLY_ROUTE`], and the script is not started
+    /// or held (D125). Every other failure, including a compile refusal on
+    /// another route, is an ordinary error.
     pub fn region_start(
         &self,
         item: Uuid,
@@ -1311,6 +1327,7 @@ impl ScriptThread {
         change: i32,
         run: bool,
         sink: RegionSink,
+        routing: StartRouting,
     ) -> Result<RegionStart, ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1331,6 +1348,7 @@ impl ScriptThread {
             change,
             run,
             sink,
+            routing,
             reply,
         })?;
         body_tx
@@ -1693,6 +1711,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 change,
                 run,
                 mut sink,
+                routing,
                 reply,
             } => {
                 let result = match source.recv() {
@@ -1747,7 +1766,32 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                     if !fault.says.is_empty() {
                                         sink(RegionNote::Says(fault.says));
                                     }
-                                    Err(from_exec(fault.error))
+                                    match fault.error {
+                                        // The compile phase refused the
+                                        // source. When the region routes
+                                        // this item to YEngine, that is the
+                                        // refusal: the report named the
+                                        // part, the item and the reason
+                                        // once, and nothing is held (D125).
+                                        // On another route it is an
+                                        // ordinary error.
+                                        ExecError::Compile(reason) => {
+                                            match refuse_yengine_only_if(
+                                                &source,
+                                                routing.flags,
+                                                &routing.layout,
+                                                routing.object,
+                                                item,
+                                                Some(&reason),
+                                            ) {
+                                                Some(refusal) => {
+                                                    Err(ScheduleError::Refused(refusal))
+                                                }
+                                                None => Err(from_exec(ExecError::Compile(reason))),
+                                            }
+                                        }
+                                        error => Err(from_exec(error)),
+                                    }
                                 }
                             }
                         }
@@ -2066,6 +2110,18 @@ mod tests {
     /// The longest a test waits for the scheduler loop to hand over a note.
     const NOTE_WAIT: Duration = Duration::from_secs(20);
 
+    /// The routing a region-start test hands the script thread: no stored
+    /// choice, on a region with the shipped ini's layout (Phlox the default,
+    /// both engines loaded, no saved state). Its sources carry no
+    /// `//YEngine:` header, so a compile failure stays an ordinary error.
+    fn test_routing() -> StartRouting {
+        StartRouting {
+            object: Uuid::nil(),
+            flags: 0,
+            layout: crate::routing::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
+
     /// A sink that drops every note.
     fn none() -> RegionSink {
         Box::new(|_| {})
@@ -2133,6 +2189,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2168,6 +2225,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2190,6 +2248,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -2209,6 +2268,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -2222,6 +2282,85 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A region start whose compile refuses a script the region routes to
+    /// YEngine is the refusal (D125, Q294): the header route and the saved
+    /// choice in the item's flags each answer `ScheduleError::Refused` naming
+    /// the part, the item and the reason on one line, and nothing is held.
+    /// The same refusal on a Phlox route, and a run failure after the
+    /// compile on a YEngine route, stay ordinary errors.
+    #[test]
+    fn a_yengine_routed_compile_refusal_is_refused_on_the_region_start() {
+        let mut thread = ScriptThread::start().unwrap();
+        let part = Uuid::from_u128(0x2940);
+        let routing = |flags: u32| StartRouting {
+            object: part,
+            flags,
+            layout: crate::routing::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        };
+        let headed = b"//YEngine:\nyoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let plain = b"yoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        // `ScriptEngineChoices` code 1, YEngine, saved in bits 25 to 27.
+        for (id, source, flags) in [(40u128, &headed[..], 0u32), (41, &plain[..], 1 << 25)] {
+            let error = thread
+                .region_start(
+                    item(id),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    none(),
+                    routing(flags),
+                )
+                .unwrap_err();
+            let ScheduleError::Refused(refusal) = error else {
+                panic!("item {id}: expected the refusal, got {error:?}");
+            };
+            assert_eq!(refusal.route, crate::routing::YENGINE_ONLY_ROUTE);
+            assert!(
+                refusal.message.contains(&format!("object={part}")),
+                "{}",
+                refusal.message
+            );
+            assert!(
+                refusal.message.contains(&format!("item={}", item(id))),
+                "{}",
+                refusal.message
+            );
+            assert!(refusal.message.contains("reason="), "{}", refusal.message);
+            assert!(
+                !refusal.message.chars().any(char::is_control),
+                "{}",
+                refusal.message
+            );
+            assert!(thread.region_state(item(id)).unwrap().is_none());
+        }
+        // No header and no saved choice: the Phlox default takes it.
+        let phlox = thread
+            .region_start(
+                item(42),
+                plain,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                routing(0),
+            )
+            .unwrap_err();
+        assert!(matches!(phlox, ScheduleError::Engine(_)), "{phlox:?}");
+        // A YEngine route whose source compiles and then faults in its first
+        // drive: a run failure, not a compile refusal.
+        let fault = thread
+            .region_start(
+                item(43),
+                b"//YEngine:\nrecurse() { recurse(); } default { state_entry() { recurse(); } }",
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                routing(0),
+            )
+            .unwrap_err();
+        assert!(matches!(fault, ScheduleError::Engine(_)), "{fault:?}");
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn a_region_start_refuses_a_source_the_engine_refuses() {
         let mut thread = ScriptThread::start().unwrap();
@@ -2232,6 +2371,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -2245,6 +2385,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                test_routing(),
             )
             .unwrap_err();
         assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
@@ -2263,6 +2404,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
@@ -2283,6 +2425,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         let kept = thread.region_state(item(8)).unwrap();
@@ -2294,6 +2437,7 @@ mod tests {
             executor::CHANGED_REGION_START,
             true,
             none(),
+            test_routing(),
         );
         assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
         // The held session survived the refused second start.
@@ -2325,6 +2469,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -2363,7 +2508,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(10), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(10),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
         assert!(!start.finished, "the sleep parks the start");
@@ -2392,7 +2544,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(13), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(13),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap();
         assert!(start.ran_state_entry);
         assert!(!start.ran_changed, "the changed handler is asleep");
@@ -2418,7 +2577,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(14), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(14),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
         // a window overrun three times its quanta, and the engine then adds
@@ -2457,6 +2623,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 sink,
+                test_routing(),
             )
             .unwrap();
         assert!(start.paused);
@@ -2471,6 +2638,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 busy_sink,
+                test_routing(),
             )
             .unwrap();
         assert_eq!(collect_says(&busy_notes, 1), vec![say(0, b"busy")]);
@@ -2493,7 +2661,14 @@ mod tests {
             b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(17), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(17),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
         assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
@@ -2512,7 +2687,14 @@ mod tests {
         let source = b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(18), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(18),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
             RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
@@ -2533,7 +2715,14 @@ mod tests {
         let source = b"recurse() { recurse(); } default { state_entry() { llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         let error = thread
-            .region_start(item(19), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(19),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+            )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -2635,6 +2824,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -2657,6 +2847,7 @@ mod tests {
                     executor::CHANGED_REGION_START,
                     false,
                     none(),
+                    test_routing(),
                 )
                 .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
         }
@@ -2667,6 +2858,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 false,
                 none(),
+                test_routing(),
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Held), "{error}");
@@ -2689,6 +2881,7 @@ mod tests {
                 executor::CHANGED_REGION_START,
                 true,
                 none(),
+                test_routing(),
             )
             .unwrap();
         assert!(start.says_truncated);

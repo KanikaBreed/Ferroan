@@ -865,13 +865,15 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        size_t *trunc_observed, int *queued_state_entry,
                                                        int *queued_changed, int *ran_state_entry,
                                                        int *ran_changed, float *sleep, int *finished,
-                                                       char *err, size_t err_cap) {
+                                                       int *compile_refused, char *err, size_t err_cap) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
-        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr) {
+        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
+        compile_refused == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
     }
+    *compile_refused = 0;
     *says_len = 0;
     *truncated = 0;
     *trunc_says = 0;
@@ -904,7 +906,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         FreeBuf asset;
         asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
         if (asset.bytes == nullptr || is_error) {
+            // The compiler refused the source: the compile phase, flagged so
+            // the host tells it from a fault in the image build or the first
+            // drive, which leave the flag 0.
             write_err(err, err_cap, asset.bytes, out_len);
+            *compile_refused = 1;
             delete session;
             return nullptr;
         }

@@ -89,8 +89,10 @@ typedef struct FerroanRegion FerroanRegion;
  * *trunc_bytes names the cap, and *trunc_observed is the observed quantity
  * in that cap's unit. sim_fps and time_dilation are what
  * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
- * compile error or a fault (text in err). The source is not read when len
- * is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * compile error or a fault (text in err); *compile_refused is 1 only when
+ * the compiler refused the source, so the compile phase is told from a
+ * fault after it. The source is not read when len is above
+ * FERROAN_EXECUTOR_CHUNK_BYTES.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -99,7 +101,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            char *err, size_t err_cap);
+                                            int *compile_refused, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler

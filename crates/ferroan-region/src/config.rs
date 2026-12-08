@@ -212,6 +212,14 @@ pub struct RegionConfig {
     /// `[Startup] physical_prim`, default true: whether a flag edit can make
     /// an actor physical (`Scene.PhysicalPrims`).
     pub physical_prims: bool,
+    /// The engine layout the pin's `ResolveScriptEngine` reads at each
+    /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
+    /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
+    /// (false when absent, as each engine reads it). A value other than true
+    /// or false stops startup, as Nini's `GetBoolean` throws at the pin. The
+    /// region start routes each loaded item with it, and a compile refusal on
+    /// a YEngine route is the `script.yengine-only` refusal (D125).
+    pub script_engines: ferroan_scene::EngineLayout,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -514,6 +522,7 @@ impl RegionConfig {
             physics_scale_limits: scales.physics,
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
+            script_engines: script_engines(server)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1340,6 +1349,25 @@ fn persist_ticks(
         })
 }
 
+/// The region's engine layout for the script start's routing (see
+/// [`RegionConfig::script_engines`]). Each engine reads `Enabled` only from
+/// its own section, and an absent section or key leaves it unloaded
+/// (`XMREngine.cs` 196-204, `PhloxEngine.cs` 251-258).
+pub(crate) fn script_engines(
+    server: &Config,
+) -> Result<ferroan_scene::EngineLayout, RegionConfigError> {
+    let default_engine = server
+        .get("Startup", "DefaultScriptEngine")
+        .unwrap_or("YEngine");
+    let yengine = boolean(server, "YEngine", "Enabled")?;
+    let phlox = boolean(server, "InWorldz.Phlox", "Enabled")?;
+    Ok(ferroan_scene::EngineLayout::from_region(
+        default_engine,
+        yengine,
+        phlox,
+    ))
+}
+
 fn boolean_or(
     config: &Config,
     section: &str,
@@ -1682,6 +1710,37 @@ mod tests {
                 .unwrap()
                 .collidable_prims
         );
+    }
+
+    /// The engine layout follows the pin's keys and defaults: `YEngine` is
+    /// the default engine when `DefaultScriptEngine` is absent, and an engine
+    /// is loaded only when its own section says `Enabled = true`.
+    #[test]
+    fn script_engines_follow_the_pin_keys_and_defaults() {
+        let mut server = server();
+        let regions = regions();
+        let read = |server: &Config| {
+            RegionConfig::from_configs(server, &regions)
+                .unwrap()
+                .script_engines
+        };
+        let absent = read(&server);
+        assert_eq!(absent.default_engine, "YEngine");
+        assert!(!absent.yengine_loaded);
+        assert!(!absent.phlox_loaded);
+        assert!(absent.module_order.is_empty());
+
+        server.set("Startup", "DefaultScriptEngine", "InWorldz.Phlox");
+        server.set("YEngine", "Enabled", "true");
+        server.set("InWorldz.Phlox", "Enabled", "True");
+        let shipped = read(&server);
+        assert_eq!(shipped.default_engine, "InWorldz.Phlox");
+        assert!(shipped.yengine_loaded);
+        assert!(shipped.phlox_loaded);
+        assert!(!shipped.yengine_state && !shipped.phlox_state);
+
+        server.set("YEngine", "Enabled", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
     #[test]

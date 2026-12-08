@@ -104,9 +104,9 @@ pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use routing::{
-    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, YENGINE_ONLY_ROUTE,
-    choice_from_flags, header_engine, refuse_yengine_only, refuse_yengine_only_if, resolve_engine,
-    yengine_only,
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
+    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
+    refuse_yengine_only_if, resolve_engine, yengine_only,
 };
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{

@@ -80,7 +80,10 @@
 //! [`REFUSAL_REASON_BYTES`] is cut at a character boundary and reported as a
 //! [`SCRIPT_REFUSAL_REASON_BYTES`] truncate.
 
+use std::fmt;
+
 use ferroan_diag::{Action, Hit, Kind, SCRIPT_REFUSAL_REASON_BYTES, hit, log_boundary};
+use uuid::Uuid;
 
 use crate::executor::CHUNK_BYTES;
 
@@ -226,6 +229,36 @@ impl EngineLayout {
             phlox_state: false,
         }
     }
+
+    /// The layout a Ferroan region reads from its ini: `[Startup]
+    /// DefaultScriptEngine` (the pin's code default is `YEngine`, `Scene.cs`
+    /// 1077), and whether `[YEngine] Enabled` (`XMREngine.cs` 196-204) and
+    /// `[InWorldz.Phlox] Enabled` (`PhloxEngine.cs` 251-258) load each
+    /// engine; a missing section or key leaves that engine unloaded, as both
+    /// engines read it.
+    ///
+    /// A Ferroan region keeps no saved state for either engine: the state
+    /// files are the C# engines' own (`ScriptEngines/`), which a Ferroan
+    /// region does not read, so both state flags are false and the saved-state
+    /// step (`Scene.Inventory.cs` 176-188) never selects. The registration
+    /// order is then never read; it lists the loaded engines, YEngine first.
+    pub fn from_region(default_engine: &str, yengine_loaded: bool, phlox_loaded: bool) -> Self {
+        let mut module_order = Vec::with_capacity(2);
+        if yengine_loaded {
+            module_order.push(Engine::YEngine);
+        }
+        if phlox_loaded {
+            module_order.push(Engine::Phlox);
+        }
+        EngineLayout {
+            default_engine: default_engine.to_owned(),
+            yengine_loaded,
+            phlox_loaded,
+            module_order,
+            yengine_state: false,
+            phlox_state: false,
+        }
+    }
 }
 
 /// The routing inputs one default-script rez carries beyond the source and
@@ -248,6 +281,27 @@ pub struct RezRouting {
     pub flags: u32,
     /// The region's engine layout: its default engine, its loaded engines and
     /// their registration order, and the saved state the item's asset holds.
+    pub layout: EngineLayout,
+}
+
+/// The routing inputs one loaded prim's LSL item carries at the fresh region
+/// start: the part that stores the item, the item's flags, and the region's
+/// engine layout.
+///
+/// The pin's region start resolves the engine for every item it starts
+/// (`SceneObjectPartInventory.CreateScriptInstance`, 551-553: `script =
+/// Utils.BytesToString(asset.Data)`, then `scene.ResolveScriptEngine(engine,
+/// script, item)` with `engine` the region's `DefaultScriptEngine`).
+/// Ferroan's script thread makes the same decision when the compile refuses,
+/// and the refusal names the part and the item beside the reason.
+#[derive(Clone, Debug)]
+pub struct StartRouting {
+    /// The part `uuid` that stores the item. The refusal reports it.
+    pub object: Uuid,
+    /// The stored item's flags (`TaskInventoryItem.Flags`), the bits
+    /// `ResolveScriptEngine` reads for the saved engine choice.
+    pub flags: u32,
+    /// The region's engine layout.
     pub layout: EngineLayout,
 }
 
@@ -338,8 +392,13 @@ pub struct Refusal {
 /// [`REFUSAL_REASON_BYTES`]; a longer reason is cut at a character boundary,
 /// reported as a [`SCRIPT_REFUSAL_REASON_BYTES`] truncate, before it is
 /// formatted, so neither the report nor the returned refusal retains
-/// unbounded text.
-pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
+/// unbounded text. After the cut, every control character in the reason
+/// becomes a space, so the report stays on one line.
+pub fn refuse_yengine_only(
+    object: impl fmt::Display,
+    item: impl fmt::Display,
+    reason: &str,
+) -> Refusal {
     let mut reason = reason;
     if reason.len() > REFUSAL_REASON_BYTES {
         let mut end = REFUSAL_REASON_BYTES;
@@ -357,6 +416,13 @@ pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
         });
         reason = &reason[..end];
     }
+    // The compiler's diagnostic spans lines (`": Parse Errors:"`, then one
+    // `"Line N:"` per error). The report is one line, so every control
+    // character in the cut reason becomes a space.
+    let reason: String = reason
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
     let message = format!(
         "object={object} item={item} reason={reason}: only YEngine can compile this script and Ferroan does not port YEngine; keep the object on a C# region until it is ported"
     );
@@ -378,8 +444,8 @@ pub fn refuse_yengine_only_if(
     source: &[u8],
     flags: u32,
     layout: &EngineLayout,
-    object: u64,
-    item: u64,
+    object: impl fmt::Display,
+    item: impl fmt::Display,
     refused: Option<&str>,
 ) -> Option<Refusal> {
     let reason = refused?;
