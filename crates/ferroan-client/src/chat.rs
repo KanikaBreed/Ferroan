@@ -693,14 +693,245 @@ mod tests {
         assert_eq!(packet.chat_data.source_type, 2);
         assert!(skipped.unwrap().is_none());
         assert!(take(&mut far.rx).is_empty());
-        let raw = seated.datagram().await;
+        let sent = seated.datagrams().await;
         let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
-        assert_eq!(raw, expected);
+        assert_eq!(sent, [expected.to_vec()]);
+        let raw = &sent[0];
         const {
             assert!(!ChatFromSimulator::ZEROCODED);
         };
         assert_eq!(raw[0] & ferroan_protocol::PacketFlags::ZEROCODED, 0);
         assert!((raw[0] & 0x40) != 0);
         assert!(take(&mut far.rx).is_empty());
+    }
+
+    /// One `chat` line of `fixtures/script-oracle/default.txt`: what the
+    /// pin's `ChatModule` passed to a viewer's `SendChatMessage`.
+    #[derive(Debug, PartialEq)]
+    struct RecordedChat {
+        chat_type: u8,
+        source_type: u8,
+        audible: u8,
+        from: Uuid,
+        owner: Uuid,
+        at: [f32; 3],
+        name: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    #[derive(Default)]
+    struct DefaultRecording {
+        script: String,
+        prim: Option<(String, Uuid, Uuid, [f32; 3])>,
+        viewers: Vec<(String, Uuid, [f32; 3])>,
+        events: Vec<String>,
+        said: Vec<(i32, Vec<u8>)>,
+        chat: Vec<(String, RecordedChat)>,
+        packets: Vec<(String, Vec<u8>)>,
+        queue: Option<usize>,
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        assert_eq!(text.len() % 2, 0, "odd hex {text}");
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        hex(&Sha256::digest(bytes))
+    }
+
+    fn vec3(words: &[&str]) -> [f32; 3] {
+        [
+            words[0].parse().unwrap(),
+            words[1].parse().unwrap(),
+            words[2].parse().unwrap(),
+        ]
+    }
+
+    fn parse_default_recording(text: &str) -> DefaultRecording {
+        let mut out = DefaultRecording::default();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin" | "engine", _] => {}
+                ["script", digest] => out.script = (*digest).to_owned(),
+                ["prim", name, id, "owner", owner, "at", at @ ..] => {
+                    out.prim = Some((
+                        (*name).to_owned(),
+                        id.parse().unwrap(),
+                        owner.parse().unwrap(),
+                        vec3(at),
+                    ));
+                }
+                ["viewer", which, id, "at", at @ ..] => {
+                    out.viewers
+                        .push(((*which).to_owned(), id.parse().unwrap(), vec3(at)));
+                }
+                ["event", kind, outcome] => out.events.push(format!("{kind} {outcome}")),
+                ["said", channel, message] => {
+                    out.said.push((channel.parse().unwrap(), unhex(message)));
+                }
+                [
+                    "chat",
+                    which,
+                    "type",
+                    chat_type,
+                    "source",
+                    source_type,
+                    "audible",
+                    audible,
+                    "from",
+                    from,
+                    "owner",
+                    owner,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "name",
+                    name,
+                    "message",
+                    message,
+                ] => out.chat.push((
+                    (*which).to_owned(),
+                    RecordedChat {
+                        chat_type: chat_type.parse().unwrap(),
+                        source_type: source_type.parse().unwrap(),
+                        audible: audible.parse().unwrap(),
+                        from: from.parse().unwrap(),
+                        owner: owner.parse().unwrap(),
+                        at: vec3(&[x, y, z]),
+                        name: unhex(name),
+                        message: unhex(message),
+                    },
+                )),
+                ["packet", which, datagram] => {
+                    out.packets.push(((*which).to_owned(), unhex(datagram)));
+                }
+                ["queue", count] => out.queue = Some(count.parse().unwrap()),
+                _ => panic!("unknown line in default.txt: {line}"),
+            }
+        }
+        out
+    }
+
+    /// P4.1d against the Phlox recording (P4.19, `tools/script-oracle`): the
+    /// default script runs on a real Phlox engine, the pin's `ChatModule`
+    /// hands each viewer its `SendChatMessage` call, and the pin's
+    /// `LLClientView.SendChatMessage` turns that call into a datagram. The
+    /// prim, its owner and the viewers come from that file. The Rust path runs
+    /// the same source and delivers the say. The viewer that heard it must get
+    /// the pin's whole delivery, the same number of datagrams in the same
+    /// order and each byte for byte, and every other viewer nothing.
+    #[tokio::test]
+    async fn the_default_script_matches_the_phlox_recording() {
+        let text = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        assert_eq!(
+            sha256_hex(format!("{text}{flood}").as_bytes()),
+            digest.trim()
+        );
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let recording = parse_default_recording(text);
+        assert_eq!(recording.script, sha256_hex(lsl));
+        // `run_script_with` runs state_entry and nothing else; the pin ran the same one event.
+        assert_eq!(recording.events, ["STATE_ENTRY ran"]);
+        assert_eq!(recording.queue, Some(0));
+
+        let (name, source, owner, prim_at) = recording.prim.clone().unwrap();
+        // Every SendChatMessage call the pin made has its datagram beside it,
+        // and the recording has one viewer hearing the say once.
+        for (which, _, _) in &recording.viewers {
+            let calls = recording.chat.iter().filter(|(to, _)| to == which).count();
+            let sent = recording
+                .packets
+                .iter()
+                .filter(|(to, _)| to == which)
+                .count();
+            assert_eq!(calls, sent, "viewer {which}");
+        }
+        assert_eq!(recording.chat.len(), 1);
+        assert_eq!(recording.packets.len(), 1);
+        let (heard_by, call) = &recording.chat[0];
+        assert_eq!(&recording.packets[0].0, heard_by);
+        assert_eq!(
+            (call.chat_type, call.source_type, call.audible),
+            (SAY, 2, AUDIBLE_FULLY)
+        );
+        assert_eq!((call.from, call.owner, call.at), (source, owner, prim_at));
+        assert_eq!(call.name, name.as_bytes());
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = name;
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        let hub = RegionChat::new();
+        let mut seated = None;
+        let mut quiet: Vec<(String, ChatSeat)> = Vec::new();
+        for (which, id, _) in &recording.viewers {
+            if which == heard_by {
+                seated = Some(crate::circuit::SeatedSend::prepare(&hub, *id, which));
+            } else {
+                quiet.push((which.clone(), hub.seat(*id, which.clone())));
+            }
+        }
+        let seated = seated.unwrap();
+        assert_eq!(quiet.len(), 1);
+        let places: HashMap<Uuid, [f32; 3]> = recording
+            .viewers
+            .iter()
+            .map(|(_, id, at)| (*id, *at))
+            .collect();
+        let audience = hub.audience();
+        let worker = ferroan_scripting::ScriptThread::start().unwrap();
+        let (said, _) = worker
+            .run_script_with(lsl, true, move |said| {
+                let message = std::str::from_utf8(&said.message).unwrap_or("");
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                assert!(packet.unwrap().is_some());
+            })
+            .unwrap();
+        assert_eq!(recording.said, [(said.channel, said.message.clone())]);
+        assert_eq!(call.message, said.message);
+
+        // The whole near-viewer delivery: as many datagrams as the pin sent
+        // that viewer, each byte for byte, in order.
+        let got: Vec<String> = seated
+            .datagrams()
+            .await
+            .iter()
+            .map(|raw| hex(raw))
+            .collect();
+        let want: Vec<String> = recording
+            .packets
+            .iter()
+            .filter(|(to, _)| to == heard_by)
+            .map(|(_, raw)| hex(raw))
+            .collect();
+        assert_eq!(got, want, "viewer {heard_by}");
+        for (which, seat) in &mut quiet {
+            assert!(take(&mut seat.rx).is_empty(), "viewer {which}");
+        }
     }
 }

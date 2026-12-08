@@ -206,8 +206,52 @@ impl EventFields {
     }
 }
 
+/// The first `bytes * 2` characters of a fresh v4 UUID in simple form.
+///
+/// `bytes` is a fixed caller width: the login-span lines above pass 16 for
+/// the trace id and 8 for the span id, each at most one UUID. The function
+/// is private to this module; no packet, HTTP body, LLSD value, database
+/// row, archive member, configuration value or script string chooses it.
 fn new_id(bytes: usize) -> String {
+    debug_assert!(bytes <= 16);
     let raw = uuid::Uuid::new_v4();
     let hex = raw.simple().to_string();
     hex.chars().take(bytes * 2).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::new_id;
+
+    /// The finding byte `94` read the way the generator did: `sel = 0x94 % 10
+    /// = 8` gives `n = (usize::MAX / 2) + 1`, and `n * 2` leaves `usize`. The
+    /// generated test called the private `new_id` from inside the crate. The
+    /// only callers pass the fixed widths 16 and 8.
+    #[test]
+    fn f110_new_id_take() {
+        let byte = 0x94u8;
+        let sel = byte as usize % 10;
+        assert_eq!(sel, 8);
+        let n = (usize::MAX / 2) + 1;
+        // The caller widths still truncate a fresh id to lowercase hex.
+        for (bytes, chars) in [(16usize, 32usize), (8, 16)] {
+            let id = new_id(bytes);
+            assert_eq!(id.len(), chars);
+            assert!(
+                id.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+        }
+        // The private call with the finding's width still trips the invariant
+        // where the multiply is checked. A plain release build wraps and is
+        // not run here.
+        #[cfg(debug_assertions)]
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = new_id(n);
+                let _ = new_id(n.saturating_mul(2));
+            })
+            .is_err()
+        );
+    }
 }

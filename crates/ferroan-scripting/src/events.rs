@@ -244,6 +244,71 @@ mod tests {
         assert!(queue.push(Posted::Timer));
     }
 
+    /// P4.2's flood against the Phlox recording (P4.19, `tools/script-oracle`).
+    /// A real Phlox engine took 70 posts while its script slept in
+    /// `state_entry`: touch_start mixed with timer and on_rez. Each post is
+    /// replayed here in the same order; each must be kept or dropped as Phlox
+    /// did, and the queue left behind must be the one Phlox left.
+    #[test]
+    fn the_flood_matches_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{text}").as_bytes()),
+            digest.trim()
+        );
+        let kind = |name: &str| match name {
+            "TOUCH_START" => Posted::Ordinary,
+            "TIMER" => Posted::Timer,
+            "ON_REZ" => Posted::OnRez,
+            other => panic!("the flood posts no {other}"),
+        };
+        let mut queue = EventQueue::new();
+        let mut posts = Vec::new();
+        let mut kept = Vec::new();
+        let mut counts = (None, None, None);
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin" | "engine", _] => {}
+                ["script", hash] => assert_eq!(*hash, sha256(script.as_bytes())),
+                ["busy", state] => assert_eq!(*state, "Sleeping"),
+                ["post", index, name, outcome] => {
+                    let index: usize = index.parse().unwrap();
+                    assert_eq!(index, posts.len() + 1);
+                    let accepted = queue.push(kind(name));
+                    assert_eq!(
+                        accepted,
+                        *outcome == "queued",
+                        "post {index} {name}: Phlox {outcome}"
+                    );
+                    posts.push(kind(name));
+                }
+                ["posted", n] => counts.0 = Some(n.parse::<usize>().unwrap()),
+                ["dropped", n] => counts.1 = Some(n.parse::<usize>().unwrap()),
+                ["queued", n] => counts.2 = Some(n.parse::<usize>().unwrap()),
+                ["queue", index, name] => {
+                    let index: usize = index.parse().unwrap();
+                    assert_eq!(posts[index - 1], kind(name));
+                    kept.push(kind(name));
+                }
+                _ => panic!("unknown line in flood.txt: {line}"),
+            }
+        }
+        assert_eq!(posts.len(), 70);
+        assert_eq!(counts.0, Some(posts.len()));
+        assert_eq!(counts.2, Some(kept.len()));
+        assert_eq!(counts.1, Some(posts.len() - kept.len()));
+        assert!(kept.len() > EVENT_QUEUE_DEPTH, "the flood passes the depth");
+        let mut left = Vec::new();
+        while let Some(event) = queue.pop() {
+            left.push(event);
+        }
+        assert_eq!(left, kept);
+    }
+
     struct Fixture {
         depth: usize,
         other: usize,
