@@ -676,9 +676,14 @@ mod tests {
     /// the release copy finishes in seconds on this machine, and the
     /// fuzzer's build ran it past 20 s. `docs/found/Q402.md` keeps the
     /// observations apart from the totals. The debug build's destination
-    /// guard fires before the reserve, so the observation runs in a release
-    /// build only.
+    /// guard fires before the reserve, so the observation is ignored in a
+    /// debug build — `cargo test` reports it as ignored rather than letting
+    /// it pass on a printed message — and runs with `--release`.
     #[cfg(target_os = "linux")]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "release-only: the debug build's destination guard fires before the reserve; run with --release"
+    )]
     #[test]
     fn f087_bounded_observation() {
         let bytes = include_bytes!("../tests/findings/F087.bin");
@@ -692,10 +697,14 @@ mod tests {
         assert_eq!((src_w, src_h), (22, 20));
         assert_eq!((dst_w, dst_h), (64, 8_388_672));
         if cfg!(debug_assertions) {
-            eprintln!("f087's bounded observation is release-only; rerun with --release");
-            return;
+            // Only reachable through an explicit `--ignored` run in a debug
+            // build: the destination guard fires before the reserve there,
+            // so the observation cannot run in this profile.
+            panic!("f087's bounded observation is release-only; run it with --release");
         }
-        let observation = crate::bounded_observation::observe(
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
             1024 * 1024 * 1024,
             "sculpt::tests::f087_bounded_observation",
             || {
@@ -706,6 +715,12 @@ mod tests {
                 );
                 std::hint::black_box(&scaled);
             },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
         );
         assert!(
             observation.completed_inside_budget(),

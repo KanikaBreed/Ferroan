@@ -3369,13 +3369,21 @@ mod tests {
             shear_y: 0.0,
             steps,
         };
-        let observation = crate::bounded_observation::observe(
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
             512 * 1024 * 1024,
             "prim_rings::tests::f062_bounded_observation",
             || {
                 let nodes = build_linear_path(&path);
                 std::hint::black_box(&nodes);
             },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
         );
         assert!(
             !observation.completed_inside_budget(),
@@ -3436,8 +3444,18 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ = std::panic::catch_unwind(|| build_linear_path(&path));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns, and the wrapped step
+            // count — `1 + i32::MAX` wraps to `i32::MIN` — is negative,
+            // so the node vector stops at the `steps <= 0` guard and
+            // stays empty, inside the 60-node production bound.
+            let nodes = std::panic::catch_unwind(|| build_linear_path(&path))
+                .expect("the wrapped build must return");
+            assert!(
+                nodes.is_empty(),
+                "the wrapped step count must stop the node vector, got {} nodes",
+                nodes.len()
+            );
         }
         // The production twist domain: `i8` bytes through both arms add at
         // most 29 steps each.
@@ -3493,8 +3511,18 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ = std::panic::catch_unwind(|| build_linear_path(&path));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns, and the wrapped step
+            // count — `1 + i32::MAX` wraps to `i32::MIN` — is negative,
+            // so the node vector stops at the `steps <= 0` guard and
+            // stays empty, inside the 60-node production bound.
+            let nodes = std::panic::catch_unwind(|| build_linear_path(&path))
+                .expect("the wrapped build must return");
+            assert!(
+                nodes.is_empty(),
+                "the wrapped step count must stop the node vector, got {} nodes",
+                nodes.len()
+            );
         }
     }
 
@@ -3521,8 +3549,17 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ = std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the angle
+            // builder, which refuses instead of growing a ring toward
+            // the side count.
+            let profile = std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides))
+                .expect("the wrapped build must return");
+            assert!(
+                profile.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
         }
         production_angles_stay_bounded();
     }
@@ -3554,9 +3591,17 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ =
-                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the hollow arm's `make_angles` call returns
+            // `None` — the wrapped step walks past the `sides + 2` sample
+            // cap — so no profile is produced.
+            let profile =
+                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides))
+                    .expect("the wrapped build must return");
+            assert!(
+                profile.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
         }
     }
 
@@ -3603,13 +3648,21 @@ mod tests {
         let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
         assert_eq!(sides, 1_463_489_346);
         assert!(start.is_finite() && end > start);
-        let observation = crate::bounded_observation::observe(
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
             512 * 1024 * 1024,
             "prim_rings::tests::f067_bounded_observation",
             || {
                 let profile = build_profile(sides, start, end, 0.0, 0);
                 std::hint::black_box(&profile);
             },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
         );
         assert!(
             !observation.completed_inside_budget(),
@@ -3675,13 +3728,21 @@ mod tests {
         let stop = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
         assert_eq!(sides, 1_591_570_300);
         assert!(start < 0.0 && stop > start);
-        let observation = crate::bounded_observation::observe(
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
             512 * 1024 * 1024,
             "prim_rings::tests::f068_bounded_observation",
             || {
                 let angles = make_angles(sides, start, stop);
                 std::hint::black_box(&angles);
             },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
         );
         assert!(
             !observation.completed_inside_budget(),
@@ -3723,8 +3784,17 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ = std::panic::catch_unwind(|| make_angles(sides, start, stop));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the trig arm,
+            // which refuses instead of growing the angle vector toward
+            // the side count.
+            let angles = std::panic::catch_unwind(|| make_angles(sides, start, stop))
+                .expect("the wrapped build must return");
+            assert!(
+                angles.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
         }
         production_angles_stay_bounded();
     }
@@ -3753,8 +3823,17 @@ mod tests {
             );
         } else {
             // Without overflow checks the saturated add wraps and the
-            // builder returns; the wrapped path still terminates.
-            let _ = std::panic::catch_unwind(|| make_angles(sides, start, stop));
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the trig arm,
+            // which refuses instead of growing the angle vector toward
+            // the side count.
+            let angles = std::panic::catch_unwind(|| make_angles(sides, start, stop))
+                .expect("the wrapped build must return");
+            assert!(
+                angles.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
         }
         production_angles_stay_bounded();
     }
