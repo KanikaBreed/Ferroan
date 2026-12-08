@@ -64,6 +64,6 @@ The current compatibility target is [KanikaBreed/OpenSim-Tranquillity](https://g
 ## Rules that shape the code
 
 - **Wire compatibility.** Every crate that talks to the outside speaks exactly what the C# server speaks, so Rust and C# pieces can share a grid ([D2](docs/DECISIONS.md)).
-- **Unsafe code in two places.** The workspace forbids unsafe code. `ferroan-physics` allows it only in the `native` module, wrapping Jolt. `ferroan-scripting` allows it only in the `executor` module, wrapping Linden's SLua engine through the C interface ([D123](docs/DECISIONS.md)), and in the `functions` module's shim boundary, the pure string functions' C entry. Every unsafe block in those crates needs a `SAFETY` comment covering ownership, lifetime, threading and bounds.
+- **Unsafe code in two places.** The workspace forbids unsafe code. `ferroan-physics` allows it only in the `native` module, wrapping Jolt. `ferroan-scripting` allows it only in the `executor` module, wrapping Linden's SLua engine through the C interface ([D123](docs/DECISIONS.md)). Every unsafe block in those crates needs a `SAFETY` comment covering ownership, lifetime, threading and bounds.
 - **Threads.** tokio runs networking and services. The region frame loop, Jolt and the SLua engine each get their own thread ([D6](docs/DECISIONS.md)). Linden's engine requires that each VM environment be used by one thread at a time.
 - **No plug-in loading.** Region modules are compiled in. Third-party C# modules cannot load into Ferroan.

@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SAY_LIST, SCRIPT_START_SAYS,
-    drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
+    SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1495,6 +1495,263 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+}
+
+// ---------------------------------------------------------------------------
+// The pure script functions' C entry (P4.F1.7, Q341). The bodies are the
+// safe functions in `functions.rs`; the shim (`executor.cpp`) marshals the
+// Lua values, calls [`ferroan_pure_call`], and pushes the result. This is
+// the D123 boundary: the foreign-pointer operations stay in the executor
+// module, and every function in `functions.rs` stays safe Rust.
+// ---------------------------------------------------------------------------
+
+/// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
+/// three string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout.
+#[repr(C)]
+pub(crate) struct FerroanPureArgs {
+    pub(crate) str_ptr: [*const u8; 3],
+    pub(crate) str_len: [usize; 3],
+    pub(crate) str_count: c_int,
+    pub(crate) ints: [c_int; 2],
+    pub(crate) int_count: c_int,
+}
+
+/// The function ids the shim passes. They match the `FERROAN_PURE_*`
+/// defines in `executor.cpp`.
+pub(crate) const PURE_STRING_LENGTH: c_int = 0;
+pub(crate) const PURE_TO_UPPER: c_int = 1;
+pub(crate) const PURE_TO_LOWER: c_int = 2;
+pub(crate) const PURE_GET_SUB_STRING: c_int = 3;
+pub(crate) const PURE_DELETE_SUB_STRING: c_int = 4;
+pub(crate) const PURE_INSERT_STRING: c_int = 5;
+pub(crate) const PURE_STRING_TRIM: c_int = 6;
+pub(crate) const PURE_SUB_STRING_INDEX: c_int = 7;
+pub(crate) const PURE_REPLACE_SUB_STRING: c_int = 8;
+pub(crate) const PURE_CHAR: c_int = 9;
+pub(crate) const PURE_ORD: c_int = 10;
+pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
+pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
+pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
+pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+
+/// The status codes [`ferroan_pure_call`] returns.
+pub(crate) const PURE_OK_INT: c_int = 0;
+pub(crate) const PURE_OK_STR: c_int = 1;
+/// The script dies: the shim raises a Lua error with the text in `err`.
+pub(crate) const PURE_THROW: c_int = 2;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const PURE_INTERNAL: c_int = 3;
+
+/// What one call produced.
+enum Outcome {
+    Int(i32),
+    Str(Vec<u8>),
+    /// The pin throws here; `err` carries the text.
+    Throw,
+}
+
+/// One pure function call. `func` is a [`PURE_*`] id; the argument block
+/// and the out pointers follow the contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanPureArgs`
+/// whose string pointers and lengths the shim has bounds-checked, and
+/// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
+/// valid for writing per the contract. The shim calls this on the script
+/// thread; the functions hold no shared state, so the call is reentrant
+/// and thread-safe regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_pure_call(
+    func: c_int,
+    args: *const FerroanPureArgs,
+    int_result: *mut c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::{
+        PastEnd, REPLACE_MAX_CHARS, char_from_code_point, char_to_int, delete_sub_string,
+        get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
+        string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+    };
+
+    if args.is_null() {
+        write_err(err, err_cap, "pure call without arguments");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the string slots it declares hold the bytes
+    // the shim read off the Lua stack.
+    let args = unsafe { &*args };
+    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
+        if args.str_count == want_strs && args.int_count == want_ints {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "pure call argument count");
+            Err(PURE_INTERNAL)
+        }
+    };
+    let str_at = |i: usize| -> &'static [u8] {
+        // SAFETY: `checked` ran first and guarantees the slot is present;
+        // the shim filled every present slot with a pointer and a length
+        // that bounds the bytes, and the block outlives the call.
+        unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
+    };
+    let int_at = |i: usize| -> c_int {
+        // `ints` is a plain array inside the block the caller owns for
+        // the call, and `checked` ran first.
+        args.ints[i]
+    };
+    let outcome: Result<Outcome, c_int> = match func {
+        PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
+        PURE_TO_UPPER => checked(1, 0).map(|()| Outcome::Str(to_upper(str_at(0)))),
+        PURE_TO_LOWER => checked(1, 0).map(|()| Outcome::Str(to_lower(str_at(0)))),
+        PURE_GET_SUB_STRING => checked(1, 2)
+            .map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1)))),
+        PURE_DELETE_SUB_STRING => checked(1, 2)
+            .map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1)))),
+        PURE_INSERT_STRING => {
+            checked(2, 1).map(|()| Outcome::Str(insert_string(str_at(0), int_at(0), str_at(1))))
+        }
+        PURE_STRING_TRIM => {
+            checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0))))
+        }
+        PURE_SUB_STRING_INDEX => {
+            checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
+        }
+        PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
+            match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
+                Ok(value) => Outcome::Str(value),
+                Err(over) => {
+                    // The bound refuses before the grow loop, so a
+                    // script cannot drive a multi-gigabyte allocation
+                    // on the script thread. The readout is
+                    // `script.replace-chars`; the script dies with the
+                    // text below, the way the pin's exception stops it
+                    // (the `Outcome::Throw` path). The cap is Ferroan's
+                    // own — the pin builds the result with no cap.
+                    refuse(
+                        SCRIPT_REPLACE_CHARS,
+                        Kind::Hard,
+                        REPLACE_MAX_CHARS,
+                        over.observed,
+                        "script.replace",
+                    );
+                    write_err(
+                        err,
+                        err_cap,
+                        &format!(
+                            "llReplaceSubString: the result would be {} UTF-16 code \
+                             units, over the {} cap ({})",
+                            over.observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                        ),
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_CHAR => checked(0, 1).map(|()| Outcome::Str(char_from_code_point(int_at(0)))),
+        PURE_ORD => checked(1, 1).map(|()| Outcome::Int(ordinal_at(str_at(0), int_at(0)))),
+        PURE_IW_SUB_STRING_INDEX => checked(2, 2).map(|()| {
+            match sub_string_index_iw(str_at(0), str_at(1), int_at(0), int_at(1)) {
+                Ok(at) => Outcome::Int(at),
+                Err(PastEnd) => {
+                    // The type and the message the pin throws there, with
+                    // the message exactly as the recording carries it
+                    // (`fixtures/script-oracle/strings.txt`, the kill
+                    // shout's text after "stopped: ").
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.ArgumentOutOfRangeException: Index was out of range. Must be \
+                         non-negative and less than or equal to the size of the collection. \
+                         (Parameter 'startIndex')",
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_IW_REVERSE_STRING => {
+            checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0))))
+        }
+        PURE_IW_CHAR2INT => {
+            checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0))))
+        }
+        PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        _ => {
+            write_err(err, err_cap, "pure call without a function id");
+            Err(PURE_INTERNAL)
+        }
+    };
+    match outcome {
+        Ok(Outcome::Int(value)) => {
+            if int_result.is_null() {
+                write_err(err, err_cap, "pure call without an integer result");
+                return PURE_INTERNAL;
+            }
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            PURE_OK_INT
+        }
+        Ok(Outcome::Str(value)) => {
+            if out.is_null() || out_len.is_null() || out_cap.is_null() {
+                write_err(err, err_cap, "pure call without a string result");
+                return PURE_INTERNAL;
+            }
+            let mut value = std::mem::ManuallyDrop::new(value);
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block
+            // with `ferroan_pure_free_string` using the length and
+            // capacity this writes.
+            unsafe {
+                *out = value.as_mut_ptr();
+                *out_len = value.len();
+                *out_cap = value.capacity();
+            }
+            PURE_OK_STR
+        }
+        Ok(Outcome::Throw) => PURE_THROW,
+        Err(status) => status,
+    }
+}
+
+/// Frees a string block [`ferroan_pure_call`] wrote. The shim calls it
+/// with the pointer, length and capacity the call returned.
+///
+/// # Safety
+///
+/// `ptr`, `len` and `cap` are exactly the values the last
+/// [`ferroan_pure_call`] wrote for a string-status return, and `ptr` is
+/// freed at most once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, length and capacity came
+    // from one `Vec<u8>` this module pushed, and that no other call frees
+    // it.
+    unsafe {
+        drop(Vec::from_raw_parts(ptr, len, cap));
+    }
+}
+
+fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
+    if err.is_null() || err_cap == 0 {
+        return;
+    }
+    // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
+    // the contract states.
+    unsafe {
+        let n = msg.len().min(err_cap - 1);
+        std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
+        *err.add(n) = 0;
+    }
 }
 
 #[repr(C)]

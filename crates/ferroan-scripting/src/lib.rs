@@ -74,8 +74,7 @@
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
-//! Unsafe is allowed only in the executor module and in the shim boundary of
-//! the functions module.
+//! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]

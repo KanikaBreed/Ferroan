@@ -63,14 +63,17 @@
 //! characters of a builtin name; the entry dispatches on arity. The four
 //! `iw` declarations are not in the engine's embedded builtins file, so the
 //! shim loads an extended symbol table before the first compile.
+//!
+//! The C entry the shim calls (`ferroan_pure_call`) is in the executor
+//! module, the crate's D123 boundary; every function here is safe Rust.
 
 /// The result of `iwSubStringIndex` when the clamped offset is past the end.
 /// The pin throws `ArgumentOutOfRangeException` there and the script dies.
 #[derive(Debug)]
-pub struct PastEnd;
+pub(crate) struct PastEnd;
 
 /// `llStringLength`: `str?.Length ?? 0`, in UTF-16 code units (15568).
-pub fn string_length(src: &[u8]) -> i32 {
+pub(crate) fn string_length(src: &[u8]) -> i32 {
     // The engine bounds a script string by its memory limit, so the unit
     // count fits an LSL integer for every string a script can hold.
     units(src).len() as i32
@@ -82,19 +85,19 @@ pub fn string_length(src: &[u8]) -> i32 {
 /// that culture's simple 1:1 mapping, probed against .NET 10 over every code
 /// point. The region's `en-US` culture differs on `U+0130` and `U+0131`
 /// only.
-pub fn to_upper(src: &[u8]) -> Vec<u8> {
+pub(crate) fn to_upper(src: &[u8]) -> Vec<u8> {
     mapped(src, true)
 }
 
 /// `llToLower`: `src?.ToLower() ?? string.Empty` (15570). The same casing as
 /// [`to_upper`], in the lower direction.
-pub fn to_lower(src: &[u8]) -> Vec<u8> {
+pub(crate) fn to_lower(src: &[u8]) -> Vec<u8> {
     mapped(src, false)
 }
 
 /// `llGetSubString` (15588-15601): the range rule of section 1 of the plan,
 /// over UTF-16 units. A null source is `""`; an LSL script cannot pass one.
-pub fn get_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
+pub(crate) fn get_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
     let u = units(src);
     let len = u.len() as i32;
     let (mut start, mut end) = (start, end);
@@ -124,7 +127,7 @@ pub fn get_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
 
 /// `llDeleteSubString` (15603-15616): the same range rule removes the range.
 /// An inverted range keeps what lies between `end` and `start`.
-pub fn delete_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
+pub(crate) fn delete_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
     let u = units(src);
     let len = u.len() as i32;
     let (mut start, mut end) = (start, end);
@@ -151,7 +154,7 @@ pub fn delete_sub_string(src: &[u8], start: i32, end: i32) -> Vec<u8> {
 
 /// `llInsertString` (15618-15623): the position clamps into `[0, length]` and
 /// a negative is not end-relative.
-pub fn insert_string(dst: &[u8], position: i32, src: &[u8]) -> Vec<u8> {
+pub(crate) fn insert_string(dst: &[u8], position: i32, src: &[u8]) -> Vec<u8> {
     let mut d = units(dst);
     let s = units(src);
     let len = d.len() as i32;
@@ -163,7 +166,7 @@ pub fn insert_string(dst: &[u8], position: i32, src: &[u8]) -> Vec<u8> {
 /// `llStringTrim` (15807-15815): type 1 trims the head, 2 the tail, 3 both,
 /// and any other type returns the string. The whitespace is the Unicode
 /// whitespace the .NET `Trim` family removes.
-pub fn string_trim(src: &[u8], trim_type: i32) -> Vec<u8> {
+pub(crate) fn string_trim(src: &[u8], trim_type: i32) -> Vec<u8> {
     let u = units(src);
     let kept = match trim_type {
         1 => trim_while(&u, true, false),
@@ -175,7 +178,7 @@ pub fn string_trim(src: &[u8], trim_type: i32) -> Vec<u8> {
 }
 
 /// `llSubStringIndex` (15626-15627): `source?.IndexOf(pattern, Ordinal)`.
-pub fn sub_string_index(source: &[u8], pattern: &[u8]) -> i32 {
+pub(crate) fn sub_string_index(source: &[u8], pattern: &[u8]) -> i32 {
     let s = units(source);
     let p = units(pattern);
     found(&s, &p, 0, false)
@@ -190,14 +193,14 @@ pub fn sub_string_index(source: &[u8], pattern: &[u8]) -> i32 {
 /// allocation. Ferroan refuses past this count — the same 1,048,576
 /// `FERROAN_EXECUTOR_CHUNK_BYTES` and `SAY_LIST_BYTES` use — and reports the
 /// refusal on `script.replace-chars` (`docs/LIMITS.md`).
-pub const REPLACE_MAX_CHARS: u64 = 1_048_576;
+pub(crate) const REPLACE_MAX_CHARS: u64 = 1_048_576;
 
 /// The refusal [`replace_sub_string`] returns past [`REPLACE_MAX_CHARS`]:
 /// `observed` is the length the result would have been, in UTF-16 code
 /// units, and the readout reports it as the value that crossed the cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReplaceOver {
-    pub observed: u64,
+pub(crate) struct ReplaceOver {
+    pub(crate) observed: u64,
 }
 
 /// `llReplaceSubString` (15681-15731): a count of 0 replaces every match, a
@@ -211,7 +214,7 @@ pub struct ReplaceOver {
 /// saturating arithmetic, before anything is built, and a result past that
 /// cap comes back as [`ReplaceOver`] instead of an allocation a script can
 /// drive to gigabytes.
-pub fn replace_sub_string(
+pub(crate) fn replace_sub_string(
     src: &[u8],
     pattern: &[u8],
     replacement: &[u8],
@@ -278,7 +281,7 @@ pub fn replace_sub_string(
 /// `llChar` (16027-16034): a negative returns `""`, 0 returns a NUL, and any
 /// other code point is the character, or `""` when the pin's
 /// `ConvertFromUtf32` would throw — a surrogate value or one past U+10FFFF.
-pub fn char_from_code_point(code_point: i32) -> Vec<u8> {
+pub(crate) fn char_from_code_point(code_point: i32) -> Vec<u8> {
     if code_point < 0 {
         return Vec::new();
     }
@@ -294,7 +297,7 @@ pub fn char_from_code_point(code_point: i32) -> Vec<u8> {
 /// `llOrd` (16036-16045): the code point at the index, a surrogate pair read
 /// as one value. A negative index has the length added once; out of range is
 /// 0.
-pub fn ordinal_at(src: &[u8], index: i32) -> i32 {
+pub(crate) fn ordinal_at(src: &[u8], index: i32) -> i32 {
     let u = units(src);
     if u.is_empty() {
         return 0;
@@ -319,7 +322,7 @@ pub fn ordinal_at(src: &[u8], index: i32) -> i32 {
 /// an offset past the end throws — [`PastEnd`]. A non-zero
 /// `isCaseSensitive` is ordinal; zero is ordinal-ignore-case, which here folds
 /// ASCII only (docs/found/Q341.md).
-pub fn sub_string_index_iw(
+pub(crate) fn sub_string_index_iw(
     source: &[u8],
     pattern: &[u8],
     offset: i32,
@@ -337,7 +340,7 @@ pub fn sub_string_index_iw(
 
 /// `iwReverseString` (15788-15792): reverses UTF-16 code units, so a
 /// surrogate pair swaps halves. That is Halcyon and the comment keeps it.
-pub fn reverse_string(src: &[u8]) -> Vec<u8> {
+pub(crate) fn reverse_string(src: &[u8]) -> Vec<u8> {
     let u = units(src);
     let mut out = u.to_vec();
     out.reverse();
@@ -346,7 +349,7 @@ pub fn reverse_string(src: &[u8]) -> Vec<u8> {
 
 /// `iwChar2Int` (15794-15799): reads one UTF-16 unit, not a surrogate pair.
 /// A negative index has the length added once; out of range or empty is 0.
-pub fn char_to_int(src: &[u8], index: i32) -> i32 {
+pub(crate) fn char_to_int(src: &[u8], index: i32) -> i32 {
     let u = units(src);
     if u.is_empty() {
         return 0;
@@ -365,7 +368,7 @@ pub fn char_to_int(src: &[u8], index: i32) -> i32 {
 /// `iwInt2Char` (15801-15804): `""` outside `0 .. 0xFFFF`. `0xD800` is one
 /// lone surrogate, which leaves as the U+FFFD bytes .NET's UTF-8 encoder
 /// writes for it.
-pub fn int_to_char(num: i32) -> Vec<u8> {
+pub(crate) fn int_to_char(num: i32) -> Vec<u8> {
     if !(0..=0xFFFF).contains(&num) {
         return Vec::new();
     }
@@ -744,266 +747,6 @@ fn bytes(units: &[u16]) -> Vec<u8> {
 fn char_bytes(c: char) -> Vec<u8> {
     let mut buf = [0u8; 4];
     c.encode_utf8(&mut buf).as_bytes().to_vec()
-}
-
-/// The shim boundary (D123). The shim marshals the Lua values, calls
-/// [`ferroan_pure_call`], and pushes the result. These entries are the only
-/// unsafe code in this module; the functions above are safe Rust.
-#[allow(unsafe_code)]
-mod ffi {
-    use std::ffi::c_char;
-    use std::ffi::c_int;
-
-    use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
-
-    use super::{
-        PastEnd, REPLACE_MAX_CHARS, char_from_code_point, char_to_int, delete_sub_string,
-        get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
-        string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
-    };
-
-    /// The function ids the shim passes. They match the `FERROAN_PURE_*`
-    /// defines in `executor.cpp`.
-    pub const PURE_STRING_LENGTH: c_int = 0;
-    pub const PURE_TO_UPPER: c_int = 1;
-    pub const PURE_TO_LOWER: c_int = 2;
-    pub const PURE_GET_SUB_STRING: c_int = 3;
-    pub const PURE_DELETE_SUB_STRING: c_int = 4;
-    pub const PURE_INSERT_STRING: c_int = 5;
-    pub const PURE_STRING_TRIM: c_int = 6;
-    pub const PURE_SUB_STRING_INDEX: c_int = 7;
-    pub const PURE_REPLACE_SUB_STRING: c_int = 8;
-    pub const PURE_CHAR: c_int = 9;
-    pub const PURE_ORD: c_int = 10;
-    pub const PURE_IW_SUB_STRING_INDEX: c_int = 11;
-    pub const PURE_IW_REVERSE_STRING: c_int = 12;
-    pub const PURE_IW_CHAR2INT: c_int = 13;
-    pub const PURE_IW_INT2CHAR: c_int = 14;
-
-    /// The status codes [`ferroan_pure_call`] returns.
-    pub const PURE_OK_INT: c_int = 0;
-    pub const PURE_OK_STR: c_int = 1;
-    /// The script dies: the shim raises a Lua error with the text in `err`.
-    pub const PURE_THROW: c_int = 2;
-    /// An internal error: the shim raises a Lua error with the text in `err`.
-    pub const PURE_INTERNAL: c_int = 3;
-
-    /// The argument block, mirroring `FerroanPureArgs` in the shim. Up to
-    /// three string arguments and up to two integer arguments, in call order
-    /// within each kind. The ids know the layout.
-    #[repr(C)]
-    pub struct FerroanPureArgs {
-        pub str_ptr: [*const u8; 3],
-        pub str_len: [usize; 3],
-        pub str_count: c_int,
-        pub ints: [c_int; 2],
-        pub int_count: c_int,
-    }
-
-    /// What one call produced.
-    enum Outcome {
-        Int(i32),
-        Str(Vec<u8>),
-        /// The pin throws here; `err` carries the text.
-        Throw,
-    }
-
-    /// One pure function call. `func` is a [`PURE_*`] id; the argument block
-    /// and the out pointers follow the contract in `ferroan_executor.h`.
-    ///
-    /// # Safety
-    ///
-    /// `func` is a known id, `args` points at a filled `FerroanPureArgs`
-    /// whose string pointers and lengths the shim has bounds-checked, and
-    /// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
-    /// valid for writing per the header. The shim calls this on the script
-    /// thread; the functions hold no shared state, so the call is reentrant
-    /// and thread-safe regardless.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn ferroan_pure_call(
-        func: c_int,
-        args: *const FerroanPureArgs,
-        int_result: *mut c_int,
-        out: *mut *mut u8,
-        out_len: *mut usize,
-        out_cap: *mut usize,
-        err: *mut c_char,
-        err_cap: usize,
-    ) -> c_int {
-        if args.is_null() {
-            write_err(err, err_cap, "pure call without arguments");
-            return PURE_INTERNAL;
-        }
-        // SAFETY: the caller guarantees `args` points at a filled block that
-        // outlives the call, and the string slots it declares hold the bytes
-        // the shim read off the Lua stack.
-        let args = unsafe { &*args };
-        let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
-            if args.str_count == want_strs && args.int_count == want_ints {
-                Ok(())
-            } else {
-                write_err(err, err_cap, "pure call argument count");
-                Err(PURE_INTERNAL)
-            }
-        };
-        let str_at = |i: usize| -> &'static [u8] {
-            // SAFETY: `checked` ran first and guarantees the slot is present;
-            // the shim filled every present slot with a pointer and a length
-            // that bounds the bytes, and the block outlives the call.
-            unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
-        };
-        let int_at = |i: usize| -> c_int {
-            // `ints` is a plain array inside the block the caller owns for
-            // the call, and `checked` ran first.
-            args.ints[i]
-        };
-        let outcome: Result<Outcome, c_int> = match func {
-            PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
-            PURE_TO_UPPER => checked(1, 0).map(|()| Outcome::Str(to_upper(str_at(0)))),
-            PURE_TO_LOWER => checked(1, 0).map(|()| Outcome::Str(to_lower(str_at(0)))),
-            PURE_GET_SUB_STRING => checked(1, 2)
-                .map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1)))),
-            PURE_DELETE_SUB_STRING => checked(1, 2)
-                .map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1)))),
-            PURE_INSERT_STRING => {
-                checked(2, 1).map(|()| Outcome::Str(insert_string(str_at(0), int_at(0), str_at(1))))
-            }
-            PURE_STRING_TRIM => {
-                checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0))))
-            }
-            PURE_SUB_STRING_INDEX => {
-                checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
-            }
-            PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
-                match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
-                    Ok(value) => Outcome::Str(value),
-                    Err(over) => {
-                        // The bound refuses before the grow loop, so a
-                        // script cannot drive a multi-gigabyte allocation
-                        // on the script thread. The readout is
-                        // `script.replace-chars`; the script dies with the
-                        // text below, the way the pin's exception stops it
-                        // (the `Outcome::Throw` path). The cap is Ferroan's
-                        // own — the pin builds the result with no cap.
-                        refuse(
-                            SCRIPT_REPLACE_CHARS,
-                            Kind::Hard,
-                            REPLACE_MAX_CHARS,
-                            over.observed,
-                            "script.replace",
-                        );
-                        write_err(
-                            err,
-                            err_cap,
-                            &format!(
-                                "llReplaceSubString: the result would be {} UTF-16 code \
-                                 units, over the {} cap ({})",
-                                over.observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
-                            ),
-                        );
-                        Outcome::Throw
-                    }
-                }
-            }),
-            PURE_CHAR => checked(0, 1).map(|()| Outcome::Str(char_from_code_point(int_at(0)))),
-            PURE_ORD => checked(1, 1).map(|()| Outcome::Int(ordinal_at(str_at(0), int_at(0)))),
-            PURE_IW_SUB_STRING_INDEX => checked(2, 2).map(|()| {
-                match sub_string_index_iw(str_at(0), str_at(1), int_at(0), int_at(1)) {
-                    Ok(at) => Outcome::Int(at),
-                    Err(PastEnd) => {
-                        // The type and the message the pin throws there, with
-                        // the message exactly as the recording carries it
-                        // (`fixtures/script-oracle/strings.txt`, the kill
-                        // shout's text after "stopped: ").
-                        write_err(
-                            err,
-                            err_cap,
-                            "System.ArgumentOutOfRangeException: Index was out of range. Must be \
-                             non-negative and less than or equal to the size of the collection. \
-                             (Parameter 'startIndex')",
-                        );
-                        Outcome::Throw
-                    }
-                }
-            }),
-            PURE_IW_REVERSE_STRING => {
-                checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0))))
-            }
-            PURE_IW_CHAR2INT => {
-                checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0))))
-            }
-            PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
-            _ => {
-                write_err(err, err_cap, "pure call without a function id");
-                Err(PURE_INTERNAL)
-            }
-        };
-        match outcome {
-            Ok(Outcome::Int(value)) => {
-                if int_result.is_null() {
-                    write_err(err, err_cap, "pure call without an integer result");
-                    return PURE_INTERNAL;
-                }
-                // SAFETY: the caller passes a writable `int_result` for an
-                // integer-status return.
-                unsafe { *int_result = value };
-                PURE_OK_INT
-            }
-            Ok(Outcome::Str(value)) => {
-                if out.is_null() || out_len.is_null() || out_cap.is_null() {
-                    write_err(err, err_cap, "pure call without a string result");
-                    return PURE_INTERNAL;
-                }
-                let mut value = std::mem::ManuallyDrop::new(value);
-                // SAFETY: the caller passes writable `out`, `out_len` and
-                // `out_cap` for a string-status return, and frees the block
-                // with `ferroan_pure_free_string` using the length and
-                // capacity this writes.
-                unsafe {
-                    *out = value.as_mut_ptr();
-                    *out_len = value.len();
-                    *out_cap = value.capacity();
-                }
-                PURE_OK_STR
-            }
-            Ok(Outcome::Throw) => PURE_THROW,
-            Err(status) => status,
-        }
-    }
-
-    /// Frees a string block [`ferroan_pure_call`] wrote. The shim calls it
-    /// with the pointer, length and capacity the call returned.
-    ///
-    /// # Safety
-    ///
-    /// `ptr`, `len` and `cap` are exactly the values the last
-    /// [`ferroan_pure_call`] wrote for a string-status return, and `ptr` is
-    /// freed at most once. A null pointer does nothing.
-    #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap: usize) {
-        if ptr.is_null() {
-            return;
-        }
-        // SAFETY: the caller guarantees the pointer, length and capacity came
-        // from one `Vec<u8>` this module pushed, and that no other call frees
-        // it.
-        unsafe {
-            drop(Vec::from_raw_parts(ptr, len, cap));
-        }
-    }
-
-    fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
-        if err.is_null() || err_cap == 0 {
-            return;
-        }
-        // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
-        // the header contract states.
-        unsafe {
-            let n = msg.len().min(err_cap - 1);
-            std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
-            *err.add(n) = 0;
-        }
-    }
 }
 
 #[cfg(test)]

@@ -59,13 +59,14 @@ using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
-// The pure script functions of P4.F1.7 (Q341). The logic is Rust, in
-// crates/ferroan-scripting/src/functions.rs; the declarations and the
-// trampolines below are the D123 boundary that marshals the Lua values.
-// The ids and the status codes match the constants in that file.
+// The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
+// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
+// below call is in crates/ferroan-scripting/src/executor.rs, the D123
+// boundary that marshals the Lua values. The ids and the status codes match
+// the constants in that file.
 // ---------------------------------------------------------------------------
 
-/// The argument block, mirroring `FerroanPureArgs` in functions.rs. Up to
+/// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
 /// three string arguments and up to two integer arguments, in call order
 /// within each kind; the function id says which slots the call uses.
 struct FerroanPureArgs {
@@ -76,7 +77,7 @@ struct FerroanPureArgs {
     int32_t int_count;
 };
 
-/// The function ids, matching `PURE_*` in functions.rs.
+/// The function ids, matching `PURE_*` in executor.rs.
 enum : int32_t {
     FERROAN_PURE_STRING_LENGTH = 0,
     FERROAN_PURE_TO_UPPER = 1,
@@ -96,7 +97,7 @@ enum : int32_t {
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
-/// functions.rs. A throw or an internal error carries its text in `err`.
+/// executor.rs. A throw or an internal error carries its text in `err`.
 enum : int32_t {
     FERROAN_PURE_OK_INT = 0,
     FERROAN_PURE_OK_STR = 1,
@@ -534,7 +535,7 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
 }
 
 // One entry per LSL function, each marshalling its documented signature.
-// The ids match `PURE_*` in functions.rs.
+// The ids match `PURE_*` in executor.rs.
 
 int ll_string_length(lua_State *L) {
     FerroanPureArgs args{};
