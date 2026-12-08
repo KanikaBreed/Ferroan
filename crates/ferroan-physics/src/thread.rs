@@ -739,6 +739,13 @@ impl Physics {
         self.with_scene(|scene| Ok(scene.water_height()))
     }
 
+    /// The bilinear terrain height at region XY from the field the worker's
+    /// scene retained when it cooked the heightfield, as `TerrainHeightAt`
+    /// (`JoltScene.cs` 195-210) reads it. A scene with no field reads 0.
+    pub fn scene_terrain_height_at(&self, x: f32, y: f32) -> Result<f32, NativeError> {
+        self.with_scene(move |scene| Ok(scene.terrain_height_at(x, y)))
+    }
+
     /// Add a wood box to the same native scene that the frame heartbeat advances.
     pub fn add_scene_box(
         &self,

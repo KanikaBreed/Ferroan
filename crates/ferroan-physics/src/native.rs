@@ -1162,6 +1162,14 @@ pub(crate) struct RegionScene {
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
+    /// The scene's `_terrainField` (`JoltScene.cs` 193): the padded `(N+1)`-square
+    /// samples `SetTerrain` cooked, retained after the swap so `TerrainHeightAt`
+    /// reads the exact field the collision surface was built from. Empty until
+    /// a field is stored.
+    terrain_field: Vec<f32>,
+    /// The scene's `_terrainFieldM` (`JoltScene.cs` 194): the retained field's
+    /// edge in samples.
+    terrain_field_m: usize,
     /// The backend's `_waterHeight`: the region water plane in metres, stored by
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
@@ -1212,6 +1220,8 @@ impl RegionScene {
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
             terrain_body: INVALID_BODY,
+            terrain_field: Vec::new(),
+            terrain_field_m: 0,
             water_height: 0.0,
             rejected_non_finite: 0,
             more_shapes: Vec::new(),
@@ -1320,6 +1330,13 @@ impl RegionScene {
                     self.terrain_shape = wrapper;
                     self.terrain_inner = inner;
                     self.register_handle(id);
+                    // Retain the cooked samples for `TerrainHeightAt`, as
+                    // `JoltScene.SetTerrain` retains `_terrainField` after the
+                    // swap (`JoltScene.cs` 3592-3595): the exact field the
+                    // collision surface was built from, so heights agree with
+                    // contacts.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
                 }
                 Err(error) => {
                     JPH_Shape_Destroy(wrapper);
@@ -1380,6 +1397,44 @@ impl RegionScene {
     /// scene refused and counted.
     pub(crate) fn rejected_non_finite(&self) -> u64 {
         self.rejected_non_finite
+    }
+
+    /// The retained padded field: the samples `SetTerrain` cooked into the
+    /// collision surface, the scene's `_terrainField` (`JoltScene.cs` 193).
+    /// Empty until a field is stored.
+    pub(crate) fn terrain_field(&self) -> &[f32] {
+        &self.terrain_field
+    }
+
+    /// `TerrainHeightAt` (`JoltScene.cs` 195-210): the bilinear terrain height
+    /// at region XY from the retained padded field — the same samples the
+    /// collision heightfield was cooked from (1 m spacing, origin at the region
+    /// corner). Clamps outside the field; a scene with no field reads 0, and so
+    /// does a non-finite coordinate.
+    pub(crate) fn terrain_height_at(&self, x: f32, y: f32) -> f32 {
+        let m = self.terrain_field_m;
+        if self.terrain_field.is_empty() || m < 2 {
+            return 0.0;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return 0.0;
+        }
+        // C# clamps to `m - 1.001f`, so the truncated coordinate keeps both
+        // neighbour samples of the bilinear inside the edge.
+        let limit = m as f32 - 1.001;
+        let x = x.clamp(0.0, limit);
+        let y = y.clamp(0.0, limit);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let h00 = self.terrain_field[y0 * m + x0];
+        let h10 = self.terrain_field[y0 * m + x0 + 1];
+        let h01 = self.terrain_field[(y0 + 1) * m + x0];
+        let h11 = self.terrain_field[(y0 + 1) * m + x0 + 1];
+        h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy)
+            + h01 * (1.0 - fx) * fy
+            + h11 * fx * fy
     }
 
     pub(crate) fn advance(
@@ -6020,10 +6075,12 @@ mod tests {
     /// removes the held terrain body, creates the new body at the released
     /// handle's slot one generation up and destroys the old shapes, all before
     /// the next step touches the box. The box stays asleep above the new
-    /// surface, the ray hits the new height at the new handle, the stored field
-    /// is the padded new one and `TerrainHeightAt` reads the new height, and the
-    /// water reads back at 21.5 m; a non-finite water is refused, the stored
-    /// level stays and the scene counts the refusal as the backend does.
+    /// surface, the ray hits the new height at the new handle, the field the
+    /// scene retains reads back as the padded new one and `TerrainHeightAt`
+    /// over that field reads the old height before the swap and the new height
+    /// after it, and the water reads back at 21.5 m; a non-finite water is
+    /// refused, the stored level stays and the scene counts the refusal as the
+    /// backend does.
     #[test]
     fn the_field_swap_replaces_the_terrain_under_a_resting_box() {
         let _hold = hold_jolt();
@@ -6158,6 +6215,9 @@ mod tests {
             sleep_sample,
             ray_run_before,
             ray_run_after,
+            height_run_before,
+            height_run_after,
+            field_run,
             water_stored,
             rejected_run_before,
             rejected_run_after,
@@ -6193,7 +6253,8 @@ mod tests {
                     }
                 }
                 let (rest, rest_active) = rest.expect("the box existed");
-                // The old surface at the old handle, before the swap.
+                // The old surface at the old handle, before the swap, and the
+                // height the scene reads from the field it holds.
                 let ray_run_before = scene
                     .ray_cast(
                         [128.0, 128.0, 5000.0],
@@ -6202,10 +6263,16 @@ mod tests {
                         QUERY_TERRAIN,
                     )?
                     .expect("the terrain ray hit");
+                let height_run_before = scene.terrain_height_at(128.0, 128.0);
                 // The swap: the new field under the resting box, and the water
                 // value as its own input.
                 scene.set_height_map(&level_map(new_ground))?;
                 scene.set_water_height(water)?;
+                // The scene-owned field the swap retained and the height read
+                // from it: neither is rebuilt from the input map, so a swap
+                // that kept a stale field fails here.
+                let field_run = scene.terrain_field().to_vec();
+                let height_run_after = scene.terrain_height_at(128.0, 128.0);
                 let ray_run_after = scene
                     .ray_cast(
                         [128.0, 128.0, 5000.0],
@@ -6232,6 +6299,9 @@ mod tests {
                     sleep_sample,
                     ray_run_before,
                     ray_run_after,
+                    height_run_before,
+                    height_run_after,
+                    field_run,
                     water_stored,
                     rejected_run_before,
                     rejected_run_after,
@@ -6314,15 +6384,18 @@ mod tests {
             ray_run_after.body, body_after,
             "the new handle is the new body"
         );
-        // The stored field is the padded new one, and `TerrainHeightAt` reads it.
-        let padded = crate::pad_heightfield(
-            REGION_METRES as i32,
-            REGION_METRES as i32,
-            &level_map(new_ground),
-        )
-        .expect("pad");
+        // The stored field is read back from the scene, not rebuilt from the
+        // input: the swap retains the padded new map it cooked
+        // (`JoltScene.cs` 3592-3595), and `TerrainHeightAt` over the
+        // scene-owned field reads the old height before and the new after. A
+        // swap that kept a stale field fails the digest or the height here.
+        assert_eq!(
+            field_run.len(),
+            field_edge * field_edge,
+            "the retained field is the padded square"
+        );
         let mut hasher = sha2::Sha256::new();
-        for sample in &padded {
+        for sample in &field_run {
             hasher.update(sample.to_le_bytes());
         }
         use sha2::Digest;
@@ -6332,17 +6405,13 @@ mod tests {
             .map(|byte| format!("{byte:02X}"))
             .collect();
         assert_eq!(sha, field_sha, "the stored field is the padded new map");
-        let old_span = crate::terrain::GroundSpan::from_heightmap(256, 256, &level_map(old_ground))
-            .expect("old span");
-        let new_span = crate::terrain::GroundSpan::from_heightmap(256, 256, &level_map(new_ground))
-            .expect("new span");
         assert_eq!(
-            old_span.height_at(128.0, 128.0, 0.0).to_bits(),
+            height_run_before.to_bits(),
             height_before,
             "TerrainHeightAt before the swap"
         );
         assert_eq!(
-            new_span.height_at(128.0, 128.0, 0.0).to_bits(),
+            height_run_after.to_bits(),
             height_after,
             "TerrainHeightAt after the swap"
         );
