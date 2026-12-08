@@ -34,6 +34,10 @@ Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
+It calls the pinned `VehicleController` step path through the split-test rig,
+with the body reads and writes logged in order, and writes
+`fixtures/jolt-file/vehicle-step`. The provider path runs the pinned
+controller through the logged body; the native `StepBody` is not built.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics
