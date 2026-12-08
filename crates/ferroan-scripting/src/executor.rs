@@ -182,6 +182,12 @@ pub struct HostSay {
 /// say it recorded. The script thread is the caller. This call does not keep
 /// the environment. `clock` is what `llGetRegionFPS` and
 /// `llGetRegionTimeDilation` return inside the run.
+///
+/// A source the compiler refuses comes back as [`ExecError::Compile`] with
+/// the compiler's diagnostic; a run that opened and failed comes back as
+/// [`ExecError::Engine`]. The script-start path turns a YEngine-routed
+/// compile refusal into the refusal ([`crate::routing`], D125); every other
+/// failure is an ordinary error.
 pub(crate) fn run_script(
     source: &[u8],
     lsl: bool,
@@ -229,6 +235,12 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code == 3 {
+        // The compile phase refused the source; the run phase is every other
+        // non-zero code. The script-start path turns a YEngine-routed compile
+        // refusal into the refusal (thread.rs); any other failure is ordinary.
+        return Err(ExecError::Compile(message_from(&err)));
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -629,6 +641,11 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The compiler refused the source. The text is the shim's compiler
+    /// diagnostic, bounded by its 512-byte `err` buffer. This is the compile
+    /// phase, told from the run phase: [`Self::Engine`] carries a run that
+    /// opened and failed, or a message the shim wrote outside both.
+    Compile(String),
     /// `clock_step` or `quanta` is not a finite value this call can run.
     Clock,
     /// The slice was still preempted at [`QUANTA_RESUMES`].
@@ -644,6 +661,7 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Compile(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
             Self::Resume => formatter.write_str("quanta resume did not finish"),
             Self::Backlog => write!(

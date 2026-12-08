@@ -80,7 +80,7 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::{ExecError, HostSay, RegionClock, RegionSink, RezError, ScriptThread};
+use ferroan_scripting::{ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -860,6 +860,7 @@ enum Request {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
+        routing: RezRouting,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -1959,11 +1960,19 @@ impl TerrainFrame {
     /// once with [`ExecError::Chunk`] or [`ExecError::Backlog`]. Neither
     /// copies the source. A refusal from the script thread's own queue
     /// reaches the answer too.
+    ///
+    /// `routing` carries the object that owns the script item, the item's
+    /// flags and the region's engine layout. When the compile refuses a
+    /// script the region routes to YEngine, the answer is
+    /// [`RezError::Refused`]: the report named the object, the item and the
+    /// reason once under `script.yengine-only`, and the script is not
+    /// started (D125). Every other failure is an ordinary error.
     pub fn rez_script(
         &self,
         id: u64,
         source: &[u8],
         lsl: bool,
+        routing: RezRouting,
     ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -1978,6 +1987,7 @@ impl TerrainFrame {
             id,
             source: source.to_vec(),
             lsl,
+            routing,
             reply,
             _ticket: ticket,
         })?;
@@ -2859,6 +2869,7 @@ fn answer(
             id,
             source,
             lsl,
+            routing,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -2873,6 +2884,7 @@ fn answer(
                     id,
                     &source,
                     lsl,
+                    routing,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -6674,6 +6686,17 @@ mod tests {
         assert!(index + 1 >= ticks, "saw only {} ticks", index + 1);
     }
 
+    /// The routing the frame rez tests hand the script thread: no owning
+    /// object, no saved choice, and a Phlox-default region with both engines
+    /// loaded and no saved state.
+    fn test_routing() -> RezRouting {
+        RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        }
+    }
+
     /// A source past `script.chunk-bytes` and a rez past
     /// `script.rez-requests` are answered at once with the refusal, and
     /// neither reaches the frame. A rez the frame took frees its slot.
@@ -6682,7 +6705,10 @@ mod tests {
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let frame = TerrainFrame::start_without_map().unwrap();
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
-        let refused = frame.rez_script(1, &long, true).unwrap().blocking_wait();
+        let refused = frame
+            .rez_script(1, &long, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             refused.unwrap(),
             Err(RezError::Exec(ExecError::Chunk))
@@ -6692,13 +6718,16 @@ mod tests {
         // Hold the frame so accepted rezzes wait in its request channel.
         let stalled = frame.stall(Duration::from_millis(400)).unwrap();
         let waiting: Vec<_> = (1..=3)
-            .map(|id| frame.rez_script(id, lsl, true).unwrap())
+            .map(|id| frame.rez_script(id, lsl, true, test_routing()).unwrap())
             .collect();
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
         frame
             .rez_waiting
             .fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
-        let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
+        let full = frame
+            .rez_script(99, lsl, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             full.unwrap(),
             Err(RezError::Exec(ExecError::Backlog))
@@ -6976,6 +7005,38 @@ mod tests {
             ]
         );
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    /// The production script-start path answers a YEngine-routed compile
+    /// failure with the refusal: the script is not started, and the answer
+    /// names the object, the item and the reason (D125, Q294).
+    #[test]
+    fn a_yengine_routed_compile_failure_is_refused_on_the_rez_path() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The header routes the script to YEngine on a Phlox-default region;
+        // the yoption body is what only YEngine can compile, so the LSL
+        // compiler refuses it.
+        let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+        let routing = RezRouting {
+            object: 5,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        };
+        let answer = frame
+            .rez_script(6, source, true, routing)
+            .unwrap()
+            .blocking_wait();
+        match answer.unwrap() {
+            Err(RezError::Refused(refusal)) => {
+                assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+                assert!(refusal.message.contains("object=5"));
+                assert!(refusal.message.contains("item=6"));
+                assert!(refusal.message.contains("reason="));
+            }
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        // The script is not started: it is not counted.
+        assert!(!frame.derez_script(6).unwrap().blocking_wait().unwrap());
     }
 
     #[test]

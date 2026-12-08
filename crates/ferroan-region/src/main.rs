@@ -4105,9 +4105,14 @@ mod tests {
         // `ScriptEps` is `Math.Round(events * updateTimeFactor)`: one event in
         // a three-second interval rounds to 0, two round to 1.
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let routing = ferroan_scene::RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+        };
         for id in [1, 2] {
             let said = frame
-                .rez_script(id, lsl, true)
+                .rez_script(id, lsl, true, routing.clone())
                 .unwrap()
                 .wait()
                 .await

@@ -57,8 +57,10 @@ int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, size_t len,
  * the library, reads the asset through the library header codec, and runs
  * state_entry or the top-level chunk. On success writes the channel and the
  * say bytes. The source is not read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES. Returns 2 when the say does not fit in
- * message_cap; *message_len is still the full length. sim_fps and
+ * FERROAN_EXECUTOR_CHUNK_BYTES. Returns 3 when the compiler refused the
+ * source, 2 when the say does not fit in message_cap (*message_len is still
+ * the full length), and 1 when the run failed or an argument was missing:
+ * the compile failure is told from the run failure. sim_fps and
  * time_dilation are what GetRegionFPS and GetRegionTimeDilation return.
  */
 int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,

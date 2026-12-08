@@ -1335,13 +1335,22 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
             FreeBuf asset;
             asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
             if (asset.bytes == nullptr || is_error) {
+                // The compiler refused the source: code 3, the compile phase.
+                // Everything run_compiled reports is the run phase, code 1.
                 write_err(err, err_cap, asset.bytes, out_len);
-                return 1;
+                return 3;
             }
             return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
                                 message_len, err, err_cap);
         }
-        std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        std::string asset;
+        try {
+            asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        } catch (const std::exception &ex) {
+            // The compiler refused the source: code 3, the compile phase.
+            write_cstr(err, err_cap, ex.what());
+            return 3;
+        }
         return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
                             message_cap, message_len, err, err_cap);
     } catch (const std::exception &ex) {

@@ -221,6 +221,29 @@ impl EngineLayout {
     }
 }
 
+/// The routing inputs one default-script rez carries beyond the source and
+/// the script item's id: the object the refusal names, the item's flags the
+/// decision reads, and the region's engine layout.
+///
+/// The pin's rez path resolves the engine once and hands it to the engine
+/// (`SceneObjectPartInventory.cs` 553-558); Ferroan's script thread makes the
+/// same decision when the compile refuses, and the refusal names the object
+/// and the item beside the reason.
+#[derive(Clone, Debug)]
+pub struct RezRouting {
+    /// The object that owns the script item: the part
+    /// `TriggerRezScript` (`SceneObjectPartInventory.cs` 557-558) names
+    /// beside the item id. The refusal reports it.
+    pub object: u64,
+    /// The script item's flags (`TaskInventoryItem.Flags`): the bits
+    /// `ResolveScriptEngine` reads for the saved engine choice (135-142) and
+    /// the compile target (115-128).
+    pub flags: u32,
+    /// The region's engine layout: its default engine, its loaded engines and
+    /// their registration order, and the saved state the item's asset holds.
+    pub layout: EngineLayout,
+}
+
 /// The engine `ResolveScriptEngine` (`Scene.Inventory.cs` 108-202) gives a
 /// script, or `None` when no loaded engine takes it.
 ///
@@ -791,10 +814,12 @@ mod tests {
         let case = layout("InWorldz.Phlox");
         assert_eq!(resolve_engine(source, 0, &case), Some(Engine::YEngine));
 
+        // The refusal is the compile phase: the shim tells a compile refusal
+        // from a run failure, and this is a compile refusal.
         let reason = match crate::executor::run_script(source, true, crate::RegionClock::default())
         {
-            Err(crate::ExecError::Engine(reason)) => reason,
-            other => panic!("expected slua to refuse the yoption source, got {other:?}"),
+            Err(crate::ExecError::Compile(reason)) => reason,
+            other => panic!("expected slua to refuse the yoption source at compile, got {other:?}"),
         };
         let refusal =
             refuse_yengine_only_if(source, 0, &case, 7, 42, Some(&reason)).expect("refused");

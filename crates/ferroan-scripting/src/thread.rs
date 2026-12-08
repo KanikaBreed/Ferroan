@@ -118,6 +118,7 @@ use crate::executor::{
     MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
+use crate::routing::{Refusal, RezRouting, refuse_yengine_only_if};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -326,6 +327,9 @@ enum Command {
         id: u64,
         source: Receiver<Vec<u8>>,
         lsl: bool,
+        /// The object, flags and engine layout the YEngine-only refusal names
+        /// and reads when the compile refuses.
+        routing: RezRouting,
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
         done: Box<dyn FnOnce(Result<HostSay, RezError>) + Send>,
     },
@@ -419,6 +423,10 @@ pub enum RezError {
     Full,
     /// The engine refused the source, or the thread stopped.
     Exec(ExecError),
+    /// A script only YEngine can compile: the script is not started, and the
+    /// report named the object, the item and the reason once under
+    /// [`crate::routing::YENGINE_ONLY_ROUTE`] (D125).
+    Refused(Refusal),
 }
 
 impl fmt::Display for RezError {
@@ -427,6 +435,7 @@ impl fmt::Display for RezError {
             Self::Rezzed => f.write_str("script is already rezzed"),
             Self::Full => write!(f, "script thread already holds {REZZED} rezzed scripts"),
             Self::Exec(error) => error.fmt(f),
+            Self::Refused(refusal) => f.write_str(&refusal.message),
         }
     }
 }
@@ -1238,11 +1247,21 @@ impl ScriptThread {
     /// the say on this thread, and `done` receives the result there after it.
     /// The run is one event, and its elapsed time is measured on this thread.
     /// A source the engine refuses adds no event and `id` is not kept.
+    ///
+    /// `routing` carries the object that owns the item, the item's flags and
+    /// the region's engine layout. When the compile refuses a script the
+    /// region routes to YEngine, this answers [`RezError::Refused`] instead of
+    /// [`RezError::Exec`]: the report named the object, the item and the
+    /// reason once under [`crate::routing::YENGINE_ONLY_ROUTE`], and the
+    /// script is not started (D125). Every other failure, including a compile
+    /// refusal on another route and a runtime failure on any route, is an
+    /// ordinary error.
     pub fn rez_script<D, F>(
         &self,
         id: u64,
         source: &[u8],
         lsl: bool,
+        routing: RezRouting,
         deliver: D,
         done: F,
     ) -> Result<(), ExecError>
@@ -1256,6 +1275,7 @@ impl ScriptThread {
             id,
             source: body_rx,
             lsl,
+            routing,
             deliver: Box::new(deliver),
             done: Box::new(done),
         })?;
@@ -1744,6 +1764,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 id,
                 source,
                 lsl,
+                routing,
                 deliver,
                 done,
             } => {
@@ -1773,6 +1794,25 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                         rezzed.insert(id);
                         deliver(&say);
                         done(Ok(say));
+                    }
+                    // The compile phase refused the source. When the region
+                    // routes this script to YEngine, that is the refusal
+                    // rather than an ordinary error: the report named the
+                    // object, the item and the reason once, and the script is
+                    // not started (D125). On another route the same failure
+                    // is an ordinary error.
+                    Err(ExecError::Compile(reason)) => {
+                        match refuse_yengine_only_if(
+                            &source,
+                            routing.flags,
+                            &routing.layout,
+                            routing.object,
+                            id,
+                            Some(&reason),
+                        ) {
+                            Some(refusal) => done(Err(RezError::Refused(refusal))),
+                            None => done(Err(RezError::Exec(ExecError::Compile(reason)))),
+                        }
                     }
                     Err(error) => done(Err(RezError::Exec(error))),
                 }
