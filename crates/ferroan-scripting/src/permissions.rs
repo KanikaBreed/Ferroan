@@ -293,6 +293,22 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// How many times the session log's chat cut has truncated, read from the
+    /// diag counters (`script.chat-bytes`, the pin's bound, reported from the
+    /// readout). Only the chat-cut test drives the bound in this crate, so
+    /// its delta is its own without a lock.
+    fn chat_cut_reports() -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| {
+                let rest = line.strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"script.chat-bytes\",action=\"truncate\"} ",
+                )?;
+                rest.trim().parse().ok()
+            })
+            .unwrap_or(0)
+    }
+
     /// The row's pass: `permissions.lsl` runs on Ferroan's bound engine
     /// through the real script thread, and the run matches the P4.19h
     /// recording field for field — the events in order, the script's two
@@ -388,6 +404,10 @@ mod tests {
         );
         assert_eq!(second.queue, rec.queue);
         assert_eq!((second.dropped_says, second.dropped_events), (0, 0));
+        // The recording's says stay inside the pin's chat bound, so the run
+        // cut nothing: the field the bound tests drive is empty here.
+        assert!(first.cut_says.is_empty(), "the open cut a recorded say");
+        assert!(second.cut_says.is_empty(), "the answer cut a recorded say");
 
         assert!(thread.close_permissions(1).unwrap());
         thread.stop().unwrap();
@@ -863,7 +883,9 @@ mod tests {
     /// ASCII bytes cut to 1024) and `split.bin` (1023 `a` plus a two-byte
     /// U+00E9 whose split character is dropped whole), and `digest.sha256`
     /// ties those files to the pin. The script builds the same two inputs in
-    /// LSL and says them; the session log must hold the fixture bytes.
+    /// LSL and says them; the session log must hold the fixture bytes, and
+    /// each cut reports once on `script.chat-bytes` with the say's original
+    /// length, draining at the readout that carries it.
     #[test]
     fn the_permission_say_log_cuts_chat_as_the_pin_cuts_it() {
         let fields = include_str!("../../../fixtures/object-say/fields.txt");
@@ -891,9 +913,11 @@ mod tests {
         for (i = 0; i < 1023; i = i + 1) wide = wide + "a";
         wide = wide + "é";
         llSay(1, wide);
+        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);
     }
 }"#;
         let mut thread = ScriptThread::start().unwrap();
+        let cuts_before = chat_cut_reports();
         let run = thread
             .open_permissions(6, script.as_bytes(), TEST_TASK, TEST_OWNER)
             .unwrap();
@@ -906,6 +930,23 @@ mod tests {
             run.says[1].message, split,
             "the split character was not dropped whole as the pin drops it"
         );
+        // Each cut say reports once on script.chat-bytes with its original
+        // length: both says are 1025 bytes, one cut at the bound and one
+        // backed off the split character.
+        assert_eq!(run.cut_says, vec![1025, 1025]);
+        assert_eq!(
+            chat_cut_reports() - cuts_before,
+            2,
+            "the cuts did not report on script.chat-bytes"
+        );
+        // The answer's readout reports no cut again: the entries drain at
+        // every readout, as the drop counters do.
+        let second = thread.answer_permissions(6, TEST_OWNER, 4).unwrap();
+        assert!(
+            second.cut_says.is_empty(),
+            "the cut was reported a second time"
+        );
+        assert_eq!(chat_cut_reports(), cuts_before + 2);
         thread.stop().unwrap();
     }
 

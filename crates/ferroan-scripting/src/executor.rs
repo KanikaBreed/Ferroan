@@ -28,8 +28,9 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
-    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_START_SAYS, drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1523,6 +1524,14 @@ impl Drop for QuantaSession {
 /// per field.
 pub const PERMS_KEY_BYTES: usize = 64;
 
+/// Bytes one kept say's text may hold in a permission session's log: the
+/// pin's `MaxChatBytes` (`LSLSystemAPI.cs` 1563), the bound `CapChatBytes`
+/// applies when it cuts chat (`LSLSystemAPI.cs` 1570). `kPermsChatBytes` in
+/// `executor.cpp` is the same number. A say past it is cut, a character the
+/// cut would split dropped whole, and the cut reports on `script.chat-bytes`
+/// with the say's original length.
+pub const PERMS_CHAT_BYTES: u64 = 1024;
+
 /// Says one session's log keeps. `FERROAN_PERMS_SAYS` in
 /// `ferroan_executor.h` is the same number; the bound reports as
 /// `script.perms-says`.
@@ -1542,9 +1551,9 @@ pub const PERMS_SLICES: u64 = 8;
 
 /// The readout buffer one readout writes into. The session bounds the log:
 /// [`PERMS_SAYS`] says of at most the pin's 1024 chat bytes each (2048 hex
-/// digits and the line's other fields), [`PERMS_EVENTS`] events and the state
-/// lines, so the log stays inside this buffer and the overflow path is a
-/// defence, not a mode.
+/// digits and the line's other fields), at most [`PERMS_SAYS`] cut lines,
+/// [`PERMS_EVENTS`] event lines and the state lines, so the log stays inside
+/// this buffer and the overflow path is a defence, not a mode.
 const PERMS_READOUT_BYTES: usize = 192 * 1024;
 
 /// One permission-grant session's observations, as the run produced them.
@@ -1555,8 +1564,10 @@ const PERMS_READOUT_BYTES: usize = 192 * 1024;
 /// question the run asked, the task id and the mask asked, kept after the
 /// answer; the Control record the proceeded [`llTakeControls`] wrote; the
 /// granter the engine noted for the grant; the mask the grant carries now;
-/// the events posted and not yet dispatched; and the log drops the readout
-/// reported, since the last readout.
+/// the events posted and not yet dispatched; the log drops the readout
+/// reported, since the last readout; and the original length of each say the
+/// log cut at the pin's chat bound since the last readout, which the
+/// recording has no line for because its says stay inside the bound.
 ///
 /// [`llTakeControls`]: https://wiki.secondlife.com/wiki/LlTakeControls
 #[derive(Debug, Default, PartialEq)]
@@ -1579,6 +1590,10 @@ pub struct PermsRun {
     pub dropped_says: u64,
     /// Events the log dropped at [`PERMS_EVENTS`] since the last readout.
     pub dropped_events: u64,
+    /// The original byte length of each say the log cut at
+    /// [`PERMS_CHAT_BYTES`] since the last readout, in cut order. Each entry
+    /// reports once, on `script.chat-bytes`, at the readout that carries it.
+    pub cut_says: Vec<u64>,
 }
 
 /// One host-supplied key string: at most [`PERMS_KEY_BYTES`], present, and
@@ -1784,6 +1799,17 @@ impl PermsSession {
         let text = String::from_utf8(buffer)
             .map_err(|_| ExecError::Engine("observation record is not utf-8".to_owned()))?;
         let run = parse_perms_readout(&text)?;
+        for observed in &run.cut_says {
+            hit(&Hit {
+                id: SCRIPT_CHAT_BYTES,
+                kind: Kind::Hard,
+                configured: PERMS_CHAT_BYTES,
+                observed: *observed,
+                action: Action::Truncate,
+                route: "script perms",
+                agent_id: None,
+            });
+        }
         if run.dropped_says > 0 {
             drop_bound(
                 SCRIPT_PERMS_SAYS,
@@ -1932,6 +1958,13 @@ fn parse_perms_readout(text: &str) -> Result<PermsRun, ExecError> {
                 }
                 run.queue = number(queue, line)?;
                 seen[1] = true;
+            }
+            "cut" => {
+                let observed = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.cut_says.push(number(observed, line)?);
             }
             "dropped-says" => {
                 if seen[2] {

@@ -208,7 +208,8 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * answer path applies it - the grant is the answer masked to what was asked,
  * the granter is noted - and runs run_time_permissions with the granted
  * mask. The readout writes the run's observations as lines and drains the
- * drop counters, so each drop is reported once:
+ * cut entries and the drop counters, so each cut and each drop is reported
+ * once:
  *
  *   event <NAME> <ran|dropped>
  *   said <channel> <lowercase hex of the kept text>
@@ -217,13 +218,17 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  *   granter <key>
  *   mask <n>
  *   queue <n>
+ *   cut <original byte length>
  *   dropped-says <n>
  *   dropped-events <n>
  *
  * The event and said lines come in the pin's groups: the events the run
  * dispatched, then the says in order. The question, controls and granter
  * lines appear once the run has them, and the question line stays after the
- * answer. FERROAN_PERMS_KEY_BYTES bounds one host-supplied key string;
+ * answer. The cut lines follow the queue line, one per say the log cut at
+ * the pin's chat bound, each carrying the say's original byte length; they
+ * report on script.chat-bytes and drain with the readout.
+ * FERROAN_PERMS_KEY_BYTES bounds one host-supplied key string;
  * FERROAN_PERMS_SAYS and FERROAN_PERMS_EVENTS bound the logs
  * (script.perms-says, script.perms-events). FERROAN_PERMS_SLICES bounds the
  * slices one state_entry or one run_time_permissions dispatch takes

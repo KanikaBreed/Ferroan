@@ -2207,6 +2207,10 @@ struct PermsRecord : SayRecord {
     uint64_t dispatched = 0;
     uint64_t dropped_says = 0;
     uint64_t dropped_events = 0;
+    // The original byte length of each say the log cut at the pin's chat
+    // bound (kPermsChatBytes), in cut order. The readout reports them once
+    // on script.chat-bytes and drains them, as the drop counters do.
+    std::vector<uint64_t> cut_says;
     int32_t take_controls_bit = 0; // PERMISSION_TAKE_CONTROLS
     int32_t debug_channel = 0; // DEBUG_CHANNEL
     // A run_time_permissions dispatch that did not finish inside its slices
@@ -2219,7 +2223,9 @@ struct PermsRecord : SayRecord {
 // cuts chat: the first kPermsChatBytes bytes, a character the cut would split
 // dropped whole (CapUtf8Bytes checks utf8[cut] and backs to the character's
 // start). A log at its bound drops the say and counts it; the readout reports
-// the count and drains it, so a drop is reported once.
+// the count and drains it, so a drop is reported once. A cut say records its
+// original length; the readout reports it on script.chat-bytes and drains it,
+// so the cut is reported once.
 void log_perm_say(PermsRecord &record, int32_t channel, const char *text, size_t len) {
     if (record.says.size() >= kPermsSays) {
         record.dropped_says += 1;
@@ -2227,6 +2233,7 @@ void log_perm_say(PermsRecord &record, int32_t channel, const char *text, size_t
     }
     size_t cut = len;
     if (cut > kPermsChatBytes) {
+        record.cut_says.push_back(static_cast<uint64_t>(len));
         cut = kPermsChatBytes;
         while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
             cut -= 1;
@@ -2879,9 +2886,10 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     }
     auto *session = reinterpret_cast<PermsSession *>(handle);
     PermsRecord &record = session->record;
-    // The readout reads the record and drains the drop counters, so it runs
-    // on the owning thread like the answer does; an off-thread read races
-    // the drain rather than failing, and the shim refuses it.
+    // The readout reads the record and drains the cut entries and the drop
+    // counters, so it runs on the owning thread like the answer does; an
+    // off-thread read races the drain rather than failing, and the shim
+    // refuses it.
     if (std::this_thread::get_id() != record.owner) {
         write_cstr(err, err_cap, "the session is read off its thread");
         return 1;
@@ -2911,10 +2919,14 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     // dispatch deferred; the recording has no mid-run queue line to check
     // one against, so the field stays and the invariant is stated here.
     log += "queue " + std::to_string(record.posted - record.dispatched) + "\n";
-    // The drop counters drain with the readout: what happened since the last
-    // readout, so a drop is reported once (script.perms-says,
-    // script.perms-events). A refused readout drains nothing, so the counts
-    // live for the next read that carries them.
+    // The cut entries and the drop counters drain with the readout: what
+    // happened since the last readout, so a cut is reported once on
+    // script.chat-bytes and a drop once on script.perms-says or
+    // script.perms-events. A refused readout drains nothing, so the entries
+    // and the counts live for the next read that carries them.
+    for (const uint64_t observed : record.cut_says) {
+        log += "cut " + std::to_string(observed) + "\n";
+    }
     log += "dropped-says " + std::to_string(record.dropped_says) + "\n";
     log += "dropped-events " + std::to_string(record.dropped_events) + "\n";
     if (out_len != nullptr) {
@@ -2927,6 +2939,7 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
     if (!log.empty()) {
         std::memcpy(out, log.data(), log.size());
     }
+    record.cut_says.clear();
     record.dropped_says = 0;
     record.dropped_events = 0;
     return 0;
