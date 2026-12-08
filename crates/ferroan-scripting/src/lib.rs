@@ -75,6 +75,11 @@
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
+//! [`OsslGate`] reads the `[OSSL]` keys the way the pin's `OsslGate.cs`
+//! does: the master switch, the threat maximum, and the `Allow_` and
+//! `Creators_` lines. A denied call carries the pin's exact text; the `os*`
+//! bodies that throw it are later rows, and this row's [`NoWorld`] grants no
+//! role token.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -88,6 +93,7 @@ mod executor;
 mod functions;
 mod number;
 mod object;
+mod ossl_gate;
 mod permissions;
 mod slots;
 mod stats;
@@ -105,6 +111,10 @@ pub use executor::{
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
+pub use ossl_gate::{
+    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
