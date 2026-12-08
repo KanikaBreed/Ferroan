@@ -1085,9 +1085,64 @@ mod tests {
 
     // ── Against the Phlox recordings ────────────────────────────────────────
 
+    /// The 35 say lines the pin recorded, decoded once from
+    /// `fixtures/script-oracle/json.txt` (each hex `say` line to its text)
+    /// and written down here, so the expectation side of the match below is
+    /// independent of the code under test. Each entry is `<case> <answer>`
+    /// as the pin said it on channel 0, in the order `json.lsl` says them:
+    /// the JSON constants appear as `\u{FDD0}` through `\u{FDD7}`
+    /// ([`JSON_INVALID`] through [`JSON_FALSE`]), a number or a container as
+    /// its raw text with the source's spacing, and a float element as the
+    /// pin's six-digit `llList2String` text the LSL `show` helper renders.
+    const RECORDED_SAYS: [&str; 35] = [
+        // g01-g13: llJsonGetValue.
+        "g01 \u{FDD6}",
+        "g02 hello",
+        "g03 20",
+        "g04 {\"b\" : 1}",
+        "g05 20.50",
+        "g06 \u{FDD0}",
+        "g07 \u{FDD0}",
+        "g08 2",
+        "g09 \u{FDD0}",
+        "g10 \u{FDD0}",
+        "g11 \u{FDD0}",
+        "g12 2",
+        "g13 \u{FDD0}",
+        // t01-t09: llJsonValueType.
+        "t01 \u{FDD1}",
+        "t02 \u{FDD2}",
+        "t03 \u{FDD3}",
+        "t04 \u{FDD4}",
+        "t05 \u{FDD6}",
+        "t06 \u{FDD7}",
+        "t07 \u{FDD5}",
+        "t08 \u{FDD0}",
+        "t09 \u{FDD4}",
+        // d01-d04: the depth cases.
+        "d01 1",
+        "d02 \u{FDD0}",
+        "d03 \u{FDD0}",
+        "d04 n1 3:[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+        // j01-j09: llJson2List.
+        "j01 n0",
+        "j02 n1 3:not json",
+        "j03 n2 1:1 2:1.000000",
+        "j04 n1 2:3000000000.000000",
+        "j05 n1 2:100.000000",
+        "j06 n1 2:12345679395506094080.000000",
+        "j07 n4 3:a 1:1 3:b 3:two",
+        "j08 n3 1:1 3:[2, 3] 3:{\"b\": 4}",
+        "j09 n1 3:\u{FDD6}",
+    ];
+
     /// P4.F2.6 against the Phlox recording (P4.19, `tools/script-oracle`): the
     /// pin ran these 35 cases on a real engine and said each one on channel 0,
-    /// in this order. The Rust functions must answer the same, case for case.
+    /// in this order. [`RECORDED_SAYS`] holds those 35 says, decoded once from
+    /// the capture and written down here; the say lines the recording holds and
+    /// the answers [`getter_says`] builds are each compared with them, so the
+    /// expectation is independent of the code under test and a reader can see
+    /// what the pin said.
     #[test]
     fn the_json_getters_match_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/json.txt");
@@ -1105,16 +1160,23 @@ mod tests {
             }
         }
         assert_eq!(state, Some("Waiting"), "the script finished state_entry");
-        let expected = expected_cases();
-        assert_eq!(says.len(), expected.len(), "one say per case");
-        for (index, (want, got)) in expected.iter().zip(&says).enumerate() {
-            assert_eq!(got, want, "case {}", index + 1);
+        assert_eq!(says.len(), RECORDED_SAYS.len(), "one say per case");
+        // The capture says what the pin said.
+        for (index, (want, got)) in RECORDED_SAYS.iter().zip(&says).enumerate() {
+            assert_eq!(got.as_str(), *want, "case {}", index + 1);
+        }
+        // The getters answer what the pin said, case for case.
+        let said = getter_says();
+        for (index, (want, got)) in RECORDED_SAYS.iter().zip(&said).enumerate() {
+            assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
     }
 
     /// The 35 cases of json.lsl, in the order the pin said them, each answer
-    /// built by the Rust functions the recording tests.
-    fn expected_cases() -> Vec<String> {
+    /// built by the Rust functions the recording tests, in the shape the pin
+    /// said it. This is the side under test: it is compared with
+    /// [`RECORDED_SAYS`], never the other way round.
+    fn getter_says() -> Vec<String> {
         let mut cases = Vec::new();
         // g01-g13: llJsonGetValue.
         cases.push(format!("g01 {}", json_get_value("true", &[]).unwrap()));
