@@ -147,24 +147,30 @@ fn zero_decode(src: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::with_capacity(src.len() * 2);
     let mut bytes = src.iter();
     while let Some(&b) = bytes.next() {
-        if b == 0 {
-            let &run = bytes
+        let run = if b == 0 {
+            let &count = bytes
                 .next()
                 .ok_or(DecodeError::Malformed("zero run missing a count"))?;
-            out.resize(out.len() + usize::from(run), 0);
+            Some(usize::from(count))
         } else {
-            out.push(b);
-        }
-        if out.len() > MAX_ZERO_EXPANSION {
-            let observed = out.len() as u64;
+            None
+        };
+        // Check the length the step would reach before growing the buffer,
+        // so a refused expansion never allocates past the limit.
+        let next_len = out.len() + run.unwrap_or(1);
+        if next_len > MAX_ZERO_EXPANSION {
             ferroan_diag::refuse(
                 UDP_ZERO_EXPANSION,
                 Kind::Hard,
                 MAX_ZERO_EXPANSION as u64,
-                observed,
+                next_len as u64,
                 ROUTE,
             );
             return Err(DecodeError::Malformed("zero expansion too large"));
+        }
+        match run {
+            Some(count) => out.resize(out.len() + count, 0),
+            None => out.push(b),
         }
     }
     Ok(out)
@@ -388,15 +394,17 @@ fn reframe(parsed: &IncomingPacket, body: &[u8]) -> Result<Vec<u8>, DecodeError>
     parsed.id.encode(&mut payload);
     payload.extend_from_slice(body);
 
-    // The send path's rule: keep the coded form only when it is not longer,
-    // and otherwise clear the flag (`SendPacketData`).
+    // The received coding choice is kept: the body is coded exactly when the
+    // datagram arrived flagged ZEROCODED. Tranquillity's send path drops the
+    // flag when the coded form would be longer (`LLUDPServer.SendPacketData`),
+    // but a viewer keeps it whenever the coded packet fits its buffer
+    // (OpenMetaverse `Simulator.SendPacketData`), so a received client
+    // datagram may be coded and one byte longer than raw. New outbound
+    // packets still take the send path's rule in [`build_raw`].
     // Only the four defined flag bits are written back. The ACK flag is set
     // again below when acks are appended.
-    let mut flags = parsed.flags & FLAG_BITS & !PacketFlags::ACK;
-    let code = flags & PacketFlags::ZEROCODED != 0 && zero_encoded_len(&payload) <= payload.len();
-    if !code {
-        flags &= !PacketFlags::ZEROCODED;
-    }
+    let flags = parsed.flags & FLAG_BITS & !PacketFlags::ACK;
+    let code = flags & PacketFlags::ZEROCODED != 0;
     let mut out = Vec::with_capacity(payload.len() + HEADER_SIZE + 4 * parsed.acks.len() + 1);
     write_header(&mut out, flags, parsed.sequence);
     if code {
@@ -409,7 +417,8 @@ fn reframe(parsed: &IncomingPacket, body: &[u8]) -> Result<Vec<u8>, DecodeError>
 }
 
 /// Decode a datagram and encode it again with the same sequence, flags and
-/// acks. Zero-coding follows the flag on the datagram. Tranquillity sets
+/// acks. Zero-coding follows the flag on the datagram: a flagged datagram is
+/// coded again even when the coded form is longer, as a viewer sends it. Tranquillity sets
 /// that flag on some messages the template marks Unencoded.
 pub fn reencode_datagram(data: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let parsed = parse_packet(data)?;

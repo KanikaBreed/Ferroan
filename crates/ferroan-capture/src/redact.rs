@@ -789,6 +789,33 @@ Content-Type: text/xml\r\n\
     }
 
     #[test]
+    fn a_client_datagram_coded_longer_than_raw_passes_the_capture_check() {
+        // A reliable ClassifiedInfoRequest as the pinned OpenMetaverse client
+        // sends it (ToBytes, then Simulator.SendPacketData's ZeroEncode, which
+        // keeps the coding whenever it fits Packet.MTU): 58 bytes raw, 59 on
+        // the wire with flags 0xC0. Bytes from a scratch probe built against
+        // libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+        let wire: Vec<u8> = [
+            &[0xC0, 0, 0, 0, 7, 0, 0xFF, 0xFF, 0, 1, 0x2B][..],
+            &[0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+            &[0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x10],
+            &[0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98],
+            &[0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F, 0x12],
+            &[0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xA8],
+            &[0xB9, 0xCA, 0xDB, 0xEC, 0xFD, 0x0E, 0x1F, 0x23],
+        ]
+        .concat();
+        assert_eq!(wire.len(), 59);
+        let records = vec![Record {
+            kind: Kind::UdpIn,
+            time_ms: 42,
+            bytes: wire,
+        }];
+        assert!(udp_mismatch(&records).is_none());
+        assert!(check_udp(&records).is_ok());
+    }
+
+    #[test]
     fn a_client_datagram_with_non_canonical_zero_coding_is_refused() {
         let datagram = ferrobot_agent_update();
         assert_ne!(datagram[0] & packet::PacketFlags::ZEROCODED, 0);

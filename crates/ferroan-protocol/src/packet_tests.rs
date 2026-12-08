@@ -199,7 +199,7 @@ fn build_raw_appends_acks_while_they_fit() {
 }
 
 #[test]
-fn zero_coding_is_kept_only_when_not_longer() {
+fn zero_coding_send_rule_and_received_rule() {
     // An isolated zero costs two bytes, so a body of them codes longer.
     let payload = [1u8, 0, 2, 0, 3];
     let mut out = Vec::new();
@@ -213,11 +213,16 @@ fn zero_coding_is_kept_only_when_not_longer() {
     assert_eq!(&out[HEADER_SIZE..], [1, 0, 3, 3]);
     assert_eq!(raw_len(&payload, true), out.len());
 
-    // Re-encoding applies the same rule to a datagram flagged zero-coded.
+    // Re-encoding keeps the received choice instead: a datagram flagged
+    // zero-coded is coded again even when that is longer than raw.
     let mut flagged = vec![PacketFlags::ZEROCODED, 0, 0, 0, 1, 0, 1, 0x2A, 0, 1];
     flagged.extend_from_slice(&[0, 3]);
+    // The split run `00 01 00 03` comes back in its canonical form.
     let again = reencode_datagram(&flagged).unwrap();
-    assert_eq!(again[0], PacketFlags::ZEROCODED);
+    assert_eq!(
+        again,
+        [PacketFlags::ZEROCODED, 0, 0, 0, 1, 0, 1, 0x2A, 0, 4]
+    );
     let raw = [
         PacketFlags::ZEROCODED,
         0,
@@ -234,7 +239,72 @@ fn zero_coding_is_kept_only_when_not_longer() {
         4,
     ];
     let again = reencode_datagram(&raw).unwrap();
-    assert_eq!(again[0], 0);
+    assert_eq!(again, raw);
+    // An unflagged datagram stays raw even when coding would be shorter.
+    let plain = [0u8, 0, 0, 0, 1, 0, 1, 0x2A, 0, 0, 0, 4];
+    assert_eq!(reencode_datagram(&plain).unwrap(), plain);
+}
+
+/// A reliable `ClassifiedInfoRequest` as the pinned OpenMetaverse client sends
+/// it: `ClassifiedInfoRequestPacket.ToBytes` (58 bytes), then
+/// `Simulator.SendPacketData`, which keeps the zero-coding whenever
+/// `Helpers.ZeroEncode` fits `Packet.MTU`. The single zero in the message
+/// number becomes `00 01`, so the wire datagram is 59 bytes with flags `0xC0`.
+/// Bytes from a scratch probe built against libopenmetaverse
+/// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+const CLIENT_CLASSIFIED_INFO_REQUEST: &str = "C00000000700FFFF00012B112233445566778899AABBCCDDEEFF10\
+    2132435465768798A9BACBDCEDFE0F1231425364758697A8B9CADBECFD0E1F23";
+
+fn hex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
+    digits
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_client_datagram_coded_longer_than_raw_reencodes_as_received() {
+    let wire = hex(CLIENT_CLASSIFIED_INFO_REQUEST);
+    assert_eq!(wire.len(), 59);
+    assert_eq!(wire[0], PacketFlags::ZEROCODED | PacketFlags::RELIABLE);
+    let parsed = parse_packet(&wire).unwrap();
+    assert_eq!(parsed.id, ClassifiedInfoRequest::ID);
+    assert_eq!(parsed.expanded_len, 58);
+    let request = parsed.decode::<ClassifiedInfoRequest>().unwrap();
+    assert_eq!(
+        request.data.classified_id.to_string(),
+        "31425364-7586-97a8-b9ca-dbecfd0e1f23"
+    );
+    assert_eq!(reencode_datagram(&wire).unwrap(), wire);
+    assert!(client_datagram_within_quat_packing(&wire).unwrap());
+    // A new outbound packet with the same payload still takes the send
+    // path's rule and goes out raw.
+    let mut payload = Vec::new();
+    parsed.id.encode(&mut payload);
+    payload.extend_from_slice(&parsed.body);
+    let mut out = Vec::new();
+    build_raw(&payload, true, 7, true, false, &[], &mut out);
+    assert_eq!(out.len(), 58);
+    assert_eq!(out[0], PacketFlags::RELIABLE);
+}
+
+#[test]
+fn zero_expansion_is_checked_before_the_buffer_grows() {
+    // Exactly the cap decodes; one more byte, from a run or a literal, is
+    // refused before it is added.
+    let runs = MAX_ZERO_EXPANSION / 255;
+    let rest = MAX_ZERO_EXPANSION - runs * 255;
+    let mut src: Vec<u8> = std::iter::repeat_n([0u8, 0xFF], runs).flatten().collect();
+    src.extend(std::iter::repeat_n(7u8, rest));
+    assert_eq!(zero_decode(&src).unwrap().len(), MAX_ZERO_EXPANSION);
+    for extra in [vec![7u8], vec![0, 1]] {
+        let over = [src.as_slice(), &extra].concat();
+        assert_eq!(
+            zero_decode(&over),
+            Err(DecodeError::Malformed("zero expansion too large"))
+        );
+    }
 }
 
 #[test]
