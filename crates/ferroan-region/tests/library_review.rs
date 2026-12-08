@@ -13,6 +13,8 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use ferroan_region::library::{Library, LibraryError};
 use uuid::Uuid;
@@ -653,5 +655,72 @@ fn repeated_names_are_deduplicated_per_file() {
             assert_eq!(folders[0].name, "first");
         }
         Err(error) => panic!("the pinned reader loads this file; got {error}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FIX 4: nonregular inputs.
+// ---------------------------------------------------------------------------
+
+/// probe: fix4-fifo. `File.Exists` is true for a named pipe, so the pin goes
+/// on to open it and waits; Ferroan refuses a nonregular input before the
+/// open instead of blocking region startup. The watchdog keeps a regression
+/// from hanging the suite: a blocked `Library::open` fails the test.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting() {
+    let dir = TempDir::new("fifo");
+    let pipe = dir.path("pipe.xml");
+    let status = std::process::Command::new("mkfifo").arg(&pipe).status();
+    match status {
+        Ok(status) if status.success() => {}
+        _ => {
+            eprintln!("mkfifo is not available; the named-pipe case was not run");
+            return;
+        }
+    }
+    let doc = "<Nini><Section Name=\"Textures Library\"><Key Name=\"foldersFile\" Value=\"pipe.xml\"/></Section></Nini>";
+    fs::write(dir.path("Libraries.xml"), doc).unwrap();
+    let path = dir.path("Libraries.xml");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(Library::open(&path, "OpenSim Library"));
+    });
+    let result = rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap_or_else(|_| panic!("blocked: Library::open did not return within 10 s; the named pipe open waits for a writer"));
+    let library = result.unwrap_or_else(|error| panic!("the control file loads; got {error}"));
+    assert_eq!(library.child_folders(library.root_id()).len(), 0);
+}
+
+/// probe: fix4-fifo. The control file itself, as a pipe or a symlink to one,
+/// is refused before the open: `Library::open` answers `Missing` at once.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_control_file_is_missing_at_once() {
+    let dir = TempDir::new("fifo-control");
+    let pipe = dir.path("pipe.xml");
+    let status = std::process::Command::new("mkfifo").arg(&pipe).status();
+    match status {
+        Ok(status) if status.success() => {}
+        _ => {
+            eprintln!("mkfifo is not available; the named-pipe case was not run");
+            return;
+        }
+    }
+    std::os::unix::fs::symlink(&pipe, dir.path("link.xml")).unwrap();
+    for name in ["pipe.xml", "link.xml"] {
+        let path = dir.path(name);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(Library::open(&path, "OpenSim Library"));
+        });
+        let result = rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("blocked: Library::open on {name} did not return within 10 s"));
+        assert!(
+            matches!(result, Err(LibraryError::Missing)),
+            "a nonregular control file is Missing; got {result:?}"
+        );
     }
 }

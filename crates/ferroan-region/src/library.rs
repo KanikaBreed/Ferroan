@@ -47,7 +47,7 @@
 //! and skipped beside the files that load.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -428,6 +428,21 @@ fn read_sections(
             "library",
         );
         return Err(LibraryError::TooLarge);
+    }
+    // The type check has to happen before the open: on Unix, opening a
+    // named pipe for reading waits for a writer that may never come, and a
+    // folders or items file that is one would stall the region on exactly
+    // that wait (the control file's path is checked in `Library::open`).
+    // `File.Exists` is true for a pipe at the pin, so the pin goes on to
+    // wait; Ferroan refuses a nonregular input at once instead. The stat
+    // races a replacement, so the handle's metadata and the bounded read
+    // below still enforce the allowances on what was actually opened.
+    let before = fs::metadata(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => LibraryError::Missing,
+        _ => LibraryError::Io,
+    })?;
+    if !before.is_file() {
+        return Err(LibraryError::Missing);
     }
     // Open once and read the same handle. The path can be replaced or grown
     // between the size check and the read, so the metadata length below is
