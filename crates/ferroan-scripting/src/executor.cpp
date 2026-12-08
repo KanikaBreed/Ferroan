@@ -1973,13 +1973,22 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 // under MIT License; see LICENSE.txt for details". The tree is MIT, named by
 // its LICENSE.txt (NOTICE.md). These run only for the conformance cases of
 // the Phase 4 plan's conformance paragraph, on Ferroan's Executor host
-// through this shim, and are not part of the region host.
+// through this shim, and are not part of the region host. The build defines
+// FERROAN_CONFORMANCE only for the crate's `conformance` feature, so the
+// default library carries neither this section nor the entry point.
 // ---------------------------------------------------------------------------
+#ifdef FERROAN_CONFORMANCE
 namespace {
 
 struct ConformanceRecord {
     std::string result;
     bool have_result = false;
+    // The caller's result buffer size. The recorded value is copied only when
+    // its length does not pass it; `result_len` then keeps the full length
+    // for the limit readout and `overflow` marks that the copy was refused.
+    size_t result_cap = 0;
+    size_t result_len = 0;
+    bool overflow = false;
 };
 
 // The conformance host runs the script above the engine's 128 KiB default.
@@ -1996,12 +2005,24 @@ const int kConformanceMemoryLimit = 512 * 1024;
 
 // lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
 // make an integer, so the conformance scripts get this helper. It takes a
-// number, or a decimal string for values a double can't hold.
+// number, or a decimal string for values a double can't hold. The pin casts
+// the number straight to int64, which is undefined for a nonfinite value or
+// one whose truncated result is outside the destination range; this port
+// refuses those values as a script error and keeps the pinned result for
+// every input the cast is defined on.
 int conformance_integer(lua_State *L) {
     if (lua_type(L, 1) == LUA_TSTRING) {
         lua_pushinteger64(L, strtoll(lua_tostring(L, 1), nullptr, 10));
     } else {
-        lua_pushinteger64(L, static_cast<int64_t>(luaL_checknumber(L, 1)));
+        // A double converts to int64 when it is finite and truncates inside
+        // the range: -2^63 <= x < 2^63. Both bounds are exact as doubles,
+        // and the NaN comparisons are false, so this also refuses NaN and
+        // both infinities.
+        double number = luaL_checknumber(L, 1);
+        if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0)) {
+            luaL_error(L, "integer: the value is not representable as a 64-bit integer");
+        }
+        lua_pushinteger64(L, static_cast<int64_t>(number));
     }
     return 1;
 }
@@ -2067,26 +2088,37 @@ int give_quaternion(lua_State *L) {
     return 1;
 }
 
-// conformance_main wraps the staged main chunk. The bare VM reads the chunk's
-// return value off the resumed thread's stack; the Executor drops it when the
-// handler completes, so the wrapper records the first return value here. A
-// script error longjmps to the resume's protection point, which is how the
-// engine turns it into a fault, as the bare VM's checkStatus fails the case.
-// The wrapper holds no objects with destructors across the call.
+// conformance_main wraps the staged main chunk. The bare VM resumes the chunk
+// with no result limit and reads the last value off the resumed thread's
+// stack (SLConformance.test.cpp 342-344: REQUIRE(lua_gettop(L)),
+// REQUIRE(lua_isstring(L, -1)), then the compare with "OK"); the Executor
+// drops the values when the handler completes, so the wrapper keeps every
+// returned value and records the last one here. A script error longjmps to
+// the resume's protection point, which is how the engine turns it into a
+// fault, as the bare VM's checkStatus fails the case. The wrapper holds no
+// objects with destructors across the call.
 int conformance_main(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;
     lua_pushvalue(L, lua_upvalueindex(1));
-    lua_call(L, 0, 1);
-    if (record != nullptr && !record->have_result) {
+    lua_call(L, 0, LUA_MULTRET);
+    int top = lua_gettop(L);
+    if (record != nullptr && top >= 1) {
         size_t len = 0;
-        const char *text = lua_tolstring(L, -1, &len);
+        const char *text = lua_tolstring(L, top, &len);
         if (text != nullptr) {
-            record->result.assign(text, len);
-            record->have_result = true;
+            record->result_len = len;
+            // The cap is enforced before the host copy: an overlong value is
+            // never assigned, only its full length is kept for the readout.
+            if (len > record->result_cap) {
+                record->overflow = true;
+            } else {
+                record->result.assign(text, len);
+                record->have_result = true;
+            }
         }
     }
-    lua_pop(L, 1);
+    lua_pop(L, top);
     return 0;
 }
 
@@ -2144,6 +2176,7 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
         }
 
         ConformanceRecord record;
+        record.result_cap = result_cap;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
         callbacks.populateEnvironment = populate_conformance;
@@ -2213,16 +2246,18 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             write_cstr(err, err_cap, "conformance script did not finish");
             return 1;
         }
-        // A chunk that returns no string leaves the record empty; the bare
-        // VM's REQUIRE(lua_isstring) fails that case, and so does a compare
-        // against the expected result.
-        *result_len = record.result.size();
+        // A chunk whose last value is not a string leaves the record empty;
+        // the bare VM's REQUIRE(lua_isstring) fails that case, and so does a
+        // compare against the expected result. An overlong last value was
+        // never copied; the full length is reported so the caller can refuse
+        // it through its limit id.
+        *result_len = record.result_len;
+        if (record.overflow) {
+            write_cstr(err, err_cap, "result exceeds the conformance record cap");
+            return 2;
+        }
         if (!record.have_result || result == nullptr) {
             return 0;
-        }
-        if (record.result.size() > result_cap) {
-            write_cstr(err, err_cap, "result record exceeds the buffer");
-            return 2;
         }
         if (!record.result.empty()) {
             std::memcpy(result, record.result.data(), record.result.size());
@@ -2236,3 +2271,4 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
         return 1;
     }
 }
+#endif // FERROAN_CONFORMANCE

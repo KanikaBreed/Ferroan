@@ -544,6 +544,10 @@ fn check(docs_only: bool) -> ExitCode {
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The conformance feature carries the test-only part of the scripting
+    // shim (P4.28a1). It is off by default so an ordinary library consumer
+    // cannot reach it; the check runs clippy and the tests with it on, and
+    // the plain build stays gate-free.
     let steps: [&[&str]; 3] = [
         &["fmt", "--all", "--", "--check"],
         &[
@@ -551,11 +555,19 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--all-targets",
             "--locked",
+            "--features",
+            "ferroan-scripting/conformance",
             "--",
             "-D",
             "warnings",
         ],
-        &["test", "--workspace", "--locked"],
+        &[
+            "test",
+            "--workspace",
+            "--locked",
+            "--features",
+            "ferroan-scripting/conformance",
+        ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     for step in steps {

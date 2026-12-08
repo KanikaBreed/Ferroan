@@ -7,6 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only conformance host (P4.28a1). Off by default: the native entry
+# point ferroan_executor_conformance and the ScriptThread::run_conformance
+# command are the test-only part of the shim, and an ordinary library
+# consumer must not reach them. The crate's own conformance tests and
+# `cargo xtask check` enable this feature; the build script defines
+# FERROAN_CONFORMANCE for the shim only when it is on.
+conformance = []
+
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }

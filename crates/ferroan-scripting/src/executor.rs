@@ -27,6 +27,8 @@ use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
+#[cfg(feature = "conformance")]
+use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
@@ -1119,17 +1121,19 @@ pub(crate) fn run_quanta(
     })
 }
 
-/// Bytes one conformance result may hold. The say and print records use the
-/// same shape: the length is reported in full, and an overlong record is an
-/// error rather than a cut.
+/// Bytes one conformance result may hold. The shim enforces this before it
+/// copies the script's returned value, and reports the full length so the
+/// caller can refuse it through `script.conformance-result`.
+#[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
 /// One conformance script's run (P4.28a1).
+#[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct ConformanceRun {
-    /// The bytes the chunk returned. Empty when the chunk returned no string
-    /// or number; the bare VM's `REQUIRE(lua_isstring)` fails that case, and
-    /// so does a compare against the expected result.
+    /// The bytes the chunk's last returned value held. Empty when that value
+    /// was no string or number; the bare VM's `REQUIRE(lua_isstring)` fails
+    /// that case, and so does a compare against the expected result.
     pub result: Vec<u8>,
 }
 
@@ -1138,9 +1142,13 @@ pub struct ConformanceRun {
 /// The script thread is the caller. The shim compiles the source with
 /// `luau_compile_asset`, builds the image, instantiates the script and runs
 /// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's first return value is
-/// the result. A fault is an `ExecError::Engine` carrying the engine's fault
-/// text; the source is bounded by [`CHUNK_BYTES`].
+/// the conformance paragraph registered. The script's last returned value is
+/// the result, as the pinned suite checks the last value on the stack. A
+/// fault is an `ExecError::Engine` carrying the engine's fault text; the
+/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
+/// before the shim copies it.
+#[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
@@ -1157,7 +1165,9 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
     // thread reaches this environment.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
-    // capacities the shim writes, including the trailing NUL in `err`.
+    // capacities the shim writes, including the trailing NUL in `err`. The
+    // shim writes at most `result.len()` bytes into `result`; on the cap
+    // refusal it writes nothing and reports the full length in `result_len`.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
@@ -1169,7 +1179,21 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
             err.len(),
         )
     };
-    if code == 2 || result_len > result.len() {
+    if code == 2 {
+        let configured = u64::try_from(CONFORMANCE_RESULT_BYTES).unwrap_or(u64::MAX);
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RESULT,
+            Kind::Hard,
+            configured,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if result_len > result.len() {
         return Err(ExecError::Engine(
             "result record exceeds the buffer".to_owned(),
         ));
@@ -1309,15 +1333,6 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
-    fn ferroan_executor_conformance(
-        source: *const u8,
-        len: usize,
-        result: *mut u8,
-        result_cap: usize,
-        result_len: *mut usize,
-        err: *mut c_char,
-        err_cap: usize,
-    ) -> c_int;
     fn ferroan_executor_memory_grow(
         source: *const u8,
         len: usize,
@@ -1360,6 +1375,23 @@ unsafe extern "C" {
         second_after: *mut c_int,
         first_reading: *mut c_int,
         second_reading: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+}
+
+// SAFETY: this function is the C API in `ferroan_executor.h`. It exists only
+// under the crate's `conformance` feature; the default build declares neither
+// it nor the native implementation. Ownership, lifetime, threading and bounds
+// are stated at the call in `run_conformance`.
+#[cfg(feature = "conformance")]
+unsafe extern "C" {
+    fn ferroan_executor_conformance(
+        source: *const u8,
+        len: usize,
+        result: *mut u8,
+        result_cap: usize,
+        result_len: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;

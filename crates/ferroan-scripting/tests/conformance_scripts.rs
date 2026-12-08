@@ -4,6 +4,13 @@
 //! P4.28a1: the four conformance cases of the Phase 4 plan's conformance
 //! paragraph, run as shipped on Ferroan's `Executor` host through the shim.
 //!
+//! These tests exist only under the crate's `conformance` feature: that
+//! feature carries the test-only part of the shim, so the default library
+//! has neither the native entry nor the `ScriptThread::run_conformance`
+//! command. `cargo xtask check` runs them with the feature on; a plain
+//! `cargo test -p ferroan-scripting` without the feature compiles this file
+//! to nothing.
+//!
 //! The scripts are read from the pinned `slua` tree the build stages under
 //! `OUT_DIR` (`slua-src/tests/conformance`), at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`
 //! (docs/REFERENCES.md). They are not edited. The digest file records what
@@ -14,6 +21,7 @@
 //! carries the constant globals and the `luaopen_ll` testing helpers, and
 //! `LLEvents` and `LLTimers` stay with the `Executor`.
 
+#![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
@@ -102,4 +110,95 @@ fn push_quaternion_passes_with_ok() {
 #[test]
 fn slfunctions_passes_with_ok() {
     runs_ok("slfunctions.lua");
+}
+
+// The three review fixes below are regression tests for the pinned rule the
+// four cases above cannot show on their own: each pinned script returns one
+// `OK`, so none of them tells the first value from the last, and none reaches
+// the result cap or the integer helper's conversion. The scripts are test
+// literals; the pinned rule they prove is `tests/SLConformance.test.cpp` at
+// the same pin: the compare reads `lua_tostring(L, -1)` (342-344), and
+// `lua_test_integer` (138-145) is the helper the fix hardens.
+
+/// The pinned check reads the last value on the resumed stack, so a chunk
+/// that returns two values must record the last one, not the first.
+#[test]
+fn the_record_is_the_last_returned_value() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(b"return \"OK\", \"NO\"\n")
+        .expect("the two-value chunk runs");
+    assert_eq!(run.result, b"NO", "the first value must not win");
+    let run = worker
+        .run_conformance(b"return \"NO\", \"OK\"\n")
+        .expect("the reversed chunk runs");
+    assert_eq!(run.result, b"OK", "the last value must win");
+    worker.stop().unwrap();
+}
+
+/// The result cap is enforced before the host copy: an overlong last value
+/// is refused through `script.conformance-result`, not copied and not cut.
+#[test]
+fn an_overlong_result_is_refused_before_the_copy() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(b"return string.rep(\"x\", 5000)\n")
+        .expect_err("the 5,000-byte result is past the 4,096-byte cap");
+    let text = error.to_string();
+    assert!(
+        text.contains("record cap"),
+        "the refusal names the cap: {text}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The integer helper refuses what the pin's straight `int64` cast leaves
+/// undefined, and keeps the pinned result for representable inputs. Each
+/// probe runs on its own, so a failure names the expression.
+#[test]
+fn the_integer_helper_refuses_unrepresentable_values() {
+    // (expression, pcall succeeds)
+    let probes: &[(&str, bool)] = &[
+        ("integer(math.huge)", false),
+        ("integer(-math.huge)", false),
+        ("integer(0 / 0)", false),
+        ("integer(9223372036854775808.0)", false),
+        ("integer(42)", true),
+        ("integer(-9223372036854775808.0)", true),
+        ("integer(\"42\")", true),
+    ];
+    let mut worker = ScriptThread::start().unwrap();
+    for (expr, want) in probes {
+        let source = format!("return tostring(pcall(function() return {expr} end))\n");
+        let run = worker
+            .run_conformance(source.as_bytes())
+            .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
+        let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
+        assert_eq!(run.result, want_bytes, "probe {expr}");
+    }
+    // The helper's result keeps the exact 64-bit value. `tostring` on an
+    // integer prints it exactly, so these rows prove the cast kept the
+    // value: a cast through a double would print `LLONG_MAX` as
+    // `9223372036854775808`. Integer arithmetic is a ServerLua extension
+    // this host does not carry, so the checks do no arithmetic.
+    let value_checks: &[(&str, &str)] = &[
+        (
+            "tostring(integer(\"9223372036854775807\"))",
+            "9223372036854775807",
+        ),
+        (
+            "tostring(integer(-9223372036854775808.0))",
+            "-9223372036854775808",
+        ),
+        ("tostring(integer(42))", "42"),
+        ("tostring(integer(\"-42\"))", "-42"),
+    ];
+    for (expr, want) in value_checks {
+        let source = format!("return {expr}\n");
+        let run = worker
+            .run_conformance(source.as_bytes())
+            .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
+        assert_eq!(run.result, want.as_bytes(), "the value check {expr}");
+    }
+    worker.stop().unwrap();
 }
