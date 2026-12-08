@@ -99,6 +99,7 @@ mod gravity;
 mod hull_cells;
 mod jolt_config;
 mod live_flags;
+mod materials;
 mod mesh;
 mod mesh_cache;
 #[allow(unsafe_code)]

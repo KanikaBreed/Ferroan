@@ -26,6 +26,9 @@
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
 // mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// It also writes materials.txt: the four live setters on one rate-0 scene,
+// the preset tables and the guards' refusals, and the sleep-and-wake cases
+// (MaterialsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -172,6 +175,7 @@ static partial class RecordOracle
         manifest.Append("camera-tip").Append('\n');
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
+        manifest.Append("materials").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -240,6 +244,9 @@ static partial class RecordOracle
         string hullCells = HullCellsText();
         RejectMachinePaths(hullCells, reference);
         File.WriteAllText(Path.Combine(directory, "hull-cells.txt"), hullCells);
+        string materials = MaterialsText();
+        RejectMachinePaths(materials, reference);
+        File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
     }
 
 

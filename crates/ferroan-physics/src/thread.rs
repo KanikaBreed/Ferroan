@@ -761,6 +761,103 @@ impl Physics {
         })
     }
 
+    /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) per entry: a part's
+    /// local id and its friction. A non-finite value is refused and the
+    /// stored one stays; a finite one clamps to 0..=255. Returns how many
+    /// entries found their prim.
+    pub fn set_scene_prim_friction(&self, changes: Vec<(u32, f32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_friction(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.Restitution` (`JoltPrim.cs` 1392–1400) per entry: a part's
+    /// local id and its restitution. A non-finite value is refused and the
+    /// stored one stays; a finite one clamps to 0..=1. Returns how many
+    /// entries found their prim.
+    pub fn set_scene_prim_restitution(
+        &self,
+        changes: Vec<(u32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_restitution(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.SetMaterial` (`JoltPrim.cs` 1402–1410) per entry: a part's
+    /// local id and its `PRIM_MATERIAL` index, which the scene's
+    /// `[Jolt] BasicForcesBehaviour` table selects. An index outside the
+    /// table is ignored. Returns how many entries found their prim.
+    pub fn set_scene_prim_presets(&self, changes: Vec<(u32, i32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(changes
+                .iter()
+                .filter(|(local, material)| scene.set_prim_preset(*local, *material).found())
+                .count())
+        })
+    }
+
+    /// The scene's `[Jolt] BasicForcesBehaviour`, which its `SetMaterial`
+    /// table reads (`MaterialTableFor`, `JoltPrim.cs` 113–114). The materials
+    /// recording switches the behaviour between the two preset tables; the C#
+    /// scene reads its config field on every call, so this takes between
+    /// calls too.
+    pub fn set_scene_basic_forces(&self, behaviour: crate::BasicForces) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_basic_forces(behaviour);
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.Density` (`JoltPrim.cs` 1292–1309) per entry: a part's local
+    /// id and its density in simulator units. A non-finite value is refused
+    /// and the stored one stays; a finite one clamps to 1..=22587. A child or
+    /// a compound root marks its root for the next simulate's rebuild; any
+    /// other body takes the new mass now. Returns how many entries found
+    /// their prim.
+    pub fn set_scene_prim_density(&self, changes: Vec<(u32, f32)>) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_density(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// `JoltPrim.GravModifier` (`JoltPrim.cs` 1436–1447) per entry: a part's
+    /// local id and its gravity multiplier. A non-finite value is refused and
+    /// the stored one stays; a finite one clamps to −1..=28. A child stores
+    /// the value and writes nothing; a root or lone body writes the script
+    /// gravity factor to its body. Returns how many entries found their prim.
+    pub fn set_scene_prim_gravity_modifiers(
+        &self,
+        changes: Vec<(u32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(changes
+                .iter()
+                .filter(|(local, value)| scene.set_prim_gravity_modifier(*local, *value).found())
+                .count())
+        })
+    }
+
+    /// One placed part's state for the recording replay: see
+    /// [`crate::native::RegionScene::prim_read`].
+    #[cfg(test)]
+    pub(crate) fn scene_prim_reads(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::native::PrimRead>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -891,7 +988,9 @@ impl Engine {
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
                 .ok()
                 .map(|settings| {
-                    settings.with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                    settings
+                        .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                        .with_basic_forces(loaded.config.basic_forces_behaviour)
                 }),
             collision_steps: crate::native::collision_steps_at(
                 loaded.effective_step_rate,
