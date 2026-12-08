@@ -67,6 +67,14 @@ pub fn cap_grants(config: &Config) -> CapGrantSet {
             grants.grant("FetchLib2", CapTarget::Local);
         }
     }
+    // UploadBakedTexture registers on its own. An empty asset section still
+    // grants it, and a missing asset section returns before the texture caps.
+    let baked = cap_setting(config, "Cap_UploadBakedTexture", "");
+    if baked == "localhost" {
+        grants.grant("UploadBakedTexture", CapTarget::Local);
+    } else if !baked.trim().is_empty() {
+        grants.grant("UploadBakedTexture", CapTarget::External(baked.to_owned()));
+    }
     let texture = cap_setting(config, "Cap_GetTexture", "");
     let mesh = cap_setting(config, "Cap_GetMesh", "");
     let mesh2 = cap_setting(config, "Cap_GetMesh2", "");
@@ -173,5 +181,86 @@ Cap_GetAsset = localhost
         assert!(grants.contains("GetMesh"));
         assert!(grants.contains("GetTexture"));
         assert!(!grants.contains("ViewerAsset"));
+    }
+
+    fn baked_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == "UploadBakedTexture")
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value
+    /// (`fixtures/viewer-bakes/cases.json`, `upload.registration`).
+    #[test]
+    fn baked_upload_grants_follow_the_pinned_registration() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rows = document["upload"]["registration"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let setting = row["setting"].as_str().unwrap();
+            let text =
+                format!("[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \"{setting}\"\n");
+            let expected = if row["local"].as_bool().unwrap() {
+                assert!(row["local_path_is_uuid"].as_bool().unwrap());
+                assert!(row["listener_has_path"].as_bool().unwrap());
+                Some(CapTarget::Local)
+            } else {
+                row["external"]
+                    .as_str()
+                    .map(|url| CapTarget::External(url.to_owned()))
+            };
+            assert_eq!(baked_target(&text), expected, "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn localhost_baked_upload_is_a_local_handler_without_asset_caps() {
+        let text = "[ClientStack.LindenCaps]\nCap_UploadBakedTexture = localhost\n";
+        assert_eq!(baked_target(text), Some(CapTarget::Local));
+        assert!(!grants(text).contains("GetTexture"));
+    }
+
+    #[test]
+    fn an_external_baked_upload_keeps_the_raw_url() {
+        assert_eq!(
+            baked_target(
+                "[ClientStack.LindenCaps]\nCap_UploadBakedTexture = http://bakes.example/up\n"
+            ),
+            Some(CapTarget::External("http://bakes.example/up".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_padded_localhost_baked_upload_is_external() {
+        assert_eq!(
+            baked_target("[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \" localhost\"\n"),
+            Some(CapTarget::External(" localhost".to_owned()))
+        );
+    }
+
+    #[test]
+    fn whitespace_or_empty_baked_upload_is_not_granted() {
+        for text in [
+            "[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \"   \"\n",
+            "[ClientStack.LindenCaps]\nCap_UploadBakedTexture =\n",
+            "[ClientStack.LindenCaps]\n",
+        ] {
+            let grants = grants(text);
+            assert!(
+                !grants.contains("UploadBakedTexture"),
+                "{text:?} granted {}",
+                grants
+                    .iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
     }
 }

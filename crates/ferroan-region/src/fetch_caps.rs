@@ -34,6 +34,10 @@
 //   Source/OpenSim.Framework/ScriptCompileTarget.cs (ForViewer)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
+// The FetchInventory2 and FetchLib2 method check follows
+//   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/FetchInventory2Module.cs
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -90,6 +94,8 @@ const PERM_EXPORT: u32 = 0x10000;
 const PERM_TRANSFER: u32 = 0x2000;
 const LLSD_MIME: &str = "application/llsd+xml";
 const TEXT: &str = "text/plain";
+/// `HttpResponse.DefaultContentType`, sent when a C# handler sets no type.
+const HTML_DEFAULT: &str = "text/html;charset=UTF-8";
 
 const QUERY_TYPES: &[(&str, i8)] = &[
     ("texture_id", 0),
@@ -147,6 +153,9 @@ pub struct FetchCaps {
     bad: Mutex<Vec<(Uuid, Instant)>>,
     upload: Mutex<Vec<PendingUpload>>,
     routes: std::sync::OnceLock<UploaderRoutes>,
+    /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
+    /// before the asset service, so a bake fetch never leaves the region.
+    local: std::sync::OnceLock<Arc<crate::viewer_bakes::BakeUploads>>,
     public_base: String,
 }
 
@@ -185,6 +194,7 @@ impl FetchCaps {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
         }
     }
@@ -192,6 +202,11 @@ impl FetchCaps {
     /// Register uploader paths on the agent that asked for them.
     pub fn bind_uploader_routes(&self, routes: UploaderRoutes) {
         let _ = self.routes.set(routes);
+    }
+
+    /// Serve the region's temporary local bakes ahead of the asset service.
+    pub fn bind_local_assets(&self, bakes: Arc<crate::viewer_bakes::BakeUploads>) {
+        let _ = self.local.set(bakes);
     }
 
     fn routes(&self) -> UploaderRoutes {
@@ -477,8 +492,16 @@ impl FetchCaps {
     }
 
     async fn fetch_items(&self, exchange: &CapExchange, library: bool) -> CapAnswer {
+        // `SimpleOSDMapHandler.Handle` answers another method 404 itself and
+        // sets no type, so `HttpResponse` sends its default.
         if exchange.method != "POST" {
-            return CapAnswer::miss();
+            return CapAnswer {
+                handled: true,
+                status: StatusCode::NOT_FOUND,
+                content_type: HTML_DEFAULT.to_owned(),
+                body: Vec::new(),
+                content_range: None,
+            };
         }
         if library && (!self.library.is_loaded() || exchange.agent_id.is_nil()) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
@@ -547,9 +570,6 @@ impl FetchCaps {
         if !matches!(exchange.method.as_str(), "GET" | "POST") {
             return CapAnswer::miss();
         }
-        let Some(client) = &self.assets else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new());
-        };
         if exchange.query.is_empty() {
             return plain(StatusCode::BAD_REQUEST, Vec::new());
         }
@@ -578,19 +598,31 @@ impl FetchCaps {
         let Ok(asset_id) = Uuid::parse_str(asset_text.trim()) else {
             return plain(StatusCode::BAD_REQUEST, Vec::new());
         };
-        let asset = match client.get(asset_id).await {
-            Ok(Some(asset)) => asset,
-            Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
-            Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+        // `RegionAssetConnectorModule.Get` answers a cache hit before it asks
+        // the asset service, so a local bake needs no remote client.
+        let local = self
+            .local
+            .get()
+            .and_then(|bakes| bakes.local_asset(asset_id));
+        let (asset_type, data) = match local {
+            Some(bake) => (bake.type_code, bake.data),
+            None => match &self.assets {
+                None => return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
+                Some(client) => match client.get(asset_id).await {
+                    Ok(Some(asset)) => (asset.type_code, asset.data),
+                    Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                    Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                },
+            },
         };
-        if type_code == 57 && asset.type_code == 0 {
+        if data.is_empty() || (type_code == 57 && asset_type == 0) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
         }
-        let (status, body, content_range) = slice_range(exchange.range.as_deref(), &asset.data);
+        let (status, body, content_range) = slice_range(exchange.range.as_deref(), &data);
         CapAnswer {
             handled: true,
             status,
-            content_type: content_type(asset.type_code).to_owned(),
+            content_type: content_type(asset_type).to_owned(),
             body: body.to_vec(),
             content_range,
         }
@@ -1262,6 +1294,108 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
 mod tests {
     use super::*;
 
+    /// `RegionAssetConnector.Get` reads the region cache first, so a bake
+    /// `BakedTextureUploader.process` cached is served without the asset
+    /// service. An id the cache lacks still goes to the service.
+    #[tokio::test]
+    async fn a_local_bake_is_served_ahead_of_the_asset_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: AssetClient::new("http://127.0.0.1:9", reqwest::Client::new()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        let id = Uuid::from_u128(0xba4e);
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let ask = |query: String, range: Option<&str>| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query,
+            range: range.map(str::to_owned),
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let whole = caps.asset(&ask(format!("texture_id={id}"), None)).await;
+        assert_eq!(whole.status, StatusCode::OK);
+        assert_eq!(whole.body, b"bake-body");
+        assert_eq!(whole.content_type, "image/x-j2c");
+        let part = caps
+            .asset(&ask(format!("texture_id={id}"), Some("bytes=0-3")))
+            .await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.body, b"bake");
+        let material = caps.asset(&ask(format!("material_id={id}"), None)).await;
+        assert_eq!(material.status, StatusCode::NOT_FOUND);
+        let other = caps
+            .asset(&ask(format!("texture_id={}", Uuid::from_u128(7)), None))
+            .await;
+        assert_eq!(other.status, StatusCode::NOT_FOUND);
+    }
+
+    /// With no remote asset URI the local bakes still answer. Only a miss
+    /// needs the asset service, and with none it is 503.
+    #[tokio::test]
+    async fn a_local_bake_needs_no_asset_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        let id = Uuid::from_u128(0xba4e);
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let ask = |query: String| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query,
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let hit = caps.asset(&ask(format!("texture_id={id}"))).await;
+        assert_eq!(hit.status, StatusCode::OK);
+        assert_eq!(hit.body, b"bake-body");
+        assert_eq!(hit.content_type, "image/x-j2c");
+        let miss = caps
+            .asset(&ask(format!("texture_id={}", Uuid::from_u128(7))))
+            .await;
+        assert_eq!(miss.status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
     #[test]
     fn ranges_follow_the_asset_handler() {
         let data = b"abcdefghijklmnopqrstuvwxyz";
@@ -1337,6 +1471,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: "http://127.0.0.1:9".into(),
         };
         let root = Uuid::parse_str("00000112-000f-0000-0000-000100bba000").unwrap();
@@ -1361,6 +1496,7 @@ mod tests {
                     range: None,
                     body: to_xml(&request),
                     agent_id: agent,
+                    peer: None,
                 },
                 true,
             )
@@ -1415,12 +1551,102 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: "http://127.0.0.1:9".into(),
         });
         let registry = ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").unwrap();
         caps.bind_uploader_routes(registry.uploader_routes());
         registry.register_agent(seed, agent).unwrap();
         caps
+    }
+
+    /// `FetchInventory2` is a `SimpleOSDMapHandler("POST")` that stays
+    /// registered, so another method is its own 404, whatever the type. `/`
+    /// is dispatched before any handler and answers an empty body 404. A
+    /// used uploader has no handler left: octet-stream is 200 there.
+    #[tokio::test]
+    async fn a_registered_cap_and_the_root_keep_their_404_on_the_listener() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let caps = Arc::new(FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: base.clone(),
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("FetchInventory2", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000000000000000000000000000410000/";
+        registry
+            .register_agent(seed, Uuid::from_u128(0x41))
+            .unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let (status, bytes) = post_bytes_type(
+            &http,
+            &format!("{base}{seed}"),
+            "application/llsd+xml",
+            &to_xml(&{
+                let mut names = Llsd::new_array();
+                names.push("FetchInventory2");
+                names
+            }),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let fetch = from_xml(&bytes)
+            .unwrap()
+            .get("FetchInventory2")
+            .as_str()
+            .to_owned();
+        assert!(fetch.starts_with(&base), "{fetch}");
+        for content_type in [
+            "application/octet-stream",
+            "text/xml",
+            "application/llsd+xml",
+        ] {
+            let response = http
+                .get(&fetch)
+                .header("content-type", content_type)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 404, "{content_type}");
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                HTML_DEFAULT,
+                "{content_type}"
+            );
+            assert!(response.bytes().await.unwrap().is_empty(), "{content_type}");
+        }
+        for content_type in [
+            "application/octet-stream",
+            "text/xml",
+            "application/llsd+xml",
+        ] {
+            assert_eq!(
+                post_bytes_type(&http, &format!("{base}/"), content_type, b"").await,
+                (404, Vec::new()),
+                "{content_type}"
+            );
+        }
+        let used = format!("{base}/{}", Uuid::new_v4());
+        assert_eq!(post_bytes(&http, &used, b"").await, (200, Vec::new()));
+        serving.abort();
     }
 
     fn mesh_fee_body(name: &str) -> Vec<u8> {
@@ -1465,6 +1691,7 @@ mod tests {
             range: None,
             body,
             agent_id: agent,
+            peer: None,
         }
     }
 
@@ -1532,6 +1759,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1562,7 +1790,9 @@ mod tests {
         let second_uploader = second_offer.get("uploader").as_str().to_owned();
         assert_ne!(first_uploader, second_uploader);
         let stranger = format!("{caps_base}/{}", Uuid::new_v4());
-        assert_eq!(post_bytes(&http, &stranger, b"no").await.0, 404);
+        // No handler owns the path: `BaseHttpServer` answers an
+        // `application/octet-stream` body 200 with no body.
+        assert_eq!(post_bytes(&http, &stranger, b"no").await, (200, Vec::new()));
 
         let (left, right) = tokio::join!(
             post_bytes(&http, &first_uploader, b"left-bytes"),
@@ -1582,14 +1812,23 @@ mod tests {
             left_body.get("new_inventory_item").as_uuid(),
             right_body.get("new_inventory_item").as_uuid()
         );
-        assert_eq!(post_bytes(&http, &first_uploader, b"again").await.0, 404);
-        assert_eq!(post_bytes(&http, &second_uploader, b"again").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &first_uploader, b"again").await,
+            (200, Vec::new())
+        );
+        assert_eq!(
+            post_bytes(&http, &second_uploader, b"again").await,
+            (200, Vec::new())
+        );
 
         let replaced = post_llsd(&http, &first_cap, &offer_body("left-again")).await;
         assert_eq!(replaced.get("state").as_str(), "upload");
         let replaced_uploader = replaced.get("uploader").as_str().to_owned();
         assert_ne!(replaced_uploader, first_uploader);
-        assert_eq!(post_bytes(&http, &first_uploader, b"stale").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &first_uploader, b"stale").await,
+            (200, Vec::new())
+        );
         let again = post_bytes(&http, &replaced_uploader, b"fresh").await;
         assert_eq!(
             from_xml(&again.1).unwrap().get("state").as_str(),
@@ -1672,6 +1911,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1739,6 +1979,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1811,6 +2052,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1876,6 +2118,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1979,6 +2222,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2050,6 +2294,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2121,6 +2366,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2279,6 +2525,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -2327,7 +2574,10 @@ mod tests {
             mesh_body.get("error").get("message").as_str(),
             "mesh upload is not stored"
         );
-        assert_eq!(post_bytes(&http, &mesh_uploader, b"again").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &mesh_uploader, b"again").await,
+            (200, Vec::new())
+        );
         let seen = stored.lock().unwrap().clone();
         assert!(
             seen.iter()

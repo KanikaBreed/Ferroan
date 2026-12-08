@@ -1788,6 +1788,16 @@ impl Message {
         Ok(message)
     }
 
+    /// The body as captured, before any content encoding is undone.
+    pub(super) fn body(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// The `Content-Type` header, lower case, or empty.
+    pub(super) fn content_type(&self) -> &str {
+        &self.content_type
+    }
+
     pub(super) fn text(&self) -> Result<String, String> {
         if self.body.len() as u64 > MAX_BODY {
             return Err("encoded control-plane body exceeds size limit".to_string());

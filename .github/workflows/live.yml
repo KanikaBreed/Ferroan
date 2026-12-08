@@ -82,6 +82,7 @@ jobs:
           cargo xtask asset verify
           cargo xtask pin3 verify
           cargo xtask throttle verify
+          cargo xtask viewer-bakes verify
           cargo xtask jolt substeps-verify
           cargo xtask jolt config-verify
           cargo xtask jolt file-verify
@@ -230,6 +231,10 @@ jobs:
         run: cargo xtask live run animations grid --physics basicphysics
       - name: See the other avatar walk, stop and start an animation on the Ferroan region
         run: cargo xtask live run animations grid --region ferroan
+      - name: Ask for wearables and cached bakes and upload a bake on the C# region
+        run: cargo xtask live run bakes grid --physics basicphysics
+      - name: Ask for wearables and cached bakes and upload a bake on the Ferroan region
+        run: cargo xtask live run bakes grid --region ferroan
       - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the C# region
         run: cargo xtask live run parcel-hide grid --physics basicphysics
       - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the Ferroan region

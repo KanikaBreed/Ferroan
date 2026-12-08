@@ -78,6 +78,8 @@ use crate::memory;
 mod animations_capture;
 #[path = "avatars_capture.rs"]
 mod avatars_capture;
+#[path = "bakes_capture.rs"]
+mod bakes_capture;
 #[path = "child_capture.rs"]
 mod child_capture;
 #[path = "edit_linkset.rs"]
@@ -1646,6 +1648,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectCullingEdge {
         let fixture = object_culling::extract_edge(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::Bakes {
+        let fixture = bakes_capture::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::RezPrim {
         let fixture = rez_prim::extract(&root, ferroan)?;

@@ -31,6 +31,10 @@
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
 //! starts a region.
 //!
+//! `viewer-bakes generate` and `viewer-bakes verify` read the pinned wearables
+//! packet, cached-texture reply, bake-upload LLSD and baked-texture cache
+//! check, and compare `fixtures/viewer-bakes/cases.json`. Neither starts a region.
+//!
 //! `jolt substeps` and `jolt substeps-verify` run the pinned
 //! `SubstepAccumulator` and compare `fixtures/jolt/substeps.json`. `jolt
 //! config` and `jolt config-verify` run the pinned `JoltConfig.FromConfig`
@@ -213,6 +217,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-bakes generate
+       cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -411,6 +417,18 @@ fn main() -> ExitCode {
             "compressed-split",
             "CompressedSplitOracle.csproj",
             &repo_root().join("fixtures/compressed-split"),
+            "verify",
+        ),
+        ["viewer-bakes", "generate"] => fixture_oracle::run(
+            "viewer-bakes",
+            "ViewerBakesOracle.csproj",
+            &repo_root().join("fixtures/viewer-bakes"),
+            "generate",
+        ),
+        ["viewer-bakes", "verify"] => fixture_oracle::run(
+            "viewer-bakes",
+            "ViewerBakesOracle.csproj",
+            &repo_root().join("fixtures/viewer-bakes"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),
@@ -865,6 +883,8 @@ mod tests {
             "       cargo xtask live run edit-transform grid --physics basicphysics\n",
             "       cargo xtask live run edit-linkset grid --region ferroan\n",
             "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
+            "       cargo xtask live run bakes grid --region ferroan\n",
+            "       cargo xtask live run bakes grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

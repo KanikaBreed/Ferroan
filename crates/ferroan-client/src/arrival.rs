@@ -126,6 +126,9 @@ pub struct ArrivalConfig {
     /// Entity updates the region queues for this viewer. Absent in tests and
     /// on a circuit the region has not attached to its frame.
     pub updates: Option<crate::EntityFeed>,
+    /// Wearables and wearable cache seated when the viewer opens the circuit.
+    /// Absent uses the constructor wearables and a null cache.
+    pub bake: Option<crate::viewer_bakes::BakeSnapshot>,
 }
 
 /// One reliable land packet. `kind` is `TerrainPatch.LayerType` (`0x4C` or `0x4D`).
@@ -162,6 +165,7 @@ impl Default for ArrivalConfig {
             source_hop: None,
             return_slot: None,
             updates: None,
+            bake: None,
         }
     }
 }

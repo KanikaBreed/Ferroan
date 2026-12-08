@@ -31,6 +31,8 @@
 // OpenSim-NGC/OpenSim-Tranquillity @ 858321883f5487a5d192d36ea9d7b90fa468310c.
 // ObjectAnimation and PBR seed negotiation follow BunchOfCaps.cs at
 // KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The no-handler content-type branch and the root dispatch follow
+// BaseHttpServer.cs at KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -42,6 +44,9 @@
 //! id per batch. See event_queue for crossing-marker limitations and bounds.
 //! An uploader path granted to one agent is answered for that agent. An
 //! unmatched `/uuid` path is still that agent's only when one agent is registered.
+//! A path nobody serves is answered by `BaseHttpServer`'s no-handler branch
+//! for the request's content type (see `no_handler`); `/` is always 404. A
+//! used uploader path takes the no-handler branch; a named cap's miss is 404.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -107,6 +112,7 @@ impl CapGrantSet {
 }
 
 /// One request for a local capability, including an uploader path.
+#[derive(Clone)]
 pub struct CapExchange {
     pub name: String,
     pub path: String,
@@ -115,9 +121,11 @@ pub struct CapExchange {
     pub range: Option<String>,
     pub body: Vec<u8>,
     pub agent_id: Uuid,
+    /// TCP peer of this request, when the listener recorded it.
+    pub peer: Option<std::net::IpAddr>,
 }
 
-/// The region's answer. `handled: false` becomes the ordinary 404.
+/// The region's answer. `handled: false` takes the no-handler branch.
 pub struct CapAnswer {
     pub handled: bool,
     pub status: StatusCode,
@@ -465,9 +473,9 @@ impl CapsRegistry {
 
 /// Adds and removes one agent's uploader path.
 ///
-/// The path is a granted cap with an empty name. The next POST on it is that
-/// agent's upload completion. A path that is not a bare UUID, or that another
-/// cap already uses, is refused.
+/// An inventory completion is a granted cap with an empty name and a bare
+/// UUID path. A baked-texture body is `UploadBakedTextureBody` on
+/// `/{uuid}-BK`. A path another cap already uses is refused.
 #[derive(Clone, Default)]
 pub struct UploaderRoutes {
     active: Option<Arc<Mutex<Vec<RegisteredCaps>>>>,
@@ -475,13 +483,40 @@ pub struct UploaderRoutes {
 }
 
 impl UploaderRoutes {
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn grant(&self, agent_id: Uuid, path: &str) -> bool {
-        let Some(active) = &self.active else {
-            return false;
-        };
         if !is_uuid_path(path) {
             return false;
         }
+        self.grant_named(agent_id, path, String::new())
+    }
+
+    /// Second stage of `UploadBakedTexture`. `path` is `/{uuid}-BK`.
+    pub fn grant_baked(&self, agent_id: Uuid, path: &str) -> bool {
+        let Some(bare) = path.strip_suffix("-BK") else {
+            return false;
+        };
+        if !is_uuid_path(bare) {
+            return false;
+        }
+        self.grant_named(agent_id, path, BAKED_BODY.to_owned())
+    }
+
+    pub fn revoke(&self, agent_id: Uuid, path: &str) {
+        self.revoke_named(agent_id, path, "");
+    }
+
+    pub fn revoke_baked(&self, agent_id: Uuid, path: &str) {
+        self.revoke_named(agent_id, path, BAKED_BODY);
+    }
+
+    fn grant_named(&self, agent_id: Uuid, path: &str, name: String) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
         let mut registrations = active.lock().unwrap_or_else(|poison| poison.into_inner());
         if registrations
             .iter()
@@ -510,14 +545,14 @@ impl UploaderRoutes {
             return false;
         }
         registered.state.granted.push(GrantedCap {
-            name: String::new(),
+            name,
             url: format!("{}{path}", self.base_url),
             path: Some(path.to_owned()),
         });
         true
     }
 
-    pub fn revoke(&self, agent_id: Uuid, path: &str) {
+    fn revoke_named(&self, agent_id: Uuid, path: &str, name: &str) {
         let Some(active) = &self.active else {
             return;
         };
@@ -531,7 +566,7 @@ impl UploaderRoutes {
         registered
             .state
             .granted
-            .retain(|cap| !(cap.name.is_empty() && cap.path.as_deref() == Some(path)));
+            .retain(|cap| !(cap.name == name && cap.path.as_deref() == Some(path)));
     }
 }
 
@@ -599,8 +634,60 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
     }
     if request.method() == Method::OPTIONS {
         options()
+    } else if path == "/" {
+        root(request).await
     } else {
-        response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new())
+        no_handler(request.headers().get(header::CONTENT_TYPE))
+    }
+}
+
+/// `BaseHttpServer.HandleRequest` dispatches `/` before any path handler. A
+/// region registers no root `GET` handler, so every type reaches its switch,
+/// which compares the whole `Content-Type` header. `application/json-rpc`
+/// goes to `HandleJsonRpcRequests`, which needs the body to be a JSON object:
+/// an object, or a body LitJson refuses with a `JsonException`, is 200 even
+/// though no method is registered, and anything else (an empty body, an
+/// array) fails its cast to `OSDMap` and `HandleRequest` answers 500. See
+/// `json_rpc_root`. The JSON error reply of a 200 is not sent here. Every
+/// other type with an empty body, or one that does not parse as XML-RPC,
+/// ends in `HandleXmlRpcRequests`' 404 with no body and the connection
+/// closed. The XML-RPC methods and `application/llsd+xml` login a full region
+/// listener answers at `/` are not served on this listener, so those get
+/// that 404.
+async fn root(request: Request) -> Response {
+    if request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(axum::http::HeaderValue::as_bytes)
+        != Some(b"application/json-rpc")
+    {
+        return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
+    }
+    let bytes = match read_cap_body(request.into_body(), "json-rpc").await {
+        Ok(bytes) => bytes,
+        Err(error) => return error.into_response(),
+    };
+    response(crate::json_rpc_root::status(&bytes), SEED_MIME, Vec::new())
+}
+
+/// `BaseHttpServer.HandleRequest` when no stream handler owns the path. The
+/// request's `Content-Type` header, compared as a whole string, picks the
+/// branch. None or `text/html` reach `HandleHTTPRequest`, whose 404 carries
+/// `GetHTTP404`'s page; that page is not sent here. The LLSD types reach
+/// `HandleLLSDRequests`, which answers 404 with no body and closes. Any other
+/// type finds no path-based LLSD or HTTP handler on a region and falls out of
+/// the switch: 200 with no body and the default content type. A POST to an
+/// uploader that has already been used takes this branch.
+fn no_handler(content_type: Option<&axum::http::HeaderValue>) -> Response {
+    match content_type.map(axum::http::HeaderValue::as_bytes) {
+        None
+        | Some(
+            b"text/html"
+            | b"application/llsd+xml"
+            | b"application/xml+llsd"
+            | b"application/llsd+json",
+        ) => response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new()),
+        Some(_) => response(StatusCode::OK, SEED_MIME, Vec::new()),
     }
 }
 
@@ -738,6 +825,15 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
     response(StatusCode::OK, SEED_MIME, to_xml(&map))
 }
 
+/// Cap name of a baked-texture uploader body (`/{uuid}-BK`).
+const BAKED_BODY: &str = "UploadBakedTextureBody";
+
+/// An inventory uploader (empty name) or a baked-texture uploader body. C#
+/// removes both once used; every other cap stays registered with the seed.
+fn is_uploader_body(name: &str) -> bool {
+    name.is_empty() || name == BAKED_BODY
+}
+
 fn is_uuid_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
@@ -751,24 +847,16 @@ fn is_uuid_path(path: &str) -> bool {
     }) && parts.next().is_none()
 }
 
-async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Request) -> Response {
-    let method = request.method().to_string();
-    let path = request.uri().path().to_owned();
-    let query = request.uri().query().unwrap_or("").to_owned();
-    let range = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let bytes = match read_body(request.into_body(), CAP_BODY_LIMIT).await {
-        Ok(bytes) => bytes,
+/// A capability body, or a JSON-RPC body at `/`, read up to
+/// `CAP_BODY_LIMIT`. A larger body is `region.cap-body-bytes` for `route`.
+async fn read_cap_body(
+    body: axum::body::Body,
+    route: &str,
+) -> Result<axum::body::Bytes, ferroan_http::HttpError> {
+    match read_body(body, CAP_BODY_LIMIT).await {
+        Ok(bytes) => Ok(bytes),
         Err(error) => {
             if let ferroan_http::HttpError::Limit { .. } = &error {
-                let route = if name.is_empty() {
-                    "uploader"
-                } else {
-                    name.as_str()
-                };
                 // `read_body` reports the bound plus one. It does not know the
                 // full length once the read has stopped.
                 ferroan_diag::refuse(
@@ -779,9 +867,35 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
                     route,
                 );
             }
-            return error.into_response();
+            Err(error)
         }
+    }
+}
+
+async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Request) -> Response {
+    let method = request.method().to_string();
+    let path = request.uri().path().to_owned();
+    let query = request.uri().query().unwrap_or("").to_owned();
+    let range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
+    let content_type = request.headers().get(header::CONTENT_TYPE).cloned();
+    let route = if name.is_empty() {
+        "uploader"
+    } else {
+        name.as_str()
     };
+    let bytes = match read_cap_body(request.into_body(), route).await {
+        Ok(bytes) => bytes,
+        Err(error) => return error.into_response(),
+    };
+    let uploader = is_uploader_body(&name);
     let answer = service(CapExchange {
         name,
         path,
@@ -790,9 +904,17 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
         range,
         body: bytes.to_vec(),
         agent_id,
+        peer,
     })
     .await;
     if !answer.handled {
+        // A consumed uploader body is no longer registered in C#, so the
+        // request falls to the no-handler branch. A named cap is still
+        // registered; its own handler's refusals come back handled, and any
+        // other miss keeps the plain 404.
+        if uploader {
+            return no_handler(content_type.as_ref());
+        }
         return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
     }
     let mut response = (
@@ -1091,6 +1213,99 @@ mod tests {
         (status, bytes, content_type)
     }
 
+    /// `BaseHttpServer`'s no-handler branch picks the answer by the whole
+    /// `Content-Type` header.
+    #[tokio::test]
+    async fn a_path_nobody_serves_answers_by_content_type() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let registry = CapsRegistry::new(&format!("{base}/")).unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("{base}/{}-BK", Uuid::from_u128(7));
+        for (content_type, status) in [
+            ("text/html", 404),
+            ("application/llsd+xml", 404),
+            ("application/xml+llsd", 404),
+            ("application/llsd+json", 404),
+            ("application/octet-stream", 200),
+            ("text/html; charset=utf-8", 200),
+            ("text/xml", 200),
+        ] {
+            let (seen, bytes, mime) = post(&url, content_type, b"bake".to_vec()).await;
+            assert_eq!(seen, status, "{content_type}");
+            assert!(bytes.is_empty(), "{content_type}");
+            assert_eq!(mime.as_deref(), Some(SEED_MIME), "{content_type}");
+        }
+        let http = ferroan_bot::login::http_client().unwrap();
+        let bare = http.post(&url).body("bake").send().await.unwrap();
+        assert_eq!(bare.status().as_u16(), 404);
+        // `/` is dispatched before the no-handler branch: an empty body is
+        // `HandleXmlRpcRequests`' 404, closed, whatever the type.
+        for content_type in ["application/octet-stream", "text/xml", "text/html"] {
+            let (seen, bytes, _) = post(&format!("{base}/"), content_type, Vec::new()).await;
+            assert_eq!(seen, 404, "{content_type}");
+            assert!(bytes.is_empty(), "{content_type}");
+        }
+        serving.abort();
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// JSON-RPC at `/` is `HandleJsonRpcRequests`: 200 for an object or a
+    /// body LitJson refuses, 500 when the cast to `OSDMap` throws. Every
+    /// case is a POST to a started C# `BaseHttpServer`
+    /// (`fixtures/viewer-bakes/cases.json`, `json_rpc_root`). The JSON
+    /// error reply of a 200 is not sent here.
+    #[tokio::test]
+    async fn json_rpc_at_the_root_answers_as_csharp() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        let cases = fixture["json_rpc_root"].as_array().unwrap();
+        assert!(cases.len() > 40);
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let registry = CapsRegistry::new(&format!("{base}/")).unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut statuses = std::collections::BTreeSet::new();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let body = match case.get("body_hex") {
+                Some(hex) => unhex(hex.as_str().unwrap()),
+                None => case["body"].as_str().unwrap().as_bytes().to_vec(),
+            };
+            let want = case["status"].as_u64().unwrap();
+            statuses.insert(want);
+            assert_eq!(
+                crate::json_rpc_root::status(&body).as_u16() as u64,
+                want,
+                "{name}"
+            );
+            let (seen, bytes, mime) = post(&format!("{base}/"), "application/json-rpc", body).await;
+            assert_eq!(seen as u64, want, "{name}");
+            // .NET's `HttpClient` writes the parsed type back with "; ".
+            let csharp = case["content_type"].as_str().unwrap().replace("; ", ";");
+            assert_eq!(mime.as_deref(), Some(csharp.as_str()), "{name}");
+            if want != 200 {
+                assert!(bytes.is_empty(), "{name}");
+                assert!(case["reply"].as_str().unwrap().is_empty(), "{name}");
+            }
+        }
+        assert_eq!(statuses.into_iter().collect::<Vec<_>>(), [200, 500]);
+        serving.abort();
+    }
+
     #[tokio::test]
     async fn registered_seed_uses_the_region_listener_and_expires_with_the_agent() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -1211,7 +1426,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         registry.clear_agent(first_agent);
         assert_eq!(
@@ -1323,7 +1540,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         routes.revoke(first_agent, &first_path);
         assert_eq!(
@@ -1334,7 +1553,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         assert_eq!(
             post(
