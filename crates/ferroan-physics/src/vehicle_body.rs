@@ -487,6 +487,10 @@ impl<'c, 'a, 'b> VehicleStepListener<'c, 'a, 'b> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vehicle_laws::VehicleSettings;
+    use crate::vehicle_params::P_LINEAR_MOTOR;
+    use crate::vehicle_step::VehicleController;
+    use std::rc::Rc;
 
     fn terrain_height(_x: f32, _y: f32) -> f32 {
         0.0
@@ -656,12 +660,61 @@ mod tests {
     fn a_step_that_was_not_armed_does_nothing() {
         let host = test_host();
         let mut body = TestBody::new();
-        let mut provider = VehicleStepProvider::new(&host);
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        car.process_type_change(2);
+        let provider = VehicleStepProvider::new(&host);
         assert!(!provider.armed());
         let mut step = TestStepBody(&mut body);
-        provider.on_step_start(&mut step, 0.02);
-        provider.on_step_end(true);
+        // Through the listener, as the engine calls it: the armed guard returns
+        // before the read, the step or the write-back. Removing the guard runs
+        // the controller over an unarmed provider and fails here.
+        VehicleStepListener {
+            controller: &mut car,
+            provider,
+        }
+        .on_step(
+            &mut step,
+            StepInfo {
+                delta_time: 0.02,
+                is_first_step: true,
+                is_last_step: true,
+            },
+        );
         assert!(body.linear_writes.is_empty());
         assert!(body.angular_writes.is_empty());
+    }
+
+    /// The engine's step listener composition: the armed check, the read, the
+    /// controller's step over the provider's view, and the write-back and the
+    /// last-step disarm, as one call.
+    #[test]
+    fn the_listener_runs_the_armed_step_and_disarms_on_the_last() {
+        let host = test_host();
+        let mut body = TestBody::new();
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        car.process_type_change(2);
+        // The motor set on the host's body acts from the next step.
+        car.process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut body);
+        let mut provider = VehicleStepProvider::new(&host);
+        provider.arm(1000.0, [200.0, 400.0, 500.0], false);
+        let mut listener = VehicleStepListener {
+            controller: &mut car,
+            provider,
+        };
+        let mut step = TestStepBody(&mut body);
+        // The controller ran over the provider's view and its velocity change
+        // was written back once; the last step disarms, and the guard the
+        // unarmed test above drives is what makes the next step do nothing.
+        listener.on_step(
+            &mut step,
+            StepInfo {
+                delta_time: 0.02,
+                is_first_step: false,
+                is_last_step: true,
+            },
+        );
+        assert!(!listener.provider.armed());
+        assert_eq!(body.linear_writes.len(), 1);
+        assert!(body.linear_writes[0][0] > 0.0);
     }
 }
