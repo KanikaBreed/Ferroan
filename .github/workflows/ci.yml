@@ -106,8 +106,12 @@ jobs:
       - name: Load Tranquillity schemas
         if: steps.scope.outputs.docs_only != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mysql-client postgresql-client
+          # The runner image ships both clients. Installing mysql-client upgrades the preinstalled MySQL
+          # packages, and the preinstalled mysql-server fails to reconfigure, so install only what is missing.
+          missing=""
+          command -v mysql >/dev/null || missing="$missing mysql-client"
+          command -v psql >/dev/null || missing="$missing postgresql-client"
+          if [ -n "$missing" ]; then sudo apt-get update && sudo apt-get install -y --no-install-recommends $missing; fi
           mysql --protocol=TCP -h 127.0.0.1 -P 3306 -uferroan -pferroan --ssl-mode=DISABLED ferroan < fixtures/db/mysql/schema.sql
           PGPASSWORD=ferroan psql -h 127.0.0.1 -p 5432 -U ferroan -d ferroan -v ON_ERROR_STOP=1 -f fixtures/db/postgres/schema.sql
       - name: Check documentation and Rust workspace
