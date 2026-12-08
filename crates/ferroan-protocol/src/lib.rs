@@ -27,15 +27,18 @@
 //     encodings of the generated blocks)
 //   OpenMetaverse.Types/Quaternion.cs (ToBytes, FromBytes, LengthSquared)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
-// Eight trailing message layouts follow Second Life viewer
-//   scripts/messages/message_template.msg @ ff75ab037607d8fe305f43f8b1f43126693ba2db
-//   Copyright (c) Linden Research, Inc., originally LGPL 2.1 (see NOTICE.md).
+// The one block the template adds, ImprovedInstantMessage's EstateBlock,
+// follows OpenSim-NGC/OpenSim-Tranquillity
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//   (SendInstantMessage) @ 7dbaf74dd6 (Pin10).
 // This file is a clean rewrite for the MIT relicense (Q406) and contains no
-// Aurora Viewer code.
+// Aurora Viewer code. Since Q409 nothing in the crate comes from the Second
+// Life viewer template.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! LLUDP messages generated from libopenmetaverse's template plus eight viewer tails.
+//! LLUDP messages generated from libopenmetaverse's template, plus the
+//! `EstateBlock` Tranquillity writes at the end of `ImprovedInstantMessage`.
 //!
 //! `build.rs` turns `message_template.msg` into one struct per message
 //! ([`msgs`]). This file holds what the generated code calls: the body

@@ -93,6 +93,20 @@ default {
         llSay(7, "ssi.off|" + (string)iwSubStringIndex("abc", "c", 2, 0));
         llSay(7, "ssi.negoff|" + (string)iwSubStringIndex("abc", "b", -5, 0));
         llSay(7, "ssi.empty|" + (string)iwSubStringIndex("abc", "", 0, 0));
+        // The second-pass review's fold: OrdinalIgnoreCase folds
+        // supplementary pairs as the one code point they are —
+        // Deseret U+10400 holds U+10428 at 0 and at 1 after a
+        // unit, Adlam U+1E900 holds U+1E922, a different letter of
+        // the script does not, and the unassigned region .NET's
+        // comparison leaves folds with nothing but itself (probed
+        // on .NET 10.0.14, docs/found/Q341.md). llChar builds the
+        // characters: ConvertFromUtf32 carries supplementary
+        // scalars, so this source stays ASCII.
+        llSay(7, "ssi.deseret|" + (string)iwSubStringIndex(llChar(66560), llChar(66600), 0, 0));
+        llSay(7, "ssi.deseret.off|" + (string)iwSubStringIndex("a" + llChar(66560), llChar(66600), 0, 0));
+        llSay(7, "ssi.deseret.miss|" + (string)iwSubStringIndex(llChar(66560), llChar(66601), 0, 0));
+        llSay(7, "ssi.adlam|" + (string)iwSubStringIndex(llChar(125184), llChar(125218), 0, 0));
+        llSay(7, "ssi.unassigned|" + (string)iwSubStringIndex(llChar(93883), llChar(93856), 0, 0));
 
         llSay(7, "done|before-throw");
         // The kill: the offset is past the end. Phlox throws here,

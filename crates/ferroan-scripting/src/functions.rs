@@ -1073,7 +1073,7 @@ fn normalise(length: i32, start: &mut i32, end: &mut i32) {
     }
 }
 
-/// The ordinal (or ASCII-folded) index of `pattern` in `units` at or after
+/// The ordinal (or case-folded) index of `pattern` in `units` at or after
 /// `from`, or -1. An empty pattern is found at `from`.
 fn found(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> i32 {
     match find_from(units, pattern, from, fold) {
@@ -1087,15 +1087,29 @@ fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<
         return None;
     }
     let mut at = from;
-    while at + pattern.len() <= units.len() {
-        let mut hit = true;
-        for (i, p) in pattern.iter().enumerate() {
-            if !same_unit(units[at + i], *p, fold) {
-                hit = false;
-                break;
+    if !fold {
+        while at + pattern.len() <= units.len() {
+            if units[at..at + pattern.len()] == *pattern {
+                return Some(at);
             }
+            at += 1;
         }
-        if hit {
+        return None;
+    }
+    // The fold is the pin's comparison — `String.IndexOf` with
+    // `OrdinalIgnoreCase` (`LSLSystemAPI.cs` 15632-15633) — and it reads
+    // text the way .NET 10 does: a match may start at any unit offset, a
+    // high/low pair on both sides compares as the one code point it is,
+    // and a lone surrogate matches the units it is. Probed over every
+    // case-relevant supplementary code point, all pairs, on .NET 10.0.14
+    // (docs/found/Q341.md).
+    if pattern.is_empty() {
+        // The empty pattern is found at `from`; both callers clamp the
+        // offset into the source.
+        return Some(from);
+    }
+    while at + pattern.len() <= units.len() {
+        if fold_hit(units, pattern, at) {
             return Some(at);
         }
         at += 1;
@@ -1103,9 +1117,45 @@ fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<
     None
 }
 
-/// One UTF-16 unit compare. `fold` is `StringComparison.OrdinalIgnoreCase`,
+/// The pattern found at the source's `at` under the fold: every pattern
+/// character aligns with a source character. A pair on both sides is the
+/// one code point it is and folds through the casing the unit fold runs;
+/// everywhere else the units compare as [`same_unit`] does, so a lone
+/// surrogate matches the units it is — the lone halves of a pair match at
+/// the unit each is, as .NET's search found them.
+fn fold_hit(units: &[u16], pattern: &[u16], at: usize) -> bool {
+    let mut s = at;
+    let mut p = 0usize;
+    while p < pattern.len() {
+        if s >= units.len() {
+            return false;
+        }
+        if is_high(units[s])
+            && s + 1 < units.len()
+            && is_low(units[s + 1])
+            && is_high(pattern[p])
+            && p + 1 < pattern.len()
+            && is_low(pattern[p + 1])
+        {
+            if fold_pair(units[s], units[s + 1]) != fold_pair(pattern[p], pattern[p + 1]) {
+                return false;
+            }
+            s += 2;
+            p += 2;
+            continue;
+        }
+        if !same_unit(units[s], pattern[p]) {
+            return false;
+        }
+        s += 1;
+        p += 1;
+    }
+    true
+}
+
+/// One UTF-16 unit compare under `StringComparison.OrdinalIgnoreCase`,
 /// which the pin uses for a zero `isCaseSensitive` (15632).
-fn same_unit(a: u16, b: u16, fold: bool) -> bool {
+fn same_unit(a: u16, b: u16) -> bool {
     if a == b {
         return true;
     }
@@ -1113,7 +1163,7 @@ fn same_unit(a: u16, b: u16, fold: bool) -> bool {
     // excludes U+017F (long s) from it: the invariant upper of U+017F is
     // `S`, yet the comparison matches it with nothing but itself. Probed
     // over every pair of BMP units on .NET 10 (docs/found/Q341.md).
-    fold && a != 0x017F && b != 0x017F && fold_mapped(a) == fold_mapped(b)
+    a != 0x017F && b != 0x017F && fold_mapped(a) == fold_mapped(b)
 }
 
 /// One unit through .NET's invariant casing — the casing
@@ -1123,19 +1173,57 @@ fn same_unit(a: u16, b: u16, fold: bool) -> bool {
 /// it, and so does the fold: U+0131 is equal to nothing but itself. A
 /// surrogate is not a character; it folds with nothing but itself.
 fn fold_mapped(unit: u16) -> Vec<u16> {
-    let c = match char::from_u32(u32::from(unit)) {
-        Some(c) => c,
-        None => return vec![unit],
-    };
-    if c == '\u{131}' {
-        return vec![unit];
+    match char::from_u32(u32::from(unit)) {
+        Some(c) => fold_code_point(c),
+        None => vec![unit],
     }
+}
+
+/// One character through the fold's casing: the invariant upper, with the
+/// dotless i pinned to itself (the [`fold_mapped`] comment).
+fn fold_code_point(c: char) -> Vec<u16> {
+    let mapped: Vec<char> = if c == '\u{131}' {
+        vec![c]
+    } else {
+        case_mapped(c, true)
+    };
     let mut out = Vec::new();
-    for m in case_mapped(c, true) {
+    for m in mapped {
         let mut buf = [0u16; 2];
         out.extend(m.encode_utf16(&mut buf).iter().copied());
     }
     out
+}
+
+/// One surrogate pair through the fold: the code point it is, through the
+/// casing [`fold_code_point`] runs, re-encoded to units — the pair the pin's
+/// comparison folds, U+10400 matching U+10428 and Adlam U+1E900 matching
+/// U+1E922 (docs/found/Q341.md). A character without case round-trips to
+/// the same pair, as the mathematical symbols do; the two unassigned
+/// regions below fold with nothing but themselves.
+fn fold_pair(high: u16, low: u16) -> Vec<u16> {
+    let value = pair_value(high, low);
+    if fold_unmapped(value) {
+        return vec![high, low];
+    }
+    match char::from_u32(value as u32) {
+        Some(c) => fold_code_point(c),
+        // A pair's value is always a scalar value; the rule for a unit
+        // that is not one holds here too.
+        None => vec![high, low],
+    }
+}
+
+/// True for the code points .NET 10.0.14's casing table maps but its
+/// `OrdinalIgnoreCase` comparison leaves: the unassigned regions
+/// U+16EA0-U+16EB8 and U+16EBB-U+16ED3. The sweep over every
+/// case-relevant supplementary code point found the fold is the invariant
+/// upper equality everywhere else, and only these pairs differ
+/// (docs/found/Q341.md): there the pair folds with nothing but itself, as
+/// the long s does in the unit fold.
+fn fold_unmapped(value: i32) -> bool {
+    let v = value as u32;
+    (0x16EA0..=0x16EB8).contains(&v) || (0x16EBB..=0x16ED3).contains(&v)
 }
 
 fn is_high(unit: u16) -> bool {
@@ -1845,6 +1933,102 @@ mod tests {
         assert_eq!(
             sub_string_index_iw("\u{C9}tage".as_bytes(), "\u{E9}".as_bytes(), 0, 1).unwrap(),
             -1
+        );
+    }
+
+    /// The fold reads supplementary pairs the way .NET 10's
+    /// `OrdinalIgnoreCase` does — the review's fault: the unit-by-unit
+    /// compare left `sub_string_index_iw("\u{10400}", "\u{10428}", 0, 0)`
+    /// at -1. Every expected value here is the probe of .NET 10.0.14 under
+    /// en-US running the pin's own comparison (`LSLSystemAPI.cs`
+    /// 15632-15633), recorded in docs/found/Q341.md.
+    #[test]
+    fn iw_sub_string_index_folds_supplementary_pairs_the_way_net_does() {
+        // The review's three folds: Deseret both ways, Adlam.
+        assert_eq!(
+            sub_string_index_iw("\u{10400}".as_bytes(), "\u{10428}".as_bytes(), 0, 0).unwrap(),
+            0
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{10428}".as_bytes(), "\u{10400}".as_bytes(), 0, 0).unwrap(),
+            0
+        );
+        assert_eq!(
+            sub_string_index_iw("a\u{10400}".as_bytes(), "\u{10428}".as_bytes(), 0, 0).unwrap(),
+            1
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{1E900}".as_bytes(), "\u{1E922}".as_bytes(), 0, 0).unwrap(),
+            0
+        );
+        // A different letter of the same script does not fold.
+        assert_eq!(
+            sub_string_index_iw("\u{10400}".as_bytes(), "\u{10429}".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{1E900}".as_bytes(), "\u{1E923}".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        // The mathematical symbols carry no case in .NET's table, so the
+        // fold leaves them: the bold pair does not match.
+        assert_eq!(
+            sub_string_index_iw("\u{1D400}".as_bytes(), "\u{1D41A}".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        // The pair inside a longer pattern, at the front and after a unit.
+        assert_eq!(
+            sub_string_index_iw("\u{10400}xa".as_bytes(), "\u{10428}X".as_bytes(), 0, 0).unwrap(),
+            0
+        );
+        assert_eq!(
+            sub_string_index_iw("a\u{10428}".as_bytes(), "\u{10400}".as_bytes(), 0, 0).unwrap(),
+            1
+        );
+        // The lone halves of a pair match the units they are, at the unit
+        // each is — the search is unit-aligned there, as .NET's was. A
+        // lone unit arrives as its three-byte UTF-8-style encoding.
+        let lone_high = b"\xED\xA0\x81"; // U+D801 alone
+        let lone_low = b"\xED\xB0\x80"; // U+DC00 alone
+        assert_eq!(
+            sub_string_index_iw("a\u{10400}".as_bytes(), lone_high, 0, 0).unwrap(),
+            1
+        );
+        assert_eq!(
+            sub_string_index_iw("a\u{10400}".as_bytes(), lone_low, 0, 0).unwrap(),
+            2
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{10400}".as_bytes(), lone_high, 0, 0).unwrap(),
+            0
+        );
+        assert_eq!(sub_string_index_iw(lone_high, lone_high, 0, 0).unwrap(), 0);
+        // A start inside the pair sees the lone unit after it.
+        assert_eq!(
+            sub_string_index_iw("a\u{10400}".as_bytes(), "\u{10428}".as_bytes(), 2, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw("a\u{10400}".as_bytes(), "\u{10428}".as_bytes(), 1, 0).unwrap(),
+            1
+        );
+        // The unassigned regions .NET's comparison leaves fold with
+        // nothing but themselves, as the long s does in the unit fold.
+        let unassigned_hi = "\u{16EBB}".as_bytes();
+        let unassigned_cap = "\u{16EA0}".as_bytes();
+        assert_eq!(
+            sub_string_index_iw(unassigned_hi, unassigned_cap, 0, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw(unassigned_hi, unassigned_hi, 0, 0).unwrap(),
+            0
+        );
+        // The empty pattern is found at the offset, past the last unit
+        // included.
+        assert_eq!(
+            sub_string_index_iw("ab".as_bytes(), "".as_bytes(), 2, 0).unwrap(),
+            2
         );
     }
 

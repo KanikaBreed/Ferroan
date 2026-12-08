@@ -39,7 +39,7 @@ pub fn generate(path: &Path) -> Result<String, String> {
         ),
     )
     .map_err(|error| error.to_string())?;
-    Ok("trailing fixtures: captured C# ImprovedInstantMessage; EstateBlock present, MetaData count absent".into())
+    Ok("trailing fixtures: captured C# ImprovedInstantMessage; EstateBlock present, nothing after it".into())
 }
 
 fn select(records: &[Record]) -> Result<(Vec<u8>, Value), String> {

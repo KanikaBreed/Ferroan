@@ -2164,11 +2164,12 @@ seen = 1
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{overflow}{reset}{base64}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{base64}").as_bytes()),
             digest.trim()
         );
 
@@ -2322,11 +2323,12 @@ seen = 1
         let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let text = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/base64.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{strings}{overflow}{reset}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}").as_bytes()),
             digest.trim()
         );
 
@@ -2581,6 +2583,47 @@ seen = 1
         assert!(
             delta < 8,
             "refused pushes leaked blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The closure push the VM refuses must leave no block behind (the
+    /// review's narrower leak window): the closure goes on before the Rust
+    /// call, so a script at its memory limit dies on the push with nothing
+    /// Rust-owned in existence. The script fills its heap with a string
+    /// that leaves the closure's allocation over the limit, then calls a
+    /// string-returning pure function: the run dies with the engine's
+    /// memory error, the say before it is kept, and the in-flight count
+    /// returns to its baseline. N is the middle of the window a scan found
+    /// (stable over 40 runs): 128482 and below the call succeeds, 128522
+    /// and above `string.rep` itself is refused, and between them the
+    /// closure push is the refusal. With the old order the block was
+    /// allocated before the refused push and every run leaked one, which
+    /// moves the count by the number of pushes.
+    #[test]
+    fn a_refused_closure_push_holds_no_block() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local big = string.rep(\"a\", 128502)\n\
+                       local out = ll.ToUpper(\"x\")\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = pure_blocks_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(run.says.len(), 1, "only the say before the refused push");
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = pure_blocks_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
         );
     }
 

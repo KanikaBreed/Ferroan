@@ -138,8 +138,9 @@ fn oracle_fill_values_decode_field_by_field() {
     assert!(im.message_block.from_group);
     assert_eq!(im.message_block.from_agent_name, [0x11, 0x22, 0x33]);
     assert_eq!(im.message_block.message, [0x11, 0x22, 0x33]);
-    // The base oracle has no appended blocks.
-    assert_eq!(im.omitted_trailing_blocks, 2);
+    // The libopenmetaverse oracle stops after BinaryBucket, so the
+    // EstateBlock Tranquillity writes is absent here.
+    assert_eq!(im.omitted_trailing_blocks, 1);
 
     let ack = oracle_packet("PacketAck").decode::<PacketAck>().unwrap();
     assert_eq!(ack.packets.len(), 1);

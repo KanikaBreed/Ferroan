@@ -75,22 +75,22 @@ pub const MIGRATE_DEPTH: u64 = 64;
 /// bytes. This cap is above that string.
 pub const MIGRATE_STRING: u64 = 2 * 1024 * 1024;
 
-const TAG_NULL: u8 = 0;
-const TAG_LSLFLOAT: u8 = 2;
-const TAG_LSLINT: u8 = 3;
-const TAG_LSLKEY: u8 = 4;
-const TAG_LSLLIST: u8 = 5;
-const TAG_LSLROT: u8 = 6;
+pub(crate) const TAG_NULL: u8 = 0;
+pub(crate) const TAG_LSLFLOAT: u8 = 2;
+pub(crate) const TAG_LSLINT: u8 = 3;
+pub(crate) const TAG_LSLKEY: u8 = 4;
+pub(crate) const TAG_LSLLIST: u8 = 5;
+pub(crate) const TAG_LSLROT: u8 = 6;
 const TAG_LSLSTR: u8 = 7;
-const TAG_LSLVEC: u8 = 8;
-const TAG_SYSARRAY: u8 = 9;
-const TAG_SYSDOUB: u8 = 10;
-const TAG_SYSFLOAT: u8 = 11;
-const TAG_SYSINT: u8 = 12;
-const TAG_SYSSTR: u8 = 13;
-const TAG_DUPREF: u8 = 15;
-const TAG_SYSBOOL: u8 = 16;
-const TAG_SYSCHAR: u8 = 20;
+pub(crate) const TAG_LSLVEC: u8 = 8;
+pub(crate) const TAG_SYSARRAY: u8 = 9;
+pub(crate) const TAG_SYSDOUB: u8 = 10;
+pub(crate) const TAG_SYSFLOAT: u8 = 11;
+pub(crate) const TAG_SYSINT: u8 = 12;
+pub(crate) const TAG_SYSSTR: u8 = 13;
+pub(crate) const TAG_DUPREF: u8 = 15;
+pub(crate) const TAG_SYSBOOL: u8 = 16;
+pub(crate) const TAG_SYSCHAR: u8 = 20;
 
 const SLOT_NAMES: [&str; 11] = [
     "arrays",
@@ -411,7 +411,13 @@ impl<'a> MigrateReader<'a> {
             Slot::Null => Slot::Empty(slot),
             Slot::Ref(id) => {
                 let code = self.array_code(id)?;
-                if code != element_code(slot) {
+                // RecvArrays casts each slot to the field's array type
+                // (`object[] objs = (object[])recver()`,
+                // `XMRInstAbstract.cs` 230), and the cast is a reference
+                // conversion: the objects slot also takes the reference
+                // arrays covariant with `object[]`, so a `string[]` in the
+                // slot restores as the `string[]` itself.
+                if !reference_assigns(code, element_code(slot)) {
                     return Err(Failure::Object(format!("slot {}", slot.type_name())));
                 }
                 Slot::Ref(id)
@@ -657,6 +663,12 @@ impl<'a> MigrateReader<'a> {
         let width = utf8_char_width(self.bytes[self.at]);
         if width == 0 || self.remaining() < width {
             return Err(Failure::Object("truncated".to_string()));
+        }
+        if width == 4 {
+            // `BinaryReader.ReadChar` raises `ArgumentException` on four
+            // UTF-8 bytes: a code point past U+FFFF does not fit one
+            // `System.Char`.
+            return Err(Failure::Object("char".to_string()));
         }
         let raw = self.take(width)?;
         let text = std::str::from_utf8(raw).map_err(|_| Failure::Object("string".to_string()))?;
@@ -1033,7 +1045,7 @@ fn array_item(nodes: &[Node], id: usize, index: usize) -> Result<Slot, Failure> 
     }
 }
 
-fn element_code(slot: GlobalArray) -> &'static str {
+pub(crate) fn element_code(slot: GlobalArray) -> &'static str {
     match slot {
         GlobalArray::Arrays => "xa",
         GlobalArray::Chars => "ch",
@@ -1065,7 +1077,7 @@ fn display_code(slot: GlobalArray) -> &'static str {
     }
 }
 
-fn known_type(code: &str) -> bool {
+pub(crate) fn known_type(code: &str) -> bool {
     let mut rest = code;
     while let Some(inner) = rest.strip_suffix("[]") {
         rest = inner;
@@ -1154,36 +1166,51 @@ fn ref_fits(target: &str, id: usize, nodes: &[Node]) -> Result<bool, Failure> {
     let fits = match nodes.get(id) {
         Some(Node::String(_)) => target == "st",
         Some(Node::List(_) | Node::PendingList) => target == "li",
-        Some(Node::Array { code, .. } | Node::PendingArray { code }) => array_fits(code, target),
+        Some(Node::Array { code, .. } | Node::PendingArray { code }) => array_assigns(code, target),
         Some(Node::Empty) => false,
         None => return Err(Failure::Object("reference".to_string())),
     };
     Ok(fits)
 }
 
-/// `element` is the stored element code of the value array. Its runtime type
-/// is that code plus `[]`. Reference arrays are covariant; value arrays are not.
-fn array_fits(element: &str, target: &str) -> bool {
-    if target.strip_suffix("[]") == Some(element) {
+/// `Array.SetValue` for an array value: `element` is the stored element code
+/// of the value array, so its runtime type is that code plus `[]`, and
+/// `location` is the type of the place the value is stored in. The runtime
+/// stores an array value by reference conversion: the same type, the
+/// `object` location every array is, or two array types whose element types
+/// are reference-convertible — covariance. A value element type blocks the
+/// covariance: `int[]` is an `object`, but it is not an `object[]`, and the
+/// pin raises `InvalidCastException` at the typed assignment
+/// (`XMRInstAbstract.cs` 1927) for the `int[]` in an `object[][]`. The
+/// writer's `array_assigns` in `write.rs` models the same rule.
+fn array_assigns(element: &str, location: &str) -> bool {
+    if location == "ob" {
         return true;
     }
-    let Some(target_element) = target.strip_suffix("[]") else {
-        return false;
-    };
-    type_fits(element, target_element)
+    match location.strip_suffix("[]") {
+        Some(inner) => reference_assigns(element, inner),
+        None => false,
+    }
 }
 
-fn type_fits(value: &str, target: &str) -> bool {
-    if value == target || target == "ob" {
+/// The implicit reference conversion `value` → `target`: the same type,
+/// anything reference-typed to `object`, or two array types whose element
+/// types are reference-convertible. This is also the slot rule: `RecvArrays`
+/// casts each slot to the field's array type (`object[] objs =
+/// (object[])recver()`, `XMRInstAbstract.cs` 230), and the cast succeeds
+/// exactly when the slot array's element code reference-converts to the
+/// field's element code.
+fn reference_assigns(value: &str, target: &str) -> bool {
+    if value == target {
         return true;
     }
-    let Some(element) = value.strip_suffix("[]") else {
-        return false;
-    };
-    if is_value_code(element) {
-        return false;
+    if target == "ob" {
+        return is_reference_code(value);
     }
-    array_fits(element, target)
+    match (value.strip_suffix("[]"), target.strip_suffix("[]")) {
+        (Some(source), Some(destination)) => reference_assigns(source, destination),
+        _ => false,
+    }
 }
 
 fn show_slot(
@@ -1506,6 +1533,66 @@ sdt-interfaces (arr 10 de[][])
         bytes.extend([0; 7]);
         let arrays = read_migrate_arrays(&bytes).unwrap();
         assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(65)));
+    }
+
+    #[test]
+    fn a_four_byte_char_is_refused() {
+        // The pinned `ReadChar` raises on a code point past U+FFFF, and the
+        // fixture's char-4byte case captures that refusal; the reader
+        // refuses the same stream.
+        let mut bytes = vec![0];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ch");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(20);
+        bytes.extend([0xF0, 0x9F, 0xA6, 0x80]);
+        bytes.extend([0; 9]);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_string_array_slot_is_the_objects_slot() {
+        // RecvArrays casts the objects slot with (object[])recver()
+        // (XMRInstAbstract.cs 230) and array covariance lets a string[]
+        // pass that cast: the fixture's slot-string-array case restores
+        // the slot as the string[] itself, and the reader does the same.
+        let mut bytes = vec![0, 0, 0, 0, 0, 9, 2];
+        bytes.extend(b"st");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(13);
+        bytes.push(1);
+        bytes.push(b'x');
+        bytes.extend([0; 5]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(GlobalArray::Objects, 0), Some(Value::Str("x")));
+        assert!(
+            migrate_text(&arrays).contains("objects (arr 5 st[] (str 6 \"x\"))\n"),
+            "{}",
+            migrate_text(&arrays)
+        );
+    }
+
+    #[test]
+    fn an_int_array_is_not_an_object_array() {
+        // An ob[] whose element is an ob[] holding an int[]: the pin's
+        // SetValue raises InvalidCastException (XMRInstAbstract.cs 1927),
+        // the fixture's int-in-object-jagged case captures the refusal,
+        // and the reader refuses the same stream. Covariance needs a
+        // reference element type, and int is not one.
+        let bytes = [
+            0, 0, 0, 0, 0, 9, 2, b'o', b'b', 1, 0, 0, 0, 9, 4, b'o', b'b', b'[', b']', 1, 0, 0, 0,
+            9, 2, b'i', b'n', 1, 0, 0, 0, 12, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
     }
 
     #[test]
