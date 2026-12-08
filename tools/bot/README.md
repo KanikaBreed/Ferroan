@@ -2,7 +2,7 @@
 
 A headless viewer for the live harness. It speaks the viewer's side of login and the region circuit. It does not start a region and it does not draw anything.
 
-The code is adapted from Aurora Viewer `crates/aurora-net` at `48cb76e830a13965ac080128bb874afedda86d69`: `xmlrpc.rs`, `login.rs`, `circuit.rs`, the throttle group's channel shares, and the seed POST. The handshake order follows that tree's `session.rs`. Inventory-offer receipts, packet-loss statistics and the dynamic throttle are not included. The region's own circuit is still ported from Tranquillity, not from this crate.
+`xmlrpc.rs`, `login.rs`, `circuit.rs`, `throttle.rs` and `caps.rs` follow libopenmetaverse (`Login.cs`, `Simulator.cs`, `AgentThrottle.cs`, `Caps.cs`, `EventQueueClient.cs`) and Tranquillity at Pin10 (`LLLoginHandlers.cs`, `LLLoginResponse.cs`, `BaseHttpServer.cs`, `LLUDPClient.cs`, `EventQueueGetModule.cs`, `EventQueueGetHandlers.cs`). They were rewritten for the MIT relicense (Q408) and contain no Aurora Viewer code; each header names its sources. The handshake order in `session.rs` still follows Aurora Viewer `crates/aurora-net/src/session.rs` at `48cb76e830a13965ac080128bb874afedda86d69`. Inventory-offer receipts, packet-loss statistics and a dynamic throttle are not included. The region's own circuit is still ported from Tranquillity, not from this crate.
 
 ## Overview
 
@@ -26,9 +26,9 @@ The bot retains at most 4096 exhausted-send notifications for `Circuit::take_dro
 
 ## What it does
 
-`login` POSTs XML-RPC `login_to_simulator`. The password on the wire is `$1$` plus the md5 hex. Linden Lab grid URIs truncate the password to 16 characters, as the viewer does. Tranquillity does not. `mac` and `id0` are fixed labels for this program, not a hash of the machine.
+`login` POSTs XML-RPC `login_to_simulator` with `text/xml`. The password on the wire is `$1$` plus the md5 hex. `version` is `Ferroan Bot 0.1.0` and `channel` is `Ferroan Bot`. An `indeterminate` reply is followed to `next_url` on the same scheme, host and port, at most five times. A reply value that is only `faultCode` and `faultString` is read as a fault, because that is how Tranquillity's `xmlrpc.dll` writes one (TB256). Linden Lab grid URIs truncate the password to 16 characters, as the viewer does. Tranquillity does not. `mac` and `id0` are fixed labels for this program, not a hash of the machine.
 
-The circuit binds `127.0.0.1`. Reliable packets are resent until they are acked. `UseCircuitCode` uses the viewer's login policy (3 resends, 5 seconds). After that ack the bot sends `CompleteAgentMovement`, one `AgentThrottle` (the 6_000 kb/s group, which is 1.5 times Aurora's 4_000 kb/s setting) and `AgentHeightWidth` (1080 by 1920). `RegionHandshake` is answered with flags `0x7`: self appearance, send all cacheable objects, and an empty object cache. `StartPingCheck` is answered. `LogoutRequest` waits for `LogoutReply`.
+The circuit binds `127.0.0.1`. Every datagram that is not a resend takes the next sequence number, `PacketAck` included. A reliable packet waits the longer of 4 seconds (libopenmetaverse `RESEND_TIMEOUT`) and five measured round trips (Tranquillity `UpdateRoundTrip`), then goes again with its sequence and the `RESENT` flag, four times by default. Waiting acks ride on the next datagram and otherwise leave in `PacketAck` within 100 ms or once ten wait, because Tranquillity's retransmission timeout can fall to 250 ms. A processed reliable sequence that arrives again is acked again and not processed. `UseCircuitCode` uses the viewer's login policy (3 resends, 5 seconds). After that ack the bot sends `CompleteAgentMovement`, one `AgentThrottle` (6_000 kb/s: 600 resend, 400 land, 80 wind, 80 cloud, 2_050 task, 2_050 texture and 740 asset, the blob `fixtures/throttle/rates.json` replays through the C# `LLUDPClient`) and `AgentHeightWidth` (1080 by 1920). `RegionHandshake` is answered with flags `0x7`: self appearance, send all cacheable objects, and an empty object cache. `StartPingCheck` is answered. `LogoutRequest` waits for `LogoutReply`.
 
 Exhausted sends are reported through `Circuit::take_dropped`, which drains a FIFO of at most 4096 sequence IDs. If it is not drained, a new notification evicts the oldest one. Retry-window entries are still released and new sends continue. The loss regression test expires 32,768 packets over 128 windows using an injected clock and checks both bounds and continued sending.
 
@@ -36,7 +36,7 @@ The seed POST asks for `EventQueueGet`, `GetTexture`, `FetchInventoryDescendents
 
 Readiness requires that seed request to finish, the handshake reply, and a fresh reliable `AgentMovementComplete` matching the current circuit's peer, agent and session. On return to a retained circuit, prior arrival evidence is cleared and buffered old packets are drained within a fixed bound. A new handshake and a later arrival sequence must be received; a reordered arrival is accepted on its reliable resend. The timestamp is not used as a freshness token.
 
-A login reply over 8 MiB, or a seed reply over 1 MiB, is refused. At most 256 reliable packets stay unacked.
+A login reply over 8 MiB (`bot.login-body`), a seed reply over 1 MiB (`bot.seed-body`) or an event-queue reply over 8 MiB (`bot.event-body`) is refused. At most 256 reliable packets stay unacked, and at most 4096 acks wait (`bot.pending-acks`). Event polls are held for up to 90 seconds, past Tranquillity's 58-second hold; 502 and a transport failure are retried, 404 and 410 end the queue.
 
 ## Command
 
@@ -50,4 +50,4 @@ The password is `--password` or `FERROAN_BOT_PASSWORD`. The command prints `logi
 
 ## Tests
 
-`cargo test -p ferroan-bot` checks the password hash, the XML-RPC codec, resend and duplicate suppression, and a handshake against a fake region and a fake seed. Those tests do not start Tranquillity.
+`cargo test -p ferroan-bot` checks the login request against the bytes Tranquillity's handler read and the replies it wrote (`fixtures/login`, from `cargo xtask login generate`; see [tools/login-oracle](../login-oracle/README.md)), the seed and event-queue bodies against the C# grid capture (`fixtures/caps`), the throttle blob against `fixtures/throttle/rates.json`, resends, acks and duplicate suppression against a local socket, and a handshake against a fake region and a fake seed. Those tests do not start Tranquillity.
