@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The completely ignorable code points of the invariant culture, recorded
+// The completely ignorable code points of the server culture en-US, recorded
 // for the pin's culture-sensitive base64 repair strip (Q342). The pin's
 // llXorBase64Strings repair loop (Source/Phlox.ScriptEngine/LSLSystemAPI.cs
 // at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a, line 15873) strips
@@ -11,9 +11,10 @@
 // CULTURE_IGNORABLE table and strip_culture_padding in
 // crates/ferroan-scripting/src/functions.rs; this probe records the set
 // that table must equal: every code point of the installed .NET runtime,
-// compared with the empty string under the harness's invariant culture
-// (tools/script-oracle sets it the same way, Program.cs 332-333), and each
-// comparison cross-checked against the pin's own call shape. New Ferroan
+// compared with the empty string under the harness's server culture en-US
+// (Culture.cs 84, which tools/script-oracle sets the same way through its
+// ServerCulture), and each comparison cross-checked against the pin's own
+// call shape. New Ferroan
 // code; it does not build Tranquillity.
 //
 // usage: dotnet run --project tools/culture-oracle -- fixtures/culture-ignorable/ignorable.txt
@@ -38,9 +39,12 @@ if (!description.Contains("10.0.15", StringComparison.Ordinal))
     return 1;
 }
 
-// The harness's culture setup, tools/script-oracle/Program.cs 332-333.
-CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+// The harness's culture setup: the server culture en-US, which
+// tools/script-oracle's Program.cs sets on both properties the same way
+// (ServerCulture, mirroring Culture.cs 84 and 99-107).
+CultureInfo server = new("en-US", false);
+CultureInfo.DefaultThreadCurrentCulture = server;
+CultureInfo.CurrentCulture = server;
 CompareInfo compare = CultureInfo.CurrentCulture.CompareInfo;
 
 // D800..DFFF are not code points, but a .NET string can hold a lone
@@ -99,8 +103,8 @@ for (int cp = 0; cp <= 0x10FFFF; cp++)
 
 var text = new StringBuilder();
 text.Append(
-    "# The completely ignorable code points of the invariant culture, as the\n" +
-    "# pin's runtime compares them. Written by tools/culture-oracle (Q342);\n" +
+    "# The completely ignorable code points of the server culture en-US, as\n" +
+    "# the pin's runtime compares them. Written by tools/culture-oracle (Q342);\n" +
     "# regenerate with the command in README.md beside this file. The pin's\n" +
     "# repair loop (LSLSystemAPI.cs:15873) strips while str2.EndsWith(\"=\"),\n" +
     "# the culture-sensitive string overload, and that overload skips these\n" +

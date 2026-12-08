@@ -841,20 +841,21 @@ fn alphabet_unit(unit: u16) -> u8 {
     }
 }
 
-/// The completely ignorable code points of the invariant culture's root
-/// collation, as the pin's runtime compares them: every code point the probe
-/// compares equal to the empty string with
-/// `CompareInfo.Compare(x, "", CompareOptions.None)`. The pin's repair loop
-/// (15872-15880) strips while `str2.EndsWith("=")` — the culture-sensitive
-/// *string* overload — and that overload skips these characters and takes
-/// the first one left ordinally (docs/found/Q342.md). Probed against the
-/// pin's runtime (.NET 10.0.15 under the harness's invariant culture) over
-/// every code point on 2026-12-07, and the rule cross-checked against the
-/// observed `EndsWith` over the whole BMP; the ranges are the probe's
-/// result, not a table copied from the C# source. The probe is committed:
-/// `tools/culture-oracle` scans every code point, cross-checks each against
-/// the pin's call shape `("=" + x).EndsWith("=")` over the whole space, not
-/// only the BMP, and writes `fixtures/culture-ignorable/ignorable.txt`;
+/// The completely ignorable code points of the server culture en-US, as the
+/// pin's runtime compares them: every code point the probe compares equal to
+/// the empty string with `CompareInfo.Compare(x, "", CompareOptions.None)`.
+/// The pin's repair loop (15872-15880) strips while `str2.EndsWith("=")` —
+/// the culture-sensitive *string* overload — and that overload skips these
+/// characters and takes the first one left ordinally (docs/found/Q342.md).
+/// The probe is committed: `tools/culture-oracle` scans every code point
+/// `0000..10FFFF` of the pin's runtime (.NET 10.0.15) under the harness's
+/// server culture en-US — `Culture.cs` 84, which `tools/script-oracle` sets
+/// the same way — cross-checks each against the pin's call shape
+/// `("=" + x).EndsWith("=")` over the whole space, and writes
+/// `fixtures/culture-ignorable/ignorable.txt`. The committed en-US run
+/// (2026-12-08) reproduced the earlier invariant-culture scan exactly — the
+/// same 88 ranges, 962 code points — and the ranges are the probe's result,
+/// not a table copied from the C# source.
 /// `the_culture_ignorable_table_matches_the_pin_recording` binds this table
 /// to that recording exactly, and
 /// `strip_culture_padding_walks_the_recorded_boundaries` walks every range's
@@ -951,8 +952,8 @@ const CULTURE_IGNORABLE: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 
-/// Whether `cp` is completely ignorable in the invariant culture's root
-/// collation. The table is the hundred-odd sorted ranges the probe found.
+/// Whether `cp` is completely ignorable in the server culture en-US. The
+/// table is the hundred-odd sorted ranges the probe found.
 fn culture_ignorable(cp: u32) -> bool {
     CULTURE_IGNORABLE
         .iter()

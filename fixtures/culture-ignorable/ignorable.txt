@@ -1,5 +1,5 @@
-# The completely ignorable code points of the invariant culture, as the
-# pin's runtime compares them. Written by tools/culture-oracle (Q342);
+# The completely ignorable code points of the server culture en-US, as
+# the pin's runtime compares them. Written by tools/culture-oracle (Q342);
 # regenerate with the command in README.md beside this file. The pin's
 # repair loop (LSLSystemAPI.cs:15873) strips while str2.EndsWith("="),
 # the culture-sensitive string overload, and that overload skips these
@@ -8,7 +8,7 @@
 #
 # runtime: .NET 10.0.15
 # pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-# culture: Invariant Language (Invariant Country)
+# culture: English (United States)
 # method: CompareInfo.Compare(new string(code point), "", CompareOptions.None) == 0, scanned over every code point 0000..10FFFF
 # cross-check: ("=" + code point).EndsWith("=") — the pin's call shape — agrees for every code point; U+003D is the padding character and matches literally, the one exception
 # surrogates: D800..DFFF are not code points; the lone surrogate characters have weight and are in no range

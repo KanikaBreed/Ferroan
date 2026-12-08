@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.CultureOracle</RootNamespace>
     <AssemblyName>CultureOracle</AssemblyName>
-    <Description>The completely ignorable code points of the installed .NET runtime's invariant culture, the set the pin's culture-sensitive base64 repair strip skips (Q342). No Tranquillity sources.</Description>
+    <Description>The completely ignorable code points of the installed .NET runtime's server culture en-US, the set the pin's culture-sensitive base64 repair strip skips (Q342). No Tranquillity sources.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

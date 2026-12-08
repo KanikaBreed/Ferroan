@@ -12,8 +12,9 @@ runtime compares equal to the empty string.
 
 [tools/culture-oracle](../../tools/culture-oracle/Program.cs) is new Ferroan
 code. It does not build Tranquillity: it scans every code point
-`0000..10FFFF` of the installed .NET runtime under the harness's invariant
-culture (`tools/script-oracle` sets it the same way) with
+`0000..10FFFF` of the installed .NET runtime under the harness's server
+culture `en-US` (`Culture.cs` 84, which `tools/script-oracle` sets the same
+way) with
 `CompareInfo.Compare(x, "", CompareOptions.None)`, cross-checks each code
 point against the pin's own call shape `("=" + x).EndsWith("=")` — `=`
 U+003D the padding character and the one literal match — refuses a lone
