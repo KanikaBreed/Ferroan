@@ -1165,6 +1165,10 @@ pub(crate) struct RegionScene {
     /// The backend's `_waterHeight`: the region water plane in metres, stored by
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
+    /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
+    /// `CountRejectedNonFinite` 2044-2045): the non-finite water heights
+    /// `SetWaterHeight` refused. The stored water stays; the counter still moves.
+    rejected_non_finite: u64,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
@@ -1209,6 +1213,7 @@ impl RegionScene {
             terrain_inner: std::ptr::null_mut(),
             terrain_body: INVALID_BODY,
             water_height: 0.0,
+            rejected_non_finite: 0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
@@ -1356,6 +1361,10 @@ impl RegionScene {
     /// `WaterLevel` before the backend call; that copy is the frame's water height.
     pub(crate) fn set_water_height(&mut self, height: f32) -> Result<(), NativeError> {
         if !height.is_finite() {
+            // C# counts the refusal before it returns and keeps the stored
+            // height (`JoltPhysicsBackend.cs` 4604-4609, `CountRejectedNonFinite`
+            // 2044-2045). The counter is the recording's `RejectedNonFinite`.
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
             return Err(NativeError::Bounds);
         }
         self.water_height = height;
@@ -1365,6 +1374,12 @@ impl RegionScene {
     /// The stored `_waterHeight`: the water plane in metres.
     pub(crate) fn water_height(&self) -> f32 {
         self.water_height
+    }
+
+    /// The backend's `_rejectedNonFinite`: the non-finite water heights this
+    /// scene refused and counted.
+    pub(crate) fn rejected_non_finite(&self) -> u64 {
+        self.rejected_non_finite
     }
 
     pub(crate) fn advance(
@@ -6007,8 +6022,8 @@ mod tests {
     /// the next step touches the box. The box stays asleep above the new
     /// surface, the ray hits the new height at the new handle, the stored field
     /// is the padded new one and `TerrainHeightAt` reads the new height, and the
-    /// water reads back at 21.5 m; a non-finite water is refused and the stored
-    /// level stays.
+    /// water reads back at 21.5 m; a non-finite water is refused, the stored
+    /// level stays and the scene counts the refusal as the backend does.
     #[test]
     fn the_field_swap_replaces_the_terrain_under_a_resting_box() {
         let _hold = hold_jolt();
@@ -6055,6 +6070,12 @@ mod tests {
         let field_sha = fixture_word(recording, "field_sha").to_owned();
         let water_backend = hex(fixture_word(recording, "water_backend"));
         let water_nan_backend = hex(fixture_word(recording, "water_nan_backend"));
+        let rejected_before: u64 = fixture_word(recording, "rejected_before")
+            .parse()
+            .expect("rejected before");
+        let rejected_after: u64 = fixture_word(recording, "rejected_after")
+            .parse()
+            .expect("rejected after");
         assert_eq!(fixture_word(recording, "field_exact"), "1");
         assert_eq!(fixture_word(recording, "missing_before"), "false");
         assert_eq!(fixture_word(recording, "missing_after"), "false");
@@ -6131,8 +6152,17 @@ mod tests {
         assert!(beats.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
         let beat_count = beats.len();
 
-        let (rest, rest_active, sleep_sample, ray_run_before, ray_run_after, water_stored, post) =
-            run_scene(move |scene| {
+        let (
+            rest,
+            rest_active,
+            sleep_sample,
+            ray_run_before,
+            ray_run_after,
+            water_stored,
+            rejected_run_before,
+            rejected_run_after,
+            post,
+        ) = run_scene(move |scene| {
                 scene.set_height_map(&level_map(old_ground))?;
                 scene.update(heartbeat, 6)?;
                 // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
@@ -6184,8 +6214,11 @@ mod tests {
                         QUERY_TERRAIN,
                     )?
                     .expect("the terrain ray hit");
-                // A non-finite water is refused and the stored level stays.
+                // A non-finite water is refused and the stored level stays, and
+                // the running scene counts the refusal as the backend counts it.
+                let rejected_run_before = scene.rejected_non_finite();
                 assert!(scene.set_water_height(f32::NAN).is_err());
+                let rejected_run_after = scene.rejected_non_finite();
                 let water_stored = scene.water_height();
                 let mut post = Vec::with_capacity(beat_count);
                 for _ in 0..beat_count {
@@ -6200,6 +6233,8 @@ mod tests {
                     ray_run_before,
                     ray_run_after,
                     water_stored,
+                    rejected_run_before,
+                    rejected_run_after,
                     post,
                 ))
             });
@@ -6322,6 +6357,23 @@ mod tests {
         assert_eq!(
             water_nan_backend, water_backend,
             "the refused value kept the level"
+        );
+        // The refusal counter on the running scene: the recording reads
+        // `RejectedNonFinite` before and after the non-finite water, and the
+        // oracle checks the backend counted it exactly once. The scene counts
+        // the same refusal while keeping the stored height.
+        assert_eq!(
+            rejected_run_before, rejected_before,
+            "the refused count before the swap"
+        );
+        assert_eq!(
+            rejected_run_after,
+            rejected_before + 1,
+            "the non-finite water was counted once"
+        );
+        assert_eq!(
+            rejected_run_after, rejected_after,
+            "the refused count after the swap"
         );
         // The post-swap heartbeats. A box the swap never woke is not integrated,
         // so its frozen sleep pose reads the same on every host; the rotation
