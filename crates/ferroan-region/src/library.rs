@@ -500,29 +500,66 @@ fn read_within<R: Read>(
 /// The encoding a library file is decoded in: the BOM, else what the file
 /// starts with without a BOM, else the declaration, else UTF-8.
 ///
-/// The names are the ones .NET carries without a code-page provider: UTF-8,
-/// UTF-16, UTF-32, ISO-8859-1 and US-ASCII; a declaration naming anything
-/// else is refused, as the pin's reader refuses it (probe:
-/// decl-cp1252-ascii). A UTF-16 or UTF-32 declaration without a BOM is
-/// refused too ("There is no Unicode byte order mark", probe:
-/// decl-utf16-no-bom). Bytes that are not valid in the chosen encoding are
-/// [`LibraryError::Malformed`] (probe: invalid-utf8). The result is valid
-/// UTF-8, so the walker below slices it only at character boundaries.
+/// The declaration names the encoding the way the pin's reader takes it
+/// (CheckEncoding in System.Private.Xml 10.0.14): `ucs-4` is the one name
+/// it ignores and the BOM or the default stands (probes: edge-ucs4-over-
+/// wide, edge-ucs4-over-8bit); `utf-16`, `ucs-2` and `iso-10646-UCS-2`
+/// keep a UTF-16 BOM and are refused without one ("There is no Unicode
+/// byte order mark", probe: decl-utf16-no-bom); `utf-8` takes the pin's
+/// throwing decoder and refuses a byte that is not valid UTF-8 (probe:
+/// invalid-utf8); `unicode-1-1-utf-8` takes the replacing one and loads
+/// (probe: strict-unicode-1-1-utf-8); the registry's ASCII names replace a
+/// byte of 0x80 or more with `?` (probe: dec8-ascii); and every other
+/// name is refused unless it decodes the file to the same text the BOM or
+/// the sniff marked (probes: enc8-*, encw-*, wide-*). A processing
+/// instruction whose target only starts with `xml` is not the declaration,
+/// and an `encoding` attribute inside one is no encoding decision (probe:
+/// fix2-pi-xsl-encoding-attr). Bytes that are not valid in the chosen
+/// encoding are [`LibraryError::Malformed`]. The result is valid UTF-8, so
+/// the walker below slices it only at character boundaries.
 fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
     let (bom, rest) = split_bom(bytes);
-    let preliminary = bom.unwrap_or_else(|| sniff_xml(rest));
-    if is_wide(preliminary) {
-        let text = decode_units(rest, preliminary)?;
-        if let Some(name) = declared_in_text(&text)?
-            && !wide_matches(preliminary, map_declared(&name)?)
-        {
-            return Err(LibraryError::Malformed);
-        }
-        return Ok(text);
+    let current = bom.unwrap_or_else(|| sniff_xml(rest));
+    if is_wide(current) {
+        let text = decode_units(rest, current)?;
+        let Some(name) = declared_in_text(&text)? else {
+            return Ok(text);
+        };
+        return match declared_encoding(&name) {
+            Some(Declared::KeepCurrent) => Ok(text),
+            Some(Declared::Native16)
+                if matches!(current, XmlText::Utf16Le | XmlText::Utf16Be) =>
+            {
+                Ok(text)
+            }
+            Some(Declared::Utf16Le) if current == XmlText::Utf16Le => Ok(text),
+            Some(Declared::Utf16Be) if current == XmlText::Utf16Be => Ok(text),
+            Some(Declared::Utf32Le) if current == XmlText::Utf32Le => Ok(text),
+            Some(Declared::Utf32Be) if current == XmlText::Utf32Be => Ok(text),
+            _ => Err(LibraryError::Malformed),
+        };
     }
     let encoding = match declared_in_bytes(rest)? {
-        Some(name) => eight_bit(&name)?,
         None => XmlText::Utf8,
+        Some(name) => match declared_encoding(&name) {
+            // `ucs-4` keeps the current encoding, which here is UTF-8; a
+            // native name has no BOM to keep; the wide names re-decode
+            // eight-bit bytes into something else, which the pin's reader
+            // refuses; the names the registry does not carry are refused
+            // outright.
+            Some(Declared::KeepCurrent) | Some(Declared::Utf8Strict) => XmlText::Utf8,
+            Some(Declared::Utf8Replace) => XmlText::Utf8Replace,
+            Some(Declared::Ascii) => XmlText::Ascii,
+            Some(Declared::Latin1) => XmlText::Latin1,
+            None
+            | Some(
+                Declared::Native16
+                | Declared::Utf16Le
+                | Declared::Utf16Be
+                | Declared::Utf32Le
+                | Declared::Utf32Be,
+            ) => return Err(LibraryError::Malformed),
+        },
     };
     decode_units(rest, encoding)
 }
@@ -530,6 +567,7 @@ fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum XmlText {
     Utf8,
+    Utf8Replace,
     Utf16Le,
     Utf16Be,
     Utf32Le,
@@ -538,15 +576,23 @@ enum XmlText {
     Ascii,
 }
 
+/// What a declared encoding name means to the pin's reader.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Declared {
-    Utf8,
-    Latin1,
+    /// `ucs-4`: the one name CheckEncoding ignores; the BOM or the default
+    /// stands.
+    KeepCurrent,
+    /// `utf-16`, `ucs-2`, `iso-10646-ucs-2`: keep a UTF-16 BOM, refuse
+    /// without one.
+    Native16,
+    /// `utf-8`: the pin's throwing UTF-8 decoder.
+    Utf8Strict,
+    /// `unicode-1-1-utf-8`: the replacing UTF-8 decoder.
+    Utf8Replace,
     Ascii,
-    Utf16,
+    Latin1,
     Utf16Le,
     Utf16Be,
-    Utf32,
     Utf32Le,
     Utf32Be,
 }
@@ -602,6 +648,17 @@ fn declared_in_bytes(bytes: &[u8]) -> Result<Option<String>, LibraryError> {
     if !bytes.starts_with(b"<?xml") {
         return Ok(None);
     }
+    // The target must end at `xml`: `<?xml-stylesheet` and `<?xmlfoo` are
+    // processing instructions, not the declaration, and an `encoding`
+    // attribute inside one is no encoding decision (probe:
+    // fix2-pi-xsl-encoding-attr). A byte that continues a name keeps the
+    // target longer than `xml`; a multi-byte lead byte counts as one here,
+    // and a target that is exactly `xml` with a character the name table
+    // does not allow after it is refused by the declaration scan below
+    // either way.
+    if bytes.get(5).is_some_and(|byte| is_name_byte(*byte)) {
+        return Ok(None);
+    }
     let Some(end) = bytes.windows(2).position(|pair| pair == b"?>") else {
         return Err(LibraryError::Malformed);
     };
@@ -609,8 +666,19 @@ fn declared_in_bytes(bytes: &[u8]) -> Result<Option<String>, LibraryError> {
     Ok(encoding_attribute(prolog))
 }
 
+/// A byte that continues a name at the byte level: an ASCII name byte or a
+/// multi-byte lead byte. See [`declared_in_bytes`].
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':') || byte >= 0x80
+}
+
 fn declared_in_text(text: &str) -> Result<Option<String>, LibraryError> {
     if !text.starts_with("<?xml") {
+        return Ok(None);
+    }
+    // The target must end at `xml`, by the name table; see
+    // [`declared_in_bytes`].
+    if text[5..].chars().next().is_some_and(|ch| is_name_char(ch) || ch == ':') {
         return Ok(None);
     }
     let Some(end) = text.find("?>") else {
@@ -643,50 +711,30 @@ fn encoding_attribute(prolog: &str) -> Option<String> {
     None
 }
 
-fn normalize_encoding(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !matches!(ch, '-' | '_' | '.'))
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn map_declared(name: &str) -> Result<Declared, LibraryError> {
-    match normalize_encoding(name).as_str() {
-        "utf8" => Ok(Declared::Utf8),
-        "utf16" => Ok(Declared::Utf16),
-        "utf16le" | "unicode" => Ok(Declared::Utf16Le),
-        "utf16be" => Ok(Declared::Utf16Be),
-        "utf32" => Ok(Declared::Utf32),
-        "utf32le" => Ok(Declared::Utf32Le),
-        "utf32be" => Ok(Declared::Utf32Be),
-        "iso88591" | "latin1" | "l1" | "cp819" | "ibm819" | "csisolatin1" => Ok(Declared::Latin1),
-        "usascii" | "ascii" | "ansix341968" => Ok(Declared::Ascii),
-        _ => Err(LibraryError::Malformed),
+/// The .NET encoding registry the pin's reader consults: the
+/// `EncodingTable.s_nameToCodePage` keys of System.Private.Xml 10.0.14,
+/// matched case-insensitively and exactly, plus the `ucs-4` name
+/// CheckEncoding special-cases before the registry. A name the registry
+/// does not carry is refused — "System does not support 'X' encoding"
+/// (probes: enc8-u_t_f_8, enc8-c_s_u_t_f_8) — and so are the registry keys
+/// whose encodings .NET does not carry, `utf-7` and `unicode-1-1-utf-7`
+/// (probe: enc8-utf-7).
+fn declared_encoding(name: &str) -> Option<Declared> {
+    match name.to_ascii_lowercase().as_str() {
+        "ucs-4" => Some(Declared::KeepCurrent),
+        "utf-16" | "ucs-2" | "iso-10646-ucs-2" => Some(Declared::Native16),
+        "utf-8" => Some(Declared::Utf8Strict),
+        "unicode-1-1-utf-8" => Some(Declared::Utf8Replace),
+        "us-ascii" | "ascii" | "ansi_x3.4-1968" | "ansi_x3.4-1986" | "iso-ir-6" | "iso646-us"
+        | "csascii" | "us" => Some(Declared::Ascii),
+        "iso-8859-1" | "iso8859-1" | "iso_8859-1" | "iso_8859-1:1987" | "latin1" | "l1"
+        | "cp819" | "ibm819" | "csisolatin1" | "iso-ir-100" => Some(Declared::Latin1),
+        "unicode" | "utf-16le" => Some(Declared::Utf16Le),
+        "utf-16be" | "unicodefffe" => Some(Declared::Utf16Be),
+        "utf-32" | "utf-32le" => Some(Declared::Utf32Le),
+        "utf-32be" => Some(Declared::Utf32Be),
+        _ => None,
     }
-}
-
-fn eight_bit(name: &str) -> Result<XmlText, LibraryError> {
-    match map_declared(name)? {
-        Declared::Utf8 => Ok(XmlText::Utf8),
-        Declared::Latin1 => Ok(XmlText::Latin1),
-        Declared::Ascii => Ok(XmlText::Ascii),
-        Declared::Utf16
-        | Declared::Utf16Le
-        | Declared::Utf16Be
-        | Declared::Utf32
-        | Declared::Utf32Le
-        | Declared::Utf32Be => Err(LibraryError::Malformed),
-    }
-}
-
-fn wide_matches(stream: XmlText, wanted: Declared) -> bool {
-    matches!(
-        (stream, wanted),
-        (XmlText::Utf16Le, Declared::Utf16 | Declared::Utf16Le)
-            | (XmlText::Utf16Be, Declared::Utf16 | Declared::Utf16Be)
-            | (XmlText::Utf32Le, Declared::Utf32 | Declared::Utf32Le)
-            | (XmlText::Utf32Be, Declared::Utf32 | Declared::Utf32Be)
-    )
 }
 
 fn decode_units(bytes: &[u8], encoding: XmlText) -> Result<String, LibraryError> {
@@ -694,14 +742,16 @@ fn decode_units(bytes: &[u8], encoding: XmlText) -> Result<String, LibraryError>
         XmlText::Utf8 => std::str::from_utf8(bytes)
             .map(str::to_owned)
             .map_err(|_| LibraryError::Malformed),
-        XmlText::Ascii => {
-            if bytes.iter().any(|byte| *byte >= 0x80) {
-                return Err(LibraryError::Malformed);
-            }
-            std::str::from_utf8(bytes)
-                .map(str::to_owned)
-                .map_err(|_| LibraryError::Malformed)
-        }
+        // The pin's replacing UTF-8 decoder: an invalid sequence becomes
+        // U+FFFD and the document loads (probe:
+        // strict-unicode-1-1-utf-8).
+        XmlText::Utf8Replace => Ok(String::from_utf8_lossy(bytes).into_owned()),
+        // The pin's ASCII decoder replaces a byte of 0x80 or more with `?`
+        // instead of refusing it (probe: dec8-ascii).
+        XmlText::Ascii => Ok(bytes
+            .iter()
+            .map(|byte| if *byte < 0x80 { char::from(*byte) } else { '?' })
+            .collect()),
         XmlText::Latin1 => Ok(bytes.iter().copied().map(char::from).collect()),
         XmlText::Utf16Le => decode_utf16(bytes, true),
         XmlText::Utf16Be => decode_utf16(bytes, false),
@@ -2496,4 +2546,5 @@ mod tests {
         }
     }
 }
+
 
