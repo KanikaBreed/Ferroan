@@ -119,15 +119,18 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// mesh, so a part under 0.2 m on every side is its bounding box's eight
 /// corners whatever the cook. `None` is the mesher giving nothing usable;
 /// the caller then takes `CookPrimShape`'s bounding box. The returned shape
-/// carries one native reference the caller destroys. The second value is
-/// `massVolume`: the real volume, at the size, a part cooked as cells
-/// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
-/// other cook. It is the `double` `_massVolume` keeps (`JoltPrim.cs` 369),
-/// not its `float` cast: every use in Pin9 casts where it casts.
+/// carries one native reference the caller destroys. The second value is the
+/// [`ShapeCost`] `CookPrimShape` reports: `massVolume`, the real volume, at
+/// the size, a part cooked as cells weighs, when Pin9 trusts its mesh
+/// (`JoltScene.cs` 1698); `None` for any other cook. It is the `double`
+/// `_massVolume` keeps (`JoltPrim.cs` 369), not its `float` cast: every use in
+/// Pin9 casts where it casts. Its `count` is the `hullCount` the actor keeps
+/// (`JoltPrim.cs` 266, 422): the winning candidate's cells for a cells cook,
+/// and one for any other cook or for the one-hull fallback.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
-) -> Option<(*mut JPH_Shape, Option<f64>)> {
+) -> Option<(*mut JPH_Shape, ShapeCost)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -150,9 +153,9 @@ pub(super) fn cook_profile(
     }
     let shape = match cook {
         ProfileCook::Mesh { two_sided } => {
-            mesh(&points, &faces, two_sided).map(|shape| (shape, None))
+            mesh(&points, &faces, two_sided).map(|shape| (shape, ShapeCost::SIMPLE))
         }
-        ProfileCook::Hull => hull(&points).map(|shape| (shape, None)),
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, ShapeCost::SIMPLE)),
         ProfileCook::Cells => {
             // `CookPrimCellsShared`: the cells of the unit shape, scaled to
             // the size. `ScaleReusable` holds once every side is at least
@@ -163,12 +166,14 @@ pub(super) fn cook_profile(
             } else {
                 (rings.clone(), [1.0; 3])
             };
+            // `CookPrimCells` 1903-1904 and the one-hull fallback: a build that
+            // did not succeed or won one cell keeps one hull of the mesher's
+            // points, which weighs no mass volume.
             physical(&unit, volume(&unit), signed_volume(&unit), scale)
-                .map(|(shape, cost)| (shape, cost.mass_volume))
-                .or_else(|| hull(&points).map(|shape| (shape, None)))
+                .or_else(|| hull(&points).map(|shape| (shape, ShapeCost::SIMPLE)))
         }
     };
-    shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
+    shape.map(|(shape, cost)| (shape.into_raw(), cost))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {
@@ -1077,8 +1082,10 @@ mod tests {
                 } else {
                     ProfileCook::Cells
                 };
-                let (shape, mass) =
+                let (shape, cost) =
                     cook_profile(&profile, cook).expect("the scene cook gives a shape");
+                let mass = cost.mass_volume;
+                assert_eq!(cost.count as usize, hulls, "{local}: hull count");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
                     volume_bits,

@@ -261,6 +261,101 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&convex, "hulls "), "1");
     assert_eq!(value(&convex, "mass_nonzero "), "1");
     assert_eq!(value(&convex, "asleep_before_deadline "), "1");
+    assert!(manifest.lines().any(|line| line == "resize-cells"));
+    let resize_cells = std::fs::read_to_string(root.join("resize-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!resize_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&resize_cells, "format "), "1");
+    assert_eq!(value(&resize_cells, "channel "), "harness");
+    assert_eq!(value(&resize_cells, "scenario "), "resize-cells");
+    assert_eq!(value(&resize_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&resize_cells, "terrain "), "41C80000");
+    // Static | Dynamic: the terrain stays out of the filter, so a ray down an
+    // open hole misses instead of answering on the ground.
+    assert_eq!(value(&resize_cells, "filter "), "6");
+    assert_eq!(value(&resize_cells, "ray_span "), "3");
+    assert_eq!(value(&resize_cells, "physics_rate_hz "), "0");
+    assert_eq!(value(&resize_cells, "reads "), "2");
+    let count = |prefix: &str| {
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Two cases at four phases each. The lone case places one part and reads it
+    // at all four; the link case places a root and a child, reads both at the
+    // three phases after its weld, and writes its two changes, so three `part`
+    // lines for one case and four for the other, twelve `state` and `cook`
+    // lines, eight `touch` lines, and four rays at every phase of both.
+    assert_eq!(count("part "), 7);
+    assert_eq!(count("state "), 12);
+    assert_eq!(count("cook "), 12);
+    assert_eq!(count("touch "), 8);
+    assert_eq!(count("ray "), 32);
+    assert_eq!(count("span "), 32);
+    // Thirty-six hits over the thirty-two rays, and the two watches' nine
+    // collision updates: the lone part's land starts at the first step and ends
+    // at the second, the linkset's compound collides from the second.
+    assert_eq!(count("hit "), 36);
+    assert_eq!(count("watch "), 9);
+    assert!(
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with("span "))
+            .all(|line| line.split_whitespace().nth(4) == Some("3")),
+        "every ray was cast over the recorded span"
+    );
+    // The holes, and the shape change that closes one: a hollow box's middle
+    // misses on the cells, a cut box's middle is solid and its notch misses.
+    assert!(resize_cells.contains("span lone placed middle 3 0\n"));
+    assert!(resize_cells.contains("span link resting middle 3 0\n"));
+    assert!(resize_cells.contains("span link notched middle 3 1\n"));
+    assert!(resize_cells.contains("span link notched notch 3 0\n"));
+    // The parent. Before the weld the two parts are two bodies and no hit names
+    // a struck child; once the compound exists every hit on it names the root as
+    // its body and the part it struck as its child.
+    let child_of = |prefix: &str| {
+        resize_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .map(|line| {
+                line.split_whitespace()
+                    .nth(6)
+                    .expect("a hit carries its struck child")
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(
+        child_of("hit link placed ").iter().all(|id| id == "0"),
+        "an unwelded part is not a struck child"
+    );
+    assert!(
+        child_of("hit link resting ").iter().any(|id| id != "0"),
+        "the compound named no struck child"
+    );
+    // The removal. A lone part keeps the body `Rebuild` swaps the shape onto, so
+    // all four of its phases read one handle; a welded part marks its root and
+    // `RebuildCompoundNow` replaces the root's body, so the link case's three
+    // phases read three.
+    let handle = |prefix: &str| {
+        resize_cells
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .and_then(|line| line.split_whitespace().nth(5).map(str::to_owned))
+            .unwrap_or_else(|| panic!("no line for {prefix}"))
+    };
+    let lone: std::collections::BTreeSet<String> = ["placed", "resting", "shrunk", "notched"]
+        .iter()
+        .map(|phase| handle(&format!("state lone {phase} hollow ")))
+        .collect();
+    assert_eq!(lone.len(), 1, "the lone part's body was replaced: {lone:?}");
+    let roots: std::collections::BTreeSet<String> = ["resting", "shrunk", "notched"]
+        .iter()
+        .map(|phase| handle(&format!("state link {phase} root ")))
+        .collect();
+    assert_eq!(roots.len(), 3, "the compound was not rebuilt: {roots:?}");
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
