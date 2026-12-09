@@ -30,6 +30,10 @@
 //     250-300, 302-383, 466-482, 699-724, 748-843, 897-922,
 //     1074-1097, 1099-1136, 1164-1186, 1188-1216, 1269-1277
 //   Addons/OpenSim.Addons.Groups/Service/GroupRules.cs
+//   Source/OpenSim.Framework/GroupData.cs (the record structs the seven
+//     read types mirror: `GroupRecord`, `GroupMembershipData`,
+//     `GroupMembersData`, `GroupRolesData`, `GroupRoleMembersData`,
+//     `GroupBanData` and `GroupNoticeData`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
