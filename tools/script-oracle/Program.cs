@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records six runs:
+// pumped by hand. It records seven runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -40,9 +40,20 @@
 //                    engine's message, the status the pin reads for the dead
 //                    script, and that it is off the run queue. "after" is never
 //                    said. int-kill.lsl is the script.
+//   hash.txt         P4.F1.9's hash cases (Q343): one llSay line per case, the
+//                    case name and the value the pin writes for (string)(expr) —
+//                    the lowercase hex of the digest, the base64 of llHMAC, and
+//                    the integer of llHash. Every case whose algorithm is unknown
+//                    carries the pin's ShoutError line on DEBUG_CHANNEL before
+//                    the case's say, cut to the pin's 1024 chat bytes. hash.lsl
+//                    is the script and hash-cases.txt the name, expression and
+//                    shout flag of every case, from the same list. The two
+//                    two-argument llSHA256String cases compile on the pin's
+//                    compiler only; the Rust compare replays those through the
+//                    SLua path the engine can run (docs/found/Q343.md).
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt,
-// int.txt and int-kill.txt joined in that order.
+// int.txt, int-kill.txt and hash.txt joined in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -212,6 +223,90 @@ internal static class Program
         return sb.ToString();
     }
 
+    // The F1.9 hash cases (Q343). Phlox at Pin10 implements the eight at
+    // LSLSystemAPI.cs 12436-12439 (osSHA256), 15923-15928 (llMD5String),
+    // 15931-15935 (llSHA1String), 15937-15941 (iwSHA256String), 15943-15984
+    // (llComputeHash), 15985-15988 (llSHA256String with a nonce), 15990-16022
+    // (llHMAC, the Phlox order msg, privateKey, algorithm) and 21408-21419
+    // (llHash), with the one-argument llSHA256String at 21560-21564. The
+    // non-ASCII literals are written as \u escapes, so the generated script
+    // text cannot depend on the source file's code page; the emoji is the
+    // surrogate pair .NET holds for U+1F600. The two long literal algorithms
+    // and the 200-character key pin the caps and the RFC 2104 long-key path:
+    // the 1024-byte chat cut lands on a character boundary for the
+    // llComputeHash shout (its prefix is an even 52 bytes), and on a
+    // continuation byte for the llHMAC one (an odd 45), where the pin drops
+    // the split character whole. The flag marks the cases whose expression
+    // makes the pin shout: an algorithm the switch does not know.
+    private static readonly (string Name, string Expr, bool Shouts)[] HashCases =
+    {
+        ("md5_empty_zero", "llMD5String(\"\", 0)", false),
+        ("md5_abc_zero", "llMD5String(\"abc\", 0)", false),
+        ("md5_abc_negative", "llMD5String(\"abc\", -5)", false),
+        ("md5_abc_large", "llMD5String(\"abc\", 1234567)", false),
+        ("md5_nonascii", "llMD5String(\"h\u00e9llo w\u00e9rld\", 3)", false),
+        ("sha256_empty", "llSHA256String(\"\")", false),
+        ("sha256_abc", "llSHA256String(\"abc\")", false),
+        ("sha256_nonce_empty", "llSHA256String(\"\", 0)", false),
+        ("sha256_nonce_abc", "llSHA256String(\"abc\", 7)", false),
+        ("sha1_empty", "llSHA1String(\"\")", false),
+        ("sha1_abc", "llSHA1String(\"abc\")", false),
+        ("os_sha256_abc", "osSHA256(\"abc\")", false),
+        ("iw_sha256_abc", "iwSHA256String(\"abc\")", false),
+        ("compute_md5", "llComputeHash(\"abc\", \"md5\")", false),
+        ("compute_sha1", "llComputeHash(\"abc\", \"sha1\")", false),
+        ("compute_sha256", "llComputeHash(\"abc\", \"sha256\")", false),
+        ("compute_sha384", "llComputeHash(\"abc\", \"sha384\")", false),
+        ("compute_sha512", "llComputeHash(\"abc\", \"sha512\")", false),
+        ("compute_md5_sha1", "llComputeHash(\"abc\", \"md5_sha1\")", false),
+        ("compute_upper_sha256", "llComputeHash(\"abc\", \"SHA256\")", false),
+        ("compute_empty_algo", "llComputeHash(\"abc\", \"\")", true),
+        ("compute_sha224", "llComputeHash(\"abc\", \"sha224\")", true),
+        ("compute_misspelled", "llComputeHash(\"abc\", \"shha1\")", true),
+        ("hmac_md5", "llHMAC(\"abc\", \"key\", \"md5\")", false),
+        ("hmac_sha1", "llHMAC(\"abc\", \"key\", \"sha1\")", false),
+        ("hmac_sha256", "llHMAC(\"abc\", \"key\", \"sha256\")", false),
+        ("hmac_sha384", "llHMAC(\"abc\", \"key\", \"sha384\")", false),
+        ("hmac_sha512", "llHMAC(\"abc\", \"key\", \"sha512\")", false),
+        ("hmac_empty_key", "llHMAC(\"abc\", \"\", \"sha256\")", false),
+        ("hmac_empty_msg", "llHMAC(\"\", \"key\", \"sha256\")", false),
+        ("hmac_long_key", "llHMAC(\"abc\", \"" + new string('k', 200) + "\", \"sha256\")", false),
+        ("hmac_sha224", "llHMAC(\"abc\", \"key\", \"sha224\")", true),
+        ("hmac_unknown", "llHMAC(\"abc\", \"key\", \"rot13\")", true),
+        ("hmac_long_algo_cut", "llHMAC(\"abc\", \"key\", \"" + new string('\u00e9', 500) + "\")", true),
+        ("hash_empty", "llHash(\"\")", false),
+        ("hash_one_char", "llHash(\"a\")", false),
+        ("hash_abc", "llHash(\"abc\")", false),
+        ("hash_nonascii", "llHash(\"h\u00e9llo\")", false),
+        ("hash_surrogate", "llHash(\"\uD83D\uDE00\")", false),
+        ("compute_long_algo_cut", "llComputeHash(\"abc\", \"" + new string('a', 1200) + "\")", true),
+    };
+
+    /// <summary>The F1.9 script: one llSay line per case, in list order.</summary>
+    private static string HashScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr, _) in HashCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>hash-cases.txt: the case name, expression and shout flag of every
+    /// case, tab separated. The flag is 1 when the case shouts before its say.</summary>
+    private static string HashCasesText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr, shouts) in HashCases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\t').Append(shouts ? "1" : "0").Append('\n');
+        }
+        return sb.ToString();
+    }
+
     // The kill case (Q336): the pin's llModPow reduces `a` modulo `c` as its
     // first statement (LSLSystemAPI.cs 1518-1527), so modulus 0 throws
     // DivideByZeroException for every exponent, and the script dies with the
@@ -360,6 +455,7 @@ internal static class Program
         string permissions;
         string intValues;
         string intKill;
+        string hashValues;
         try
         {
             defaults = RunDefault(revision, yengine);
@@ -368,6 +464,7 @@ internal static class Program
             permissions = RunPermissions(revision, yengine);
             intValues = RunIntValues(revision, yengine);
             intKill = RunIntKill(revision, yengine);
+            hashValues = RunHashValues(revision, yengine);
         }
         catch (Exception e)
         {
@@ -382,8 +479,9 @@ internal static class Program
         byte[] permissionsBytes = utf8.GetBytes(permissions);
         byte[] intValuesBytes = utf8.GetBytes(intValues);
         byte[] intKillBytes = utf8.GetBytes(intKill);
+        byte[] hashBytes = utf8.GetBytes(hashValues);
         string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes)
-            .Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).ToArray())) + "\n";
+            .Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).Concat(hashBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -398,6 +496,9 @@ internal static class Program
             ("int-cases.txt", utf8.GetBytes(IntCasesText())),
             ("int-kill.txt", intKillBytes),
             ("int-kill.lsl", utf8.GetBytes(KillScript)),
+            ("hash.txt", hashBytes),
+            ("hash.lsl", utf8.GetBytes(HashScript())),
+            ("hash-cases.txt", utf8.GetBytes(HashCasesText())),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -1164,6 +1265,85 @@ internal static class Program
             Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         Line(sb, "status " + status);
         Line(sb, "on-run-queue " + (onRunQueue ? "true" : "false"));
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    // ── The P4.F1.9 hash cases ────────────────────────────────────────────────
+
+    private static string RunHashValues(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        string source = HashScript();
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        int expected = HashCases.Length;
+        foreach (var (_, _, shouts) in HashCases)
+        {
+            if (shouts)
+            {
+                expected++;
+            }
+        }
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= expected && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the hash script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the hash script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != expected)
+            throw new InvalidOperationException($"the hash script said {h.SaidOn.Count} lines, not {expected}");
+
+        // The chat comes in case order: a shouted case carries its
+        // DEBUG_CHANNEL line immediately before its channel-0 say, and the
+        // say of a shouted case is the empty value the pin returned after
+        // the shout. Walk the two lists together, so a shout out of place or
+        // a stray line anywhere fails here rather than in the compare.
+        int at = 0;
+        foreach (var (name, _, shouts) in HashCases)
+        {
+            if (shouts)
+            {
+                if (at >= h.SaidOn.Count)
+                    throw new InvalidOperationException($"the {name} shout is missing");
+                var (shoutChannel, shoutMessage) = h.SaidOn[at];
+                if (shoutChannel != global::Phlox.ScriptEngine.SlConst.DEBUG_CHANNEL)
+                    throw new InvalidOperationException($"the {name} shout is on channel {shoutChannel}");
+                if (!shoutMessage.StartsWith("Script error: "))
+                    throw new InvalidOperationException($"the {name} shout is {shoutMessage}");
+                at++;
+            }
+            if (at >= h.SaidOn.Count)
+                throw new InvalidOperationException($"the {name} say is missing");
+            var (sayChannel, sayMessage) = h.SaidOn[at];
+            if (sayChannel != 0 || !sayMessage.StartsWith(name + " "))
+                throw new InvalidOperationException($"the {name} say is {sayChannel} {sayMessage}");
+            at++;
+        }
+        if (at != h.SaidOn.Count)
+            throw new InvalidOperationException($"{h.SaidOn.Count - at} chat lines came outside the case order");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
         Line(sb, "queue " + tap.Queue().Count);
         return sb.ToString();
     }

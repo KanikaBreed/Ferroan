@@ -1,0 +1,40 @@
+md5_empty_zero	llMD5String("", 0)	0
+md5_abc_zero	llMD5String("abc", 0)	0
+md5_abc_negative	llMD5String("abc", -5)	0
+md5_abc_large	llMD5String("abc", 1234567)	0
+md5_nonascii	llMD5String("héllo wérld", 3)	0
+sha256_empty	llSHA256String("")	0
+sha256_abc	llSHA256String("abc")	0
+sha256_nonce_empty	llSHA256String("", 0)	0
+sha256_nonce_abc	llSHA256String("abc", 7)	0
+sha1_empty	llSHA1String("")	0
+sha1_abc	llSHA1String("abc")	0
+os_sha256_abc	osSHA256("abc")	0
+iw_sha256_abc	iwSHA256String("abc")	0
+compute_md5	llComputeHash("abc", "md5")	0
+compute_sha1	llComputeHash("abc", "sha1")	0
+compute_sha256	llComputeHash("abc", "sha256")	0
+compute_sha384	llComputeHash("abc", "sha384")	0
+compute_sha512	llComputeHash("abc", "sha512")	0
+compute_md5_sha1	llComputeHash("abc", "md5_sha1")	0
+compute_upper_sha256	llComputeHash("abc", "SHA256")	0
+compute_empty_algo	llComputeHash("abc", "")	1
+compute_sha224	llComputeHash("abc", "sha224")	1
+compute_misspelled	llComputeHash("abc", "shha1")	1
+hmac_md5	llHMAC("abc", "key", "md5")	0
+hmac_sha1	llHMAC("abc", "key", "sha1")	0
+hmac_sha256	llHMAC("abc", "key", "sha256")	0
+hmac_sha384	llHMAC("abc", "key", "sha384")	0
+hmac_sha512	llHMAC("abc", "key", "sha512")	0
+hmac_empty_key	llHMAC("abc", "", "sha256")	0
+hmac_empty_msg	llHMAC("", "key", "sha256")	0
+hmac_long_key	llHMAC("abc", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "sha256")	0
+hmac_sha224	llHMAC("abc", "key", "sha224")	1
+hmac_unknown	llHMAC("abc", "key", "rot13")	1
+hmac_long_algo_cut	llHMAC("abc", "key", "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé")	1
+hash_empty	llHash("")	0
+hash_one_char	llHash("a")	0
+hash_abc	llHash("abc")	0
+hash_nonascii	llHash("héllo")	0
+hash_surrogate	llHash("😀")	0
+compute_long_algo_cut	llComputeHash("abc", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	1
