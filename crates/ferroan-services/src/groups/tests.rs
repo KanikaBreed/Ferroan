@@ -1243,7 +1243,7 @@ async fn groups_plugins_match_the_pin() {
         assert!(
             store
                 .store_role(&role_data_with(
-                    bulk_id(i as usize),
+                    bulk_id(i),
                     bulk_role_id(i),
                     &[("Name", "Bulk"), ("Powers", "1")]
                 ))
@@ -1784,7 +1784,7 @@ async fn cross_search_equivalence(oracle: &str, ado: &str, store: &GroupsStore) 
 /// answer the same rows in the same order, duplicates collapsed once.
 async fn cross_batch(oracle: &str, ado: &str, store: &GroupsStore, path: &Path) {
     let bulk_count = BATCH_SIZE + 1;
-    seed_bulk_groups(&path, bulk_count).await;
+    seed_bulk_groups(path, bulk_count).await;
     for i in 1..=3 {
         assert!(
             store
