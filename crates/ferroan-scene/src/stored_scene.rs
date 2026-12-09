@@ -92,6 +92,39 @@ impl Default for ObjectCap {
     }
 }
 
+/// One packet pass's `region.objects` budget: the bound and the kept count
+/// read once, then every listed group's prims taken against them. A
+/// duplicate packet re-checks the updated count per listed id
+/// (`a_duplicate_packet_counts_each_copy_against_the_updated_bound`), and
+/// between the checks only the packet's own commits move the kept count, so
+/// one read answers every id — a packet naming thousands of ids would
+/// otherwise pay the runtime scan and the hidden-set clone per id, on the
+/// frame thread (Q71).
+pub(crate) struct RoomBudget {
+    cap: u64,
+    kept: u64,
+}
+
+impl RoomBudget {
+    /// Takes `count` prims against the budget, refusing and reporting when
+    /// the take would pass the bound. A refusal does not spend the budget:
+    /// a later id in the same packet still sees the prims it kept.
+    pub(crate) fn take(&mut self, count: u64, route: &str) -> bool {
+        if self.kept.saturating_add(count) > self.cap {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                self.cap,
+                self.kept.saturating_add(count),
+                route,
+            );
+            return false;
+        }
+        self.kept = self.kept.saturating_add(count);
+        true
+    }
+}
+
 /// `GroupRotation * OffsetPosition`. Identity rotation leaves the offset.
 fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = rotation;
@@ -1788,21 +1821,20 @@ impl StoredScene {
     /// runtime prims plus those prims pass `region.objects`. A rez adds one
     /// part, so a count of 1 keeps the original reading: refuse once the kept
     /// prims reach the cap. A duplicate counts its whole copy (Q71). Pin8's
-    /// default modules have no prim-limit check. This is the bound.
+    /// default modules have no prim-limit check. This is the bound. A pass
+    /// that lists several ids takes [`Self::room_budget`], so the scan behind
+    /// `live_prim_count` runs once per packet, not once per id.
     pub(crate) fn room_for(&self, count: u64, route: &str) -> bool {
-        let cap = self.object_cap.0.load(Ordering::Relaxed);
-        let kept = self.live_prim_count();
-        if kept.saturating_add(count) > cap {
-            refuse(
-                REGION_OBJECTS,
-                Kind::Hard,
-                cap,
-                kept.saturating_add(count),
-                route,
-            );
-            return false;
+        self.room_budget().take(count, route)
+    }
+
+    /// One [`RoomBudget`] pass: the bound and the kept count, read once for
+    /// the entries that check several listed ids in a single packet.
+    pub(crate) fn room_budget(&self) -> RoomBudget {
+        RoomBudget {
+            cap: self.object_cap.0.load(Ordering::Relaxed),
+            kept: self.live_prim_count(),
         }
-        true
     }
 
     /// `SceneGraph.GetActiveObjectsCount`: the live parts with a physical

@@ -5915,6 +5915,10 @@ impl Scene {
         let create_selected = flags & rez::CREATE_SELECTED != 0;
         let clients = !self.viewers.is_empty();
         let propagate = self.objects.propagate_permissions();
+        // The bound reads once for the packet: between the per-id checks
+        // only this packet's own commits move the kept count, so the budget
+        // spends as the copies commit (Q71).
+        let mut budget = self.objects.room_budget();
         for &local_id in local_ids {
             let Some(facts) = self.objects.describe(local_id) else {
                 continue;
@@ -5938,9 +5942,10 @@ impl Scene {
             // The copy adds one prim per source part, so the bound counts
             // the whole group: a duplicate that would pass it is refused
             // before any local id is drawn (D42, docs/LIMITS.md). The commit
-            // runs per listed id, so a packet naming several groups re-checks
-            // the updated count for each.
-            if !self.objects.room_for(source.len() as u64, "duplicate") {
+            // runs per listed id, so a packet naming several groups checks
+            // the updated count for each — the budget answers from the one
+            // read, spending it per admitted copy.
+            if !budget.take(source.len() as u64, "duplicate") {
                 continue;
             }
             let plan = link::plan_duplicate(
