@@ -846,11 +846,7 @@ impl Physics {
     /// Jolt wakes a sleeping body whose new speed is not near zero. A speed
     /// that is not a number is refused and leaves the last one. False for a
     /// local the scene does not hold.
-    pub fn set_scene_prim_linear(
-        &self,
-        local: u32,
-        linear: [f32; 3],
-    ) -> Result<bool, NativeError> {
+    pub fn set_scene_prim_linear(&self, local: u32, linear: [f32; 3]) -> Result<bool, NativeError> {
         self.with_scene(move |scene| Ok(scene.set_prim_linear(local, linear)))
     }
 

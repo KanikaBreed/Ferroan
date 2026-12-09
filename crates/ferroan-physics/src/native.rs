@@ -80,8 +80,7 @@ use oxijolt_sys::{
     JPH_ActiveEdgeMode_CollideWithAll, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body,
     JPH_Body_GetFriction, JPH_Body_GetID, JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity,
     JPH_Body_GetRestitution, JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic,
-    JPH_Body_IsSensor,
-    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
+    JPH_Body_IsSensor, JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
     JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
     JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
@@ -95,23 +94,22 @@ use oxijolt_sys::{
     JPH_BodyInterface_GetCenterOfMassPosition, JPH_BodyInterface_GetGravityFactor,
     JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetMotionQuality,
     JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetObjectLayer,
-    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation,
-    JPH_BodyInterface_GetShape, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
-    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetFriction,
-    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
-    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
-    JPH_BodyInterface_SetMotionType, JPH_BodyInterface_SetObjectLayer,
-    JPH_BodyInterface_SetRestitution, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
-    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_LockWrite,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
-    JPH_BodyLockWrite, JPH_BodyType_Rigid, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
-    JPH_CollideShapeResult, JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init,
-    JPH_CollisionCollectorType_AllHit, JPH_CollisionCollectorType_AllHitSorted,
-    JPH_CollisionEstimationResult, JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener,
-    JPH_ContactListener_Create,
+    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetShape,
+    JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive, JPH_BodyInterface_IsSensor,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
+    JPH_BodyInterface_SetFriction, JPH_BodyInterface_SetGravityFactor,
+    JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetMotionType,
+    JPH_BodyInterface_SetObjectLayer, JPH_BodyInterface_SetRestitution,
+    JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_LockWrite, JPH_BodyLockInterface_UnlockRead,
+    JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead, JPH_BodyLockWrite, JPH_BodyType_Rigid,
+    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CollideShapeResult,
+    JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init, JPH_CollisionCollectorType_AllHit,
+    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
+    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
     JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
@@ -125,13 +123,13 @@ use oxijolt_sys::{
     JPH_MotionQuality_LinearCast, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
     JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2,
     JPH_NarrowPhaseQuery_CastRay3, JPH_NarrowPhaseQuery_CastShape2,
-    JPH_NarrowPhaseQuery_CollideShape2, JPH_ObjectLayer,
-    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
-    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
-    JPH_PhysicsStepListener_Create, JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
+    JPH_NarrowPhaseQuery_CollideShape2, JPH_ObjectLayer, JPH_ObjectLayerFilter_Create,
+    JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsStepListener, JPH_PhysicsStepListener_Create,
+    JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
     JPH_PhysicsStepListener_SetProcs, JPH_PhysicsStepListenerContext, JPH_PhysicsSystem,
     JPH_PhysicsSystem_AddStepListener, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
     JPH_PhysicsSystem_GetActiveBodies, JPH_PhysicsSystem_GetBodyInterface,
@@ -140,15 +138,14 @@ use oxijolt_sys::{
     JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_RemoveStepListener,
     JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
     JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
-    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RMat4_RotationTranslation,
-    JPH_RayCastResult, JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
+    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RMat4_RotationTranslation, JPH_RayCastResult,
+    JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
     JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
-    JPH_ShapeCastResult, JPH_ShapeCastSettings, JPH_ShapeCastSettings_Init,
-    JPH_Shape_GetCenterOfMass, JPH_Shape_GetInnerRadius, JPH_Shape_GetVolume,
-    JPH_ShapeSettings_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
-    JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator,
-    JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4,
-    JobSystemThreadPoolConfig,
+    JPH_Shape_GetCenterOfMass, JPH_Shape_GetInnerRadius, JPH_Shape_GetVolume, JPH_ShapeCastResult,
+    JPH_ShapeCastSettings, JPH_ShapeCastSettings_Init, JPH_ShapeSettings_Destroy,
+    JPH_SphereShape_Create, JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID,
+    JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
+    JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -1196,7 +1193,10 @@ impl ContactLaw {
     /// already marked, and when the cap is full — a mark past
     /// [`SWEEP_PAIR_CAP`] is counted and not held.
     fn mark_sensor_pair(&self, a: u32, b: u32) -> bool {
-        let mut pairs = self.sensor_pairs.write().unwrap_or_else(PoisonError::into_inner);
+        let mut pairs = self
+            .sensor_pairs
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let key = Self::sensor_pair_key(a, b);
         if pairs.contains(&key) {
             return false;
@@ -1974,9 +1974,8 @@ impl RegionScene {
         // `MaxBodies` table bounds, and the scratch is resized to exactly that
         // many slots before the copy, clamped to the configured count.
         unsafe {
-            let count =
-                JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid)
-                    .min(self.settings.max_bodies);
+            let count = JPH_PhysicsSystem_GetNumActiveBodies(self.system, JPH_BodyType_Rigid)
+                .min(self.settings.max_bodies);
             self.active_ids.clear();
             self.active_ids.resize(count as usize, 0);
             if count > 0 {
@@ -2031,10 +2030,10 @@ impl RegionScene {
                 } else {
                     JPH_Shape_GetInnerRadius(shape)
                 };
-                let travel = (velocity.x * velocity.x + velocity.y * velocity.y
-                    + velocity.z * velocity.z)
-                    .sqrt()
-                    * step_seconds;
+                let travel =
+                    (velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+                        .sqrt()
+                        * step_seconds;
                 let cast = travel > LINEAR_CAST_THRESHOLD * inner;
                 let quality = JPH_BodyInterface_GetMotionQuality(self.bodies, id);
                 if cast == (quality == JPH_MotionQuality_LinearCast) {
@@ -2091,9 +2090,9 @@ impl RegionScene {
                 }
                 let mut velocity = zero_vec();
                 JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
-                let speed = (velocity.x * velocity.x + velocity.y * velocity.y
-                    + velocity.z * velocity.z)
-                    .sqrt();
+                let speed =
+                    (velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z)
+                        .sqrt();
                 if speed * delta_time <= SENSOR_SWEEP_MIN_TRAVEL {
                     continue;
                 }
@@ -2210,9 +2209,12 @@ impl RegionScene {
                 }
                 let mut to = zero_vec();
                 JPH_BodyInterface_GetCenterOfMassPosition(self.bodies, id, &mut to);
-                let path = [to.x - body.from[0], to.y - body.from[1], to.z - body.from[2]];
-                let path_len =
-                    (path[0] * path[0] + path[1] * path[1] + path[2] * path[2]).sqrt();
+                let path = [
+                    to.x - body.from[0],
+                    to.y - body.from[1],
+                    to.z - body.from[2],
+                ];
+                let path_len = (path[0] * path[0] + path[1] * path[1] + path[2] * path[2]).sqrt();
                 if path_len <= SENSOR_SWEEP_MIN_TRAVEL {
                     continue;
                 }
@@ -2223,7 +2225,11 @@ impl RegionScene {
                     w: body.rotation[3],
                 };
                 let mut start = std::mem::MaybeUninit::<JPH_Mat4>::uninit();
-                JPH_RMat4_RotationTranslation(start.as_mut_ptr(), &rotation, &native_vec(body.from));
+                JPH_RMat4_RotationTranslation(
+                    start.as_mut_ptr(),
+                    &rotation,
+                    &native_vec(body.from),
+                );
                 let mut end_quat = identity_quat();
                 JPH_BodyInterface_GetRotation(self.bodies, id, &mut end_quat);
                 let mut end = std::mem::MaybeUninit::<JPH_Mat4>::uninit();
@@ -2274,18 +2280,17 @@ impl RegionScene {
                 }
                 for hit in cast_hits.iter() {
                     let sensor = hit.body;
-                    if sensor == id || end_ids.contains(&sensor) || law.pair_reported(id, sensor)
-                    {
+                    if sensor == id || end_ids.contains(&sensor) || law.pair_reported(id, sensor) {
                         continue;
                     }
                     if JPH_BodyInterface_GetObjectLayer(self.bodies, sensor) != LAYER_SENSOR {
                         continue;
                     }
                     law.note_crossing(id, sensor);
-                    let axis_len =
-                        (hit.axis[0] * hit.axis[0] + hit.axis[1] * hit.axis[1]
-                            + hit.axis[2] * hit.axis[2])
-                            .sqrt();
+                    let axis_len = (hit.axis[0] * hit.axis[0]
+                        + hit.axis[1] * hit.axis[1]
+                        + hit.axis[2] * hit.axis[2])
+                        .sqrt();
                     let normal = if axis_len > 1e-6 {
                         [
                             -hit.axis[0] / axis_len,
@@ -9716,9 +9721,7 @@ mod tests {
                 cur.pos = Some(std::array::from_fn(|axis| {
                     fast_body_hex(
                         case,
-                        words
-                            .next()
-                            .unwrap_or_else(|| panic!("{case}: pos {axis}")),
+                        words.next().unwrap_or_else(|| panic!("{case}: pos {axis}")),
                         "pos",
                     )
                 }));
@@ -9730,9 +9733,7 @@ mod tests {
                 cur.rot = Some(std::array::from_fn(|slot| {
                     fast_body_hex(
                         case,
-                        words
-                            .next()
-                            .unwrap_or_else(|| panic!("{case}: rot {slot}")),
+                        words.next().unwrap_or_else(|| panic!("{case}: rot {slot}")),
                         "rot",
                     )
                 }));
@@ -9744,9 +9745,7 @@ mod tests {
                 cur.vel = Some(std::array::from_fn(|slot| {
                     fast_body_hex(
                         case,
-                        words
-                            .next()
-                            .unwrap_or_else(|| panic!("{case}: vel {slot}")),
+                        words.next().unwrap_or_else(|| panic!("{case}: vel {slot}")),
                         "vel",
                     )
                 }));
@@ -9912,9 +9911,7 @@ mod tests {
             let block = case_block(recording, case);
             let detector = case == "detector";
             let beats: usize = fixture_word(block, "beats").parse().expect("beats");
-            let fast_beat: usize = fixture_word(block, "fast_beat")
-                .parse()
-                .expect("fast beat");
+            let fast_beat: usize = fixture_word(block, "fast_beat").parse().expect("fast beat");
             let slow = hex_f32(fixture_word(block, "slow_speed"));
             let fast = hex_f32(fixture_word(block, "fast_speed"));
             let radius = hex_f32(fixture_word(block, "ball_radius"));
@@ -10038,14 +10035,7 @@ mod tests {
                         from_bits(fixture_bits(block, "phantom_pos")),
                     )
                 } else {
-                    (
-                        [0.0; 3],
-                        [0.0; 3],
-                        [0.0; 3],
-                        [0.0; 3],
-                        [0.0; 3],
-                        [0.0; 3],
-                    )
+                    ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3])
                 };
             // The parser's own asserts (beat order, beat count, the report
             // counts against the headers) run on every host; only linux-x64
@@ -10124,11 +10114,7 @@ mod tests {
                     // state; the ball never sleeps in either run, so the
                     // fold's other two bits stay clear.
                     assert_eq!(want.flags & 2, 0, "{at}: the recorded ball slept");
-                    assert_eq!(
-                        gather.state.active,
-                        want.flags & 1 == 1,
-                        "{at}: awake"
-                    );
+                    assert_eq!(gather.state.active, want.flags & 1 == 1, "{at}: awake");
                     assert_eq!(
                         gather.reports.len(),
                         want.reports.len(),
@@ -10212,7 +10198,11 @@ mod tests {
                 if !detector {
                     // The wall case's first report is that Begin: nothing
                     // else is near the ball before the shot.
-                    assert_eq!(all[0].phase, SceneContactPhase::Begin, "{case}: first phase");
+                    assert_eq!(
+                        all[0].phase,
+                        SceneContactPhase::Begin,
+                        "{case}: first phase"
+                    );
                     assert!(
                         touches(all[0], wall, ball),
                         "{case}: the first pair was [ {:08X} {:08X} ]",
@@ -10270,10 +10260,7 @@ mod tests {
                             .any(|report| touches(report, slab2, ball)),
                         "{case}: the second detector never began"
                     );
-                    assert!(
-                        last.crossings >= 1,
-                        "{case}: the sweep raised no crossing"
-                    );
+                    assert!(last.crossings >= 1, "{case}: the sweep raised no crossing");
                 }
             }
         }
@@ -10419,8 +10406,7 @@ mod tests {
             "the sweep raised no crossing the engine missed"
         );
         let touches = |report: &SceneContactReport, first: u32, second: u32| {
-            (report.a == first && report.b == second)
-                || (report.a == second && report.b == first)
+            (report.a == first && report.b == second) || (report.a == second && report.b == first)
         };
         let zero = 0.0f32.to_bits();
         for report in &reports {
@@ -10478,7 +10464,10 @@ mod tests {
             last_velocity[0] < 0.0,
             "the ball did not turn around at the wall"
         );
-        assert!(max_x <= 130.0 + 0.5, "the ball tunneled the wall to {max_x}");
+        assert!(
+            max_x <= 130.0 + 0.5,
+            "the ball tunneled the wall to {max_x}"
+        );
     }
 
     /// The quiet case proves the two gates on the same drop the watched case
