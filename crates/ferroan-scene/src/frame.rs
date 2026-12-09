@@ -5315,7 +5315,7 @@ impl Scene {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
         }
-        if !self.objects.room_for_rez() {
+        if !self.objects.room_for(1, "rez") {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
         }
@@ -5726,7 +5726,8 @@ impl Scene {
     /// `IsSelected` also holds a group back from the viewer cache, so the copy
     /// takes the selection here. The region's object bound has no C#
     /// counterpart: a refused duplicate copies nothing and reports through the
-    /// diagnostics (docs/found/Q71.md).
+    /// diagnostics, counting the copy's whole prim list against the bound
+    /// (docs/found/Q71.md).
     fn duplicate_objects(
         &self,
         agent: Uuid,
@@ -5761,12 +5762,17 @@ impl Scene {
             if !self.allows_duplicate(agent, local_id, parcel) {
                 continue;
             }
-            if !self.objects.room_for_rez() {
-                continue;
-            }
             let Some(source) = self.live_group_parts(facts.root_local_id) else {
                 continue;
             };
+            // The copy adds one prim per source part, so the bound counts
+            // the whole group: a duplicate that would pass it is refused
+            // before any local id is drawn (D42, docs/LIMITS.md). The commit
+            // runs per listed id, so a packet naming several groups re-checks
+            // the updated count for each.
+            if !self.objects.room_for(source.len() as u64, "duplicate") {
+                continue;
+            }
             let plan = link::plan_duplicate(
                 &source,
                 offset,
@@ -14794,6 +14800,129 @@ mod tests {
         let (_, kills) = wire_fulls_and_kills(&owner_feed);
         assert!(kills.is_empty());
         assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// The region bound counts the copy's whole prim list: a two-prim group
+    /// duplicates only when the room holds both prims. At or below the edge
+    /// the request copies nothing and reports `region.objects` once per
+    /// refusal; at the exact room the whole group lands. The pin's duplicate
+    /// path has no capacity check; this is Ferroan's bound (D42).
+    #[test]
+    fn a_duplicate_at_the_bound_copies_nothing_and_reports() {
+        use crate::objects::MAX_REGION_OBJECTS;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(92);
+        let mut root = link_part(21, owner, [120.0, 128.0, 30.0]);
+        root.link_num = 1;
+        let mut child = link_part(22, owner, [130.0, 128.0, 30.0]);
+        child.link_num = 2;
+        child.offset = [10.0, 0.0, 0.0];
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 2);
+
+        // No room at all: the copy is refused before any local id is drawn.
+        frame.objects.set_object_cap(kept);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(frame.objects.runtime_ids().is_empty());
+        let refused = crate::parcels::limit_hits("region.objects", "refuse");
+        assert!(refused > before);
+
+        // One prim of room still cannot take the two-prim copy.
+        frame.objects.set_object_cap(kept + 1);
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(frame.objects.runtime_ids().is_empty());
+        let refused_again = crate::parcels::limit_hits("region.objects", "refuse");
+        assert!(refused_again > refused);
+
+        // The exact room takes the whole group, and reports nothing new.
+        frame.objects.set_object_cap(kept + 2);
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(frame.objects.runtime_ids().len(), 2);
+        assert_eq!(
+            crate::parcels::limit_hits("region.objects", "refuse"),
+            refused_again
+        );
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// One packet naming two groups counts each copy against the updated
+    /// total: the first copy takes the last prim of the room, and the second
+    /// is refused and reported with the kept count one prim over the cap.
+    #[test]
+    fn a_duplicate_packet_counts_each_copy_against_the_updated_bound() {
+        use crate::objects::MAX_REGION_OBJECTS;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(93);
+        let first = link_part(31, owner, [120.0, 128.0, 30.0]);
+        let second = link_part(32, owner, [124.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let first_id = frame.stored_groups()[0].parts[0].local_id;
+        let second_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 2);
+
+        // Room for exactly one of the two copies.
+        frame.objects.set_object_cap(kept + 1);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![first_id, second_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 1);
+        // The survivor is the first source's copy: its root sits at the first
+        // position plus the offset, not the second's.
+        let survivor = frame.objects.view(runtime[0]).expect("copy").part;
+        assert_eq!(survivor.group_position, [123.0, 128.0, 30.0]);
+        assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
     }
 
     /// A stranger holding transferable copy duplicates into their own object:

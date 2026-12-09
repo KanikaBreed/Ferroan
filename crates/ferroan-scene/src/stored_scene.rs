@@ -1744,18 +1744,21 @@ impl StoredScene {
         }
     }
 
-    /// Refuse a rez once stored plus runtime prims reach `region.objects`.
-    /// Pin8's default modules have no prim-limit check. This is the bound.
-    pub(crate) fn room_for_rez(&self) -> bool {
+    /// Refuse an operation that would add `count` prims once stored plus
+    /// runtime prims plus those prims pass `region.objects`. A rez adds one
+    /// part, so a count of 1 keeps the original reading: refuse once the kept
+    /// prims reach the cap. A duplicate counts its whole copy (Q71). Pin8's
+    /// default modules have no prim-limit check. This is the bound.
+    pub(crate) fn room_for(&self, count: u64, route: &str) -> bool {
         let cap = self.object_cap.0.load(Ordering::Relaxed);
         let kept = self.live_prim_count();
-        if kept >= cap {
+        if kept.saturating_add(count) > cap {
             refuse(
                 REGION_OBJECTS,
                 Kind::Hard,
                 cap,
-                kept.saturating_add(1),
-                "rez",
+                kept.saturating_add(count),
+                route,
             );
             return false;
         }
