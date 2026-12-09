@@ -9823,9 +9823,17 @@ mod tests {
     /// nothing and counts one refusal; every marker fits the default body
     /// table, so this bound is the character one and not the body one;
     /// removal frees the slot, so the bound counts live characters, not
-    /// arrivals.
+    /// arrivals. The test drives the literal the `physics.scene-characters`
+    /// row states (256 live characters), not the constant under test, and
+    /// ties the constant to that literal: a change to `REGION_MAX_CHARACTERS`
+    /// or to the documented bound fails here instead of drifting silently.
     #[test]
     fn characters_past_the_bound_are_refused() {
+        assert_eq!(
+            super::REGION_MAX_CHARACTERS,
+            256,
+            "the constant is the bound docs/LIMITS.md states"
+        );
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let config = ferroan_config::Config::parse(
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
@@ -9849,7 +9857,7 @@ mod tests {
             user_data: 7,
         };
         let mut handles = Vec::new();
-        for index in 0..super::REGION_MAX_CHARACTERS {
+        for index in 0..256 {
             let position = [
                 8.0 + 6.0 * (index % 16) as f32,
                 8.0 + 6.0 * (index / 16) as f32,
@@ -9862,7 +9870,7 @@ mod tests {
             );
         }
         let states = physics.scene_character_states().expect("states");
-        assert_eq!(states.len(), super::REGION_MAX_CHARACTERS);
+        assert_eq!(states.len(), 256);
         assert!(
             states.iter().all(|state| state.marker_body != 0),
             "every marker fits the default body table"
@@ -9876,7 +9884,7 @@ mod tests {
         );
         assert_eq!(
             physics.scene_character_states().expect("states").len(),
-            super::REGION_MAX_CHARACTERS,
+            256,
             "nothing is stored past the bound"
         );
         assert_eq!(
@@ -9890,10 +9898,7 @@ mod tests {
         physics
             .add_scene_character(descriptor([8.0, 8.0, 30.0]))
             .expect("re-add");
-        assert_eq!(
-            physics.scene_character_states().expect("states").len(),
-            super::REGION_MAX_CHARACTERS
-        );
+        assert_eq!(physics.scene_character_states().expect("states").len(), 256);
     }
 
     /// The flying branch (4148-4164): full 3D control, ground gravity
