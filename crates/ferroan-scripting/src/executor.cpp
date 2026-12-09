@@ -37,6 +37,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -310,8 +311,9 @@ int ll_get_region_time_dilation(lua_State *L) {
 }
 
 // ---------------------------------------------------------------------------
-// The JSON getters of P4.F2.6 (Q360): llJsonGetValue, llJsonValueType and
-// llJson2List, on the ll and llcompat tables. The logic is Rust, in
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361): llJsonGetValue,
+// llJsonValueType and llJson2List, and llJsonSetValue and llList2Json, on the
+// ll and llcompat tables. The logic is Rust, in
 // crates/ferroan-scripting/src/json.rs; the declarations and the
 // trampolines below are the D123 boundary that marshals the Lua values. The
 // ids, the kind and tag codes and the status codes match the constants in
@@ -321,30 +323,52 @@ int ll_get_region_time_dilation(lua_State *L) {
 // The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
 // in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llJsonGetValue
 // at 17770-17783, llJsonValueType at 17785-17798, the shared TryJsonFind at
-// 17802-17821 and llJson2List at 18210-18229. The C# sources are not copied.
+// 17802-17821, llJson2List at 18210-18229, llJsonSetValue at 17885-17905 and
+// llList2Json at 18133-18167. The C# sources are not copied.
 //
 // A list is read the way the engine's own list functions read one (lll.cpp):
 // lua_objlen is the public form of the luaH_getn that GetListLength uses, and
 // lua_rawgeti moves array elements without touching the rest of the table
 // (Q359's precedent). luaSL_lsl_type names the element kind: an integer is
 // read with lua_tointegerx (the LSL VM stores one as LUA_TINTEGER, llsl.cpp
-// 202-233), a string with lua_tolstring, and every other kind — a float, a
-// key, a vector, a rotation, a list, a null, an error — matches neither of
-// the pin's `seg is int` and `seg is string` arms and becomes an element
-// that matches nothing.
+// 202-233), a string with lua_tolstring, a float with lua_tonumberx narrowed
+// to f32 (the VM stores an LSL float as one widened to a lua_Number), a
+// vector with luaL_checkvector and a rotation with luaSL_checkquaternion.
+//
+// A key goes across as its text: the pin's lists hold keys as strings
+// (LSLSystemAPI.cs 16128-16129, "Keys are strings in Phlox's lists: a string
+// that parses as a UUID reports TYPE_KEY"), so the pin's `seg is string` and
+// `is string key` arms read a key specifier and a key element as that string.
+// The engine holds a key as its UUID object, so the shim renders it through
+// the engine's own element-to-string cast (lsl_cast_list_elem — the call
+// _list_accessor_helper in lll.cpp 176-181 makes) and passes the text. A
+// nested list and an error element of llList2Json go through the same cast:
+// the pin renders them through its GetLSLStringItem, and the renderings agree
+// for the join but not for nesting (docs/found/Q361.md records the
+// divergence). Every other kind — a vector, a rotation, a list, a null as a
+// specifier — matches neither of the pin's arms and becomes an element that
+// matches nothing (the getter) or has no text to render (the setter).
 //
 // The text arguments keep their bytes as the engine holds them: a string a
 // script built from raw UTF-16 arrives as the invalid UTF-8 those code units
 // encode to, and the Rust boundary decodes it back the way the runtime's
-// transcode does (json.rs's transcode, FIX 4). A throw raises the runtime's
-// exact message, which stops the script the way the pin's kill stops it.
+// transcode does (json.rs's transcode, FIX 4). A getter's throw raises the
+// runtime's exact message, which stops the script the way the pin's kill
+// stops it; a setter never throws — the pin's bare catch answers the same
+// text with JSON_INVALID — and its text arguments are bounded at the same
+// byte budget the document parse uses before they are copied.
 // ---------------------------------------------------------------------------
 
-/// The specifier kinds, matching `JSON_SPEC_*` in executor.rs.
+/// The specifier kinds, matching `JSON_SPEC_*` in executor.rs. A float
+/// arrives as `FERROAN_JSON_SPEC_FLOAT` with its f32 bits in `float_bits`:
+/// the getter maps it to `Other` (the pin's `seg is int` and `seg is string`
+/// arms both miss it), and the setter reads its invariant text as an index or
+/// a member name (17924, 17962).
 enum : int32_t {
     FERROAN_JSON_SPEC_INT = 0,
     FERROAN_JSON_SPEC_STR = 1,
     FERROAN_JSON_SPEC_OTHER = 2,
+    FERROAN_JSON_SPEC_FLOAT = 3,
 };
 
 /// The function ids, matching `JSON_GET_*` in executor.rs.
@@ -369,9 +393,14 @@ enum : int32_t {
 };
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.rs.
+/// `int_value` carries an integer, `float_bits` the f32 bits of a float, and
+/// a `FERROAN_JSON_SPEC_STR` element's `str` and `str_len` name the bytes the
+/// shim read off the Lua stack or the engine's cast rendered for a key; the
+/// bytes live for the call either way.
 struct FerroanJsonSpecifier {
     int32_t kind;
     int32_t int_value;
+    uint32_t float_bits;
     const uint8_t *str;
     size_t str_len;
 };
@@ -397,6 +426,32 @@ struct FerroanJsonList {
     size_t strings_cap;
 };
 
+/// The value kinds an `llList2Json` element carries, matching
+/// `JSON_LIST_*` in executor.rs.
+enum : int32_t {
+    FERROAN_JSON_LIST_INT = 0,
+    FERROAN_JSON_LIST_FLOAT = 1,
+    FERROAN_JSON_LIST_STR = 2,
+    FERROAN_JSON_LIST_RENDERED = 3,
+    FERROAN_JSON_LIST_VECTOR = 4,
+    FERROAN_JSON_LIST_QUATERNION = 5,
+    FERROAN_JSON_LIST_NULL = 6,
+};
+
+/// One `llList2Json` value element, mirroring `FerroanJsonListValue` in
+/// executor.rs. `int_value` carries an integer, `float_value` a float,
+/// `components` a vector (its first three) or a rotation (all four), and a
+/// `FERROAN_JSON_LIST_STR` or `FERROAN_JSON_LIST_RENDERED` element's `str`
+/// and `str_len` name the bytes the shim read or the cast rendered.
+struct FerroanJsonListValue {
+    int32_t tag;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *str;
+    size_t str_len;
+};
+
 extern "C" {
 /// One getter call. The Rust side reads the text and the specifier blocks for
 /// the duration of the call and writes at most one result. A string result is
@@ -410,17 +465,59 @@ int32_t ferroan_json_get(int32_t func, const uint8_t *json, size_t json_len,
 /// its text in `err`.
 int32_t ferroan_json_2_list(const uint8_t *json, size_t json_len, FerroanJsonList **out, char *err,
                             size_t err_cap);
-/// Frees a string block a getter call wrote. A null pointer does nothing.
+/// `llJsonSetValue`. `has_value` is 0 for the pin's null value (which writes
+/// `null`) and 1 with `value` naming `value_len` bytes otherwise. The result
+/// is a string block like the getter's; the setter never throws, so a status
+/// other than `FERROAN_JSON_OK_STR` is an internal error carrying its text in
+/// `err`.
+int32_t ferroan_json_set(const uint8_t *json, size_t json_len,
+                         const FerroanJsonSpecifier *specs, int32_t spec_count, int32_t has_value,
+                         const uint8_t *value, size_t value_len, uint8_t **out, size_t *out_len,
+                         size_t *out_cap, char *err, size_t err_cap);
+/// `llList2Json`. `has_list` is 0 for the pin's null list (which is
+/// `JSON_INVALID`) and 1 with `values` naming `value_count` blocks otherwise.
+/// The result is a string block like the getter's; this entry never throws.
+int32_t ferroan_json_list2json(const uint8_t *kind, size_t kind_len,
+                               const FerroanJsonListValue *values, int32_t value_count,
+                               int32_t has_list, uint8_t **out, size_t *out_len, size_t *out_cap,
+                               char *err, size_t err_cap);
+/// Frees a string block a getter or setter call wrote. A null pointer does
+/// nothing.
 void ferroan_json_free_string(uint8_t *ptr, size_t len, size_t cap);
 /// Frees an element block a list call wrote. A null pointer does nothing.
 void ferroan_json_list_free(FerroanJsonList *list);
 }
 
+// Render the stack top through the engine's own element-to-string cast: push
+// the cast function (lsl_cast_list_elem, _lsl_cast_internal with in_list,
+// neg_zero and nil_as_default as lll.cpp's helper sets them), move the value
+// below it, push the target type, and lua_call(2, 1) — the call
+// _list_accessor_helper makes (lll.cpp 176-181). The result stays on the
+// stack: the text when the cast answered one, nil when it refused (a failed
+// cast; the engine's helper defaults nil to "", llsl.cpp's lsl_list_to_string
+// raises for a nested list it cannot render). The caller reads the bytes and
+// pops the result.
+const char *cast_to_string(lua_State *L, size_t *len) {
+    luaL_checkstack(L, 3, "json cast");
+    lua_pushcfunction(L, lsl_cast_list_elem, "lsl_cast_list_elem");
+    lua_insert(L, -2);
+    luaSL_pushinteger(L, LSLIType::LST_STRING);
+    lua_call(L, 2, 1);
+    if (lua_type(L, -1) != LUA_TSTRING) {
+        return nullptr;
+    }
+    return lua_tolstring(L, -1, len);
+}
+
 // Read the specifier list into the flat block the Rust call takes. A missing
 // or nil list is empty — an LSL script cannot build one, and an SLua call
 // that passes one gets the empty-path answer. A non-table is the caller's
-// error to raise.
-void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out) {
+// error to raise. A key renders through the engine's cast into `rendered`,
+// whose deque keeps the bytes alive: the cast's text is a new string the
+// stack no longer references, and a slot may point into it for the whole
+// call. A deque reference stays valid when later elements are added.
+void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out,
+                        std::deque<std::string> &rendered) {
     if (lua_isnoneornil(L, index)) {
         return;
     }
@@ -430,20 +527,45 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
         return;
     }
     out.resize(static_cast<size_t>(len));
-    luaL_checkstack(L, 3, "llJsonGetValue specifiers");
+    luaL_checkstack(L, 3, "llJsonSetValue specifiers");
     for (int i = 0; i < len; i++) {
         lua_rawgeti(L, index, i + 1);
         uint8_t type = luaSL_lsl_type(L, -1);
         FerroanJsonSpecifier &slot = out[static_cast<size_t>(i)];
         if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
             lua_Integer value = lua_tointegerx(L, -1, nullptr);
-            slot = {FERROAN_JSON_SPEC_INT, static_cast<int32_t>(value), nullptr, 0};
+            slot = {FERROAN_JSON_SPEC_INT, static_cast<int32_t>(value), 0, nullptr, 0};
         } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
             size_t str_len = 0;
             const char *str = lua_tolstring(L, -1, &str_len);
-            slot = {FERROAN_JSON_SPEC_STR, 0, reinterpret_cast<const uint8_t *>(str), str_len};
+            slot = {FERROAN_JSON_SPEC_STR, 0, 0, reinterpret_cast<const uint8_t *>(str), str_len};
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact. The getter maps this kind to `Other`,
+            // as the pin's arms miss a float; the setter reads its text.
+            double value = lua_tonumberx(L, -1, nullptr);
+            float narrow = static_cast<float>(value);
+            uint32_t bits;
+            std::memcpy(&bits, &narrow, sizeof(bits));
+            slot = {FERROAN_JSON_SPEC_FLOAT, 0, bits, nullptr, 0};
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
+            // The pin's lists hold keys as strings (16128-16129), so the
+            // specifier reads as that string; the engine holds the UUID
+            // object and the cast renders its text. The cast consumes the
+            // element and leaves its result on the stack, which the pop below
+            // removes in either case.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            if (str != nullptr) {
+                rendered.emplace_back(str, str_len);
+                const std::string &kept = rendered.back();
+                slot = {FERROAN_JSON_SPEC_STR, 0, 0,
+                        reinterpret_cast<const uint8_t *>(kept.data()), kept.size()};
+            } else {
+                slot = {FERROAN_JSON_SPEC_OTHER, 0, 0, nullptr, 0};
+            }
         } else {
-            slot = {FERROAN_JSON_SPEC_OTHER, 0, nullptr, 0};
+            slot = {FERROAN_JSON_SPEC_OTHER, 0, 0, nullptr, 0};
         }
         lua_pop(L, 1);
     }
@@ -461,7 +583,8 @@ int json_get_invoke(lua_State *L, int32_t func) {
     size_t json_len = 0;
     const char *json = lua_tolstring(L, 1, &json_len);
     std::vector<FerroanJsonSpecifier> specs;
-    marshal_specifiers(L, 2, specs);
+    std::deque<std::string> rendered;
+    marshal_specifiers(L, 2, specs, rendered);
     uint8_t *out = nullptr;
     size_t out_len = 0;
     size_t out_cap = 0;
@@ -544,6 +667,186 @@ int ll_json_2_list(lua_State *L) {
     return 0;
 }
 
+// Read the llList2Json value list into the flat block the Rust call takes. A
+// missing or nil list leaves the block empty and `has_list` reports nil, so
+// the Rust side answers the pin's null list (JSON_INVALID, 18135); a non-table
+// is the caller's error to raise. A key reads as its cast text under the
+// STRING tag — the pin's lists hold keys as strings (16128-16129), so its
+// `o is string` arm and its strided key check read one as a string. A nested
+// list and an error element go through the same cast under the RENDERED tag:
+// the pin renders them through GetLSLStringItem (LSLList.cs 437-464) and
+// quotes the text; the renderings agree for the join but not for nesting (a
+// nested list past what the cast renders raises a Lua error here where
+// Phlox's nested LSLList.ToString() would not — docs/found/Q361.md). A failed
+// cast answers nil and the engine's helper defaults it to "" (lll.cpp
+// 187-190), as this does. The cast texts live in `rendered`, whose deque
+// keeps them alive for the call.
+void marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &out, int *has_list,
+                    std::deque<std::string> &rendered) {
+    *has_list = 0;
+    if (lua_isnoneornil(L, index)) {
+        return;
+    }
+    *has_list = 1;
+    luaL_checktype(L, index, LUA_TTABLE);
+    int len = lua_objlen(L, index);
+    if (len <= 0) {
+        return;
+    }
+    out.resize(static_cast<size_t>(len));
+    luaL_checkstack(L, 4, "llList2Json values");
+    for (int i = 0; i < len; i++) {
+        lua_rawgeti(L, index, i + 1);
+        uint8_t type = luaSL_lsl_type(L, -1);
+        FerroanJsonListValue slot = {};
+        switch (type) {
+        case static_cast<uint8_t>(LSLIType::LST_INTEGER): {
+            lua_Integer value = lua_tointegerx(L, -1, nullptr);
+            slot.tag = FERROAN_JSON_LIST_INT;
+            slot.int_value = static_cast<int32_t>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT): {
+            // The VM stores an LSL float as one f32 widened to a lua_Number;
+            // narrowing back is exact.
+            double value = lua_tonumberx(L, -1, nullptr);
+            slot.tag = FERROAN_JSON_LIST_FLOAT;
+            slot.float_value = static_cast<float>(value);
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_STRING): {
+            size_t str_len = 0;
+            const char *str = lua_tolstring(L, -1, &str_len);
+            slot.tag = FERROAN_JSON_LIST_STR;
+            slot.str = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_VECTOR): {
+            const float *vector = luaL_checkvector(L, -1);
+            slot.tag = FERROAN_JSON_LIST_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                slot.components[k] = vector[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_QUATERNION): {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.tag = FERROAN_JSON_LIST_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                slot.components[k] = quaternion[k];
+            }
+            break;
+        }
+        case static_cast<uint8_t>(LSLIType::LST_KEY):
+        case static_cast<uint8_t>(LSLIType::LST_LIST):
+        case static_cast<uint8_t>(LSLIType::LST_ERROR): {
+            // The cast consumes the element and leaves its result on the
+            // stack, which the pop below removes in either case.
+            size_t str_len = 0;
+            const char *str = cast_to_string(L, &str_len);
+            if (str != nullptr) {
+                rendered.emplace_back(str, str_len);
+                const std::string &kept = rendered.back();
+                slot.tag = type == static_cast<uint8_t>(LSLIType::LST_KEY)
+                               ? FERROAN_JSON_LIST_STR
+                               : FERROAN_JSON_LIST_RENDERED;
+                slot.str = reinterpret_cast<const uint8_t *>(kept.data());
+                slot.str_len = kept.size();
+            } else {
+                slot.tag = FERROAN_JSON_LIST_RENDERED;
+            }
+            break;
+        }
+        default:
+            // LST_NULL, and any kind the switch cannot name: the pin's null
+            // element writes null (18172).
+            slot.tag = FERROAN_JSON_LIST_NULL;
+            break;
+        }
+        lua_pop(L, 1);
+        out[static_cast<size_t>(i)] = slot;
+    }
+}
+
+// llJsonSetValue: read the document, the specifier list and the value, run
+// the Rust setter, push the result. A nil value is the pin's null value,
+// which writes `null` (17994). The setter never throws — the pin's bare catch
+// (17904) answers JSON_INVALID for everything — so a status other than OK is
+// an internal error. The result block is freed after the push copied its
+// bytes; the Lua string owns its own copy.
+int ll_json_set_value(lua_State *L) {
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s", "llJsonSetValue: expected a string");
+    }
+    size_t json_len = 0;
+    const char *json = lua_tolstring(L, 1, &json_len);
+    std::vector<FerroanJsonSpecifier> specs;
+    std::deque<std::string> rendered;
+    marshal_specifiers(L, 2, specs, rendered);
+    int32_t has_value = 0;
+    const char *value = nullptr;
+    size_t value_len = 0;
+    if (!lua_isnoneornil(L, 3)) {
+        if (lua_type(L, 3) != LUA_TSTRING) {
+            luaL_error(L, "%s", "llJsonSetValue: expected a string");
+        }
+        has_value = 1;
+        value = lua_tolstring(L, 3, &value_len);
+    }
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_json_set(json != nullptr ? reinterpret_cast<const uint8_t *>(json)
+                                                      : nullptr,
+                                      json_len, specs.empty() ? nullptr : specs.data(),
+                                      static_cast<int32_t>(specs.size()), has_value,
+                                      value != nullptr ? reinterpret_cast<const uint8_t *>(value)
+                                                       : nullptr,
+                                      value_len, &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_JSON_OK_STR) {
+        // `lua_pushlstring` returns void in this build; the push cannot fail
+        // here because a string this long is already inside the byte cap.
+        lua_pushlstring(L, reinterpret_cast<const char *>(out), out_len);
+        ferroan_json_free_string(out, out_len, out_cap);
+        return 1;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "llJsonSetValue failed");
+    return 0;
+}
+
+// llList2Json: read the type and the value list, run the Rust builder, push
+// the result. The builder never throws (18166).
+int ll_list2_json(lua_State *L) {
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "%s", "llList2Json: expected a string");
+    }
+    size_t kind_len = 0;
+    const char *kind = lua_tolstring(L, 1, &kind_len);
+    std::vector<FerroanJsonListValue> values;
+    std::deque<std::string> rendered;
+    int has_list = 0;
+    marshal_values(L, 2, values, &has_list, rendered);
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    int32_t status = ferroan_json_list2json(
+        kind != nullptr ? reinterpret_cast<const uint8_t *>(kind) : nullptr, kind_len,
+        values.empty() ? nullptr : values.data(), static_cast<int32_t>(values.size()), has_list,
+        &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_JSON_OK_STR) {
+        lua_pushlstring(L, reinterpret_cast<const char *>(out), out_len);
+        ferroan_json_free_string(out, out_len, out_cap);
+        return 1;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "llList2Json failed");
+    return 0;
+}
+
 void register_json(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -553,17 +856,25 @@ void register_json(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "JsonValueType");
         lua_pushcfunction(L, ll_json_2_list, "Json2List");
         lua_rawsetfield(L, -2, "Json2List");
+        // The setters of P4.F2.7 (Q361), under the names the LSL compiler
+        // imports the builtin calls under (builtins.txt 252, 281: the "ll"
+        // prefix chopped, LSLCompiler.cpp).
+        lua_pushcfunction(L, ll_json_set_value, "JsonSetValue");
+        lua_rawsetfield(L, -2, "JsonSetValue");
+        lua_pushcfunction(L, ll_list2_json, "List2Json");
+        lua_rawsetfield(L, -2, "List2Json");
     }
     lua_pop(L, 1);
 }
 
-// The three JSON getters of P4.F2.6 (Q360) on both builtin tables, the names
-// the LSL compiler imports the builtin calls under (LSLCompiler.cpp
-// 1694-1701, 2066-2071). Every environment that runs a user script installs
-// them from here, so a getter resolves the same way in the default-script
-// run, in the scheduled and quanta runs and in the region start. The
-// memory-only environment stays without them: no user script runs in it, the
-// same rule the Q335 math registration follows for the math tables.
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361) on both builtin
+// tables, the names the LSL compiler imports the builtin calls under
+// (LSLCompiler.cpp 1694-1701, 2066-2071). Every environment that runs a user
+// script installs them from here, so a function resolves the same way in the
+// default-script run, in the scheduled and quanta runs and in the region
+// start. The memory-only environment stays without them: no user script runs
+// in it, the same rule the Q335 math registration follows for the math
+// tables.
 void populate_json(lua_State *L) {
     register_json(L, "ll");
     register_json(L, "llcompat");

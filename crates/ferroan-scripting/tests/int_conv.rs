@@ -227,11 +227,12 @@ fn the_int_cases_match_the_phlox_recording() {
     let json = include_str!("../../../fixtures/script-oracle/json.txt");
     let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
     let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
+    let json_set = include_str!("../../../fixtures/script-oracle/json-set.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{reset}{permissions}{text}{int_kill}{json}{json_get}{json_list}"
+                "{defaults}{flood}{reset}{permissions}{text}{int_kill}{json}{json_get}{json_list}{json_set}"
             )
             .as_bytes()
         ),

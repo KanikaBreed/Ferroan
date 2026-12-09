@@ -31,7 +31,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_JSON_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS,
+    drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1321,11 +1322,17 @@ struct FerroanRegion {
 }
 
 // ---------------------------------------------------------------------------
-// The JSON getters of P4.F2.6 (Q360). The logic is Rust, in the `json`
-// module; the shim in executor.cpp marshals the Lua values and calls the
-// entries below. The ids, the kind and tag codes and the status codes match
-// the `FERROAN_JSON_*` constants in that file, and the three structs mirror
-// the C structs there field for field.
+// The JSON functions of P4.F2.6 (Q360) and P4.F2.7 (Q361). The logic is Rust,
+// in the `json` module; the shim in executor.cpp marshals the Lua values and
+// calls the entries below. The ids, the kind and tag codes and the status
+// codes match the `FERROAN_JSON_*` constants in that file, and the structs
+// mirror the C structs there field for field.
+//
+// The getters stop a script on text the runtime cannot transcode; the setters
+// never throw — the pin's bare catch (LSLSystemAPI.cs 17904, 18166) answers
+// the same text with `JSON_INVALID` — and they bound every text argument at
+// [`crate::json::JSON_BUDGET`] before the boundary copies it, the same budget
+// the document parse uses (docs/LIMITS.md, `script.json-bytes`).
 // ---------------------------------------------------------------------------
 
 /// The function ids, matching `FERROAN_JSON_GET_*` in executor.cpp.
@@ -1333,8 +1340,11 @@ const JSON_GET_VALUE: c_int = 0;
 const JSON_GET_VALUE_TYPE: c_int = 1;
 
 /// The specifier kinds the shim reports, matching `FERROAN_JSON_SPEC_*`.
+/// Kind 2 (`FERROAN_JSON_SPEC_OTHER`, every element the shim cannot name) is
+/// the `_` arm of both mappings, so no Rust constant names it.
 const JSON_SPEC_INT: c_int = 0;
 const JSON_SPEC_STR: c_int = 1;
+const JSON_SPEC_FLOAT: c_int = 3;
 
 /// The statuses the entries below return, matching `FERROAN_JSON_OK_*`.
 const JSON_OK_STR: c_int = 0;
@@ -1348,12 +1358,15 @@ const JSON_ELEMENT_FLOAT: c_int = 1;
 const JSON_ELEMENT_STR: c_int = 2;
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.cpp.
-/// A `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the
-/// shim read off the Lua stack; they are valid for the call.
+/// `int_value` carries a `JSON_SPEC_INT` element, `float_bits` the f32 bits
+/// of a `JSON_SPEC_FLOAT` element, and a `JSON_SPEC_STR` element's `str_ptr`
+/// and `str_len` name the bytes the shim read off the Lua stack or the
+/// engine's cast rendered for a key; they are valid for the call.
 #[repr(C)]
 pub struct FerroanJsonSpecifier {
     pub kind: c_int,
     pub int_value: c_int,
+    pub float_bits: u32,
     pub str_ptr: *const u8,
     pub str_len: usize,
 }
@@ -1381,6 +1394,34 @@ pub struct FerroanJsonList {
     pub strings: *const u8,
     pub strings_len: usize,
     pub strings_cap: usize,
+}
+
+/// The value kinds an `llList2Json` element carries, matching
+/// `FERROAN_JSON_LIST_*` in executor.cpp.
+const JSON_LIST_INT: c_int = 0;
+const JSON_LIST_FLOAT: c_int = 1;
+const JSON_LIST_STR: c_int = 2;
+const JSON_LIST_RENDERED: c_int = 3;
+const JSON_LIST_VECTOR: c_int = 4;
+const JSON_LIST_QUATERNION: c_int = 5;
+const JSON_LIST_NULL: c_int = 6;
+
+/// One `llList2Json` value element, mirroring `FerroanJsonListValue` in
+/// executor.cpp. `int_value` carries a `JSON_LIST_INT` element,
+/// `float_value` a `JSON_LIST_FLOAT` element, `components` a
+/// `JSON_LIST_VECTOR` element (its first three) or a
+/// `JSON_LIST_QUATERNION` element (all four), and a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` element's `str_ptr` and `str_len` name the bytes the
+/// shim read off the Lua stack or the engine's cast rendered for a key, a
+/// list or an error; they are valid for the call.
+#[repr(C)]
+pub struct FerroanJsonListValue {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
 }
 
 fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
@@ -1494,9 +1535,14 @@ pub unsafe extern "C" fn ferroan_json_get(
                 Some(key) => specifiers.push(crate::json::Specifier::Key(key)),
                 None => specifiers.push(crate::json::Specifier::Other),
             },
-            // A float, a key, a vector, a rotation, a list, a null or an
-            // error: the pin's `seg is int` and `seg is string` arms both
-            // miss, and the find fails (17808-17818).
+            // A float, and every element the shim cannot name — a vector, a
+            // rotation, a list, a null, an error: the pin's `seg is int` and
+            // `seg is string` arms both miss, and the find fails
+            // (17808-17818). A key never lands here: the pin's lists hold
+            // keys as strings (16127-16129), so the shim renders the key's
+            // cast text as `JSON_SPEC_STR` above, and the pin's string arm
+            // reads it as that text. The setter reads a float's own kind (its
+            // invariant text, 17924); the getter keeps Q360's `Other`.
             _ => specifiers.push(crate::json::Specifier::Other),
         }
     }
@@ -1672,6 +1718,283 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
             list.strings_cap,
         ));
     }
+}
+
+/// Write a string result as the heap block the shim frees with
+/// [`ferroan_json_free_string`] after its push copied the bytes.
+fn write_json_out(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    value: String,
+) -> c_int {
+    let mut block = std::mem::ManuallyDrop::new(value.into_bytes());
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return, and frees the block with `ferroan_json_free_string`
+    // using the length and capacity this writes.
+    unsafe {
+        *out = block.as_mut_ptr();
+        *out_len = block.len();
+        *out_cap = block.capacity();
+    }
+    JSON_OK_STR
+}
+
+/// The [`crate::json::JSON_INVALID`] result. The setters answer the texts the
+/// boundary refuses with it, never with a throw.
+fn write_json_invalid(out: *mut *mut u8, out_len: *mut usize, out_cap: *mut usize) -> c_int {
+    write_json_out(out, out_len, out_cap, crate::json::JSON_INVALID.to_owned())
+}
+
+/// Refuse a script-supplied text longer than [`crate::json::JSON_BUDGET`]
+/// before the boundary copies it — the same budget the document parse uses,
+/// and the same `script.json-bytes` readout (docs/LIMITS.md). `Some` when the
+/// length is inside the budget.
+fn json_bound_len(bytes: &[u8]) -> Option<u64> {
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if len > crate::json::JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            crate::json::JSON_BUDGET,
+            len,
+            "script.json",
+        );
+        None
+    } else {
+        Some(len)
+    }
+}
+
+/// `llJsonSetValue`: running [`crate::json::json_set_value`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. The setter never throws: a document the boundary
+/// cannot transcode, a value past the budget or one the boundary cannot
+/// transcode, and a specifier key that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (17904)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `specs` names `spec_count`
+/// specifier blocks the shim built for the call, each filled per the struct's
+/// contract; a `JSON_SPEC_STR` block's bytes are valid for the call.
+/// `has_value` is 0 or 1; when it is 1, `value` names `value_len` bytes with
+/// the same null rule. `out`, `out_len` and `out_cap` are writable, and `err`
+/// names `err_cap` writable bytes. None of the pointers are kept past the
+/// call except the block written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_set(
+    json: *const u8,
+    json_len: usize,
+    specs: *const FerroanJsonSpecifier,
+    spec_count: c_int,
+    has_value: c_int,
+    value: *const u8,
+    value_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if spec_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative specifier count");
+        return JSON_INTERNAL;
+    }
+    if has_value != 0 && has_value != 1 {
+        write_json_err(err, err_cap, "json call with a malformed value flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
+    if specs.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without specifier blocks");
+        return JSON_INTERNAL;
+    }
+    let json = json_bytes(json, json_len);
+    let value = json_bytes(value, value_len);
+    // A document the runtime cannot transcode is JSON_INVALID here, where a
+    // getter stops the script: the pin's Parse throws the runtime's
+    // ArgumentException on a raw document and the bare catch (17904) answers
+    // JSON_INVALID (probe F).
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(_) => return write_json_invalid(out, out_len, out_cap),
+    };
+    // The specifier keys are bounded and transcoded before they are copied.
+    // A key past the budget or one the runtime cannot transcode becomes
+    // `Other`, which fails the set where the pin would have keyed the member
+    // with its rendering (a documented divergence, docs/found/Q361.md).
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
+        let spec = unsafe { &*specs.add(index) };
+        if spec.kind == JSON_SPEC_STR {
+            let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            keys.push(match json_bound_len(bytes) {
+                Some(_) => crate::json::transcode(bytes)
+                    .ok()
+                    .map(|text| text.into_owned()),
+                None => None,
+            });
+        } else {
+            keys.push(None);
+        }
+    }
+    let mut specifiers: Vec<crate::json::SetSpecifier<'_>> = Vec::with_capacity(count);
+    for (index, key) in keys.iter().enumerate() {
+        // SAFETY: the same `spec_count` blocks, read again.
+        let spec = unsafe { &*specs.add(index) };
+        match spec.kind {
+            JSON_SPEC_INT => specifiers.push(crate::json::SetSpecifier::Index(spec.int_value)),
+            JSON_SPEC_FLOAT => specifiers.push(crate::json::SetSpecifier::Float(f32::from_bits(
+                spec.float_bits,
+            ))),
+            JSON_SPEC_STR => match key {
+                Some(key) => specifiers.push(crate::json::SetSpecifier::Key(key)),
+                None => specifiers.push(crate::json::SetSpecifier::Other),
+            },
+            // A key, a vector, a rotation, a list or an error: the pin would
+            // render it as text (17924, 17962); this port has no rendering
+            // for it and the set fails.
+            _ => specifiers.push(crate::json::SetSpecifier::Other),
+        }
+    }
+    // The value is bounded and transcoded before the setter copies it. The
+    // pin embeds a lone unit in the value and returns it; this port refuses
+    // (a documented divergence, docs/found/Q361.md), and a value past the
+    // budget reports the refusal.
+    let value_text = if has_value == 0 {
+        None
+    } else if json_bound_len(value).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    } else {
+        match crate::json::transcode(value) {
+            Ok(text) => Some(text),
+            Err(_) => return write_json_invalid(out, out_len, out_cap),
+        }
+    };
+    let result = crate::json::json_set_value(&text, &specifiers, value_text.as_deref());
+    write_json_out(out, out_len, out_cap, result)
+}
+
+/// `llList2Json`: running [`crate::json::list_2_json`]. The result is a
+/// string block the shim frees with [`ferroan_json_free_string`] after its
+/// push copied the bytes. This entry never throws: a nil list, a type the
+/// boundary cannot carry, and a text element that will not carry are all
+/// [`crate::json::JSON_INVALID`], the answers the pin's bare catch (18166)
+/// gives. A status other than [`JSON_OK_STR`] is an internal error carrying
+/// its text in `err`.
+///
+/// # Safety
+///
+/// `kind` names `kind_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `has_list` is 0 or 1; when it
+/// is 1, `values` names `value_count` value blocks the shim built for the
+/// call, each filled per the struct's contract; a `JSON_LIST_STR` or
+/// `JSON_LIST_RENDERED` block's bytes are valid for the call. `out`,
+/// `out_len` and `out_cap` are writable, and `err` names `err_cap` writable
+/// bytes. None of the pointers are kept past the call except the block
+/// written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_list2json(
+    kind: *const u8,
+    kind_len: usize,
+    values: *const FerroanJsonListValue,
+    value_count: c_int,
+    has_list: c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if value_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative value count");
+        return JSON_INTERNAL;
+    }
+    if has_list != 0 && has_list != 1 {
+        write_json_err(err, err_cap, "json call with a malformed list flag");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(value_count).unwrap_or(usize::MAX);
+    if values.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without value blocks");
+        return JSON_INTERNAL;
+    }
+    if has_list == 0 {
+        // The pin's null list (18135).
+        return write_json_invalid(out, out_len, out_cap);
+    }
+    let kind = json_bytes(kind, kind_len);
+    // A type argument past the budget or one the runtime cannot transcode
+    // matches neither constant and is JSON_INVALID, as the pin's comparison
+    // answers (18137, 18148, 18165).
+    let Some(kind_text) = (match json_bound_len(kind) {
+        Some(_) => crate::json::transcode(kind)
+            .ok()
+            .map(|text| text.into_owned()),
+        None => None,
+    }) else {
+        return write_json_invalid(out, out_len, out_cap);
+    };
+    // The text elements are bounded and transcoded before the builder copies
+    // them. One past the budget or one the runtime cannot transcode answers
+    // JSON_INVALID for the whole call; the pin embeds a lone unit and returns
+    // it (a documented divergence, docs/found/Q361.md).
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `values` names `value_count` blocks and `index` is below it.
+        let value = unsafe { &*values.add(index) };
+        if value.tag == JSON_LIST_STR || value.tag == JSON_LIST_RENDERED {
+            let bytes = json_bytes(value.str_ptr, value.str_len);
+            texts.push(match json_bound_len(bytes) {
+                Some(_) => crate::json::transcode(bytes)
+                    .ok()
+                    .map(|text| text.into_owned()),
+                None => None,
+            });
+        } else {
+            texts.push(None);
+        }
+    }
+    let mut built: Vec<crate::json::ListValue<'_>> = Vec::with_capacity(count);
+    for (index, text) in texts.iter().enumerate() {
+        // SAFETY: the same `value_count` blocks, read again.
+        let value = unsafe { &*values.add(index) };
+        match value.tag {
+            JSON_LIST_INT => built.push(crate::json::ListValue::Int(value.int_value)),
+            JSON_LIST_FLOAT => built.push(crate::json::ListValue::Float(value.float_value)),
+            JSON_LIST_VECTOR => built.push(crate::json::ListValue::Vector([
+                value.components[0],
+                value.components[1],
+                value.components[2],
+            ])),
+            JSON_LIST_QUATERNION => {
+                built.push(crate::json::ListValue::Quaternion(value.components))
+            }
+            JSON_LIST_NULL => built.push(crate::json::ListValue::Null),
+            _ => match text {
+                Some(text) if value.tag == JSON_LIST_STR => {
+                    built.push(crate::json::ListValue::Str(text.as_str()))
+                }
+                Some(text) => built.push(crate::json::ListValue::Rendered(text.as_str())),
+                None => return write_json_invalid(out, out_len, out_cap),
+            },
+        }
+    }
+    let result = crate::json::list_2_json(&kind_text, Some(&built));
+    write_json_out(out, out_len, out_cap, result)
 }
 
 fn read_slice(

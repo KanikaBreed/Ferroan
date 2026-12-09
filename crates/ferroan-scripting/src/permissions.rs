@@ -83,14 +83,17 @@ mod tests {
         let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
         let json_list =
             include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
+        let json_set = include_str!("../../../fixtures/script-oracle/json-set.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{text}{int}{int_kill}{json}{json_get}{json_list}")
-                    .as_bytes(),
+                format!(
+                    "{defaults}{flood}{reset}{text}{int}{int_kill}{json}{json_get}{json_list}{json_set}"
+                )
+                .as_bytes(),
             ),
             digest.trim()
         );

@@ -896,11 +896,12 @@ mod tests {
         let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
         let json_list =
             include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
+        let json_set = include_str!("../../../fixtures/script-oracle/json-set.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
                 format!(
-                    "{text}{flood}{reset}{permissions}{int}{int_kill}{json}{json_get}{json_list}"
+                    "{text}{flood}{reset}{permissions}{int}{int_kill}{json}{json_get}{json_list}{json_set}"
                 )
                 .as_bytes()
             ),
