@@ -8863,10 +8863,17 @@ mod tests {
                 scene.sink.law().expect("law").wants(root1),
                 "the setter flips the record"
             );
-            // A physical child welds: the weld sync destroys its body and
-            // the rebuild replaces the root's. Both retired ids leave the
-            // table (2241); the new root's record is carried, false.
+            // A physical child joins the root's pending weld list: `link`
+            // records the membership and marks the root, and the rebuild
+            // waits for the drain (`JoltPrim.cs` 2022–2042,
+            // `JoltScene.cs` 2768–2783, Q142), so the sync leaves both
+            // bodies as they are. The drain's weld destroys the child's
+            // body and the rebuild replaces the root's. Both retired ids
+            // leave the table (2241); the new root's record is carried,
+            // false.
             assert_eq!(scene.sync_prims(&[], &[prim(7302, 7301)]), 1);
+            assert_eq!(scene.prims[&7301].id, root1, "the weld waits for the drain");
+            scene.drain_dirty_links();
             let root2 = scene.prims[&7301].id;
             assert_ne!(root2, root1, "the rebuild replaced the root's body");
             let mut held = vec![terrain, wood, root2];
