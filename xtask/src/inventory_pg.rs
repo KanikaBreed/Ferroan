@@ -154,9 +154,7 @@ fn urls(port: u16) -> (String, String) {
     let csharp = format!(
         "Host=127.0.0.1;Port={port};Database=ferroan;Username=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false"
     );
-    let rust = format!(
-        "postgres://ferroan:ferroan@127.0.0.1:{port}/ferroan?sslmode=disable"
-    );
+    let rust = format!("postgres://ferroan:ferroan@127.0.0.1:{port}/ferroan?sslmode=disable");
     (csharp, rust)
 }
 
@@ -204,9 +202,7 @@ impl PostgresContainer {
                 .status();
             return Err(format!("docker run exited with {status}"));
         }
-        let container = Self {
-            name: name.clone(),
-        };
+        let container = Self { name: name.clone() };
         for _ in 0..90 {
             let ready = Command::new("docker")
                 .args(["exec", name, "pg_isready", "-U", "ferroan", "-d", "ferroan"])

@@ -63,9 +63,15 @@
 //! the zero identifier when the text is not one, `smallint` and `integer` get a
 //! parsed number and 0 when the text is not one or is outside the width,
 //! `boolean` gets `value.ToString() == "true"`, and a text column gets the text.
-//! A read projects the table's columns in the table's order with one term per
-//! field-list entry, in the order the caller named them, and has no `ORDER BY`:
-//! the rows come back in whatever order the engine returns.
+//! A read projects every column of the table, quoted, in the `FOLDER_COLUMNS`
+//! and `ITEM_COLUMNS` order — the order the C# DTO declares its fields, which is
+//! also the order `XInventoryStore.migrations` declares the SQLite columns and
+//! **not** the order `fixtures/db/postgres/schema.sql` declares them, the two
+//! backends having been created in a different order — with one term per
+//! field-list entry, in the order the caller named them, and no `ORDER BY`: the
+//! rows come back in whatever order the engine returns. Nothing depends on the
+//! order, because the pin's own read is `select *` and both sides compare a row
+//! by column name.
 //!
 //! The two length cuts happen before a write, as they do in the pin. A folder
 //! name is cut to 64 UTF-16 code units with `Substring`, which can end inside a
@@ -76,8 +82,8 @@
 //! `character varying(255)` bounds it here.
 
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
+use sqlx::postgres::{PgPool, PgRow};
 use uuid::Uuid;
 
 use ferroan_db::{Backend, Pool};
@@ -139,9 +145,17 @@ fn kind_of(column: &str) -> Option<Kind> {
         "folderName" | "inventoryName" | "inventoryDescription" | "creatorID" => Kind::Text,
         "type" | "saleType" => Kind::Small,
         "groupOwned" => Kind::Flag,
-        "version" | "assetType" | "inventoryNextPermissions" | "inventoryCurrentPermissions"
-        | "invType" | "inventoryBasePermissions" | "inventoryEveryOnePermissions" | "salePrice"
-        | "creationDate" | "flags" | "inventoryGroupPermissions" => Kind::Int,
+        "version"
+        | "assetType"
+        | "inventoryNextPermissions"
+        | "inventoryCurrentPermissions"
+        | "invType"
+        | "inventoryBasePermissions"
+        | "inventoryEveryOnePermissions"
+        | "salePrice"
+        | "creationDate"
+        | "flags"
+        | "inventoryGroupPermissions" => Kind::Int,
         _ => return None,
     })
 }
@@ -226,10 +240,7 @@ fn bound_terms(
 ) -> Result<Vec<(&'static str, Cell)>, StoreError> {
     let mut terms = Vec::with_capacity(columns.len());
     for (column, value) in columns.iter().copied().zip(vals.iter().copied()) {
-        terms.push((
-            column,
-            lookup_cell(column, value).ok_or(StoreError::Field)?,
-        ));
+        terms.push((column, lookup_cell(column, value).ok_or(StoreError::Field)?));
     }
     Ok(terms)
 }
@@ -314,25 +325,27 @@ impl PostgresInventoryStore {
         };
         let pool = self.pg()?;
         let terms = bound_terms(&terms, vals)?;
-        let mut query =
-            sqlx::QueryBuilder::<sqlx::Postgres>::new(read_head(FOLDERS, FOLDER_COLUMNS, FOLDER_MEASURED));
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(read_head(
+            FOLDERS,
+            FOLDER_COLUMNS,
+            FOLDER_MEASURED,
+        ));
         push_terms(&mut query, &terms);
         drain(&mut query, pool, decode_folder).await
     }
 
     /// `GetItems(fields, vals)`: the items matching every term.
-    pub async fn get_items(
-        &self,
-        fields: &[&str],
-        vals: &[&str],
-    ) -> Result<Vec<Item>, StoreError> {
+    pub async fn get_items(&self, fields: &[&str], vals: &[&str]) -> Result<Vec<Item>, StoreError> {
         let Some(terms) = plan(ITEM_COLUMNS, fields, vals)? else {
             return Ok(Vec::new());
         };
         let pool = self.pg()?;
         let terms = bound_terms(&terms, vals)?;
-        let mut query =
-            sqlx::QueryBuilder::<sqlx::Postgres>::new(read_head(ITEMS, ITEM_COLUMNS, ITEM_MEASURED));
+        let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(read_head(
+            ITEMS,
+            ITEM_COLUMNS,
+            ITEM_MEASURED,
+        ));
         push_terms(&mut query, &terms);
         drain(&mut query, pool, decode_item).await
     }
@@ -379,11 +392,7 @@ impl PostgresInventoryStore {
     }
 
     /// `DeleteFolders(fields, vals)`: delete every folder matching the terms.
-    pub async fn delete_folders(
-        &self,
-        fields: &[&str],
-        vals: &[&str],
-    ) -> Result<bool, StoreError> {
+    pub async fn delete_folders(&self, fields: &[&str], vals: &[&str]) -> Result<bool, StoreError> {
         let Some(terms) = plan(FOLDER_COLUMNS, fields, vals)? else {
             return Ok(false);
         };
@@ -434,7 +443,9 @@ impl PostgresInventoryStore {
         };
         let pool = self.pg()?;
         let spelled = item_id.to_string();
-        let found = self.get_items(&["inventoryID"], &[spelled.as_str()]).await?;
+        let found = self
+            .get_items(&["inventoryID"], &[spelled.as_str()])
+            .await?;
         let Some(old) = found.first().map(|item| item.parent_folder_id) else {
             return Ok(false);
         };
@@ -722,7 +733,10 @@ fn read_head(table: &'static str, columns: &[&'static str], measured: &[&str]) -
     format!("SELECT {projection}, ({total})::bigint AS {TEXT_BYTES} FROM {table} WHERE ")
 }
 
-/// Every column of the table, quoted, in the table's order.
+/// Every column of the table, quoted, in the order the caller's column list
+/// names them: `FOLDER_COLUMNS` and `ITEM_COLUMNS`, which is the C# DTO's field
+/// order and the SQLite migration's, and not the order
+/// `fixtures/db/postgres/schema.sql` declares the two tables in.
 fn projection(columns: &[&'static str]) -> String {
     columns
         .iter()
@@ -769,9 +783,7 @@ async fn drain<T>(
             );
             return Err(StoreError::Limit);
         }
-        let declared = row
-            .try_get::<i64, _>(TEXT_BYTES)
-            .map_err(StoreError::Db)?;
+        let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
         if declared > MAX_ROW_BYTES as i64 {
             ferroan_diag::refuse(
                 ferroan_diag::INVENTORY_ROW_BYTES,

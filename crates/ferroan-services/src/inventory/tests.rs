@@ -1726,7 +1726,12 @@ async fn inventory_plugins_cross_read_postgres() {
     );
     assert!(
         store
-            .store_folder(&folder(CHILD, &format!("{}{STAR}", filled('x', 63)), 0, ROOT))
+            .store_folder(&folder(
+                CHILD,
+                &format!("{}{STAR}", filled('x', 63)),
+                0,
+                ROOT
+            ))
             .await
             .expect("the rust child")
     );
@@ -1751,7 +1756,12 @@ async fn inventory_plugins_cross_read_postgres() {
     let mut not = item(NOT_GESTURE, ROOT);
     not.asset_type = 1;
     not.flags = 1;
-    assert!(store.store_item(&not).await.expect("the flagged non-gesture"));
+    assert!(
+        store
+            .store_item(&not)
+            .await
+            .expect("the flagged non-gesture")
+    );
     let mut elsewhere = item(OTHER_AGENT_GESTURE, ROOT);
     elsewhere.asset_type = 21;
     elsewhere.flags = 1;
@@ -1767,7 +1777,12 @@ async fn inventory_plugins_cross_read_postgres() {
     // The three rows the permission OR has to reach, and the two it must not.
     let mut two = item(PERM_TWO, ROOT);
     two.inventory_current_permissions = 16;
-    assert!(store.store_item(&two).await.expect("the second permissions row"));
+    assert!(
+        store
+            .store_item(&two)
+            .await
+            .expect("the second permissions row")
+    );
     let mut other_asset = item(PERM_OTHER, ROOT);
     other_asset.asset_id = uuid(OTHER_ASSET);
     other_asset.inventory_current_permissions = 32;
@@ -1779,7 +1794,12 @@ async fn inventory_plugins_cross_read_postgres() {
     );
     let mut group = item(GROUP_ITEM, ROOT);
     group.group_owned = 1;
-    assert!(store.store_item(&group).await.expect("the group-owned item"));
+    assert!(
+        store
+            .store_item(&group)
+            .await
+            .expect("the group-owned item")
+    );
 
     let rust_folders = store
         .get_folders(&["agentID"], &[AGENT])
@@ -1838,7 +1858,12 @@ async fn inventory_plugins_cross_read_postgres() {
     assert_eq!(rust_gestures[0].inventory_id, uuid(GESTURE));
     assert_eq!(rust_gestures[0].flags, 1);
     assert_eq!(rust_gestures[0].asset_type, GESTURE_ASSET_TYPE);
-    let refused = pg_guarded(&oracle, &ado, "get-active-gestures", &json!({"principal_id": AGENT}));
+    let refused = pg_guarded(
+        &oracle,
+        &ado,
+        "get-active-gestures",
+        &json!({"principal_id": AGENT}),
+    );
     assert_refused(
         &refused,
         "get-active-gestures",
@@ -1848,7 +1873,10 @@ async fn inventory_plugins_cross_read_postgres() {
 
     // The permission OR: 4 over the gesture and 16 over the second row, and
     // neither the other asset's 32 nor the other principal's rows.
-    assert_eq!(rust_permissions, 20, "4 OR 16, and not the other principal's 8");
+    assert_eq!(
+        rust_permissions, 20,
+        "4 OR 16, and not the other principal's 8"
+    );
     assert_eq!(rust_other_permissions, 32);
     assert_eq!(
         rust_elsewhere_permissions, 8,
@@ -1880,9 +1908,14 @@ async fn inventory_plugins_cross_read_postgres() {
         "a folder name past the 64-unit cut"
     );
     assert_eq!(
-        pg_call(&oracle, &ado, "cut", &json!({
-            "text": format!("{}{STAR}", filled('x', 63)), "kind": "substring-64"
-        }))["cut_utf8_hex"],
+        pg_call(
+            &oracle,
+            &ado,
+            "cut",
+            &json!({
+                "text": format!("{}{STAR}", filled('x', 63)), "kind": "substring-64"
+            })
+        )["cut_utf8_hex"],
         json!(hex(&format!("{}{REPLACEMENT}", filled('x', 63)))),
         "the pin's own Substring answers the bytes Rust stored"
     );
@@ -1917,14 +1950,16 @@ async fn inventory_plugins_cross_read_postgres() {
         0,
         "Rust reads the same false"
     );
-    let cell: (bool,) = sqlx::query_as(
-        "SELECT \"groupOwned\" FROM inventoryitems WHERE \"inventoryID\" = $1",
-    )
-    .bind(Uuid::parse_str(GROUP_ITEM).expect("the identifier"))
-    .fetch_one(&raw)
-    .await
-    .expect("the stored cell");
-    assert!(!cell.0, "the pin stored false for an item stored with 1 (TB275)");
+    let cell: (bool,) =
+        sqlx::query_as("SELECT \"groupOwned\" FROM inventoryitems WHERE \"inventoryID\" = $1")
+            .bind(Uuid::parse_str(GROUP_ITEM).expect("the identifier"))
+            .fetch_one(&raw)
+            .await
+            .expect("the stored cell");
+    assert!(
+        !cell.0,
+        "the pin stored false for an item stored with 1 (TB275)"
+    );
 
     // The versions Ferroan's stores added, which the pin's own store would not
     // have added, read the same on both sides.
@@ -2072,7 +2107,9 @@ async fn inventory_plugins_cross_read_postgres() {
             .expect("Rust moves the folder the pin cannot")
     );
     assert_eq!(
-        one_folder_pg(&store, "folderID", PIN_CHILD).await.parent_folder_id,
+        one_folder_pg(&store, "folderID", PIN_CHILD)
+            .await
+            .parent_folder_id,
         uuid(ROOT),
         "the move Ferroan made is stored"
     );
@@ -2212,10 +2249,15 @@ async fn inventory_plugins_cross_read_postgres() {
             .expect("store the folder Rust cuts")
     );
     assert_eq!(
-        pg_call(&oracle, &ado, "cut", &json!({"text": split, "kind": "substring-64"}))["cut_utf8_hex"],
-        json!(hex(
-            &one_folder_pg(&cut_store, "folderID", cut_folder).await.folder_name
-        )),
+        pg_call(
+            &oracle,
+            &ado,
+            "cut",
+            &json!({"text": split, "kind": "substring-64"})
+        )["cut_utf8_hex"],
+        json!(hex(&one_folder_pg(&cut_store, "folderID", cut_folder)
+            .await
+            .folder_name)),
         "the pin's Substring and Rust's folder cut store the same bytes"
     );
     let cut_item = "88888888-4444-4444-8444-444444444444";
@@ -2342,7 +2384,9 @@ fn pg_gate() -> Option<(String, String, String)> {
     let ado = std::env::var("FERROAN_INVENTORY_ADO").unwrap_or_default();
     let url = std::env::var("FERROAN_INVENTORY_POSTGRES_URL").unwrap_or_default();
     if ado.is_empty() || url.is_empty() {
-        eprintln!("FERROAN_INVENTORY_ADO or FERROAN_INVENTORY_POSTGRES_URL is unset; PostgreSQL inventory cross-read was not run");
+        eprintln!(
+            "FERROAN_INVENTORY_ADO or FERROAN_INVENTORY_POSTGRES_URL is unset; PostgreSQL inventory cross-read was not run"
+        );
         return None;
     }
     Some((oracle, ado, url))
@@ -2367,7 +2411,11 @@ async fn pg_store(url: &str) -> super::pgsql::PostgresInventoryStore {
 }
 
 async fn pg_raw(url: &str) -> sqlx::postgres::PgPool {
-    pg_pool(url).await.postgres().cloned().expect("a postgres pool")
+    pg_pool(url)
+        .await
+        .postgres()
+        .cloned()
+        .expect("a postgres pool")
 }
 
 async fn wipe_pg(pool: &sqlx::postgres::PgPool) {
@@ -2382,7 +2430,11 @@ async fn wipe_pg(pool: &sqlx::postgres::PgPool) {
 }
 
 /// One folder row, or a panic naming how many came back.
-async fn one_folder_pg(store: &super::pgsql::PostgresInventoryStore, field: &str, val: &str) -> Folder {
+async fn one_folder_pg(
+    store: &super::pgsql::PostgresInventoryStore,
+    field: &str,
+    val: &str,
+) -> Folder {
     let rows = store
         .get_folders(&[field], &[val])
         .await
@@ -2392,10 +2444,7 @@ async fn one_folder_pg(store: &super::pgsql::PostgresInventoryStore, field: &str
 }
 
 async fn one_item_pg(store: &super::pgsql::PostgresInventoryStore, field: &str, val: &str) -> Item {
-    let rows = store
-        .get_items(&[field], &[val])
-        .await
-        .expect("get items");
+    let rows = store.get_items(&[field], &[val]).await.expect("get items");
     assert_eq!(rows.len(), 1, "{field} = {val} matched {}", rows.len());
     rows.into_iter().next().expect("one row")
 }
@@ -2461,7 +2510,9 @@ fn assert_refused(reply: &Value, op: &str, message: &str, why: &str) {
     assert_eq!(reply["ok"], json!(false), "{why}");
     assert_eq!(reply["operation"], json!(op));
     assert_eq!(reply["sqlstate"], json!("42703"), "{why}: {reply}");
-    let error = reply["error"].as_str().unwrap_or_else(|| panic!("no error in {reply}"));
+    let error = reply["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no error in {reply}"));
     assert!(
         error.contains(message),
         "{why}: the pin's {op} answered {error}, which does not name {message}"
@@ -2486,17 +2537,9 @@ fn assert_rows_sorted(reply: &Value, expected: Vec<Value>, key: &str) {
 }
 
 fn assert_folders(reply: &Value, rows: &[Folder]) {
-    assert_rows_sorted(
-        reply,
-        rows.iter().map(folder_json).collect(),
-        "folderID",
-    );
+    assert_rows_sorted(reply, rows.iter().map(folder_json).collect(), "folderID");
 }
 
 fn assert_items(reply: &Value, rows: &[Item]) {
-    assert_rows_sorted(
-        reply,
-        rows.iter().map(item_json).collect(),
-        "inventoryID",
-    );
+    assert_rows_sorted(reply, rows.iter().map(item_json).collect(), "inventoryID");
 }
