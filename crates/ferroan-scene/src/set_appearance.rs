@@ -116,10 +116,7 @@ pub struct TextureApply {
 ///
 /// `current` is the look's texture bytes; `incoming` is the packet payload,
 /// already bounded by `texture.bytes` inside `TextureEntry::from_bytes`.
-pub fn apply_texture_entries(
-    current: &[u8],
-    incoming: &[u8],
-) -> Result<TextureApply, WireError> {
+pub fn apply_texture_entries(current: &[u8], incoming: &[u8]) -> Result<TextureApply, WireError> {
     let incoming_entry = TextureEntry::from_bytes(incoming)?;
     let current_entry = TextureEntry::from_bytes(current)?;
     let mut converted = TextureEntry::new(DEFAULT_AVATAR_TEXTURE);
@@ -267,17 +264,28 @@ mod tests {
         // default id), clearing it.
         let apply = apply_texture_entries(&current.to_bytes(), &default_bake()).unwrap();
         assert!(apply.changed);
-        assert!(!apply
-            .texture
-            .windows(16)
-            .any(|window| window == id.as_bytes()));
+        assert!(
+            !apply
+                .texture
+                .windows(16)
+                .any(|window| window == id.as_bytes())
+        );
     }
 
     #[test]
     fn visual_params_compare_by_length_then_by_byte() {
-        assert_eq!(apply_visual_params(b"[1,2,3]", b"[1,2,3]"), (b"[1,2,3]".to_vec(), false));
-        assert_eq!(apply_visual_params(b"[1,2,3]", b"[1,9,3]"), (b"[1,9,3]".to_vec(), true));
-        assert_eq!(apply_visual_params(b"[1,2,3]", b"[1,2]"), (b"[1,2]".to_vec(), true));
+        assert_eq!(
+            apply_visual_params(b"[1,2,3]", b"[1,2,3]"),
+            (b"[1,2,3]".to_vec(), false)
+        );
+        assert_eq!(
+            apply_visual_params(b"[1,2,3]", b"[1,9,3]"),
+            (b"[1,9,3]".to_vec(), true)
+        );
+        assert_eq!(
+            apply_visual_params(b"[1,2,3]", b"[1,2]"),
+            (b"[1,2]".to_vec(), true)
+        );
         assert_eq!(apply_visual_params(b"", b"[7]"), (b"[7]".to_vec(), true));
     }
 

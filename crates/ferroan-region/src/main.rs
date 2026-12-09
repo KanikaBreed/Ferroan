@@ -413,9 +413,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 // No avatar service: dropping the receiver closes the queue.
             }
             None => {
-                tracing::warn!(
-                    "ferroan-region: the appearance save queue was already taken"
-                );
+                tracing::warn!("ferroan-region: the appearance save queue was already taken");
             }
         }
         let caps_out = caps.clone();

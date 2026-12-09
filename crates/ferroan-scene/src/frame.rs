@@ -88,9 +88,6 @@ use uuid::Uuid;
 
 use crate::animation::{Anim, AnimationTransfer};
 use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
-use crate::set_appearance::{
-    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
-};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -105,6 +102,9 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::set_appearance::{
+    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
+};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
@@ -2624,9 +2624,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 avatar.body.set_always_run(always_run);
             }
         }
-        Inbound::Appearance { agent, input } => {
-            scene.set_appearance(agent, input, Instant::now())
-        }
+        Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -4623,13 +4621,10 @@ impl Scene {
             .presences
             .get(&agent)
             .is_some_and(|avatar| avatar.body.is_child());
-        let timing = self
-            .appearance
-            .entry(agent)
-            .or_insert(AppearanceTiming {
-                send: None,
-                save: None,
-            });
+        let timing = self.appearance.entry(agent).or_insert(AppearanceTiming {
+            send: None,
+            save: None,
+        });
         timing.send = Some(now + APPEARANCE_SEND_DELAY);
         if changed && !child {
             timing.save = Some(now + APPEARANCE_SAVE_DELAY);
