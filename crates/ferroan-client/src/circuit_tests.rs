@@ -4752,7 +4752,10 @@ async fn a_refused_set_appearance_is_kept_and_posted_by_maintenance() {
     };
     let pinned = unhex(section["packet_hex"].as_str().unwrap());
     let entry = unhex(section["incoming_hex"].as_str().unwrap());
-    assert!(!entry.is_empty(), "the recorded entry is the one under test");
+    assert!(
+        !entry.is_empty(),
+        "the recorded entry is the one under test"
+    );
 
     let posted: Arc<Mutex<Vec<ferroan_scene::set_appearance::SetAppearanceInput>>> =
         Arc::new(Mutex::new(Vec::new()));
@@ -4803,9 +4806,17 @@ async fn a_refused_set_appearance_is_kept_and_posted_by_maintenance() {
         state.pending_set_appearance.is_none(),
         "the frame took the retry, so nothing is held"
     );
-    assert_eq!(calls.load(Ordering::Relaxed), 2, "one refusal and one retry");
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        2,
+        "one refusal and one retry"
+    );
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(got.len(), 2, "the refusal and the retry both reached the frame");
+    assert_eq!(
+        got.len(),
+        2,
+        "the refusal and the retry both reached the frame"
+    );
     for (index, input) in got.iter().enumerate() {
         assert_eq!(
             input.texture_entry, entry,
@@ -4870,7 +4881,12 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     let expect = identity(Uuid::from_u128(1));
     handle_packet(&mut state, &io, &expect, &baked).await;
     assert_eq!(
-        state.pending_set_appearance.as_ref().unwrap().1.texture_entry,
+        state
+            .pending_set_appearance
+            .as_ref()
+            .unwrap()
+            .1
+            .texture_entry,
         entry,
         "the baked post is held first"
     );
@@ -4895,8 +4911,5 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     // baked entry is never retried, so a queue of both would post it too.
     let expected = vec![entry, Vec::new(), Vec::new()];
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
-    assert_eq!(
-        &*got, &expected,
-        "only the latest post is ever retried"
-    );
+    assert_eq!(&*got, &expected, "only the latest post is ever retried");
 }

@@ -972,6 +972,7 @@ mod tests {
         let help = ferroan_bot::register::live_run_help();
         let expected = concat!(
             "       cargo xtask live run object-cross grid --physics basicphysics\n",
+            "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
