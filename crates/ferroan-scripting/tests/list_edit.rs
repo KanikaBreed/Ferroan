@@ -18,24 +18,25 @@
 //!
 //! The cases are replayed here on the Ferroan engine with the same name and
 //! expression, and the said text must match the recording byte for byte.
+//! Nine of the forty-two are `osOldList2ListStrided` cases and stay in the
+//! recording as recorded-but-pending: the review of 9 December dropped the
+//! os* half of the row until the `ossl` routing (Q418) lands — D10 puts the
+//! OSSL surface on that table, the row lists its P4.16 dependency, and the
+//! engine registers neither the mangled name nor a declaration (the
+//! mechanism and the standing order are in docs/found/Q355.md) — so the
+//! replay skips them by exact name in [`PENDING`], and the row that
+//! registers the body under `ossl` replays them against the same bytes.
 //! Later tests cover the entries the production path uses: the region start
-//! sees one case per function, `osOldList2ListStrided` included; a quanta
-//! session sees the family through `llcompat`, with `ll` keeping the
-//! engine's own SLua semantics; and the row's one out-of-range edge — a
-//! start still negative after the length was added once, where the pin's
-//! `data[i]` read throws `IndexOutOfRangeException` and the tick catch
-//! stops the script — dies the way the pin's stop does, on both the worker
-//! entry and the region path.
+//! sees one case per installed function, and a quanta session sees the
+//! family through `llcompat`, with `ll` keeping the engine's own SLua
+//! semantics.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScheduleError,
-    ScriptThread,
-};
+use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread};
 use uuid::Uuid;
 
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -48,16 +49,26 @@ const WAIT: Duration = Duration::from_secs(30);
 /// (`tools/region-trace-oracle` `Settle`: 200 ms).
 const SETTLE: Duration = Duration::from_millis(200);
 
-/// The pin's `IndexOutOfRangeException` message, as the .NET 10 runtime
-/// words it (the capture at docs/found/Q415.md, .NET 10.0.114). This is the
-/// text the pin's `osOldList2ListStrided` stop carries: the body reads
-/// `data[i]` for every multiple of the stride in its passes (LSLSystemAPI.cs
-/// 11992-12025), and a start still negative after the length was added once
-/// puts a negative index in the loop. The row's recording names no kill
-/// case, so the edge is not in `list-edit.txt`; the expectation is the
-/// message the pin's stop would carry, and the engine reproduces it through
-/// the Q336 kill mechanism (docs/found/Q355.md).
-const INDEX_OUT_OF_RANGE: &str = "Index was outside the bounds of the array.";
+/// The nine `osOldList2ListStrided` cases the recording holds and this
+/// engine does not replay: the review of 9 December dropped the os* half of
+/// the row until the `ossl` routing (Q418) lands, so no declaration is
+/// appended to the builtins text and no handler is registered — a replay of
+/// these cases would not even compile (`E_UNDECLARED`). The skip is by
+/// exact name, every name must be a case the recording holds, and the
+/// replayed count is asserted against the recording's, so a stale or a
+/// widened list here fails the test. The row that registers the body under
+/// `ossl` replays these against the recorded bytes.
+const PENDING: [&str; 9] = [
+    "old_twopass",
+    "old_stride_zero_based",
+    "old_stride_zero",
+    "old_neg_stride",
+    "old_equal_ends",
+    "old_past_end",
+    "old_both_past",
+    "old_neg_index",
+    "old_neg_end",
+];
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -142,10 +153,11 @@ fn list_recording() -> ListRecording {
     ListRecording { cases: out }
 }
 
-/// Every case, replayed on the Ferroan engine: the default-script run says
-/// the recorded text byte for byte. The recording is the pin's, and the
-/// digest covers the whole recording set, so the comparison is against
-/// Phlox's own answers, not a Ferroan round trip.
+/// Every installed case, replayed on the Ferroan engine: the default-script
+/// run says the recorded text byte for byte. The recording is the pin's,
+/// and the digest covers the whole recording set, so the comparison is
+/// against Phlox's own answers, not a Ferroan round trip. The nine
+/// `osOldList2ListStrided` cases are recorded-but-pending ([`PENDING`]).
 #[test]
 fn the_list_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -165,8 +177,18 @@ fn the_list_cases_match_the_phlox_recording() {
     );
 
     let recording = list_recording();
+    for name in PENDING {
+        assert!(
+            recording.cases.iter().any(|case| case.0 == name),
+            "PENDING names a case the recording does not hold: {name}"
+        );
+    }
     let mut worker = ScriptThread::start().unwrap();
+    let mut replayed = 0;
     for (name, expr, said) in &recording.cases {
+        if PENDING.contains(name) {
+            continue;
+        }
         let source =
             format!("default{{state_entry(){{llSay(0, \"{name} \" + (string)({expr}));}}}}");
         let (run, _) = worker.run_script(source.as_bytes(), true).unwrap();
@@ -178,17 +200,21 @@ fn the_list_cases_match_the_phlox_recording() {
             String::from_utf8_lossy(&run.message),
             String::from_utf8_lossy(said)
         );
+        replayed += 1;
     }
+    assert_eq!(
+        replayed,
+        recording.cases.len() - PENDING.len(),
+        "the replay did not cover every installed case"
+    );
     worker.stop().unwrap();
 }
 
 /// The region-start entry sees the family too: `populate_start` installs
-/// the functions where the production region start runs user LSL, and
-/// `osOldList2ListStrided` reaches it under the mangled name the compiler
-/// imports (docs/found/Q355.md). One recorded case per function — the
-/// negative end, the past-end clamp, the inverted range, the out-of-stride
-/// slice index and the two-pass wrap included — said through the start,
-/// with the bytes the pin recorded.
+/// the functions where the production region start runs user LSL. One
+/// recorded case per installed function — the negative end, the past-end
+/// clamp, the inverted range and the out-of-stride slice index included —
+/// said through the start, with the bytes the pin recorded.
 #[test]
 fn a_region_start_sees_the_phlox_list_values() {
     let recording = list_recording();
@@ -199,7 +225,6 @@ fn a_region_start_sees_the_phlox_list_values() {
         "rep_inverted",
         "str_off_multiple",
         "slice_neg",
-        "old_twopass",
     ];
     let selected: Vec<&(&'static str, &'static str, Vec<u8>)> = wanted
         .iter()
@@ -263,104 +288,12 @@ fn a_region_start_sees_the_phlox_list_values() {
     worker.stop().unwrap();
 }
 
-/// The row's one out-of-range edge, on both entries. A start still negative
-/// after the length was added once (`-10` on a seven-element list) puts a
-/// negative index in the stride loop, where the pin's `data[i]` read throws
-/// `IndexOutOfRangeException` and the tick catch stops the script
-/// (PhloxExecutionScheduler.cs 1441-1452). The worker entry carries the
-/// engine's message as its error. The region path — the one the pin's stop
-/// applies to — dies the way the pin's recording of the same mechanism
-/// shows (`int-kill.txt`): the say before the call, the shout on
-/// DEBUG_CHANNEL with the asset and the message, `RegionNote::Killed`
-/// carrying the message, nothing after, and the item no longer held.
-#[test]
-fn the_osold_negative_start_stop_matches_the_pin() {
-    // The base list of the recording, with a start of -10: -10 + 7 = -3,
-    // still negative, so the first multiple of the stride in the pass is
-    // index -3 and the pin's array read throws there.
-    let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        osOldList2ListStrided([1, 2.5, \"x\", <4,5,6>, 7.5, \"z\", 8], -10, 5, 1);\n        llSay(0, \"after\");\n    }\n}\n";
-    let mut worker = ScriptThread::start().unwrap();
-
-    // The worker entry: the engine's message, and no say back — the run
-    // died before it could answer.
-    match worker.run_script(source, true) {
-        Err(ExecError::Engine(message)) => assert_eq!(
-            message, INDEX_OUT_OF_RANGE,
-            "the default-script run does not carry the pin's message"
-        ),
-        Ok((say, _)) => panic!(
-            "the default-script run survived the kill: channel {} message {:?}",
-            say.channel,
-            String::from_utf8_lossy(&say.message)
-        ),
-        Err(other) => panic!("the default-script run refused: {other}"),
-    }
-
-    // The region path: the pin's stop, in the pin's order.
-    let item = Uuid::from_u128(0x35502);
-    let asset = Uuid::from_u128(0x935502);
-    let (tx, rx) = mpsc::channel::<RegionNote>();
-    let sink: RegionSink = Box::new(move |note| {
-        let _ = tx.send(note);
-    });
-    match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
-        Err(ScheduleError::Engine(message)) => assert_eq!(
-            message, INDEX_OUT_OF_RANGE,
-            "the start's answer is not the pin's termination reason"
-        ),
-        Ok(start) => panic!("the killed start returned: {start:?}"),
-        Err(other) => panic!("the killed start refused: {other}"),
-    }
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Says(says)) => assert_eq!(
-            says,
-            vec![HostSay {
-                channel: 0,
-                message: b"before".to_vec(),
-            }],
-            "the say before the kill"
-        ),
-        Ok(other) => panic!("the first note is not the say before the kill: {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    }
-    let shout = format!(
-        "Script error: Script {asset} encountered a problem and was stopped: {INDEX_OUT_OF_RANGE}"
-    );
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Says(says)) => assert_eq!(
-            says,
-            vec![HostSay {
-                channel: DEBUG_CHANNEL,
-                message: shout.into_bytes(),
-            }],
-            "the shout is not the pin's stop shout"
-        ),
-        Ok(other) => panic!("the shout note is not a say: {other:?}"),
-        Err(error) => panic!("no shout note arrived: {error}"),
-    }
-    match rx.recv_timeout(WAIT) {
-        Ok(RegionNote::Killed { message }) => assert_eq!(
-            message, INDEX_OUT_OF_RANGE,
-            "the kill note is not the pin's termination reason"
-        ),
-        Ok(other) => panic!("the third note is not the kill: {other:?}"),
-        Err(error) => panic!("no kill note arrived: {error}"),
-    }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived after the kill: {note:?}");
-    }
-    assert!(
-        worker.region_state(item).unwrap().is_none(),
-        "the killed script is still held"
-    );
-    worker.stop().unwrap();
-}
-
-/// What the quanta script's nineteen print lines must say, and what each
+/// What the quanta script's sixteen print lines must say, and what each
 /// line is. The values are the recorded cases' on the same list minus the
-/// vector (Luau has no vector literal), so every function is exercised and
-/// every element the assertions touch is checked, not only a count.
-const QUANTA_EXPECTED: [(&str, &str); 19] = [
+/// vector (Luau has no vector literal), so every installed function is
+/// exercised and every element the assertions touch is checked, not only a
+/// count.
+const QUANTA_EXPECTED: [(&str, &str); 16] = [
     ("2.5", "llcompat.List2List(L, 1, 3)[1]"),
     ("7.5", "llcompat.List2List(L, 1, 3)[3]"),
     ("3", "#llcompat.List2List(L, 1, 3)"),
@@ -379,9 +312,6 @@ const QUANTA_EXPECTED: [(&str, &str); 19] = [
     ),
     ("2", "#llcompat.List2ListSlice(L, 0, -1, 3, 0)"),
     ("7.5", "llcompat.List2ListSlice(L, 0, -1, 3, 0)[2]"),
-    ("2", "#llcompat.OldList2ListStrided(L, 3, 1, 2)"),
-    ("1", "llcompat.OldList2ListStrided(L, 3, 1, 2)[1]"),
-    ("z", "llcompat.OldList2ListStrided(L, 3, 1, 2)[2]"),
     (
         "10",
         "ll.List2List({10, 20, 30}, 1, 2)[1] keeps the engine's own semantics",
@@ -421,9 +351,6 @@ fn a_quanta_session_sees_the_phlox_list_values() {
                    print(tostring(llcompat.List2ListStrided(L, 0, 5, 2)[3]))\n\
                    print(tostring(#llcompat.List2ListSlice(L, 0, -1, 3, 0)))\n\
                    print(tostring(llcompat.List2ListSlice(L, 0, -1, 3, 0)[2]))\n\
-                   print(tostring(#llcompat.OldList2ListStrided(L, 3, 1, 2)))\n\
-                   print(tostring(llcompat.OldList2ListStrided(L, 3, 1, 2)[1]))\n\
-                   print(tostring(llcompat.OldList2ListStrided(L, 3, 1, 2)[2]))\n\
                    print(tostring(ll.List2List({10, 20, 30}, 1, 2)[1]))\n";
     let mut worker = ScriptThread::start().unwrap();
 

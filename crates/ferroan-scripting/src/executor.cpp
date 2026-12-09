@@ -59,16 +59,6 @@ using Luau::Executor::Script;
 using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
 
-// Tailslide's builtins-data extension point (Tailslide/tailslide/lslmini.hh
-// 786-788), declared locally the way luau_lsl_compile_asset is declared
-// above: the header is not on the shim's include path and the symbol is in
-// the linked libtailslide.a. The load is process-global and not
-// thread-safe; init_builtins runs it once, inside the existing once, before
-// the first compile.
-namespace Tailslide {
-bool tailslide_init_builtins_from_data(const char *data);
-}
-
 namespace {
 
 struct State {
@@ -389,38 +379,22 @@ int ll_round(lua_State *L) {
     return 1;
 }
 
-// The kill messages: the pin's exception texts, as the .NET 10 runtime
-// words them, which `TerminateWithError` carries in the shout
-// (PhloxExecutionScheduler.cs 3475). A builtin that reproduces the pin's
-// throw marks the fault with its message and raises the same text; one
-// constant is the signal and the payload: `handler_killed` reads it back
-// off the fault the builtin set, and the region pair reports the fault
-// text, which is the string, as the engine's message.
-// - "Attempted to divide by zero." — `DivideByZeroException.Message`, the
-//   modulus-zero `llModPow` (LSLSystemAPI.cs 1518-1527), recorded in
-//   int-kill.txt.
-// - "Index was outside the bounds of the array." —
-//   `IndexOutOfRangeException.Message` (captured in docs/found/Q415.md at
-//   .NET 10.0.114), the out-of-range `data[i]` read in
-//   `osOldList2ListStrided` (LSLSystemAPI.cs 11992-12025), where the tick
-//   catch stops the script (PhloxExecutionScheduler.cs 1441-1452).
+// The kill message: the pin's `DivideByZeroException.Message`
+// ("Attempted to divide by zero." on .NET 10), which `TerminateWithError`
+// carries in the shout (PhloxExecutionScheduler.cs 3475). One constant is
+// the signal and the payload: `handler_killed` reads it back off the fault
+// the builtin set, and the region pair reports the fault text, which is
+// this string, as the engine's message.
 const char kModPowDivideByZero[] = "Attempted to divide by zero.";
-const char kIndexOutOfRange[] = "Index was outside the bounds of the array.";
 
 // The one reader of the kill marker. `FaultKind::Unknown` is the engine's
 // host-marked kind (Script.h 35-43); its other producer is `abortHandler`
-// (Script.cpp 611-620, "handler aborted by host"), which the shim never
-// calls, and the string check separates the two even if that changes.
-// Both sides live in this file: every message in the set is a pin throw a
-// builtin reproduces, so each reaches the region pair as the pin's stop —
-// Q336's mechanism, generalized to the `os*` bodies as its found doc says.
+// (Script.cpp 611-620), which the shim never calls, and the string check
+// separates the two even if that changes. Both sides live in this file.
 bool handler_killed(Script *script) {
-    if (script == nullptr ||
-        script->getFaultKind() != Luau::Executor::FaultKind::Unknown) {
-        return false;
-    }
-    const std::string fault = script->getFaultString();
-    return fault == kModPowDivideByZero || fault == kIndexOutOfRange;
+    return script != nullptr &&
+           script->getFaultKind() == Luau::Executor::FaultKind::Unknown &&
+           script->getFaultString() == kModPowDivideByZero;
 }
 
 int ll_modpow(lua_State *L) {
@@ -486,17 +460,22 @@ void populate_intconv(IEnvironment &, lua_State *L) {
 
 // ── Structural list edits (P4.F2.2, Q355) ──────────────────────────────────
 
-// Phlox at Pin10 7dbaf74dd6 states the seven in LSLSystemAPI.cs: the range
+// Phlox at Pin10 7dbaf74dd6 states the six in LSLSystemAPI.cs: the range
 // rule `NormaliseLslRange` and `InLslRange` (15579-15586), `llList2List`
 // and `llDeleteSubList` (16097-16117), `llList2ListStrided` and
 // `llListInsertList` (16211-16239), `llList2ListSlice` (16301-16321) and
-// `llListReplaceList` (16363-16388); `osOldList2ListStrided` is the
-// pre-2010 wrap at 11992-12025. The engine has its own `List2List`,
+// `llListReplaceList` (16363-16388). The engine has its own `List2List`,
 // `DeleteSubList`, `ListInsertList` and `ListReplaceList` (VM/src/lll.cpp
-// 320-608) with Halcyon-derived edge behaviour, and no `List2ListStrided`,
-// `List2ListSlice` or os* builtin at all. As the Q336 integer family does,
+// 320-608) with Halcyon-derived edge behaviour, and no `List2ListStrided`
+// or `List2ListSlice` builtin at all. As the Q336 integer family does,
 // the replacements below state the pin's rule itself and keep the contract
-// in one place.
+// in one place. The row's seventh name, `osOldList2ListStrided`
+// (11992-12025), waits on the `ossl` routing: D10 puts the OSSL surface on
+// that table, the row lists a P4.16 dependency for it, and the manager's
+// standing order of 8 December holds the os* halves of mixed rows until the
+// Q418 compiler patch lands (docs/found/Q355.md). Its nine recorded cases
+// stay in the fixture as recorded-but-pending for the row that registers
+// the body under `ossl`.
 //
 // A list is a table whose elements are the LSL world's typed TValues
 // (llsl.h, LSLIType); the raw API copies an element exactly, the way the
@@ -746,135 +725,6 @@ int ll_listreplacelist(lua_State *L) {
     return 1;
 }
 
-// The first multiple of the stride at or after `from`, in int64. The
-// multiples of a stride are the multiples of its absolute value — what
-// the pin's remainder test answers — including the one stride the pin's
-// unchecked negation leaves negative, INT_MIN, whose only multiples in
-// the int range are 0 and INT_MIN itself. The formula stays in int64:
-// `-from` is at most 2^31 and the modulus is below it, so neither term
-// overflows.
-int64_t first_lsl_multiple(int64_t from, int64_t stride_abs) {
-    if (from >= 0) {
-        return from + (stride_abs - from % stride_abs) % stride_abs;
-    }
-    return from + ((-from) % stride_abs);
-}
-
-// The kill text this body raises is `kIndexOutOfRange`, in the kill
-// marker section above: the pin reads `data[i]` at every multiple of the
-// stride in its passes, and a start that is still negative after the
-// length was added once makes the first multiple the pass reaches
-// negative, where the pin's array read throws and the tick catch stops
-// the script (PhloxExecutionScheduler.cs 1441-1452). This body raises
-// the same text at that multiple, before any scanning.
-int ll_osoldlist2liststrided(lua_State *L) {
-    luaL_checkstack(L, 3, "old list stride");
-    luaL_checktype(L, 1, LUA_TTABLE);
-    int len = lua_objlen(L, 1);
-    int start = static_cast<int>(luaL_checkinteger(L, 2));
-    int end = static_cast<int>(luaL_checkinteger(L, 3));
-    // The stride is read as an int, the way the engine's own builtins read
-    // every integer argument (lll.cpp's _checkobjectindex) and the way the
-    // pin's parameter is: LSL integers are 32-bit end to end in the engine —
-    // literals saturate as S32 (lslmini.l 38-43), storage truncates like
-    // setintvalue (lobject.h 252-253) and the pushes truncate with it
-    // (llsl.h 112-113) — so the read cannot see a wider value. The
-    // negation below is the pin's unchecked int negation with defined
-    // arithmetic: -INT_MIN stays INT_MIN, and the walk below counts the
-    // multiples of the stride's absolute value, the same indexes the
-    // pin's `i % stride == 0` test selects.
-    int stride = static_cast<int>(luaL_checkinteger(L, 4));
-    // Phlox (11992-12025): the pre-2010 wrap. A negative index has the
-    // length added once; a start or end past the length clamps to it; a
-    // stride of 0 becomes 1 and a negative stride its absolute value
-    // (-INT_MIN stays: the pin's unchecked negation wraps to the same
-    // value). A start past the end is two passes, the first [0, end) and the second
-    // [start, len); equal start and end select every multiple of the
-    // stride in the whole list. The stride is counted from index 0 of the
-    // whole list, not from the start, and the pass bounds are exclusive
-    // of their end.
-    if (start < 0) start += len;
-    if (end < 0) end += len;
-    if (start > len) start = len;
-    if (end > len) end = len;
-    if (stride == 0) stride = 1;
-    if (stride < 0 && stride != INT_MIN) stride = -stride;
-    int pass1_from = 0;
-    int pass1_to = 0;
-    int pass2_from = 0;
-    int pass2_to = 0;
-    bool twopass = false;
-    if (start != end) {
-        if (start <= end) {
-            pass1_from = start;
-            pass1_to = end;
-        } else {
-            pass2_from = start;
-            pass2_to = len;
-            pass1_from = 0;
-            pass1_to = end;
-            twopass = true;
-        }
-    } else {
-        pass1_from = 0;
-        pass1_to = len;
-    }
-    std::vector<int> picked;
-    int64_t stride_abs = stride < 0 ? -(int64_t)stride : (int64_t)stride;
-    for (int pass = 0; pass < 2; pass++) {
-        int from;
-        int to;
-        if (pass == 0) {
-            from = pass1_from;
-            to = pass1_to;
-        } else {
-            if (!twopass) {
-                break;
-            }
-            from = pass2_from;
-            to = pass2_to;
-        }
-        int64_t first = first_lsl_multiple(from, stride_abs);
-        if (first < 0) {
-            if (first < to) {
-                // The pin's scan reads `data[first]` here, and a negative
-                // index throws; the script stops with the same text.
-                Script *script = Script::fromLuaState(L);
-                if (script != nullptr) {
-                    script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
-                }
-                luaL_error(L, "%s", kIndexOutOfRange);
-                return 0;
-            }
-            // No multiple of the stride lies inside the pass: the pin's
-            // scan reads nothing here and the pass selects nothing.
-            continue;
-        }
-        // The walk steps over the pass's own multiples, so it costs what
-        // the pass selects, not the distance from the start. A pass ends
-        // at or below the length after the clamps, so the bounds test is
-        // unreachable today; it stays as the same message the pin's read
-        // would carry if a clamp were ever dropped.
-        for (int64_t i = first; i < to; i += stride_abs) {
-            if (i >= len) {
-                Script *script = Script::fromLuaState(L);
-                if (script != nullptr) {
-                    script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
-                }
-                luaL_error(L, "%s", kIndexOutOfRange);
-                return 0;
-            }
-            picked.push_back(static_cast<int>(i));
-        }
-    }
-    lua_createtable(L, static_cast<int>(picked.size()), 0);
-    for (size_t k = 0; k < picked.size(); k++) {
-        lua_rawgeti(L, 1, picked[k] + 1);
-        lua_rawseti(L, -2, static_cast<int>(k) + 1);
-    }
-    return 1;
-}
-
 void register_listedit(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -890,17 +740,6 @@ void register_listedit(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "List2ListSlice");
         lua_pushcfunction(L, ll_listreplacelist, "ListReplaceList");
         lua_rawsetfield(L, -2, "ListReplaceList");
-        // The os* name reaches the table mangled: the compiler chops the
-        // first two characters off every builtin name (LSLCompiler.cpp
-        // 2065-2071; the `ll`-prefix assert at 2069 is compiled out in the
-        // Release build the engine ships as — LUAU_ASSERT under NDEBUG,
-        // Common.h 110-119, and the cmake cache carries -DNDEBUG) and
-        // imports the rest from `ll` (1694-1699), so a script's
-        // `osOldList2ListStrided(...)` is `ll.OldList2ListStrided(...)` at
-        // run time. The declaration that lets the parser resolve the name
-        // is loaded with the builtins data in init_builtins.
-        lua_pushcfunction(L, ll_osoldlist2liststrided, "OldList2ListStrided");
-        lua_rawsetfield(L, -2, "OldList2ListStrided");
     }
     lua_pop(L, 1);
 }
@@ -911,8 +750,7 @@ void register_listedit(lua_State *L, const char *table) {
 // compat-eligible builtins live in `ll` itself and there is no
 // `llcompat`; in an SLua environment `ll` keeps the engine's own SLua
 // semantics and the LSL-semantics replacements belong to `llcompat`, the
-// compat table (D10's tables; the os* handler is reachable there under
-// its mangled name too).
+// compat table (D10's tables).
 void populate_listedit(IEnvironment &environment, lua_State *L) {
     if (environment.isLSL()) {
         register_listedit(L, "ll");
@@ -936,53 +774,9 @@ void populate_say(IEnvironment &environment, lua_State *L) {
 // symbol table (Tailslide/tailslide/builtins.cc 265-285), so a second script
 // thread could compile LSL against a half-filled table. The first LSL compile
 // loads it (LSLCompiler.cpp 2312-2318), so one compile runs inside the once.
-// The os* names the pure-function rows implement are not in the engine's
-// builtins.txt, which carries SL's ll functions, the events and the
-// constants only, so the parser refuses a script that calls one with
-// E_UNDECLARED (Tailslide/tailslide/lslmini.cc 155-172). The engine's own
-// extension point loads a builtins.txt from data instead of the embedded
-// text (Tailslide/tailslide/builtins.cc 265-293): the embedded text is the
-// base and the declarations below append to it, in the file's own format.
-// A function declaration consumes no event index, so the appended line
-// leaves the event numbering the asset header's masks use untouched.
-//
-// The compiler chops the first two characters off every builtin name
-// (LSLCompiler.cpp 2065-2071 — the `ll`-prefix assert at 2069 is compiled
-// out in the Release engine build, LUAU_ASSERT under NDEBUG, Common.h
-// 110-119) and imports the rest from `ll` (1694-1699), so a script's
-// `osOldList2ListStrided(...)` resolves to `ll.OldList2ListStrided(...)`
-// and register_listedit installs the handler under that mangled name. D10
-// puts the os* surface on an `ossl` table, which needs the compiler patch
-// SLUA_TRANQUILLITY.md S1.2 names; a fingerprinted pin cannot take that
-// patch (D151), so until the pin moves the mangled `ll` name is the
-// reachable one. osOldList2ListStrided is ungated (the plan records it so,
-// and its Phlox body at LSLSystemAPI.cs 11992-12025 calls no OsslCheck),
-// so the handler needs no gate; a gated os* name will arrive with the
-// Rust-side dispatch P4.16's gate waits for.
-//
-// The load is process-global and not thread-safe (builtins.cc 258-262), so
-// it runs once here, inside the same once the table loaders already run
-// in, before the warm compile: every later thread's own load enters
-// tailslide_init_builtins and is the no-op the guard answers
-// (builtins.cc 274-283). The return says whether the extended data
-// loaded; a refusal leaves the os* names undeclared, and a script that
-// calls one would fail to compile with the engine's E_UNDECLARED, so
-// every entry point turns the refusal into its own error text instead,
-// the way the other failures here do. The flag is written inside the
-// once and read after it returns; the once's own synchronization orders
-// that for every thread.
-const char kOsBuiltinsDeclarations[] =
-    "\nlist osOldList2ListStrided( list src, integer start, integer end, integer stride )\n";
-
-bool init_builtins() {
+void init_builtins() {
     static std::once_flag once;
-    static bool refused = false;
-    std::call_once(once, [&] {
-        std::string extended = std::string(luauSL_default_builtins_text());
-        extended += kOsBuiltinsDeclarations;
-        // The engine names the skipped definitions on stderr itself
-        // (builtins.cc 224); the callers report the refusal.
-        refused = !Tailslide::tailslide_init_builtins_from_data(extended.c_str());
+    std::call_once(once, [] {
         luauSL_init_global_builtins(nullptr);
         static const char warm[] = "default{state_entry(){}}";
         size_t warm_len = 0;
@@ -990,7 +784,6 @@ bool init_builtins() {
         FreeBuf warm_asset;
         warm_asset.bytes = luau_lsl_compile_asset(warm, sizeof(warm) - 1, 0, &warm_len, &warm_error);
     });
-    return !refused;
 }
 
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
@@ -1553,11 +1346,7 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     }
     auto *session = new RegionSession();
     try {
-        if (!init_builtins()) {
-            write_cstr(err, err_cap, "extended builtins data was refused");
-            delete session;
-            return nullptr;
-        }
+        init_builtins();
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         size_t out_len = 0;
         bool is_error = false;
@@ -1918,10 +1707,7 @@ int compile_luau(const uint8_t *source, size_t len, std::string &asset, char *er
         write_cstr(err, err_cap, "source exceeds the byte cap");
         return 1;
     }
-    if (!init_builtins()) {
-        write_cstr(err, err_cap, "extended builtins data was refused");
-        return 1;
-    }
+    init_builtins();
     const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
     asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
     Luau::BytecodeHeader header;
@@ -1998,10 +1784,7 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
         return 1;
     }
     try {
-        if (!init_builtins()) {
-            write_cstr(err, err_cap, "extended builtins data was refused");
-            return 1;
-        }
+        init_builtins();
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         if (is_lsl == 1) {
             size_t out_len = 0;
@@ -2387,10 +2170,7 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
     ClockUse clock(clock_step);
 
     try {
-        if (!init_builtins()) {
-            write_cstr(err, err_cap, "extended builtins data was refused");
-            return 1;
-        }
+        init_builtins();
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         Luau::BytecodeHeader header;
@@ -2544,11 +2324,7 @@ extern "C" FerroanQuanta *ferroan_executor_quanta_open(const uint8_t *source, si
     session->clock.step = clock_step;
     session->quanta = quanta;
     try {
-        if (!init_builtins()) {
-            write_cstr(err, err_cap, "extended builtins data was refused");
-            delete session;
-            return nullptr;
-        }
+        init_builtins();
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         Luau::BytecodeHeader header;
