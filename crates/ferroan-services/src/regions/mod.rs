@@ -179,8 +179,11 @@ impl RegionData {
         }
     }
 
-    /// The row's fields. Holding the guard across a store is what lets a caller
-    /// change a row the Null provider already keeps.
+    /// The row's fields. The Null provider keeps the caller's object, so a
+    /// change made through this guard is what the next read sees. Drop the guard
+    /// before a `store`: the provider reads the row's id and validates it, which
+    /// locks these same fields, and `std::sync::Mutex` does not re-enter, so a
+    /// thread still holding the guard would deadlock itself.
     pub fn fields(&self) -> MutexGuard<'_, Fields> {
         lock(&self.fields)
     }
