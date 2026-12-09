@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Restores the pinned engine's saved-thread fixtures through the shim and
 //! runs each scenario's verify, the evidence P4.27a names.

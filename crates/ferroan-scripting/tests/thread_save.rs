@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Saves and restores held scripts through the script thread, the region
 //! stop's save half and the restart's restore half, end to end on the real
