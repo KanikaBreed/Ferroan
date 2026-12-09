@@ -116,8 +116,9 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
-//! of these starts a server or the live harness.
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -264,11 +265,15 @@ usage: cargo xtask check [--docs-only]
        cargo xtask asset fsassets-files
        cargo xtask griduser cross
        cargo xtask griduser service
+       cargo xtask library generate
+       cargo xtask library verify
+       cargo xtask library compare
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
+       cargo xtask groups cross sqlite
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -536,6 +541,9 @@ fn main() -> ExitCode {
         ["asset", "fsassets-files"] => asset_oracle::fsassets_files(),
         ["griduser", "cross"] => asset_oracle::griduser_cross(),
         ["griduser", "service"] => asset_oracle::griduser_service(),
+        ["library", "generate"] => asset_oracle::library_generate(),
+        ["library", "verify"] => asset_oracle::library_verify(),
+        ["library", "compare"] => asset_oracle::library_compare(),
         ["avatar", "appearance-generate"] => asset_oracle::avatar_appearance(true),
         ["avatar", "appearance-verify"] => asset_oracle::avatar_appearance(false),
         ["avatar", "bakes-generate"] => asset_oracle::avatar_bakes(true),
@@ -545,6 +553,7 @@ fn main() -> ExitCode {
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
+        ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
