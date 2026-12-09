@@ -3242,6 +3242,16 @@ impl StoredScene {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&root) {
+                // A member of a runtime linkset has no snapshot of its own:
+                // the backup and the take save the group its root carries,
+                // mirroring the admitted branch's child refusal below (Q71).
+                if runtime
+                    .link_of
+                    .get(&root)
+                    .is_some_and(|group_root| *group_root != root)
+                {
+                    return None;
+                }
                 let parts: Vec<ObjectPart> = match runtime.link_order.get(&root) {
                     Some(order) => order
                         .iter()
@@ -4607,6 +4617,26 @@ mod link_runtime_tests {
         let live = scene.live_linkset(root_id).expect("root live");
         assert!(live.children.is_empty());
         assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The backup's snapshot belongs to a group's own root: a committed
+    /// runtime linkset member has none, as an admitted member has none, so a
+    /// member id can never write its part out as a standalone prim (Q71).
+    #[test]
+    fn a_runtime_linkset_member_has_no_snapshot_of_its_own() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        assert!(scene.commit_link(
+            vec![member(&scene, root_id), member(&scene, child_id)],
+            (Uuid::nil(), None)
+        ));
+
+        let snapshot = scene.snapshot_group(root_id).expect("the root's snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        // The member addresses the root's group, never a solo of its own.
+        assert!(scene.snapshot_group(child_id).is_none());
+        // The untouched solo still snapshots, as its admitted branch reads.
+        let solo = scene.snapshot_group(solo_id).expect("the solo's snapshot");
+        assert_eq!(solo.parts.len(), 1);
     }
 
     #[test]
