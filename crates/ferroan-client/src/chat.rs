@@ -198,6 +198,12 @@ impl RegionChat {
 
     /// Keep the actual circuits present when the line was spoken. A replacement
     /// can have the same agent id while the frame is answering the pose query.
+    ///
+    /// This locks the seat map and copies it. The lock is module-private and
+    /// no holder of it survives this call: a caller that held the map's lock
+    /// across `audience()` would block forever, a `std` `Mutex` not being
+    /// reentrant (F002). `publish` and `publish_object` work on the copy and
+    /// take no lock.
     pub(crate) fn audience(&self) -> ChatAudience {
         ChatAudience(
             self.hub
@@ -437,7 +443,8 @@ fn freeze_alert(agent: Uuid) -> AgentAlertMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_protocol::{Msg, field_str};
+    use ferroan_protocol::{Msg, field_str, str_field};
+    use std::sync::TryLockError;
 
     fn take(rx: &mut mpsc::Receiver<ViewerBound>) -> Vec<ViewerBound> {
         let mut out = Vec::new();
@@ -647,6 +654,49 @@ mod tests {
             ferroan_diag::metrics().lines().any(|line| line
                 == r#"ferroan_limit_hits_total{limit="client.chat-queue",action="drop"} 1"#)
         );
+    }
+
+    /// F002: the generated test held the seat map's lock across
+    /// `hub.audience()`, which locks the same mutex. A `std` `Mutex` is not
+    /// reentrant, so that closure blocked forever before it reached
+    /// `publish`; the input bytes never ran. `publish` completes on the
+    /// finding's input through the normal seat API.
+    ///
+    /// The outbound assertion follows the viewer path: `field_str` stops at
+    /// the first NUL, so the finding's message field decodes to the empty
+    /// text, and the empty text publishes a zero-byte message field. Pin9
+    /// writes the same zero bytes from the other direction: its inbound
+    /// `BytesToString` (LLClientView.cs:9077) yields a string whose first
+    /// character is the NUL, and `StringToBytes1024` in `SendChatMessage`
+    /// (LLClientView.cs:1137) breaks at that first NUL character, so the
+    /// length is 0 and the field carries no message bytes (probe: the f002
+    /// chain, BytesToString -> StringToBytes1024, length 0). The lossy
+    /// decode of the saved bytes is not what the viewer path publishes.
+    #[test]
+    fn f002_chat_publish() {
+        let input = [0x00u8, 0x00, 0xb7, 0xb7];
+        // The viewer path decodes the packet's message field with field_str.
+        let text = field_str(&input);
+        assert!(
+            text.is_empty(),
+            "the leading NUL decodes to empty: {text:?}"
+        );
+        let (hub, mut speaker, mut listener, from, to) = seat_pair();
+        let here = places(&[(from, [0.0; 3]), (to, [0.0; 3])]);
+        hub.audience().publish(from, SAY, 0, &text, &here);
+        for rx in [&mut speaker.rx, &mut listener.rx] {
+            let items = take(rx);
+            let heard = chat_of(&items);
+            assert_eq!(heard.len(), 1);
+            assert!(heard[0].chat_data.message.is_empty());
+        }
+        // The seat map's lock is module-private and no caller holds it across
+        // `audience()`. This shows why holding it there would block.
+        let _seats = hub.hub.seats.lock().unwrap();
+        assert!(matches!(
+            hub.hub.seats.try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
     }
 
     #[test]
@@ -888,6 +938,8 @@ mod tests {
     async fn the_default_script_matches_the_phlox_recording() {
         let text = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -896,7 +948,10 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
-                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{hash}").as_bytes()
+                format!(
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{hash}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );

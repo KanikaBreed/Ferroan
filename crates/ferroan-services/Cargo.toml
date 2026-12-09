@@ -29,6 +29,7 @@ xml = "1.4.0"
 
 [dev-dependencies]
 base64 = "0.23.1"
+ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 tower = { version = "0.5", features = ["util"] }
