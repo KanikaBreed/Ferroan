@@ -75,8 +75,9 @@ use super::model::{MuteData, MuteRow, TABLE, UuidField};
 pub const MAX_ROWS: usize = 4096;
 
 /// Total column text one read may keep before Ferroan refuses. A row is at
-/// most 36 + 36 + 64 + 11 + 11 + 11 characters at the pin's schema, so this is
-/// about 8,700 rows; the row count bound normally trips first.
+/// most 36 + 36 + 64 + 11 + 11 + 11 characters at the pin's schema, so this
+/// is about 6,200 rows of the widest row, and 4,096 of them stay under 1 MiB:
+/// the row count bound trips first.
 pub const MAX_ROW_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]

@@ -82,8 +82,8 @@ pub const MAX_ROWS: usize = 4096;
 
 /// Total column text one read may keep before Ferroan refuses. A row is at
 /// most 36 + 255 + 16 + 32 + 16 characters at the pin's schema, so this is
-/// about 2,800 rows of the widest row; the row count bound normally trips
-/// first.
+/// about 2,950 rows of the widest row; 4,096 rows of uuid-width text, near
+/// 100 bytes a row, are 400 KB, so the row count bound normally trips first.
 pub const MAX_ROW_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]

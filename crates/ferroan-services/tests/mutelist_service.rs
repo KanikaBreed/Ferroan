@@ -485,6 +485,10 @@ async fn a_mute_list_read_past_the_row_bound_is_refused() {
         matches!(error, ferroan_services::mutelist::StoreError::Limit),
         "{error:?}"
     );
+    assert!(
+        refused(ferroan_diag::MUTELIST_ROWS),
+        "mutelist.rows reported the refusal, and not mutelist.row-bytes"
+    );
     store.close().await;
     dir.assert_removed();
 }
@@ -565,8 +569,8 @@ async fn a_mute_list_read_past_the_byte_bound_is_refused() {
 
 /// Whether a limit id reported a refusal through ferroan-diag, the readout
 /// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
-/// no other test in this executable crosses either mute-list bound's byte
-/// half, so the id's presence is this test's own.
+/// each of the two mute-list ids is crossed by exactly one test in this
+/// executable, so the id's presence is that test's own.
 fn refused(id: &str) -> bool {
     ferroan_diag::metrics().contains(&format!(
         "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"

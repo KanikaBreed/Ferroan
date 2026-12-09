@@ -359,6 +359,10 @@ async fn a_friends_read_past_the_row_bound_is_refused() {
         matches!(error, ferroan_services::friends::StoreError::Limit),
         "{error:?}"
     );
+    assert!(
+        refused(ferroan_diag::FRIENDS_ROWS),
+        "friends.rows reported the refusal, and not friends.row-bytes"
+    );
     store.close().await;
     dir.assert_removed();
 }
@@ -417,8 +421,8 @@ async fn a_friends_read_past_the_byte_bound_is_refused() {
 
 /// Whether a limit id reported a refusal through ferroan-diag, the readout
 /// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
-/// no other test in this executable crosses either friends bound's byte half,
-/// so the id's presence is this test's own.
+/// each of the two friends ids is crossed by exactly one test in this
+/// executable, so the id's presence is that test's own.
 fn refused(id: &str) -> bool {
     ferroan_diag::metrics().contains(&format!(
         "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
