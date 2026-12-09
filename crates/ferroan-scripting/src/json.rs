@@ -3502,8 +3502,16 @@ mod tests {
         for (index, (want, got)) in RECORDED_SAYS.iter().zip(&says).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
-        // The getters answer what the pin said, case for case.
+        // The getters answer what the pin said, case for case. The length is
+        // asserted on this side too: `zip` stops at the shorter side, so
+        // without it a `getter_says` that lost a case would compare the prefix
+        // and pass.
         let said = getter_says();
+        assert_eq!(
+            said.len(),
+            RECORDED_SAYS.len(),
+            "one answer per recorded case"
+        );
         for (index, (want, got)) in RECORDED_SAYS.iter().zip(&said).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
@@ -3780,8 +3788,16 @@ mod tests {
         for (index, (want, got)) in RECORDED_SET_SAYS.iter().zip(&says).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
-        // The setters answer what the pin said, case for case.
+        // The setters answer what the pin said, case for case. The length is
+        // asserted on this side too: `zip` stops at the shorter side, so
+        // without it a `setter_says` that lost a case would compare the prefix
+        // and pass.
         let said = setter_says();
+        assert_eq!(
+            said.len(),
+            RECORDED_SET_SAYS.len(),
+            "one answer per recorded case"
+        );
         for (index, (want, got)) in RECORDED_SET_SAYS.iter().zip(&said).enumerate() {
             assert_eq!(got.as_str(), *want, "case {}", index + 1);
         }
