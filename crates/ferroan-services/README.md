@@ -54,6 +54,20 @@ The Groups V2 store is the port of `SQLiteGroupsData`: the eight `os_groups_Stor
 
 Its Null implementation shares session rows across instances in a process. Both SQL providers read detached rows from the v4 table. MySQL replaces rows by session ID and PostgreSQL updates the supplied columns using the unique session index and preserves fetched timestamps down to the microsecond.
 
+### Regions store
+
+The `regions` grid store is the Null provider and the MySQL provider on the
+`GridStore` version 11 table; there is no SQLite regions store at the pin. The
+Null provider keeps one process-wide instance unless its connection string is
+`"!static"`, is keyed by region id alone and never reads the scope, answers null
+to a name search where the MySQL provider answers an empty list, keeps the
+caller's row and truncates nothing, and its flag lists reach for the process
+instance without the static-instance guard. The MySQL provider binds integers as
+strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, cuts a
+stored name to 128 UTF-16 code units on the caller's row, never updates
+`regionName`, and answers false when a statement fails. `Store` removes the nine
+reserved keys from the caller's field map. [Pin10 recording](../../fixtures/grid/null.json)
+
 ### Authorization and authentication
 
 Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79).

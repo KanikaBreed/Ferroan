@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Null provider, the pattern reader and the comparers, against the
+//! sequences [the fixture](../../../fixtures/grid/null.json) records. The
+//! recording itself is replayed by
+//! `three_null_providers_match_the_pin10_sequence`, which needs a fresh
+//! process because the provider keeps a process-wide instance.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::{
+    MAX_FIELDS, MAX_ROW_BYTES, NullRegionData, RegionData, RegionLimit, RegionStore,
+    RegionStoreError, compare_floats, contains, distance_compare, like_matcher, overlaps,
+    unescape_like,
+};
+
+fn limit_of(error: RegionStoreError) -> RegionLimit {
+    match error {
+        RegionStoreError::Limit(limit) => limit,
+        other => panic!("expected a limit refusal, got {other:?}"),
+    }
+}
+
+fn id(suffix: u128) -> Uuid {
+    Uuid::from_u128(suffix)
+}
+
+fn row(name: &str, pos_x: i32, pos_y: i32, size_x: i32, size_y: i32) -> Arc<RegionData> {
+    Arc::new(RegionData::new(
+        id(1),
+        Uuid::nil(),
+        name.to_owned(),
+        pos_x,
+        pos_y,
+        size_x,
+        size_y,
+        BTreeMap::new(),
+    ))
+}
+
+fn matches(pattern: &str, name: &str) -> bool {
+    like_matcher(pattern)(name)
+}
+
+fn fields(flags: &str) -> BTreeMap<String, Option<String>> {
+    BTreeMap::from([("flags".to_owned(), Some(flags.to_owned()))])
+}
+
+#[test]
+fn the_name_pattern_reads_the_way_the_null_provider_reads_it() {
+    // A leading percent is an endswith test and a trailing one a startswith
+    // test, the reverse of what the names suggest (NullRegionData.cs 108-116).
+    assert!(matches("Alpha Region", "alpha region"));
+    assert!(matches("%pha Reg%", "Alpha Region"));
+    assert!(matches("Alpha%", "Alpha Region"));
+    assert!(!matches("Alpha%", "Region Alpha"));
+    assert!(matches("%Region", "Alpha Region"));
+    assert!(!matches("%Region", "Region Alpha"));
+
+    // A backslash keeps the character after it literal, and only an odd number
+    // of backslashes escapes (NullRegionData.cs 137-160).
+    assert!(matches(r"alpha\%", "Alpha%"));
+    assert!(!matches(r"alpha\\%", "Alpha%"));
+    assert!(matches(r"%alpha\%region%", "Alpha%Region"));
+    assert!(!matches("%alpha%region%", "AlphaXRegion"));
+    assert_eq!(unescape_like(r"a\\_b"), r"a\_b");
+    assert_eq!(unescape_like(r"trailing\"), r"trailing\");
+    assert_eq!(unescape_like("plain"), "plain");
+}
+
+#[test]
+fn the_distance_comparer_matches_the_pin() {
+    // RegionDataDistanceCompare measures from the origin in float, and a
+    // negative offset moves up by the region's own size less one.
+    let near = row("near", 100, 0, 256, 256);
+    let far = row("far", 5000, 0, 256, 256);
+    let compare = distance_compare(0, 0);
+    assert_eq!(compare(&near, &far), Ordering::Less);
+    assert_eq!(compare(&far, &near), Ordering::Greater);
+    assert_eq!(compare(&near, &near), Ordering::Equal);
+
+    // A region west of the origin measures from its east edge: dx = -300, then
+    // -300 + 255 = -45, so 2025. Without that adjustment it would measure 90000
+    // and come out farther than a region at 50, so the rule is observable.
+    let west = row("west", -300, 0, 256, 256);
+    let at = row("at", 50, 0, 1, 1);
+    assert_eq!(distance_compare(0, 0)(&west, &at), Ordering::Less);
+    assert_eq!(distance_compare(0, 0)(&at, &west), Ordering::Greater);
+
+    // C#'s float loses the last bit where an f64 would not, and the comparer
+    // is written in float, so 16777217 and 16777216 are the same distance.
+    assert_eq!(16_777_217.0f32, 16_777_216.0f32);
+    assert_ne!(16_777_217.0f64, 16_777_216.0f64);
+
+    // Single.CompareTo orders NaN above every number.
+    assert_eq!(compare_floats(f32::NAN, 1.0), Ordering::Greater);
+    assert_eq!(compare_floats(1.0, f32::NAN), Ordering::Less);
+    assert_eq!(compare_floats(f32::NAN, f32::NAN), Ordering::Equal);
+}
+
+#[test]
+fn a_negative_position_wraps_into_the_region_coordinate() {
+    // RegionData.coordX casts to uint first, so -1 becomes 16777215.
+    let wrapped = RegionData::new(id(2), Uuid::nil(), "w".into(), -1, 256, 256, 256, BTreeMap::new());
+    assert_eq!(wrapped.coord_x(), 16_777_215);
+    assert_eq!(wrapped.coord_y(), 1);
+}
+
+#[test]
+fn the_store_cuts_a_name_to_128_utf16_units() {
+    // Substring(0, 128) counts UTF-16 code units.
+    let plain = RegionData::new(
+        id(3),
+        Uuid::nil(),
+        "a".repeat(200),
+        0,
+        0,
+        256,
+        256,
+        BTreeMap::new(),
+    );
+    plain.truncate_region_name();
+    assert_eq!(plain.region_name().chars().count(), 128);
+
+    let astral = RegionData::new(
+        id(4),
+        Uuid::nil(),
+        "\u{1F98A}".repeat(70),
+        0,
+        0,
+        1,
+        1,
+        BTreeMap::new(),
+    );
+    astral.truncate_region_name();
+    // 64 foxes fill 128 units; a 65th would need two more.
+    assert_eq!(astral.region_name().chars().count(), 64);
+    assert_eq!(astral.region_name().encode_utf16().count(), 128);
+
+    // A short name is untouched.
+    let short = RegionData::new(id(5), Uuid::nil(), "Alpha".into(), 0, 0, 1, 1, BTreeMap::new());
+    short.truncate_region_name();
+    assert_eq!(short.region_name(), "Alpha");
+}
+
+#[tokio::test]
+async fn the_null_provider_keeps_the_callers_row_and_truncates_nothing() {
+    let store = NullRegionData::local();
+    let long = "L".repeat(200);
+    let held = Arc::new(RegionData::new(
+        id(6),
+        Uuid::nil(),
+        long.clone(),
+        4200,
+        4200,
+        256,
+        256,
+        BTreeMap::from([("Token".to_owned(), Some("token".to_owned()))]),
+    ));
+    assert!(store.store(Arc::clone(&held)).await.unwrap());
+
+    // Nothing was copied: the row that comes back is the one that went in, and
+    // the name is whole where the MySQL provider cuts it to 128.
+    let found = store.get_by_id(id(6), Uuid::nil()).await.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&found, &held));
+    assert_eq!(found.region_name(), long);
+    assert_eq!(found.region_name().len(), 200);
+    assert_eq!(found.data()["Token"].as_deref(), Some("token"));
+
+    // The specific lookup folds case and ignores the scope.
+    assert!(store
+        .get_specific("ALPHA", Uuid::nil())
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn the_null_provider_answers_null_to_a_name_search_and_an_empty_list_to_a_box() {
+    let store = NullRegionData::local();
+    assert!(store
+        .store(row("Alpha Region", 4200, 4200, 256, 256))
+        .await
+        .unwrap());
+
+    // NullRegionData.cs 131-134 answers null, not an empty list.
+    assert!(store
+        .get_by_name("%nothing%", Uuid::nil())
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .get_by_name("Alpha%", Uuid::nil())
+        .await
+        .unwrap()
+        .is_some());
+
+    // A box search answers an empty list (NullRegionData.cs 196-214).
+    let empty = store
+        .get_range(9000, 9000, 9100, 9100, Uuid::nil())
+        .await
+        .unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(
+        store
+            .get_range(4100, 4100, 4300, 4300, Uuid::nil())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn the_null_provider_ignores_the_scope_and_keeps_slot_order() {
+    let store = NullRegionData::local();
+    for (suffix, name, pos_x) in [
+        (6u128, "Alpha", 4200i32),
+        (7, "Beta", 4300),
+        (8, "Gamma", 4400),
+    ] {
+        // A non-zero scope is stored and still answers under another scope.
+        assert!(store
+            .store(Arc::new(RegionData::new(
+                id(suffix),
+                id(99),
+                name.to_owned(),
+                pos_x,
+                4200,
+                256,
+                256,
+                fields("5"),
+            )))
+            .await
+            .unwrap());
+    }
+
+    assert_eq!(
+        store.get_by_id(id(6), Uuid::nil()).await.unwrap().unwrap().scope_id(),
+        id(99)
+    );
+    assert!(store.get_by_id(id(6), id(7)).await.unwrap().is_some());
+    assert!(store.get_at(4250, 4250, id(7)).await.unwrap().is_some());
+
+    // Enumeration follows slot order, and a removal frees its slot for the next
+    // insert, as a C# Dictionary does.
+    assert!(store.delete(id(7)).await.unwrap());
+    assert!(!store.delete(id(7)).await.unwrap());
+    assert!(store
+        .store(Arc::new(RegionData::new(
+            id(12),
+            Uuid::nil(),
+            "Delta".to_owned(),
+            4500,
+            4200,
+            256,
+            256,
+            fields("0"),
+        )))
+        .await
+        .unwrap());
+    let named = store.get_by_name("%", Uuid::nil()).await.unwrap().unwrap();
+    assert_eq!(
+        named.iter().map(|r| r.region_name()).collect::<Vec<_>>(),
+        ["Alpha", "Delta", "Gamma"]
+    );
+
+}
+
+/// The other half of the missing static-instance guard. `NullRegionData.cs`
+/// 286-289 tests `Instance != this` with no `m_useStaticInstance` guard, so a
+/// `"!static"` instance hands its flag lists to the process instance, and with
+/// none to build it throws. No test in this binary constructs a shared
+/// provider, so the process instance is absent here; the integration binary
+/// `three_null_providers_match_the_pin10_sequence` covers the delegation.
+#[tokio::test]
+async fn a_local_provider_has_no_process_instance_for_its_flag_lists() {
+    let store = NullRegionData::local();
+    assert!(store
+        .store(row("Alpha Region", 4200, 4200, 256, 256))
+        .await
+        .unwrap());
+    for future in [
+        store.get_default_regions(Uuid::nil()),
+        store.get_default_hypergrid_regions(Uuid::nil()),
+        store.get_fallback_regions(Uuid::nil()),
+        store.get_hyperlinks(Uuid::nil()),
+        store.get_online_regions(Uuid::nil()),
+    ] {
+        assert!(matches!(
+            future.await.unwrap_err(),
+            RegionStoreError::NoNullInstance
+        ));
+    }
+    // Its other operations still use its own map.
+    assert!(store
+        .get_by_name("Alpha%", Uuid::nil())
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
+async fn the_null_provider_refuses_a_row_past_its_bounds() {
+    let store = NullRegionData::local();
+    let mut wide = BTreeMap::new();
+    for index in 0..=MAX_FIELDS {
+        wide.insert(format!("f{index}"), Some("v".to_owned()));
+    }
+    let err = store
+        .store(Arc::new(RegionData::new(
+            id(10),
+            Uuid::nil(),
+            "wide".into(),
+            0,
+            0,
+            1,
+            1,
+            wide,
+        )))
+        .await
+        .unwrap_err();
+    let limit = limit_of(err);
+    assert_eq!(limit.id, "regions.fields");
+    assert_eq!(limit.maximum, MAX_FIELDS);
+    assert_eq!(limit.observed, MAX_FIELDS + 1);
+
+    let mut heavy = BTreeMap::new();
+    heavy.insert("big".to_owned(), Some("x".repeat(MAX_ROW_BYTES)));
+    let err = store
+        .store(Arc::new(RegionData::new(
+            id(11),
+            Uuid::nil(),
+            "heavy".into(),
+            0,
+            0,
+            1,
+            1,
+            heavy,
+        )))
+        .await
+        .unwrap_err();
+    let limit = limit_of(err);
+    assert_eq!(limit.id, "regions.row-bytes");
+    assert_eq!(limit.maximum, MAX_ROW_BYTES);
+    assert!(limit.observed > MAX_ROW_BYTES);
+
+    // Neither refusal left a row behind.
+    assert!(store.get_by_id(id(10), Uuid::nil()).await.unwrap().is_none());
+    assert!(store.get_by_id(id(11), Uuid::nil()).await.unwrap().is_none());
+}
+
+#[test]
+fn the_containment_and_overlap_rules_match_both_providers() {
+    let region = row("r", 100, 100, 256, 256);
+    // MySQLRegionData.cs 136-137 and NullRegionData.cs 173-174.
+    assert!(contains(&region, 100, 100));
+    assert!(contains(&region, 355, 355));
+    assert!(!contains(&region, 356, 100));
+    assert!(!contains(&region, 99, 100));
+
+    // MySQLRegionData.cs 210-211 and NullRegionData.cs 207-208.
+    assert!(overlaps(&region, 0, 0, 200, 200));
+    assert!(overlaps(&region, 355, 355, 400, 400));
+    assert!(!overlaps(&region, 356, 0, 400, 400));
+    assert!(!overlaps(&region, 0, 0, 99, 400));
+}
