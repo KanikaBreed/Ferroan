@@ -545,7 +545,9 @@ impl NullRegionData {
 /// A LIKE pattern the way `NullRegionData.Get(string, UUID)` reads it: the
 /// text is lower-cased, one leading `%` and one trailing unescaped `%` are
 /// wildcards, and a backslash escapes the character after it
-/// (`NullRegionData.cs` 91–116, 137–160).
+/// (`NullRegionData.cs` 91–116, 137–160). The pin lower-cases with `ToLower()`
+/// under the process culture; this uses Rust's Unicode lowercase, which agrees
+/// with it on ASCII and not outside it (D163).
 fn like_matcher(pattern: &str) -> impl Fn(&str) -> bool {
     let lower = pattern.to_lowercase();
     let (wildcard_prefix, rest) = match lower.strip_prefix('%') {
@@ -663,7 +665,9 @@ impl RegionStore for NullRegionData {
             check(REGIONS_ROW_BYTES, MAX_ROW_BYTES, name.len())?;
             let store = self.target();
             let regions = lock(&store);
-            // NullRegionData.cs 76 compares with InvariantCultureIgnoreCase.
+            // NullRegionData.cs 76 compares with InvariantCultureIgnoreCase. This
+            // lowercases both sides instead, which agrees with it on ASCII and not
+            // outside it (D163).
             let folded = name.to_lowercase();
             Ok(regions
                 .rows()
