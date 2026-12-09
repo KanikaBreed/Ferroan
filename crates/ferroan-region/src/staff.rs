@@ -617,10 +617,7 @@ mod tests {
         // The estate owner also answers the manager check under NoModule;
         // with `region_owner_is_god` off in this configuration the owner
         // reaches 210 through it, not the 220 owner path (tested below).
-        assert_eq!(
-            gate.rights_god_level(owner, None),
-            IMPLICIT_ESTATE_MANAGER
-        );
+        assert_eq!(gate.rights_god_level(owner, None), IMPLICIT_ESTATE_MANAGER);
         assert!(gate.viewer_ui_god(owner, None));
         // implicit_gods suppresses the viewer flag as everywhere else.
         let mut implicit = gate.clone();
