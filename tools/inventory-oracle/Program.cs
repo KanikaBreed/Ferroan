@@ -36,7 +36,7 @@ if (ado.Length == 0)
 
 try
 {
-    string text = Console.In.ReadToEnd();
+    string text = ReadPayload();
     if (text.Length > MaxPayload)
         throw new InvalidOperationException("json is larger than 1 MiB");
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
@@ -261,6 +261,28 @@ static string Text(JsonNode node, string name) => Has(node, name) ? node[name].G
 static int Int(JsonNode node, string name) => Has(node, name) ? node[name].GetValue<int>() : 0;
 
 static UUID Id(JsonNode node, string name) => Has(node, name) ? UUID.Parse(Text(node, name)) : UUID.Zero;
+
+/// Read stdin, stopping one character past `MaxPayload`.
+///
+/// The cap has to bound what the oracle allocates and not only what it keeps,
+/// so the read stops at the cap and the check in `Main` refuses the payload
+/// rather than measuring a string that was already copied in full. The other
+/// oracles read the stream whole and then measure it.
+static string ReadPayload()
+{
+    char[] buffer = new char[MaxPayload + 1];
+    int read = 0;
+    while (read < buffer.Length)
+    {
+        int taken = Console.In.Read(buffer, read, buffer.Length - read);
+        if (taken <= 0)
+        {
+            break;
+        }
+        read += taken;
+    }
+    return new string(buffer, 0, read);
+}
 
 static string[] Fields(JsonNode node, string name)
 {
