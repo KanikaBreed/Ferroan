@@ -14535,8 +14535,21 @@ mod tests {
             height: 1.9,
             hover: 0.0,
         });
-        // Drain whatever the arrival itself put on the two feeds, so only the
-        // packets under test are left to count.
+        // A distinctive animation on the root, through the path a viewer's
+        // `AgentAnimation` takes (`Body::viewer_animations`, motion.rs 386, which
+        // refuses a child and owes a pack). Without it the animator holds only
+        // its default set, and the payload comparison below reads the same
+        // accessor `send_anim_pack` does, so it would pass for any
+        // implementation that sent that set.
+        let dance = Uuid::from_u128(0xd52);
+        scene
+            .presences
+            .get_mut(&root)
+            .unwrap()
+            .body
+            .viewer_animations(&[(dance, true)]);
+        // Drain whatever the arrival and the seed put on the two feeds, so only
+        // the packets under test are left to count.
         appearance_and_animations(&root_feed, root);
         appearance_and_animations(&watcher_feed, root);
 
@@ -14594,6 +14607,24 @@ mod tests {
             "the pack carries the root's current set"
         );
         assert_eq!(watcher_packs[0], current);
+        // The set the pack carries is not the animator's default: it holds the
+        // seeded animation, and the equality above is against a set with
+        // content, so an implementation that sent an empty or stale pack fails
+        // here rather than passing on a default set.
+        assert_eq!(
+            root_packs[0].len(),
+            2,
+            "the default and the seeded animation"
+        );
+        assert_eq!(
+            root_packs[0][1].animation, dance,
+            "the pack carries the seeded animation"
+        );
+        assert_eq!(
+            root_packs[0][1].object_id,
+            Uuid::nil(),
+            "a viewer's start names no object"
+        );
     }
 
     /// `SaveAppearance`'s authoritative write barrier (AvatarFactoryModule.cs
