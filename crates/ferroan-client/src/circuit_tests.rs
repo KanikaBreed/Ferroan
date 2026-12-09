@@ -4433,9 +4433,11 @@ fn cached_query_blocks(expect: CircuitExpect, sequence: u32, count: usize) -> Ve
     wire(&message, sequence, &[])
 }
 
+/// One packet per call, so the circuit's retransmission dedup never eats one.
+static DEREZ_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
 fn derez(
     expect: &CircuitExpect,
-    sequence: u32,
     destination: u8,
     folder: Uuid,
     transaction: Uuid,
@@ -4443,6 +4445,7 @@ fn derez(
     number: u8,
     ids: Vec<u32>,
 ) -> Vec<u8> {
+    let sequence = DEREZ_SEQUENCE.fetch_add(1, Ordering::SeqCst) as u32 + 1;
     let mut message = ferroan_protocol::msgs::DeRezObject::default();
     message.agent_data.agent_id = expect.agent_id;
     message.agent_data.session_id = expect.session_id;
@@ -4460,6 +4463,15 @@ fn derez(
     wire(&message, sequence, &[])
 }
 
+/// One posted DeRez call: the take-copy flag, the folder a take carries (none
+/// for a delete) and the collected local ids.
+#[derive(Debug, PartialEq, Eq)]
+struct DerezCall {
+    take_copy: bool,
+    folder: Option<Uuid>,
+    ids: Vec<u32>,
+}
+
 /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276): the destination picks
 /// the action. TakeCopy (1) and Take (4) post one `DeRezTake` carrying that
 /// packet's `DestinationID` as the folder and every collected local id; Delete
@@ -4469,7 +4481,7 @@ fn derez(
 #[tokio::test]
 async fn the_derez_destination_selects_the_action_and_folder() {
     let expect = identity(Uuid::from_u128(1));
-    let calls: Arc<Mutex<Vec<(bool, Option<Uuid>, Vec<u32>)>>> = Arc::default();
+    let calls: Arc<Mutex<Vec<DerezCall>>> = Arc::default();
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let io = FakeIo::default();
@@ -4482,8 +4494,16 @@ async fn the_derez_destination_selects_the_action_and_folder() {
                     take_copy,
                     destination_id,
                     local_ids,
-                } => calls.push((take_copy, Some(destination_id), local_ids)),
-                SceneCall::DeRezDelete(local_ids) => calls.push((false, None, local_ids)),
+                } => calls.push(DerezCall {
+                    take_copy,
+                    folder: Some(destination_id),
+                    ids: local_ids,
+                }),
+                SceneCall::DeRezDelete(local_ids) => calls.push(DerezCall {
+                    take_copy: false,
+                    folder: None,
+                    ids: local_ids,
+                }),
                 _ => {}
             }
             Ok(SceneReply::Applied).into()
@@ -4498,7 +4518,6 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         &expect,
         &derez(
             &expect,
-            1,
             DEREZ_TAKE_COPY,
             folder,
             Uuid::from_u128(7),
@@ -4514,7 +4533,6 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         &expect,
         &derez(
             &expect,
-            2,
             DEREZ_TAKE,
             Uuid::nil(),
             Uuid::from_u128(8),
@@ -4531,7 +4549,6 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         &expect,
         &derez(
             &expect,
-            3,
             DEREZ_DELETE,
             folder,
             Uuid::from_u128(9),
@@ -4544,9 +4561,21 @@ async fn the_derez_destination_selects_the_action_and_folder() {
     assert_eq!(
         *calls.lock().unwrap_or_else(|poison| poison.into_inner()),
         vec![
-            (true, Some(folder), vec![7, 8]),
-            (false, Some(Uuid::nil()), vec![9]),
-            (false, None, vec![10]),
+            DerezCall {
+                take_copy: true,
+                folder: Some(folder),
+                ids: vec![7, 8],
+            },
+            DerezCall {
+                take_copy: false,
+                folder: Some(Uuid::nil()),
+                ids: vec![9],
+            },
+            DerezCall {
+                take_copy: false,
+                folder: None,
+                ids: vec![10],
+            },
         ]
     );
 
@@ -4560,7 +4589,7 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         &mut state,
         &io,
         &expect,
-        &derez(&expect, 4, DEREZ_TAKE, Uuid::nil(), split, 2, 0, vec![11]),
+        &derez(&expect, DEREZ_TAKE, Uuid::nil(), split, 2, 0, vec![11]),
     )
     .await;
     assert!(
@@ -4573,12 +4602,16 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         &mut state,
         &io,
         &expect,
-        &derez(&expect, 5, DEREZ_TAKE_COPY, folder, split, 2, 1, vec![12]),
+        &derez(&expect, DEREZ_TAKE_COPY, folder, split, 2, 1, vec![12]),
     )
     .await;
     assert_eq!(
         *calls.lock().unwrap_or_else(|poison| poison.into_inner()),
-        vec![(true, Some(folder), vec![11, 12])]
+        vec![DerezCall {
+            take_copy: true,
+            folder: Some(folder),
+            ids: vec![11, 12],
+        }]
     );
 
     // The destinations without a Ferroan path post nothing.
@@ -4593,7 +4626,6 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             &expect,
             &derez(
                 &expect,
-                4,
                 destination,
                 folder,
                 Uuid::from_u128(20 + destination as u128),
