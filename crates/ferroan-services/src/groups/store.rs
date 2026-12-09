@@ -54,17 +54,17 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ferroan_db::{Backend, Pool};
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 use uuid::Uuid;
 
-use super::model::{
-    omv_uuid, search_pattern, BanData, GroupData, InvitationData, MembershipData, NoticeData,
-    PrincipalData, RoleData, RoleMembershipData, Table, BATCH_SIZE, BANS, DEFAULT_REALM, GROUPS,
-    INVITES, MEMBERSHIP, NOTICES, OLD_ROWS_SECONDS, PRINCIPALS, ROLEMEMBERSHIP, ROLES,
-};
 #[cfg(test)]
 use super::model::TABLES;
+use super::model::{
+    BANS, BATCH_SIZE, BanData, DEFAULT_REALM, GROUPS, GroupData, INVITES, InvitationData,
+    MEMBERSHIP, MembershipData, NOTICES, NoticeData, OLD_ROWS_SECONDS, PRINCIPALS, PrincipalData,
+    ROLEMEMBERSHIP, ROLES, RoleData, RoleMembershipData, Table, omv_uuid, search_pattern,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -99,7 +99,9 @@ impl GroupsStore {
     /// is not SQLite is refused: `SQLiteGroupsData` speaks SQLite only, and
     /// the MySQL and PostgreSQL stores are their own rows (P1.10b, P1.10c).
     pub fn new(pool: Pool, realm: &str) -> Result<Self, StoreError> {
-        crate::sql_ident(realm).then_some(()).ok_or(StoreError::Realm)?;
+        crate::sql_ident(realm)
+            .then_some(())
+            .ok_or(StoreError::Realm)?;
         if pool.backend() != Backend::Sqlite {
             return Err(StoreError::Backend("sqlite"));
         }
@@ -143,7 +145,10 @@ impl GroupsStore {
     /// `RetrieveGroup(string name)`: the row whose `Name` is exactly this
     /// text, or none (72). SQLite `=` compares as BINARY, so the name is
     /// case-sensitive, as the migration's comment says.
-    pub async fn retrieve_group_by_name(&self, name: &str) -> Result<Option<GroupData>, StoreError> {
+    pub async fn retrieve_group_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<GroupData>, StoreError> {
         let rows = self.get(&GROUPS, &["Name"], &[name]).await?;
         first(rows, group_from_row)
     }
@@ -203,10 +208,18 @@ impl GroupsStore {
     }
 
     /// `RetrieveMembers`: every member row of this group (90).
-    pub async fn retrieve_members(&self, group_id: Uuid) -> Result<Vec<MembershipData>, StoreError> {
+    pub async fn retrieve_members(
+        &self,
+        group_id: Uuid,
+    ) -> Result<Vec<MembershipData>, StoreError> {
         let group = group_id.to_string();
-        self.fetch_rows(&MEMBERSHIP, "`GroupID` = ?", &[group.as_str()], membership_from_row)
-            .await
+        self.fetch_rows(
+            &MEMBERSHIP,
+            "`GroupID` = ?",
+            &[group.as_str()],
+            membership_from_row,
+        )
+        .await
     }
 
     /// `RetrieveMemberships`: every group this principal belongs to (95).
@@ -233,7 +246,11 @@ impl GroupsStore {
     }
 
     /// `DeleteMember` (99-100).
-    pub async fn delete_member(&self, group_id: Uuid, principal_id: &str) -> Result<bool, StoreError> {
+    pub async fn delete_member(
+        &self,
+        group_id: Uuid,
+        principal_id: &str,
+    ) -> Result<bool, StoreError> {
         let group = group_id.to_string();
         self.delete(
             &MEMBERSHIP,
@@ -262,11 +279,19 @@ impl GroupsStore {
     }
 
     /// `RetrieveRole` (108-109).
-    pub async fn retrieve_role(&self, group_id: Uuid, role_id: Uuid) -> Result<Option<RoleData>, StoreError> {
+    pub async fn retrieve_role(
+        &self,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<Option<RoleData>, StoreError> {
         let group = group_id.to_string();
         let role = role_id.to_string();
         let rows = self
-            .get(&ROLES, &["GroupID", "RoleID"], &[group.as_str(), role.as_str()])
+            .get(
+                &ROLES,
+                &["GroupID", "RoleID"],
+                &[group.as_str(), role.as_str()],
+            )
             .await?;
         first(rows, role_from_row)
     }
@@ -293,8 +318,7 @@ impl GroupsStore {
     /// `RoleCount` (116).
     pub async fn role_count(&self, group_id: Uuid) -> Result<i64, StoreError> {
         let group = group_id.to_string();
-        self.count(&ROLES, "`GroupID` = ?", &[group.as_str()])
-            .await
+        self.count(&ROLES, "`GroupID` = ?", &[group.as_str()]).await
     }
 
     // -------------------------------------------------------- rolemembership
@@ -369,7 +393,11 @@ impl GroupsStore {
     }
 
     /// `RoleMemberCount` (132-133).
-    pub async fn role_member_count(&self, group_id: Uuid, role_id: Uuid) -> Result<i64, StoreError> {
+    pub async fn role_member_count(
+        &self,
+        group_id: Uuid,
+        role_id: Uuid,
+    ) -> Result<i64, StoreError> {
         let group = group_id.to_string();
         let role = role_id.to_string();
         self.count(
@@ -461,8 +489,17 @@ impl GroupsStore {
         self.replace(&INVITES, &declared, &data.data).await
     }
 
-    /// `RetrieveInvitation(inviteID)` (156).
-    pub async fn retrieve_invitation(&self, invite_id: Uuid) -> Result<Option<InvitationData>, StoreError> {
+    /// `RetrieveInvitation(inviteID)` (156). The plugin's reader converts
+    /// the invite's `TMStamp` — the one `timestamp`-declared column — to a
+    /// `DateTime` and renders the current culture, and throws on text that
+    /// is not a date. This store answers the stored text: the service never
+    /// reads the invite's `TMStamp` (only the SQL-side `DeleteOldInvites`
+    /// touches the column), so the rendering is recorded in
+    /// `docs/found/Q33a.md`, not ported.
+    pub async fn retrieve_invitation(
+        &self,
+        invite_id: Uuid,
+    ) -> Result<Option<InvitationData>, StoreError> {
         let invite = invite_id.to_string();
         let rows = self
             .get(&INVITES, &["InviteID"], &[invite.as_str()])
@@ -530,8 +567,13 @@ impl GroupsStore {
     /// `RetrieveNotices`: every notice of this group (172).
     pub async fn retrieve_notices(&self, group_id: Uuid) -> Result<Vec<NoticeData>, StoreError> {
         let group = group_id.to_string();
-        self.fetch_rows(&NOTICES, "`GroupID` = ?", &[group.as_str()], notice_from_row)
-            .await
+        self.fetch_rows(
+            &NOTICES,
+            "`GroupID` = ?",
+            &[group.as_str()],
+            notice_from_row,
+        )
+        .await
     }
 
     /// `DeleteNotice` (174).
@@ -547,11 +589,9 @@ impl GroupsStore {
     /// whole seconds to an `int`, which wraps in 2038, and this binds the
     /// same subtraction as an `i64` until then.
     pub async fn delete_old_notices(&self) -> Result<(), StoreError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| {
-                StoreError::Row("the system clock is before the Unix epoch".to_string())
-            })?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| {
+            StoreError::Row("the system clock is before the Unix epoch".to_string())
+        })?;
         let cutoff = now.as_secs() as i64 - OLD_ROWS_SECONDS;
         let sql = format!("DELETE FROM `{}` WHERE TMStamp < ?", self.table(&NOTICES));
         let pool = self.pool.sqlite().ok_or(StoreError::Backend("sqlite"))?;
@@ -589,7 +629,11 @@ impl GroupsStore {
     }
 
     /// `RetrieveBan`: this avatar's ban, or none (192-196).
-    pub async fn retrieve_ban(&self, group_id: Uuid, principal_id: &str) -> Result<Option<BanData>, StoreError> {
+    pub async fn retrieve_ban(
+        &self,
+        group_id: Uuid,
+        principal_id: &str,
+    ) -> Result<Option<BanData>, StoreError> {
         let group = group_id.to_string();
         let rows = self
             .get(
@@ -794,8 +838,17 @@ impl GroupsStore {
     }
 
     /// `Count`: how many rows match (`SqliteGroupsHandler.Count`, 236-264).
-    async fn count(&self, spec: &Table, where_sql: &str, binds: &[&str]) -> Result<i64, StoreError> {
-        let sql = format!("SELECT count(*) FROM `{}` WHERE {}", self.table(spec), where_sql);
+    async fn count(
+        &self,
+        spec: &Table,
+        where_sql: &str,
+        binds: &[&str],
+    ) -> Result<i64, StoreError> {
+        let sql = format!(
+            "SELECT count(*) FROM `{}` WHERE {}",
+            self.table(spec),
+            where_sql
+        );
         let rows = self.query(&sql, binds).await?;
         let row = rows
             .first()

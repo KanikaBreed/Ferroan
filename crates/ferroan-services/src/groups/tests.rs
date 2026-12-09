@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{NaiveDateTime, Utc};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    escape_like, omv_uuid, search_pattern, BanData, GroupData, InvitationData, MembershipData,
-    NoticeData, PrincipalData, RoleData, RoleMembershipData, BATCH_SIZE,
+    BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
+    RoleData, RoleMembershipData, escape_like, omv_uuid, search_pattern,
 };
 use super::store::{GroupsStore, StoreError};
 
@@ -58,6 +58,11 @@ const INV6: &str = "00000000-0000-4000-8000-000000003006";
 const INV7: &str = "00000000-0000-4000-8000-000000003007";
 const INV8: &str = "00000000-0000-4000-8000-000000003008";
 const INV9: &str = "00000000-0000-4000-8000-000000003009";
+/// The invite whose `TMStamp` text is not a date: the plugin's reader throws
+/// on it and the store answers the stored text.
+const GARBAGE_INVITE: &str = "00000000-0000-4000-8000-00000000300a";
+/// The throwaway invite the plugin deletes itself in phase 5.
+const INV10: &str = "00000000-0000-4000-8000-00000000300b";
 const NOT1: &str = "00000000-0000-4000-8000-000000005001";
 const NOT2: &str = "00000000-0000-4000-8000-000000005002";
 const NOT3: &str = "00000000-0000-4000-8000-000000005003";
@@ -66,6 +71,8 @@ const NOT5: &str = "00000000-0000-4000-8000-000000005005";
 const NOT6: &str = "00000000-0000-4000-8000-000000005006";
 const NOT7: &str = "00000000-0000-4000-8000-000000005007";
 const NOT8: &str = "00000000-0000-4000-8000-000000005008";
+/// The throwaway notice the plugin deletes itself in phase 5.
+const NOT9: &str = "00000000-0000-4000-8000-000000005009";
 
 const AGENT: &str = "agent@grid.test";
 const OTHER: &str = "other@grid.test";
@@ -80,6 +87,9 @@ const BANNED: &str = "banned@grid.test";
 const BANNED2: &str = "banned2@grid.test";
 const ORBAN: &str = "orban@grid.test";
 const OLD_AGENT: &str = "old@grid.test";
+/// The principal phase 5 stores and the plugin deletes itself, one table at
+/// a time.
+const DEL_PRINCIPAL: &str = "delete-me@grid.test";
 
 /// The odd `GroupID` spellings, inserted as raw text so the plugins'
 /// `UUID.TryParse` read path is what answers. The probe of the pin's
@@ -108,9 +118,21 @@ const ODD_ROWS: [(&str, &str, &str); 8] = [
         "oddcase-4",
         "00000000-0000-4000-8000-000000002004",
     ),
-    ("{00000000-0000-4000-8000-000000002005}", "oddcase-5", "00000000-0000-0000-0000-000000000000"),
-    ("(00000000-0000-4000-8000-000000002006)", "oddcase-6", "00000000-0000-0000-0000-000000000000"),
-    ("not-a-uuid", "oddcase-7", "00000000-0000-0000-0000-000000000000"),
+    (
+        "{00000000-0000-4000-8000-000000002005}",
+        "oddcase-5",
+        "00000000-0000-0000-0000-000000000000",
+    ),
+    (
+        "(00000000-0000-4000-8000-000000002006)",
+        "oddcase-6",
+        "00000000-0000-0000-0000-000000000000",
+    ),
+    (
+        "not-a-uuid",
+        "oddcase-7",
+        "00000000-0000-0000-0000-000000000000",
+    ),
     ("", "oddcase-8", "00000000-0000-0000-0000-000000000000"),
 ];
 
@@ -287,7 +309,12 @@ struct Base {
 }
 
 fn role_data_with(group_id: Uuid, role_id: Uuid, pairs: &[(&str, &str)]) -> RoleData {
-    let mut data = data_map(&[("Name", ""), ("Description", ""), ("Title", ""), ("Powers", "0")]);
+    let mut data = data_map(&[
+        ("Name", ""),
+        ("Description", ""),
+        ("Title", ""),
+        ("Powers", "0"),
+    ]);
     for (key, value) in pairs {
         data.insert((*key).to_string(), (*value).to_string());
     }
@@ -318,22 +345,50 @@ async fn write_base_rows(store: &GroupsStore) -> Base {
     let r3 = uuid(R3);
 
     let groups = vec![
-        group_data(g1, "50%_off deal", &[("ShowInList", "1"), ("MembershipFee", "100"), ("OwnerRoleID", R1)]),
+        group_data(
+            g1,
+            "50%_off deal",
+            &[
+                ("ShowInList", "1"),
+                ("MembershipFee", "100"),
+                ("OwnerRoleID", R1),
+            ],
+        ),
         group_data(g2, "50XZoff deal", &[("ShowInList", "1")]),
         group_data(g3, "under_score deal", &[("ShowInList", "1")]),
         group_data(g4, "underXscore deal", &[("ShowInList", "1")]),
         group_data(g5, "off limits", &[]),
-        group_data(g6, "café group", &[("ShowInList", "1"), ("Charter", "a charter with 'quotes' and %text")]),
+        group_data(
+            g6,
+            "café group",
+            &[
+                ("ShowInList", "1"),
+                ("Charter", "a charter with 'quotes' and %text"),
+            ],
+        ),
         group_data(g7, r"back\slash", &[("ShowInList", "1")]),
         group_data(g8, "O'Clock", &[("ShowInList", "1")]),
-        group_data(g9, "listed elsewhere", &[("ShowInList", "1"), ("Location", "here")]),
+        group_data(
+            g9,
+            "listed elsewhere",
+            &[("ShowInList", "1"), ("Location", "here")],
+        ),
     ];
     for row in &groups {
         assert!(store.store_group(row).await.expect("store group"));
     }
 
     let roles = vec![
-        role_data_with(g1, r1, &[("Name", "Owner"), ("Description", "the owner"), ("Title", "Boss"), ("Powers", "1127")]),
+        role_data_with(
+            g1,
+            r1,
+            &[
+                ("Name", "Owner"),
+                ("Description", "the owner"),
+                ("Title", "Boss"),
+                ("Powers", "1127"),
+            ],
+        ),
         role_data_with(g1, r2, &[("Name", "Member"), ("Powers", "7")]),
         role_data_with(g2, r3, &[("Name", "Guest"), ("Powers", "1")]),
     ];
@@ -342,7 +397,15 @@ async fn write_base_rows(store: &GroupsStore) -> Base {
     }
 
     let members = vec![
-        membership_data(g1, AGENT, &[("SelectedRoleID", R1), ("Contribution", "10"), ("AcceptNotices", "0")]),
+        membership_data(
+            g1,
+            AGENT,
+            &[
+                ("SelectedRoleID", R1),
+                ("Contribution", "10"),
+                ("AcceptNotices", "0"),
+            ],
+        ),
         membership_data(g1, OTHER, &[("SelectedRoleID", R2)]),
     ];
     for row in &members {
@@ -355,14 +418,24 @@ async fn write_base_rows(store: &GroupsStore) -> Base {
         role_membership(g2, r3, AGENT),
     ];
     for row in &memberships {
-        assert!(store.store_role_member(row).await.expect("store role member"));
+        assert!(
+            store
+                .store_role_member(row)
+                .await
+                .expect("store role member")
+        );
     }
 
     let principal = PrincipalData {
         principal_id: AGENT.to_string(),
         active_group_id: g1,
     };
-    assert!(store.store_principal(&principal).await.expect("store principal"));
+    assert!(
+        store
+            .store_principal(&principal)
+            .await
+            .expect("store principal")
+    );
 
     let invites = vec![
         invitation_data(uuid(INV1), g1, r1, INVITEE, None),
@@ -457,6 +530,43 @@ async fn insert_odd_rows(path: &Path) {
     pool.close().await;
 }
 
+/// The invite with the unparseable `TMStamp` text, inserted raw so neither
+/// write path can refuse it.
+async fn insert_garbage_stamp(path: &Path) {
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(Duration::from_secs(15));
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("stamp connect");
+    sqlx::query(
+        "INSERT INTO os_groups_invites (InviteID, GroupID, RoleID, PrincipalID, TMStamp) \
+         VALUES (?, ?, ?, ?, 'not-a-date')",
+    )
+    .bind(GARBAGE_INVITE)
+    .bind(G1)
+    .bind(R1)
+    .bind("garbage@grid.test")
+    .execute(&pool)
+    .await
+    .expect("garbage stamp insert");
+    pool.close().await;
+}
+
+/// The row `insert_garbage_stamp` writes, as a read must answer it: the
+/// stored text, verbatim.
+fn garbage_invite() -> InvitationData {
+    InvitationData {
+        invite_id: uuid(GARBAGE_INVITE),
+        group_id: uuid(G1),
+        role_id: uuid(R1),
+        principal_id: "garbage@grid.test".to_string(),
+        data: data_map(&[("TMStamp", "not-a-date")]),
+    }
+}
+
 fn expected_odd_groups() -> Vec<GroupData> {
     ODD_ROWS
         .iter()
@@ -470,11 +580,21 @@ fn without_tmstamp(row: &InvitationData) -> InvitationData {
     clone
 }
 
+/// The invite's `TMStamp` is the one `timestamp`-declared column: the
+/// plugin's reader converts it through System.Data.SQLite to a `DateTime`
+/// and `ToString()` renders the current culture, which the cross-read forces
+/// to invariant (`MM/dd/yyyy HH:mm:ss`). The store answers the stored text.
+/// Both spellings parse to the same instant here.
+fn parse_stamp(text: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%m/%d/%Y %H:%M:%S"))
+        .unwrap_or_else(|error| panic!("TMStamp {text:?} is not a timestamp: {error}"))
+}
+
 /// The invite's `TMStamp` is the column's `CURRENT_TIMESTAMP` default: UTC
-/// text within two minutes of now.
+/// within two minutes of now, in either spelling.
 fn assert_current_stamp(text: &str) {
-    let stamp = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S")
-        .unwrap_or_else(|error| panic!("TMStamp {text:?} is not UTC text: {error}"));
+    let stamp = parse_stamp(text);
     let drift = (Utc::now() - stamp.and_utc()).num_seconds();
     assert!(
         (-120..=120).contains(&drift),
@@ -536,12 +656,30 @@ fn omv_uuid_matches_the_probed_tryparse_spellings() {
     // every read id.
     let nil = "00000000-0000-0000-0000-000000000000";
     let cases = [
-        ("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000a"),
-        ("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
-        ("0000000000000000000000000000000a", "00000000-0000-0000-0000-00000000000a"),
-        (" 00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000a"),
-        ("00000000-0000-0000-0000-00000000000a  ", "00000000-0000-0000-0000-00000000000a"),
-        ("00000000-0000-0000-0000-00000000000a     ", "00000000-0000-0000-0000-00000000000a"),
+        (
+            "00000000-0000-0000-0000-00000000000a",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
+        (
+            "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        ),
+        (
+            "0000000000000000000000000000000a",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
+        (
+            " 00000000-0000-0000-0000-00000000000a",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
+        (
+            "00000000-0000-0000-0000-00000000000a  ",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
+        (
+            "00000000-0000-0000-0000-00000000000a     ",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
         ("{00000000-0000-0000-0000-00000000000a}", nil),
         ("(00000000-0000-0000-0000-00000000000a)", nil),
         ("urn:uuid:00000000-0000-0000-0000-00000000000a", nil),
@@ -550,7 +688,10 @@ fn omv_uuid_matches_the_probed_tryparse_spellings() {
         ("\t00000000-0000-0000-0000-00000000000a", nil),
         ("0000000-0000-0000-0000-000000000000a", nil),
         ("00000000-0000-0000-0000-00000000000g", nil),
-        (" 0000000000000000000000000000000a ", "00000000-0000-0000-0000-00000000000a"),
+        (
+            " 0000000000000000000000000000000a ",
+            "00000000-0000-0000-0000-00000000000a",
+        ),
     ];
     for (input, expected) in cases {
         assert_eq!(omv_uuid(input).to_string(), expected, "omv_uuid({input:?})");
@@ -582,17 +723,32 @@ async fn groups_plugins_match_the_pin() {
     let g = |i: usize| base.groups[i].group_id;
 
     // Groups: by id, missing, by name (case-sensitive, as BINARY `=`).
-    assert_eq!(store.retrieve_group(g(0)).await.expect("group"), Some(base.groups[0].clone()));
-    assert!(store.retrieve_group(uuid(MISSING)).await.expect("missing group").is_none());
     assert_eq!(
-        store.retrieve_group_by_name("50%_off deal").await.expect("name").map(|row| row.group_id),
+        store.retrieve_group(g(0)).await.expect("group"),
+        Some(base.groups[0].clone())
+    );
+    assert!(
+        store
+            .retrieve_group(uuid(MISSING))
+            .await
+            .expect("missing group")
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .retrieve_group_by_name("50%_off deal")
+            .await
+            .expect("name")
+            .map(|row| row.group_id),
         Some(g(0))
     );
-    assert!(store
-        .retrieve_group_by_name("50%_OFF DEAL")
-        .await
-        .expect("cased name")
-        .is_none());
+    assert!(
+        store
+            .retrieve_group_by_name("50%_OFF DEAL")
+            .await
+            .expect("cased name")
+            .is_none()
+    );
 
     // Search: the escaped literal readings, the case folding, the unlisted
     // exclusion and the count's `Location = ''`.
@@ -624,7 +780,11 @@ async fn groups_plugins_match_the_pin() {
     ];
     for (pattern, expected) in cases {
         let expected: BTreeSet<Uuid> = expected.iter().map(|id| uuid(id)).collect();
-        let expected = if pattern.is_empty() { listed.clone() } else { expected };
+        let expected = if pattern.is_empty() {
+            listed.clone()
+        } else {
+            expected
+        };
         assert_eq!(
             search_ids(&store, pattern).await,
             expected,
@@ -636,7 +796,10 @@ async fn groups_plugins_match_the_pin() {
     let all = store.retrieve_groups("").await.expect("all listed");
     let order: Vec<Uuid> = all.iter().map(|row| row.group_id).collect();
     assert_eq!(order.len(), 16);
-    assert_eq!(order[..8], (1..=8).map(|n| uuid(ODD_ROWS[n - 1].2)).collect::<Vec<_>>());
+    assert_eq!(
+        order[..8],
+        (1..=8).map(|n| uuid(ODD_ROWS[n - 1].2)).collect::<Vec<_>>()
+    );
 
     assert_eq!(store.groups_count().await.expect("count"), 16);
 
@@ -645,47 +808,83 @@ async fn groups_plugins_match_the_pin() {
         store.retrieve_member(g(0), AGENT).await.expect("member"),
         Some(base.members[0].clone())
     );
-    assert!(store
-        .retrieve_member(g(0), "AGENT@grid.test")
-        .await
-        .expect("cased member")
-        .is_none());
+    assert!(
+        store
+            .retrieve_member(g(0), "AGENT@grid.test")
+            .await
+            .expect("cased member")
+            .is_none()
+    );
     let members = store.retrieve_members(g(0)).await.expect("members");
     assert_eq!(members.len(), 2);
     assert!(members.iter().all(|row| row.group_id == g(0)));
     assert!(members.contains(&base.members[0]) && members.contains(&base.members[1]));
     assert_eq!(
-        store.retrieve_memberships(AGENT).await.expect("memberships"),
+        store
+            .retrieve_memberships(AGENT)
+            .await
+            .expect("memberships"),
         vec![base.members[0].clone()]
     );
     assert_eq!(store.member_count(g(0)).await.expect("member count"), 2);
-    assert!(store
-        .store_member(&membership_data(g(0), TEMP, &[]))
-        .await
-        .expect("store temp member"));
+    assert!(
+        store
+            .store_member(&membership_data(g(0), TEMP, &[]))
+            .await
+            .expect("store temp member")
+    );
     assert_eq!(store.member_count(g(0)).await.expect("temp count"), 3);
     assert!(store.delete_member(g(0), TEMP).await.expect("delete temp"));
-    assert!(!store.delete_member(g(0), TEMP).await.expect("second temp delete"));
+    assert!(
+        !store
+            .delete_member(g(0), TEMP)
+            .await
+            .expect("second temp delete")
+    );
     assert_eq!(store.member_count(g(0)).await.expect("count after"), 2);
 
     // Roles.
-    assert_eq!(store.retrieve_role(g(0), uuid(R1)).await.expect("role"), Some(base.roles[0].clone()));
-    assert!(store.retrieve_role(g(0), uuid(R9)).await.expect("absent role").is_none());
+    assert_eq!(
+        store.retrieve_role(g(0), uuid(R1)).await.expect("role"),
+        Some(base.roles[0].clone())
+    );
+    assert!(
+        store
+            .retrieve_role(g(0), uuid(R9))
+            .await
+            .expect("absent role")
+            .is_none()
+    );
     let roles = store.retrieve_roles(g(0)).await.expect("roles");
     assert_eq!(roles.len(), 2);
     assert!(roles.contains(&base.roles[0]) && roles.contains(&base.roles[1]));
     assert_eq!(store.role_count(g(0)).await.expect("role count"), 2);
-    assert!(store
-        .store_role(&role_data_with(g(0), uuid(R9), &[("Name", "Throwaway")]))
-        .await
-        .expect("store throwaway role"));
+    assert!(
+        store
+            .store_role(&role_data_with(g(0), uuid(R9), &[("Name", "Throwaway")]))
+            .await
+            .expect("store throwaway role")
+    );
     assert_eq!(store.role_count(g(0)).await.expect("throwaway count"), 3);
-    assert!(store.delete_role(g(0), uuid(R9)).await.expect("delete role"));
-    assert!(!store.delete_role(g(0), uuid(R9)).await.expect("second role delete"));
+    assert!(
+        store
+            .delete_role(g(0), uuid(R9))
+            .await
+            .expect("delete role")
+    );
+    assert!(
+        !store
+            .delete_role(g(0), uuid(R9))
+            .await
+            .expect("second role delete")
+    );
     assert_eq!(store.role_count(g(0)).await.expect("count after roles"), 2);
 
     // Role memberships.
-    let all_rm = store.retrieve_roles_members(g(0)).await.expect("all role members");
+    let all_rm = store
+        .retrieve_roles_members(g(0))
+        .await
+        .expect("all role members");
     assert_eq!(all_rm.len(), 2);
     assert!(all_rm.contains(&base.memberships[0]) && all_rm.contains(&base.memberships[1]));
     assert_eq!(
@@ -709,27 +908,38 @@ async fn groups_plugins_match_the_pin() {
             .expect("one role member"),
         Some(base.memberships[0].clone())
     );
-    assert!(store
-        .retrieve_role_member(g(0), uuid(R1), OTHER)
-        .await
-        .expect("wrong principal")
-        .is_none());
+    assert!(
+        store
+            .retrieve_role_member(g(0), uuid(R1), OTHER)
+            .await
+            .expect("wrong principal")
+            .is_none()
+    );
     assert_eq!(
-        store.role_member_count(g(0), uuid(R1)).await.expect("rm count"),
+        store
+            .role_member_count(g(0), uuid(R1))
+            .await
+            .expect("rm count"),
         1
     );
-    assert!(store
-        .delete_role_member(&base.memberships[2])
-        .await
-        .expect("delete role member"));
-    assert!(!store
-        .delete_role_member(&base.memberships[2])
-        .await
-        .expect("second role member delete"));
-    assert!(store
-        .delete_member_all_roles(g(0), OTHER)
-        .await
-        .expect("delete all roles"));
+    assert!(
+        store
+            .delete_role_member(&base.memberships[2])
+            .await
+            .expect("delete role member")
+    );
+    assert!(
+        !store
+            .delete_role_member(&base.memberships[2])
+            .await
+            .expect("second role member delete")
+    );
+    assert!(
+        store
+            .delete_member_all_roles(g(0), OTHER)
+            .await
+            .expect("delete all roles")
+    );
     assert_eq!(
         store.retrieve_roles_members(g(0)).await.expect("remaining"),
         vec![base.memberships[0].clone()]
@@ -740,23 +950,45 @@ async fn groups_plugins_match_the_pin() {
         store.retrieve_principal(AGENT).await.expect("principal"),
         Some(base.principal.clone())
     );
-    assert!(store.retrieve_principal("missing@grid.test").await.expect("absent").is_none());
-    assert!(store
-        .store_principal(&PrincipalData {
-            principal_id: TEMP2.to_string(),
-            active_group_id: g(0),
-        })
-        .await
-        .expect("store temp principal"));
-    assert!(store.delete_principal(TEMP2).await.expect("delete principal"));
-    assert!(!store.delete_principal(TEMP2).await.expect("second principal delete"));
+    assert!(
+        store
+            .retrieve_principal("missing@grid.test")
+            .await
+            .expect("absent")
+            .is_none()
+    );
+    assert!(
+        store
+            .store_principal(&PrincipalData {
+                principal_id: TEMP2.to_string(),
+                active_group_id: g(0),
+            })
+            .await
+            .expect("store temp principal")
+    );
+    assert!(
+        store
+            .delete_principal(TEMP2)
+            .await
+            .expect("delete principal")
+    );
+    assert!(
+        !store
+            .delete_principal(TEMP2)
+            .await
+            .expect("second principal delete")
+    );
 
     // Invites.
     let inv1 = store.retrieve_invitation(uuid(INV1)).await.expect("inv1");
     let inv1 = inv1.expect("the row exists");
     assert_current_stamp(inv1.data.get("TMStamp").expect("TMStamp default"));
     assert_eq!(without_tmstamp(&inv1), without_tmstamp(&base.invites[0]));
-    let inv2 = store.retrieve_invitation(uuid(INV2)).await.expect("inv2").expect("row");
+    let inv2 = store
+        .retrieve_invitation(uuid(INV2))
+        .await
+        .expect("inv2")
+        .expect("row");
     assert_eq!(inv2.data["TMStamp"], "2020-01-01 00:00:00");
     let of_group = store
         .retrieve_invitation_of(g(0), INVITEE)
@@ -764,38 +996,102 @@ async fn groups_plugins_match_the_pin() {
         .expect("of group")
         .expect("row");
     assert_current_stamp(of_group.data.get("TMStamp").expect("TMStamp"));
-    assert_eq!(without_tmstamp(&of_group), without_tmstamp(&base.invites[0]));
-    assert!(store
-        .retrieve_invitation_of(uuid(G9), INVITEE)
+    assert_eq!(
+        without_tmstamp(&of_group),
+        without_tmstamp(&base.invites[0])
+    );
+    assert!(
+        store
+            .retrieve_invitation_of(uuid(G9), INVITEE)
+            .await
+            .expect("no invite")
+            .is_none()
+    );
+    assert!(
+        store
+            .store_invitation(&invitation_data(uuid(INV4), g(0), uuid(R1), FOURTH, None))
+            .await
+            .expect("store inv4")
+    );
+    assert!(
+        store
+            .delete_invite(uuid(INV4))
+            .await
+            .expect("delete invite")
+    );
+    assert!(
+        !store
+            .delete_invite(uuid(INV4))
+            .await
+            .expect("second invite delete")
+    );
+    store
+        .delete_old_invites()
         .await
-        .expect("no invite")
-        .is_none());
-    assert!(store
-        .store_invitation(&invitation_data(uuid(INV4), g(0), uuid(R1), FOURTH, None))
-        .await
-        .expect("store inv4"));
-    assert!(store.delete_invite(uuid(INV4)).await.expect("delete invite"));
-    assert!(!store.delete_invite(uuid(INV4)).await.expect("second invite delete"));
-    store.delete_old_invites().await.expect("delete old invites");
-    assert!(store.retrieve_invitation(uuid(INV2)).await.expect("old invite gone").is_none());
-    assert!(store.retrieve_invitation(uuid(INV1)).await.expect("new invite stays").is_some());
-    assert!(store.retrieve_invitation(uuid(INV3)).await.expect("inv3 stays").is_some());
+        .expect("delete old invites");
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV2))
+            .await
+            .expect("old invite gone")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV1))
+            .await
+            .expect("new invite stays")
+            .is_some()
+    );
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV3))
+            .await
+            .expect("inv3 stays")
+            .is_some()
+    );
 
     // Notices.
     assert_eq!(
         store.retrieve_notice(uuid(NOT1)).await.expect("notice"),
         Some(base.notices[0].clone())
     );
-    assert!(store.retrieve_notice(uuid("00000000-0000-4000-8000-000000009998")).await.expect("absent notice").is_none());
+    assert!(
+        store
+            .retrieve_notice(uuid("00000000-0000-4000-8000-000000009998"))
+            .await
+            .expect("absent notice")
+            .is_none()
+    );
     let notices = store.retrieve_notices(g(0)).await.expect("notices");
     assert_eq!(notices.len(), 3);
-    store.delete_old_notices().await.expect("delete old notices");
+    store
+        .delete_old_notices()
+        .await
+        .expect("delete old notices");
     let notices = store.retrieve_notices(g(0)).await.expect("notices after");
     assert_eq!(notices.len(), 2);
     assert!(notices.contains(&base.notices[0]) && notices.contains(&base.notices[2]));
-    assert!(store.delete_notice(uuid(NOT3)).await.expect("delete notice"));
-    assert!(!store.delete_notice(uuid(NOT3)).await.expect("second notice delete"));
-    assert_eq!(store.retrieve_notices(g(0)).await.expect("one notice").len(), 1);
+    assert!(
+        store
+            .delete_notice(uuid(NOT3))
+            .await
+            .expect("delete notice")
+    );
+    assert!(
+        !store
+            .delete_notice(uuid(NOT3))
+            .await
+            .expect("second notice delete")
+    );
+    assert_eq!(
+        store
+            .retrieve_notices(g(0))
+            .await
+            .expect("one notice")
+            .len(),
+        1
+    );
 
     // Bans.
     let bans = store.retrieve_bans(g(0)).await.expect("bans");
@@ -805,31 +1101,69 @@ async fn groups_plugins_match_the_pin() {
         store.retrieve_ban(g(0), BANNED).await.expect("one ban"),
         Some(base.bans[0].clone())
     );
-    assert!(store.retrieve_ban(g(0), "nobody@grid.test").await.expect("no ban").is_none());
+    assert!(
+        store
+            .retrieve_ban(g(0), "nobody@grid.test")
+            .await
+            .expect("no ban")
+            .is_none()
+    );
     assert!(store.delete_ban(g(0), BANNED2).await.expect("delete ban"));
-    assert!(!store.delete_ban(g(0), BANNED2).await.expect("second ban delete"));
-    assert_eq!(store.retrieve_bans(g(0)).await.expect("bans after").len(), 1);
+    assert!(
+        !store
+            .delete_ban(g(0), BANNED2)
+            .await
+            .expect("second ban delete")
+    );
+    assert_eq!(
+        store.retrieve_bans(g(0)).await.expect("bans after").len(),
+        1
+    );
 
     // The combinations the SQLite plugin answers null.
-    assert!(store
-        .retrieve_principal_group_membership(AGENT, g(0))
-        .await
-        .expect("combo")
-        .is_none());
-    assert!(store
-        .retrieve_principal_group_memberships(AGENT)
-        .await
-        .expect("combos")
-        .is_none());
+    assert!(
+        store
+            .retrieve_principal_group_membership(AGENT, g(0))
+            .await
+            .expect("combo")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_principal_group_memberships(AGENT)
+            .await
+            .expect("combos")
+            .is_none()
+    );
 
     // REPLACE semantics: the second store omits the columns, and the row
     // answers the defaults again.
-    let first = group_data(uuid(G10), "Defaults test", &[("ShowInList", "1"), ("MembershipFee", "100"), ("Charter", "c")]);
+    let first = group_data(
+        uuid(G10),
+        "Defaults test",
+        &[
+            ("ShowInList", "1"),
+            ("MembershipFee", "100"),
+            ("Charter", "c"),
+        ],
+    );
     assert!(store.store_group(&first).await.expect("store defaults"));
-    assert_eq!(store.retrieve_group(uuid(G10)).await.expect("read defaults"), Some(first.clone()));
+    assert_eq!(
+        store
+            .retrieve_group(uuid(G10))
+            .await
+            .expect("read defaults"),
+        Some(first.clone())
+    );
     let second = group_data(uuid(G10), "Defaults test", &[]);
     assert!(store.store_group(&second).await.expect("replace defaults"));
-    assert_eq!(store.retrieve_group(uuid(G10)).await.expect("read replaced"), Some(second));
+    assert_eq!(
+        store
+            .retrieve_group(uuid(G10))
+            .await
+            .expect("read replaced"),
+        Some(second)
+    );
 
     // A `Data` key outside the table's columns is refused before the
     // statement; the plugin's statement fails in SQLite instead.
@@ -840,18 +1174,25 @@ async fn groups_plugins_match_the_pin() {
         Err(StoreError::Column(name)) if name == "Bogus"
     ));
     let mut declared = base.groups[0].clone();
-    declared.data.insert("GroupID".to_string(), MISSING.to_string());
+    declared
+        .data
+        .insert("GroupID".to_string(), MISSING.to_string());
     assert!(matches!(
         store.store_group(&declared).await,
         Err(StoreError::Column(name)) if name == "GroupID"
     ));
     let mut bogus_member = base.members[0].clone();
-    bogus_member.data.insert("NoSuch".to_string(), "1".to_string());
+    bogus_member
+        .data
+        .insert("NoSuch".to_string(), "1".to_string());
     assert!(matches!(
         store.store_member(&bogus_member).await,
         Err(StoreError::Column(_))
     ));
-    assert_eq!(store.retrieve_group(g(0)).await.expect("intact"), Some(base.groups[0].clone()));
+    assert_eq!(
+        store.retrieve_group(g(0)).await.expect("intact"),
+        Some(base.groups[0].clone())
+    );
 
     // The batch lookups: duplicates asked once, absent ids left out.
     let batch = store
@@ -866,7 +1207,10 @@ async fn groups_plugins_match_the_pin() {
         .expect("roles batch");
     assert_eq!(roles_batch.len(), 3);
     assert_eq!(
-        store.retrieve_principal_roles(AGENT).await.expect("principal roles"),
+        store
+            .retrieve_principal_roles(AGENT)
+            .await
+            .expect("principal roles"),
         vec![base.memberships[0].clone()]
     );
 
@@ -879,15 +1223,33 @@ async fn groups_plugins_match_the_pin() {
         asked.push(bulk_id(i));
         asked.push(bulk_id(i));
     }
-    let found = store.retrieve_groups_by_id(&asked).await.expect("bulk batch");
+    let found = store
+        .retrieve_groups_by_id(&asked)
+        .await
+        .expect("bulk batch");
     assert_eq!(found.len(), 501);
-    assert_eq!(ids_of(&found.iter().map(|row| row.group_id).collect::<Vec<_>>()), (1..=501).map(bulk_id).collect());
-    assert!(store.retrieve_groups("bulk-").await.expect("unlisted bulk").is_empty());
-    for i in 1..=3 {
-        assert!(store
-            .store_role(&role_data_with(bulk_id(i as usize), bulk_role_id(i), &[("Name", "Bulk"), ("Powers", "1")]))
+    assert_eq!(
+        ids_of(&found.iter().map(|row| row.group_id).collect::<Vec<_>>()),
+        (1..=501).map(bulk_id).collect()
+    );
+    assert!(
+        store
+            .retrieve_groups("bulk-")
             .await
-            .expect("bulk role"));
+            .expect("unlisted bulk")
+            .is_empty()
+    );
+    for i in 1..=3 {
+        assert!(
+            store
+                .store_role(&role_data_with(
+                    bulk_id(i as usize),
+                    bulk_role_id(i),
+                    &[("Name", "Bulk"), ("Powers", "1")]
+                ))
+                .await
+                .expect("bulk role")
+        );
     }
     let bulk_roles = store
         .retrieve_roles_of_groups(&asked)
@@ -900,13 +1262,37 @@ async fn groups_plugins_match_the_pin() {
     );
 
     // Deleting a group removes its row and answers false the second time.
-    assert!(store
-        .store_group(&group_data(uuid(G11), "temp group", &[]))
-        .await
-        .expect("store temp group"));
+    assert!(
+        store
+            .store_group(&group_data(uuid(G11), "temp group", &[]))
+            .await
+            .expect("store temp group")
+    );
     assert!(store.delete_group(uuid(G11)).await.expect("delete group"));
-    assert!(!store.delete_group(uuid(G11)).await.expect("second group delete"));
-    assert!(store.retrieve_group(uuid(G11)).await.expect("gone").is_none());
+    assert!(
+        !store
+            .delete_group(uuid(G11))
+            .await
+            .expect("second group delete")
+    );
+    assert!(
+        store
+            .retrieve_group(uuid(G11))
+            .await
+            .expect("gone")
+            .is_none()
+    );
+
+    // The store answers an unparseable invite `TMStamp` as the stored text;
+    // the plugin's reader throws on it, which the cross-read covers.
+    insert_garbage_stamp(&path).await;
+    assert_eq!(
+        store
+            .retrieve_invitation(uuid(GARBAGE_INVITE))
+            .await
+            .expect("garbage stamp"),
+        Some(garbage_invite())
+    );
 
     store.wipe().await.expect("wipe");
     store.close().await;
@@ -952,8 +1338,8 @@ async fn groups_plugins_cross_read() {
     cross_delete_old(&oracle, &ado, &store).await;
 
     // A `Data` key outside the schema is refused on both sides, and the row
-    // is untouched.
-    cross_refusal(&oracle, &ado, &store, &base).await;
+    // is untouched; the plugin also cannot read an unparseable `TMStamp`.
+    cross_refusal(&oracle, &ado, &store, &base, &path).await;
 
     store.wipe().await.expect("wipe");
     store.close().await;
@@ -980,12 +1366,22 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
         json!({"name": "50%_off deal"}),
     );
     assert_eq!(parse_group(&got, "group"), Some(base.groups[0].clone()));
-    let got = csharp(oracle, ado, "retrieve-group-name", json!({"name": "50%_OFF DEAL"}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-group-name",
+        json!({"name": "50%_OFF DEAL"}),
+    );
     assert!(got["group"].is_null(), "a cased name answered {}", got);
 
     // The odd spellings: the plugin's own `UUID.TryParse` answers the same
     // ids the store does, in the same engine order.
-    let got = csharp(oracle, ado, "retrieve-groups", json!({"pattern": "oddcase-"}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-groups",
+        json!({"pattern": "oddcase-"}),
+    );
     assert_eq!(parse_groups(&got, "groups"), expected_odd_groups());
 
     let got = csharp(oracle, ado, "groups-count", json!({}));
@@ -1004,13 +1400,25 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
         "retrieve-member",
         json!({"group_id": G1, "principal_id": "AGENT@grid.test"}),
     );
-    assert!(got["member"].is_null(), "a cased principal answered {}", got);
+    assert!(
+        got["member"].is_null(),
+        "a cased principal answered {}",
+        got
+    );
     let got = csharp(oracle, ado, "retrieve-members", json!({"group_id": G1}));
     let members = parse_members(&got, "members");
     assert_eq!(members.len(), 2);
     assert!(members.contains(&base.members[0]) && members.contains(&base.members[1]));
-    let got = csharp(oracle, ado, "retrieve-memberships", json!({"principal_id": AGENT}));
-    assert_eq!(parse_members(&got, "memberships"), vec![base.members[0].clone()]);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-memberships",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_members(&got, "memberships"),
+        vec![base.members[0].clone()]
+    );
     let got = csharp(oracle, ado, "member-count", json!({"group_id": G1}));
     assert_eq!(got["count"], 2, "member-count answered {got}");
 
@@ -1028,12 +1436,16 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
     let got = csharp(oracle, ado, "role-count", json!({"group_id": G1}));
     assert_eq!(got["count"], 2, "role-count answered {got}");
 
-    let got = csharp(oracle, ado, "retrieve-roles-members", json!({"group_id": G1}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-roles-members",
+        json!({"group_id": G1}),
+    );
     let memberships = parse_role_members(&got, "roles");
     assert_eq!(memberships.len(), 2);
     assert!(
-        memberships.contains(&base.memberships[0])
-            && memberships.contains(&base.memberships[1])
+        memberships.contains(&base.memberships[0]) && memberships.contains(&base.memberships[1])
     );
     let got = csharp(
         oracle,
@@ -1073,16 +1485,42 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
     );
     assert_eq!(got["count"], 1, "role-member-count answered {got}");
 
-    let got = csharp(oracle, ado, "retrieve-principal", json!({"principal_id": AGENT}));
-    assert_eq!(parse_principal(&got, "principal"), Some(base.principal.clone()));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_principal(&got, "principal"),
+        Some(base.principal.clone())
+    );
 
-    let got = csharp(oracle, ado, "retrieve-invitation", json!({"invite_id": INV1}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV1}),
+    );
     let inv1 = parse_invitation(&got, "invitation").expect("inv1");
     assert_current_stamp(inv1.data.get("TMStamp").expect("TMStamp default"));
     assert_eq!(without_tmstamp(&inv1), without_tmstamp(&base.invites[0]));
-    let got = csharp(oracle, ado, "retrieve-invitation", json!({"invite_id": INV2}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV2}),
+    );
     let inv2 = parse_invitation(&got, "invitation").expect("inv2");
-    assert_eq!(inv2, base.invites[1]);
+    // The explicit stamp comes back in the plugin's culture rendering; the
+    // instant is the one the store wrote.
+    assert_eq!(
+        parse_stamp(inv2.data.get("TMStamp").expect("TMStamp explicit")),
+        NaiveDateTime::parse_from_str("2020-01-01 00:00:00", "%Y-%m-%d %H:%M:%S")
+            .expect("the fixed stamp"),
+        "INV2 answered {inv2:?}"
+    );
+    assert_eq!(without_tmstamp(&inv2), without_tmstamp(&base.invites[1]));
     let got = csharp(
         oracle,
         ado,
@@ -1091,17 +1529,19 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
     );
     let of_group = parse_invitation(&got, "invitation").expect("of group");
     assert_current_stamp(of_group.data.get("TMStamp").expect("TMStamp"));
-    assert_eq!(without_tmstamp(&of_group), without_tmstamp(&base.invites[0]));
+    assert_eq!(
+        without_tmstamp(&of_group),
+        without_tmstamp(&base.invites[0])
+    );
     let got = csharp(
         oracle,
         ado,
         "retrieve-invitation-of",
         json!({"group_id": G2, "principal_id": INVITEE}),
     );
-    assert_eq!(
-        parse_invitation(&got, "invitation"),
-        Some(base.invites[2].clone())
-    );
+    let inv3 = parse_invitation(&got, "invitation").expect("inv3");
+    assert_current_stamp(inv3.data.get("TMStamp").expect("TMStamp default"));
+    assert_eq!(without_tmstamp(&inv3), without_tmstamp(&base.invites[2]));
 
     let got = csharp(oracle, ado, "retrieve-notice", json!({"notice_id": NOT1}));
     assert_eq!(parse_notice(&got, "notice"), Some(base.notices[0].clone()));
@@ -1145,7 +1585,12 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
     );
     let roles_batch = parse_roles(&got, "roles");
     assert_eq!(roles_batch.len(), 3);
-    let got = csharp(oracle, ado, "retrieve-principal-roles", json!({"principal_id": AGENT}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
     let principal_roles = parse_role_members(&got, "roles");
     assert_eq!(principal_roles.len(), 2);
     assert!(
@@ -1247,7 +1692,11 @@ async fn cross_csharp_writes(oracle: &str, ado: &str, store: &GroupsStore) {
     );
     assert_eq!(
         store.retrieve_role(g2, r4).await.expect("r4"),
-        Some(role_data_with(g2, r4, &[("Name", "Oracle"), ("Powers", "3")]))
+        Some(role_data_with(
+            g2,
+            r4,
+            &[("Name", "Oracle"), ("Powers", "3")]
+        ))
     );
     assert_eq!(
         store
@@ -1264,22 +1713,36 @@ async fn cross_csharp_writes(oracle: &str, ado: &str, store: &GroupsStore) {
         Some(role_membership(g2, r4, ORACLE_AGENT))
     );
     assert_eq!(
-        store.retrieve_principal(ORACLE_AGENT).await.expect("oracle principal"),
+        store
+            .retrieve_principal(ORACLE_AGENT)
+            .await
+            .expect("oracle principal"),
         Some(PrincipalData {
             principal_id: ORACLE_AGENT.to_string(),
             active_group_id: h1,
         })
     );
-    let inv5 = store.retrieve_invitation(uuid(INV5)).await.expect("inv5").expect("row");
+    let inv5 = store
+        .retrieve_invitation(uuid(INV5))
+        .await
+        .expect("inv5")
+        .expect("row");
     assert_eq!(inv5.data["TMStamp"], "2021-06-01 00:00:00");
     assert_eq!(inv5.group_id, h2);
     assert_eq!(inv5.role_id, r4);
     assert_eq!(inv5.principal_id, ORACLE_INVITEE);
-    let not4 = store.retrieve_notice(uuid(NOT4)).await.expect("not4").expect("row");
+    let not4 = store
+        .retrieve_notice(uuid(NOT4))
+        .await
+        .expect("not4")
+        .expect("row");
     assert_eq!(not4.group_id, h2);
     assert_eq!(not4.data["TMStamp"], "1700000000");
     assert_eq!(not4.data["FromName"], "oracle");
-    assert_eq!(not4.data["Subject"], "", "an omitted column takes its default");
+    assert_eq!(
+        not4.data["Subject"], "",
+        "an omitted column takes its default"
+    );
     assert_eq!(
         store.retrieve_ban(h2, ORBAN).await.expect("ban3"),
         Some(ban_data(h2, ORBAN, &[("BanTime", "1700000001")]))
@@ -1291,10 +1754,20 @@ async fn cross_csharp_writes(oracle: &str, ado: &str, store: &GroupsStore) {
 /// Phase 3: for every search text, the plugin and the store answer the same
 /// rows in the same order.
 async fn cross_search_equivalence(oracle: &str, ado: &str, store: &GroupsStore) {
-    let patterns = SEARCH_PATTERNS
-        .iter()
-        .copied()
-        .chain(["oracle", "oracle group", "quoted", "guest", "owner", "bulk-", "2020", "%\\_", "\\\\", "''", "é", "É"]);
+    let patterns = SEARCH_PATTERNS.iter().copied().chain([
+        "oracle",
+        "oracle group",
+        "quoted",
+        "guest",
+        "owner",
+        "bulk-",
+        "2020",
+        "%\\_",
+        "\\\\",
+        "''",
+        "é",
+        "É",
+    ]);
     for pattern in patterns {
         let rust_rows = store.retrieve_groups(pattern).await.expect("rust search");
         let got = csharp(oracle, ado, "retrieve-groups", json!({"pattern": pattern}));
@@ -1313,14 +1786,16 @@ async fn cross_batch(oracle: &str, ado: &str, store: &GroupsStore, path: &Path) 
     let bulk_count = BATCH_SIZE + 1;
     seed_bulk_groups(&path, bulk_count).await;
     for i in 1..=3 {
-        assert!(store
-            .store_role(&role_data_with(
-                bulk_id(i),
-                bulk_role_id(i),
-                &[("Name", "Bulk"), ("Powers", "1")]
-            ))
-            .await
-            .expect("bulk role"));
+        assert!(
+            store
+                .store_role(&role_data_with(
+                    bulk_id(i),
+                    bulk_role_id(i),
+                    &[("Name", "Bulk"), ("Powers", "1")]
+                ))
+                .await
+                .expect("bulk role")
+        );
     }
     let mut asked: Vec<String> = vec![MISSING.to_string()];
     let mut asked_ids = vec![uuid(MISSING)];
@@ -1330,8 +1805,16 @@ async fn cross_batch(oracle: &str, ado: &str, store: &GroupsStore, path: &Path) 
         asked_ids.push(bulk_id(i));
         asked_ids.push(bulk_id(i));
     }
-    let rust_rows = store.retrieve_groups_by_id(&asked_ids).await.expect("rust batch");
-    let got = csharp(oracle, ado, "retrieve-groups-by-id", json!({"group_ids": asked}));
+    let rust_rows = store
+        .retrieve_groups_by_id(&asked_ids)
+        .await
+        .expect("rust batch");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": asked}),
+    );
     let csharp_rows = parse_groups(&got, "groups");
     assert_eq!(rust_rows, csharp_rows, "the 501-id batch diverged");
     // One more key than `GroupsBatch.Size`: two statements, every id found.
@@ -1347,13 +1830,26 @@ async fn cross_batch(oracle: &str, ado: &str, store: &GroupsStore, path: &Path) 
         .retrieve_roles_of_groups(&role_ids)
         .await
         .expect("rust roles batch");
-    let got = csharp(oracle, ado, "retrieve-roles-of-groups", json!({"group_ids": role_asked}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-roles-of-groups",
+        json!({"group_ids": role_asked}),
+    );
     let csharp_roles = parse_roles(&got, "roles");
     assert_eq!(rust_roles, csharp_roles, "the roles batch diverged");
     assert_eq!(csharp_roles.len(), 7);
 
-    let rust_principal = store.retrieve_principal_roles(AGENT).await.expect("principal roles");
-    let got = csharp(oracle, ado, "retrieve-principal-roles", json!({"principal_id": AGENT}));
+    let rust_principal = store
+        .retrieve_principal_roles(AGENT)
+        .await
+        .expect("principal roles");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
     assert_eq!(parse_role_members(&got, "roles"), rust_principal);
 }
 
@@ -1363,7 +1859,13 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
     assert_eq!(deleted["deleted"], true);
     let deleted = csharp(oracle, ado, "delete-group", json!({"group_id": G8}));
     assert_eq!(deleted["deleted"], false);
-    assert!(store.retrieve_group(uuid(G8)).await.expect("g8 gone").is_none());
+    assert!(
+        store
+            .retrieve_group(uuid(G8))
+            .await
+            .expect("g8 gone")
+            .is_none()
+    );
     let got = csharp(oracle, ado, "retrieve-group", json!({"group_id": G8}));
     assert!(got["group"].is_null());
 
@@ -1371,10 +1873,12 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
     let got = csharp(oracle, ado, "retrieve-group", json!({"group_id": H2}));
     assert!(got["group"].is_null());
 
-    assert!(store
-        .delete_member(uuid(G2), ORACLE_AGENT)
-        .await
-        .expect("rust deletes member"));
+    assert!(
+        store
+            .delete_member(uuid(G2), ORACLE_AGENT)
+            .await
+            .expect("rust deletes member")
+    );
     let got = csharp(
         oracle,
         ado,
@@ -1386,14 +1890,30 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
     assert_eq!(got["count"], 0);
     assert_eq!(store.member_count(uuid(G2)).await.expect("rust count"), 0);
 
-    let deleted = csharp(oracle, ado, "delete-role", json!({"group_id": G1, "role_id": R2}));
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-role",
+        json!({"group_id": G1, "role_id": R2}),
+    );
     assert_eq!(deleted["deleted"], true);
-    assert!(store.retrieve_role(uuid(G1), uuid(R2)).await.expect("r2 gone").is_none());
+    assert!(
+        store
+            .retrieve_role(uuid(G1), uuid(R2))
+            .await
+            .expect("r2 gone")
+            .is_none()
+    );
     let got = csharp(oracle, ado, "role-count", json!({"group_id": G1}));
     assert_eq!(got["count"], 1);
     assert_eq!(store.role_count(uuid(G1)).await.expect("rust count"), 1);
 
-    assert!(store.delete_ban(uuid(G1), BANNED).await.expect("rust deletes ban"));
+    assert!(
+        store
+            .delete_ban(uuid(G1), BANNED)
+            .await
+            .expect("rust deletes ban")
+    );
     let got = csharp(
         oracle,
         ado,
@@ -1404,20 +1924,45 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
     let got = csharp(oracle, ado, "retrieve-bans", json!({"group_id": G1}));
     let bans = parse_bans(&got, "bans");
     assert_eq!(bans, vec![ban_data(uuid(G1), BANNED2, &[])]);
-    assert_eq!(store.retrieve_bans(uuid(G1)).await.expect("rust bans"), bans);
+    assert_eq!(
+        store.retrieve_bans(uuid(G1)).await.expect("rust bans"),
+        bans
+    );
 
-    assert!(store
-        .delete_principal(ORACLE_AGENT)
-        .await
-        .expect("rust deletes principal"));
-    let got = csharp(oracle, ado, "retrieve-principal", json!({"principal_id": ORACLE_AGENT}));
+    assert!(
+        store
+            .delete_principal(ORACLE_AGENT)
+            .await
+            .expect("rust deletes principal")
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": ORACLE_AGENT}),
+    );
     assert!(got["principal"].is_null());
 
-    assert!(store.delete_invite(uuid(INV5)).await.expect("rust deletes invite"));
-    let got = csharp(oracle, ado, "retrieve-invitation", json!({"invite_id": INV5}));
+    assert!(
+        store
+            .delete_invite(uuid(INV5))
+            .await
+            .expect("rust deletes invite")
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV5}),
+    );
     assert!(got["invitation"].is_null());
 
-    assert!(store.delete_notice(uuid(NOT4)).await.expect("rust deletes notice"));
+    assert!(
+        store
+            .delete_notice(uuid(NOT4))
+            .await
+            .expect("rust deletes notice")
+    );
     let got = csharp(oracle, ado, "retrieve-notice", json!({"notice_id": NOT4}));
     assert!(got["notice"].is_null());
 
@@ -1428,11 +1973,13 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
         json!({"group_id": G2, "role_id": R4, "principal_id": ORACLE_AGENT}),
     );
     assert_eq!(deleted["deleted"], true);
-    assert!(store
-        .retrieve_role_member(uuid(G2), uuid(R4), ORACLE_AGENT)
-        .await
-        .expect("rm gone")
-        .is_none());
+    assert!(
+        store
+            .retrieve_role_member(uuid(G2), uuid(R4), ORACLE_AGENT)
+            .await
+            .expect("rm gone")
+            .is_none()
+    );
     let deleted = csharp(
         oracle,
         ado,
@@ -1440,18 +1987,224 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
         json!({"group_id": G1, "role_id": R1, "principal_id": AGENT}),
     );
     assert_eq!(deleted["deleted"], true);
-    assert!(store
-        .delete_member_all_roles(uuid(G1), OTHER)
+    assert!(
+        store
+            .delete_member_all_roles(uuid(G1), OTHER)
+            .await
+            .expect("rust deletes all roles")
+    );
+    let rust_rm = store
+        .retrieve_roles_members(uuid(G1))
         .await
-        .expect("rust deletes all roles"));
-    let rust_rm = store.retrieve_roles_members(uuid(G1)).await.expect("rust rm");
+        .expect("rust rm");
     assert!(rust_rm.is_empty());
-    let got = csharp(oracle, ado, "retrieve-roles-members", json!({"group_id": G1}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-roles-members",
+        json!({"group_id": G1}),
+    );
     assert!(parse_role_members(&got, "roles").is_empty());
-    let rust_principal = store.retrieve_principal_roles(AGENT).await.expect("principal roles");
+    let rust_principal = store
+        .retrieve_principal_roles(AGENT)
+        .await
+        .expect("principal roles");
     assert!(rust_principal.is_empty());
-    let got = csharp(oracle, ado, "retrieve-principal-roles", json!({"principal_id": AGENT}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
     assert!(parse_role_members(&got, "roles").is_empty());
+
+    // The six deletes the plugin runs on its own side only: each removes a
+    // throwaway row the plugin stored, answers true, answers false once the
+    // row is gone (the handler's `Delete` is `ExecuteNonQuery > 0`), and
+    // Rust reads the same absence.
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL, "data": {}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["member"].is_null());
+    assert!(
+        store
+            .retrieve_member(uuid(G1), DEL_PRINCIPAL)
+            .await
+            .expect("del member gone")
+            .is_none()
+    );
+
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-role-member",
+        json!({"group_id": G1, "role_id": R1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-member-all-roles",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-member-all-roles",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    assert!(
+        store
+            .retrieve_role_member(uuid(G1), uuid(R1), DEL_PRINCIPAL)
+            .await
+            .expect("del role member gone")
+            .is_none()
+    );
+
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-principal",
+        json!({"principal_id": DEL_PRINCIPAL, "active_group_id": G1}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["principal"].is_null());
+    assert!(
+        store
+            .retrieve_principal(DEL_PRINCIPAL)
+            .await
+            .expect("del principal gone")
+            .is_none()
+    );
+
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-invitation",
+        json!({"invite_id": INV10, "group_id": G1, "role_id": R1, "principal_id": DEL_PRINCIPAL, "data": {"TMStamp": "2026-12-01 00:00:00"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(oracle, ado, "delete-invite", json!({"invite_id": INV10}));
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(oracle, ado, "delete-invite", json!({"invite_id": INV10}));
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV10}),
+    );
+    assert!(got["invitation"].is_null());
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV10))
+            .await
+            .expect("inv10 gone")
+            .is_none()
+    );
+
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-notice",
+        json!({"group_id": G1, "notice_id": NOT9, "data": {"TMStamp": "1700000000"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(oracle, ado, "delete-notice", json!({"notice_id": NOT9}));
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(oracle, ado, "delete-notice", json!({"notice_id": NOT9}));
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp(oracle, ado, "retrieve-notice", json!({"notice_id": NOT9}));
+    assert!(got["notice"].is_null());
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT9))
+            .await
+            .expect("not9 gone")
+            .is_none()
+    );
+
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL, "data": {"BanTime": "1700000001"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["ban"].is_null());
+    assert!(
+        store
+            .retrieve_ban(uuid(G1), DEL_PRINCIPAL)
+            .await
+            .expect("del ban gone")
+            .is_none()
+    );
 }
 
 /// Phase 6: both delete-old windows run on both sides over rows each side
@@ -1462,37 +2215,85 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &GroupsStore) {
         .expect("the clock is after 1970")
         .as_secs() as i64;
 
-    assert!(store
-        .store_invitation(&invitation_data(
-            uuid(INV6),
-            uuid(G1),
-            uuid(R1),
-            OLD_AGENT,
-            Some("2019-01-01 00:00:00")
-        ))
-        .await
-        .expect("inv6"));
-    assert!(store
-        .store_invitation(&invitation_data(uuid(INV7), uuid(G1), uuid(R1), "new@grid.test", None))
-        .await
-        .expect("inv7"));
-    assert!(store
-        .store_notice(&notice_data(uuid(G1), uuid(NOT5), "old", &(now - 20 * 86400).to_string()))
-        .await
-        .expect("not5"));
-    assert!(store
-        .store_notice(&notice_data(uuid(G1), uuid(NOT6), "recent", &(now - 86400).to_string()))
-        .await
-        .expect("not6"));
+    assert!(
+        store
+            .store_invitation(&invitation_data(
+                uuid(INV6),
+                uuid(G1),
+                uuid(R1),
+                OLD_AGENT,
+                Some("2019-01-01 00:00:00")
+            ))
+            .await
+            .expect("inv6")
+    );
+    assert!(
+        store
+            .store_invitation(&invitation_data(
+                uuid(INV7),
+                uuid(G1),
+                uuid(R1),
+                "new@grid.test",
+                None
+            ))
+            .await
+            .expect("inv7")
+    );
+    assert!(
+        store
+            .store_notice(&notice_data(
+                uuid(G1),
+                uuid(NOT5),
+                "old",
+                &(now - 20 * 86400).to_string()
+            ))
+            .await
+            .expect("not5")
+    );
+    assert!(
+        store
+            .store_notice(&notice_data(
+                uuid(G1),
+                uuid(NOT6),
+                "recent",
+                &(now - 86400).to_string()
+            ))
+            .await
+            .expect("not6")
+    );
 
     let done = csharp(oracle, ado, "delete-old-invites", json!({}));
     assert_eq!(done["done"], true);
-    assert!(store.retrieve_invitation(uuid(INV6)).await.expect("inv6 gone").is_none());
-    assert!(store.retrieve_invitation(uuid(INV7)).await.expect("inv7 stays").is_some());
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV6))
+            .await
+            .expect("inv6 gone")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV7))
+            .await
+            .expect("inv7 stays")
+            .is_some()
+    );
     let done = csharp(oracle, ado, "delete-old-notices", json!({}));
     assert_eq!(done["done"], true);
-    assert!(store.retrieve_notice(uuid(NOT5)).await.expect("not5 gone").is_none());
-    assert!(store.retrieve_notice(uuid(NOT6)).await.expect("not6 stays").is_some());
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT5))
+            .await
+            .expect("not5 gone")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT6))
+            .await
+            .expect("not6 stays")
+            .is_some()
+    );
 
     let stored = csharp(
         oracle,
@@ -1508,10 +2309,23 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &GroupsStore) {
         json!({"invite_id": INV9, "group_id": G1, "role_id": R1, "principal_id": "new2@grid.test", "data": {}}),
     );
     assert_eq!(stored["stored"], true);
-    store.delete_old_invites().await.expect("rust delete old invites");
-    let got = csharp(oracle, ado, "retrieve-invitation", json!({"invite_id": INV8}));
+    store
+        .delete_old_invites()
+        .await
+        .expect("rust delete old invites");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV8}),
+    );
     assert!(got["invitation"].is_null());
-    let got = csharp(oracle, ado, "retrieve-invitation", json!({"invite_id": INV9}));
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV9}),
+    );
     assert!(!got["invitation"].is_null());
 
     let stored = csharp(
@@ -1528,7 +2342,10 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &GroupsStore) {
         json!({"group_id": G1, "notice_id": NOT8, "data": {"TMStamp": (now - 2 * 86400).to_string()}}),
     );
     assert_eq!(stored["stored"], true);
-    store.delete_old_notices().await.expect("rust delete old notices");
+    store
+        .delete_old_notices()
+        .await
+        .expect("rust delete old notices");
     let got = csharp(oracle, ado, "retrieve-notice", json!({"notice_id": NOT7}));
     assert!(got["notice"].is_null());
     let got = csharp(oracle, ado, "retrieve-notice", json!({"notice_id": NOT8}));
@@ -1537,7 +2354,7 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &GroupsStore) {
 
 /// Phase 7: a `Data` key outside the schema is refused on both sides, and
 /// the refused row is untouched.
-async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base) {
+async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base, path: &Path) {
     csharp_refused(
         oracle,
         ado,
@@ -1564,13 +2381,17 @@ async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base
         Err(StoreError::Column(name)) if name == "Bogus"
     ));
     let mut declared = base.groups[0].clone();
-    declared.data.insert("GroupID".to_string(), MISSING.to_string());
+    declared
+        .data
+        .insert("GroupID".to_string(), MISSING.to_string());
     assert!(matches!(
         store.store_group(&declared).await,
         Err(StoreError::Column(name)) if name == "GroupID"
     ));
     let mut bogus_member = base.members[0].clone();
-    bogus_member.data.insert("NoSuch".to_string(), "1".to_string());
+    bogus_member
+        .data
+        .insert("NoSuch".to_string(), "1".to_string());
     assert!(matches!(
         store.store_member(&bogus_member).await,
         Err(StoreError::Column(_))
@@ -1586,6 +2407,26 @@ async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base
     );
     let got = csharp(oracle, ado, "retrieve-group", json!({"group_id": G1}));
     assert_eq!(parse_group(&got, "group"), Some(base.groups[0].clone()));
+
+    // The invite with the unparseable `TMStamp`: the plugin's reader
+    // converts the `timestamp`-declared column and throws, so the whole read
+    // fails; the store answers the stored text. The service never reads this
+    // text — only the SQL-side `DeleteOldInvites` touches the column — so
+    // the divergence is recorded, not ported.
+    insert_garbage_stamp(path).await;
+    csharp_refused(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": GARBAGE_INVITE}),
+    );
+    assert_eq!(
+        store
+            .retrieve_invitation(uuid(GARBAGE_INVITE))
+            .await
+            .expect("garbage stamp"),
+        Some(garbage_invite())
+    );
 }
 
 // ---------------------------------------------------------------- the oracle
@@ -1622,6 +2463,9 @@ fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutpu
         .env("DOTNET_NOLOGO", "1")
         .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
         .env("MSBUILDDISABLENODEREUSE", "1")
+        // The invite's `TMStamp` renders through the current culture; the
+        // invariant culture keeps the comparison deterministic anywhere.
+        .env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
         .env("FERROAN_GROUPS_ADO", ado)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1715,7 +2559,10 @@ fn parse_member(node: &Value, key: &str) -> Option<MembershipData> {
     }
     Some(MembershipData {
         group_id: uuid(node[key]["group_id"].as_str().expect("group_id")),
-        principal_id: node[key]["principal_id"].as_str().expect("principal_id").to_string(),
+        principal_id: node[key]["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
         data: parse_data(&node[key]["data"]),
     })
 }
@@ -1727,7 +2574,10 @@ fn parse_members(value: &Value, key: &str) -> Vec<MembershipData> {
         .iter()
         .map(|row| MembershipData {
             group_id: uuid(row["group_id"].as_str().expect("group_id")),
-            principal_id: row["principal_id"].as_str().expect("principal_id").to_string(),
+            principal_id: row["principal_id"]
+                .as_str()
+                .expect("principal_id")
+                .to_string(),
             data: parse_data(&row["data"]),
         })
         .collect()
@@ -1739,7 +2589,10 @@ fn parse_ban(node: &Value, key: &str) -> Option<BanData> {
     }
     Some(BanData {
         group_id: uuid(node[key]["group_id"].as_str().expect("group_id")),
-        principal_id: node[key]["principal_id"].as_str().expect("principal_id").to_string(),
+        principal_id: node[key]["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
         data: parse_data(&node[key]["data"]),
     })
 }
@@ -1751,7 +2604,10 @@ fn parse_bans(value: &Value, key: &str) -> Vec<BanData> {
         .iter()
         .map(|row| BanData {
             group_id: uuid(row["group_id"].as_str().expect("group_id")),
-            principal_id: row["principal_id"].as_str().expect("principal_id").to_string(),
+            principal_id: row["principal_id"]
+                .as_str()
+                .expect("principal_id")
+                .to_string(),
             data: parse_data(&row["data"]),
         })
         .collect()
@@ -1788,7 +2644,10 @@ fn parse_role_member(node: &Value, key: &str) -> Option<RoleMembershipData> {
     Some(RoleMembershipData {
         group_id: uuid(node[key]["group_id"].as_str().expect("group_id")),
         role_id: uuid(node[key]["role_id"].as_str().expect("role_id")),
-        principal_id: node[key]["principal_id"].as_str().expect("principal_id").to_string(),
+        principal_id: node[key]["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
     })
 }
 
@@ -1800,7 +2659,10 @@ fn parse_role_members(value: &Value, key: &str) -> Vec<RoleMembershipData> {
         .map(|row| RoleMembershipData {
             group_id: uuid(row["group_id"].as_str().expect("group_id")),
             role_id: uuid(row["role_id"].as_str().expect("role_id")),
-            principal_id: row["principal_id"].as_str().expect("principal_id").to_string(),
+            principal_id: row["principal_id"]
+                .as_str()
+                .expect("principal_id")
+                .to_string(),
         })
         .collect()
 }
@@ -1810,8 +2672,15 @@ fn parse_principal(node: &Value, key: &str) -> Option<PrincipalData> {
         return None;
     }
     Some(PrincipalData {
-        principal_id: node[key]["principal_id"].as_str().expect("principal_id").to_string(),
-        active_group_id: uuid(node[key]["active_group_id"].as_str().expect("active_group_id")),
+        principal_id: node[key]["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
+        active_group_id: uuid(
+            node[key]["active_group_id"]
+                .as_str()
+                .expect("active_group_id"),
+        ),
     })
 }
 
@@ -1823,7 +2692,10 @@ fn parse_invitation(node: &Value, key: &str) -> Option<InvitationData> {
         invite_id: uuid(node[key]["invite_id"].as_str().expect("invite_id")),
         group_id: uuid(node[key]["group_id"].as_str().expect("group_id")),
         role_id: uuid(node[key]["role_id"].as_str().expect("role_id")),
-        principal_id: node[key]["principal_id"].as_str().expect("principal_id").to_string(),
+        principal_id: node[key]["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
         data: parse_data(&node[key]["data"]),
     })
 }

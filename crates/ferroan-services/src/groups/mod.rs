@@ -41,8 +41,8 @@ mod store;
 mod tests;
 
 pub use model::{
-    BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
-    RoleMembershipData, Table, BATCH_SIZE, DEFAULT_REALM, OLD_ROWS_SECONDS, TABLES,
-    escape_like, omv_uuid, search_pattern,
+    BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
+    OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
+    omv_uuid, search_pattern,
 };
 pub use store::{GroupsStore, StoreError};

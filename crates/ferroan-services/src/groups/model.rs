@@ -57,9 +57,9 @@ use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-/// The `[Groups] Realm` default (`GroupsServiceBase.cs` 44). Each table is
-/// the realm plus the suffix its `SqliteGroupsHandler` was built with
-/// (`SQLiteGroupsData.cs` 55-62).
+/// The `[Groups] Realm` default (`GroupsServiceBase.cs` 43, the `[Groups]`
+/// override at 68). Each table is the realm plus the suffix its
+/// `SqliteGroupsHandler` was built with (`SQLiteGroupsData.cs` 55-62).
 pub const DEFAULT_REALM: &str = "os_groups";
 
 /// `GroupsBatch.Size` (`IGroupsData.cs` 180): how many keys one lookup
@@ -163,13 +163,7 @@ pub const ROLEMEMBERSHIP: Table = Table {
 /// (`SQLiteGroupsData.cs` 163).
 pub const INVITES: Table = Table {
     suffix: "_invites",
-    columns: &[
-        "InviteID",
-        "GroupID",
-        "RoleID",
-        "PrincipalID",
-        "TMStamp",
-    ],
+    columns: &["InviteID", "GroupID", "RoleID", "PrincipalID", "TMStamp"],
     data_columns: &["TMStamp"],
 };
 
@@ -306,7 +300,9 @@ pub struct NoticeData {
 /// .NET 10 over fifteen spellings, all answering alike.
 pub fn omv_uuid(text: &str) -> Uuid {
     let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36) && let Ok(id) = Uuid::parse_str(text) {
+    if matches!(text.len(), 32 | 36)
+        && let Ok(id) = Uuid::parse_str(text)
+    {
         return id;
     }
     Uuid::nil()
