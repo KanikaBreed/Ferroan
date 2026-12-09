@@ -7460,6 +7460,7 @@ mod tests {
                 Box::new(move |note| {
                     let _ = tx.send(note);
                 }),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()

@@ -26,8 +26,8 @@ use std::time::Duration;
 
 use ferroan_config::Config;
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, HostSay, OsslGate, RegionNote, RegionSink, ScheduleError,
-    ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, OsslGate, RegionNote, RegionSink,
+    ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -330,6 +330,19 @@ fn says(notes: &[RegionNote]) -> Vec<HostSay> {
         .collect()
 }
 
+/// The routing a region-start test hands the script thread, as the
+/// script thread's own tests do: no stored choice, on a region with the
+/// shipped ini's layout (Phlox the default, both engines loaded, no saved
+/// state). Q418's sources carry no `//YEngine:` header, so the routing
+/// selects nothing and the start stays on Phlox.
+fn test_routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
 fn start(
     worker: &ScriptThread,
     item: u128,
@@ -348,6 +361,7 @@ fn start(
             CHANGED_REGION_START,
             true,
             sink,
+            test_routing(),
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -695,6 +709,7 @@ fn the_compile_cases_match_the_phlox_recording() {
             CHANGED_REGION_START,
             false,
             sink,
+            test_routing(),
         );
         if *compiled {
             assert!(
