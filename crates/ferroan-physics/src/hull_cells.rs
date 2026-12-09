@@ -116,6 +116,14 @@ pub fn fine_candidate(rings: &PrimRings) -> Option<CellCandidate> {
     split(rings).map(|item| item.fine)
 }
 
+/// `CheckRings` (`PrimHullCells.cs` 224-235): what is wrong with the rings,
+/// or `None` when they are a profile swept along a path. `Build` reads it
+/// before any cook, and its text is the failure a refused set records.
+#[must_use]
+pub fn rings_problem(rings: &PrimRings) -> Option<&'static str> {
+    check_rings(rings)
+}
+
 /// Points of each cell, in layer order, duplicates dropped.
 ///
 /// `None` when the rings are unusable, a point index does not exist, or the

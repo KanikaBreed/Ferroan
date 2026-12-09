@@ -13,7 +13,19 @@
 // size and LOD the cells fixture uses (Meshmerizer TryGetPrimProfileRings,
 // Meshmerizer.cs 786-814), cooked the way PrimHullCells.Cook (415-438) and
 // CookCompound (445-473) cook their build candidates: every cell on its own
-// as one hull, then the cells as one compound. The mesh is one unit cube.
+// as one hull, then the cells as one compound. Each cell case also records
+// the real Build acceptance (PrimHullCells.cs 123-171) over the same rings:
+// the whole mesher mesh CookMeshShapeCore's cellsWanted reads (JoltScene.cs
+// 1625-1640), its MeshVolume (683-696) and its AssessMesh (508-540), then
+// Build itself through the backend — the winning sector and span in degrees,
+// the pieces and spans, the cells and their digest, the volume bits, the
+// pairs cooked and the coarsened flag (PrimHullCellSet 40-70). Two more
+// cases are Build-only, the cells fixture's competing shapes: the circle
+// with a square hole, whose fine pair wins at once, and the torus, whose
+// 144-cell fine split is past MaxCells, so six coarse candidates compete
+// on volume and every pair is counted. All five of those cases mesh at
+// the 2 x 3 x 4 size and LOD the cells fixture records; the mesh case,
+// which the mesher does not touch, is one unit cube.
 // The linkset compound is two tetrahedron hulls, the root at the origin
 // with child user data 1001 and the child two metres away with 1002, the
 // shape a linkset's compound holds (JoltPrim.cs 2127); a rotated variant
@@ -61,10 +73,13 @@ static partial class RecordOracle
             text.Append("method hull-compound JoltPhysicsBackend.cs 1836-1864\n");
             text.Append("method volume JoltPhysicsBackend.cs 2693-2701\n");
             text.Append("source PrimHullCells.cs 393-413 445-473\n");
+            text.Append("source build PrimHullCells.cs 123-179 416-438\n");
+            text.Append("source assess PrimHullCells.cs 483-540 680-696\n");
+            text.Append("source whole JoltScene.cs 1625-1640\n");
             text.Append("source rings Meshmerizer.cs 786-814\n");
             text.Append("byte_order little-endian\n");
             text.Append("two_sided ").Append(twoSided ? "1" : "0").Append('\n');
-            text.Append("cases 6\n");
+            text.Append("cases 8\n");
             AppendHullCellCase(text, backend, "box", PrimitiveBaseShape.CreateBox());
             PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
             cut.ProfileBegin = 9375;
@@ -72,6 +87,8 @@ static partial class RecordOracle
             PrimitiveBaseShape hollow = PrimitiveBaseShape.CreateBox();
             hollow.ProfileHollow = 27500;
             AppendHullCellCase(text, backend, "box-hollow", hollow);
+            AppendBuildCase(text, backend, "circle-square-hollow", CircleSquareHollow());
+            AppendBuildCase(text, backend, "torus-hollow", HollowTorus());
             AppendMeshCase(text, backend);
             AppendLinksetCompoundCase(text, backend);
             AppendLinksetCompoundRotatedCase(text, backend);
@@ -135,6 +152,125 @@ static partial class RecordOracle
             AppendNativeSubShapes(text, backend, compound);
         Line(text, "failed", failed.ToString(CultureInfo.InvariantCulture));
         backend.ReleaseShape(compound);
+        AppendBuildAcceptance(text, backend, api, mesher, shape, size, lod, rings);
+    }
+
+    // The real Build acceptance (PrimHullCells.cs 123-171) over the same
+    // rings the cook section above cooked: the whole mesher mesh
+    // CookMeshShapeCore's cellsWanted reads (JoltScene.cs 1625-1640), the
+    // mesh volume the candidates are measured against (MeshVolume
+    // 683-696) and the assessment the mass rule reads (AssessMesh 508-540),
+    // then Build itself through the backend. Build cooks and releases every
+    // candidate it tries (Cook 416-438), so the backend's table is as the
+    // cook section left it when this returns. Everything below is recorded
+    // from Build's own set: the winning sector and span in degrees, the
+    // pieces and spans, the winning cells and their digest, the volume bits,
+    // the pairs cooked and the coarsened flag.
+    static void AppendBuildAcceptance(
+        StringBuilder text,
+        JoltPhysicsBackend backend,
+        HullCellApi api,
+        Meshmerizer mesher,
+        PrimitiveBaseShape shape,
+        OpenMetaverse.Vector3 size,
+        float lod,
+        PrimProfileRings rings)
+    {
+        IMesh whole = mesher.CreateMesh("jolt-prim", shape, size, lod, true, false, false);
+        if (whole == null)
+            throw new InvalidOperationException("the whole mesh was null");
+        float[] vertices = whole.getVertexListAsFloat();
+        int[] indices = whole.getIndexListAsInt();
+        if (vertices == null || indices == null || vertices.Length < 12 || indices.Length < 3)
+            throw new InvalidOperationException("the whole mesh geometry is unusable");
+        double meshVolume = (double)CellCall(api.MeshVolume, vertices, indices);
+        object assessment = CellCall(api.Assess, vertices, indices);
+        // Reason is null when the mesh is trusted, so it is read as a field
+        // rather than through Member, which refuses nulls.
+        FieldInfo reason = assessment.GetType().GetField("Reason", Inst)
+            ?? throw new InvalidOperationException("MeshAssessment has no Reason");
+        string reasonText = (string)reason.GetValue(assessment)! ?? "-";
+        Line(text, "build mesh_volume", D(meshVolume));
+        text.Append("build assess trusted ").Append(reasonText == "-" ? "1" : "0")
+            .Append(" reason ").Append(reasonText).Append('\n');
+        Line(text, "build rim", Member(assessment, "RimEdges") + " " + D((double)Member(assessment, "RimOffPlane")));
+        Line(text, "build signed_volume", D((double)Member(assessment, "SignedVolume")));
+
+        object set = CellCall(api.Build, backend, rings, meshVolume);
+        bool success = (bool)Member(set, "Success");
+        string failure = (string)Member(set, "Failure");
+        text.Append("build success ").Append(success ? "1" : "0").Append(" failure ")
+            .Append(string.IsNullOrEmpty(failure) ? "-" : failure).Append('\n');
+        Line(text, "build pairs_cooked",
+            ((int)Member(set, "PairsCooked")).ToString(CultureInfo.InvariantCulture));
+        text.Append("build coarsened ").Append((bool)Member(set, "Coarsened") ? "1" : "0").Append('\n');
+        if (!success)
+            return;
+        System.Numerics.Vector3[][] cells = (System.Numerics.Vector3[][])Member(set, "Cells");
+        text.Append("build winner sector ").Append(D((double)Member(set, "SectorDegrees")))
+            .Append(" span ").Append(D((double)Member(set, "SpanDegrees")))
+            .Append(" pieces ").Append(((int)Member(set, "Pieces")).ToString(CultureInfo.InvariantCulture))
+            .Append(" spans ").Append(((int)Member(set, "Spans")).ToString(CultureInfo.InvariantCulture))
+            .Append(" cells ").Append(cells.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        var winner = new List<List<System.Numerics.Vector3>>[1];
+        winner[0] = cells.Select(row => row.ToList()).ToList();
+        Line(text, "build cells_digest", CellsDigest(winner));
+        text.Append("build cells_volume ").Append(D((double)Member(set, "CellsVolume")))
+            .Append(" mesh_volume ").Append(D((double)Member(set, "MeshVolume")))
+            .Append(" volume_ratio ").Append(D((double)Member(set, "VolumeRatio"))).Append('\n');
+    }
+
+    // A Build-only acceptance case: the parameters and the Build lines, no
+    // per-cell cook. These two are the candidates fixture's competing
+    // shapes. The circle with a square hole fits at its fine split, so the
+    // fine pair wins at once and one pair is cooked: an implementation
+    // without the fine-first rule (Build 152-156) would cook every
+    // candidate and count more pairs. The torus's fine split is 144 cells,
+    // past MaxCells, so Build coarsens and the six coarse candidates
+    // compete on volume (145-166): the pairs counted, the coarsened flag
+    // and the winner are only what this acceptance decides.
+    static void AppendBuildCase(
+        StringBuilder text,
+        JoltPhysicsBackend backend,
+        string name,
+        PrimitiveBaseShape shape)
+    {
+        OpenMetaverse.Vector3 size = new(2f, 3f, 4f);
+        const float lod = (float)LevelOfDetail.Medium;
+        var mesher = new Meshmerizer();
+        if (!mesher.TryGetPrimProfileRings(name, shape, size, lod, out PrimProfileRings rings))
+            throw new InvalidOperationException(name + " rings failed");
+        HullCellApi api = NewHullCellApi();
+        text.Append("case ").Append(name).Append('\n');
+        AppendCellParams(text, shape, size, lod);
+        AppendBuildAcceptance(text, backend, api, mesher, shape, size, lod, rings);
+    }
+
+    // The two builders the cells fixture names, as RingsOracle records
+    // them: a circle with a square hole on a straight path, and the torus —
+    // the circle on Curve1 with the path scales CreateMesh stores for a
+    // torus — both at the 27500 hollow (0.55 of a side, under both hollow
+    // clamps). The ProfileCurve the mesher reads carries the hollow shape
+    // in its high nibble, so these are set through the properties, not the
+    // raw byte.
+    static PrimitiveBaseShape CircleSquareHollow()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Circle;
+        shape.HollowShape = HollowShape.Square;
+        shape.ProfileHollow = 27500;
+        return shape;
+    }
+
+    static PrimitiveBaseShape HollowTorus()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Circle;
+        shape.PathCurve = (byte)Extrusion.Curve1;
+        shape.PathScaleX = 100;
+        shape.PathScaleY = 150;
+        shape.ProfileHollow = 27500;
+        return shape;
     }
 
     static void AppendCellParams(
@@ -346,6 +482,9 @@ static partial class RecordOracle
         internal MethodInfo Finest = null!;
         internal MethodInfo Coarser = null!;
         internal MethodInfo Points = null!;
+        internal MethodInfo Build = null!;
+        internal MethodInfo MeshVolume = null!;
+        internal MethodInfo Assess = null!;
         internal int MaxCells;
         internal double FineSpan;
     }
@@ -367,6 +506,9 @@ static partial class RecordOracle
             Finest = Require("FinestSpan"),
             Coarser = Require("CoarserCandidates"),
             Points = Require("CellPoints"),
+            Build = Require("Build"),
+            MeshVolume = Require("MeshVolume"),
+            Assess = Require("AssessMesh"),
             MaxCells = (int)(cells.GetField("MaxCells", Stat)?.GetValue(null)
                 ?? throw new InvalidOperationException("MaxCells")),
             FineSpan = (double)(cells.GetField("FineSpanDegrees", Stat)?.GetValue(null)
