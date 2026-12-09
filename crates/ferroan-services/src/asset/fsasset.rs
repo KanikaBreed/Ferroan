@@ -168,6 +168,10 @@ impl FsAssetStore {
         self.pool.occupancy()
     }
 
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     fn days(&self) -> i32 {
         self.access_days.load(Ordering::Relaxed)
     }

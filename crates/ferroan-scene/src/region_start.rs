@@ -233,6 +233,7 @@ pub(crate) fn decide(
 ) -> RegionScriptOutcome {
     match thread.region_start(
         item.item_id,
+        item.asset_id,
         source,
         CHANGED_REGION_START,
         parcel_allows,

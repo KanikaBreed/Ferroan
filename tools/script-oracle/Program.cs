@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
+// The script oracle (P4.19, extended by P4.F1.7, the F1.2 family and the
+// P4.19n service-call lane). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records five runs:
+// pumped by hand. It records nine runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -12,12 +13,20 @@
 //   flood.txt        A script asleep in state_entry, then 70 posts (touch_start
 //                    mixed with timer and on_rez): which posts were queued, which
 //                    were dropped, and the queue the script is left with.
+//   strings.txt      The fifteen string functions of P4.F1.7 (Q341) in one script
+//                    with fixed asset and item ids: every say in order, the state
+//                    the script is left in, and the DEBUG_CHANNEL shout the pin's
+//                    PhloxExecutionScheduler.TerminateWithError makes when the
+//                    last statement (an iwSubStringIndex past the end) throws.
+//   overflow.txt     The llReplaceSubString count edges (Q341 review fix): the
+//                    two counts beside i32::MIN, and the shout when the pin's
+//                    checked Math.Abs throws OverflowException at it.
 //   reset.txt        P4.19g's four runs on a hand-driven engine clock (Clock
 //                    .SetSourceForTesting): a state change posts state_exit then
 //                    state_entry and clears the queue and the listens, a timer is
-//                    re-armed only when the new state has timer(), a reset does
-//                    not keep globals, and the sixth reset in one clock second
-//                    sleeps 5 s. reset.lsl holds the four scripts, each after a
+//                    re-armed only when the new state has timer(), a reset does not
+//                    keep globals, and the sixth reset in one clock second sleeps
+//                    5 s. reset.lsl holds the four scripts, each after a
 //                    "// == <name> ==" marker line. Every run's event list is the
 //                    completed events in order; a timer handler is captured as it
 //                    runs, inside the pass that woke it (EventTap's post hook).
@@ -26,6 +35,20 @@
 //                    then the owner answers the pin's llRequestPermissions
 //                    question with the bit asked for and the call proceeds,
 //                    leaving the Control record the take writes.
+//   int.txt          P4.F1.2's conversion cases (Q336): one llSay line per case,
+//                    the case name and the integer text of (string)(expr), for
+//                    llFloor, llCeil, llRound and llModPow. int.lsl is the script
+//                    and int-cases.txt the name and expression of every line,
+//                    from the same list. The Rust compare replays each case on
+//                    the Ferroan engine and reads the same text back.
+//   int-kill.txt     P4.F1.2's kill case (Q336): a script that says "before",
+//                    calls llModPow with modulus 0 and would say "after", run on
+//                    the pin's engine with a fixed asset key. The recording holds
+//                    the pin's TerminateWithError stop: the say it made before,
+//                    the shout on DEBUG_CHANNEL carrying the asset key and the
+//                    engine's message, the status the pin reads for the dead
+//                    script, and that it is off the run queue. "after" is never
+//                    said. int-kill.lsl is the script.
 //   service.txt      P4.19n's service-call lane, also on the frozen engine clock
 //                    and the code-default deferral mode auto: one parked call
 //                    held at a gate the run controls, a single delivery when the
@@ -34,8 +57,10 @@
 //                    lane's cap of 6 in flight (MAX_ASYNC_WORKERS). service.lsl
 //                    holds the scripts behind the same marker lines.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt
-// and service.txt joined in that order.
+// The runs execute under the server's culture, en-US (Culture.cs 84), which
+// llToUpper and llToLower read. digest.txt is SHA-256 of default.txt, flood.txt,
+// strings.txt, overflow.txt, reset.txt, permissions.txt, int.txt, int-kill.txt
+// and service.txt joined, in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -73,12 +98,20 @@ internal static class Program
     private static readonly UUID Owner = new("00000000-0000-0000-0000-000000002222");
     private static readonly UUID NearId = new("00000000-0000-0000-0000-000000003333");
     private static readonly UUID FarId = new("00000000-0000-0000-0000-000000004444");
+    // The script asset the kill run rez's with (Q336). The pin's
+    // TerminateWithError shouts the script's asset key
+    // (PhloxExecutionScheduler.cs 3475), so the kill run rez's with a fixed
+    // asset id and the recording carries it; the item id stays the harness's.
+    private static readonly UUID KillAsset = new("00000000-0000-0000-0000-000000005555");
     private const string PrimName = "Prim";
     private static readonly Vector3 PrimAt = new(12.5f, 40f, 23f);
     private static readonly Vector3 NearAt = new(12.5f, 50f, 23f);
     private static readonly Vector3 FarAt = new(100f, 200f, 23f);
     // Where the owner stands for the permission run: the granter of the grant.
     private static readonly Vector3 GranterAt = new(12.5f, 46f, 23f);
+
+    // The culture the server runs under, the one Culture.cs sets.
+    private static readonly CultureInfo ServerCulture = new("en-US", false);
 
     private const string FloodScript =
         "default\n{\n    state_entry()\n    {\n        llSleep(600.0);\n    }\n"
@@ -100,6 +133,127 @@ internal static class Program
         + "        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n"
         + "    }\n}\n";
 
+    // ── Integer conversion and modular power (P4.F1.2) ────────────────────────
+
+    // The P4.F1.2 conversion cases (Q336), from the pure-function plan's F1.2
+    // row: llFloor, llCeil and llRound of 0, of 2.5, of -2.5, of a value just
+    // inside each integer bound, of 2147483648, of -2147483649, of NaN, and of
+    // both infinities; llModPow of a normal triple, of exponent 0, of a
+    // negative exponent, of a negative base, of a base at or above the
+    // modulus, of modulus 1, of the widest modulus, and of a long exponent.
+    // Each line says the case name and (string)(expr); the four all answer an
+    // integer, so the text is the integer form.
+    //
+    // NaN, +infinity and -infinity are made at run time, not written as
+    // literals: the pin's Phlox compiler cannot compile a float literal that
+    // saturates to an infinity (TB253), so llSqrt(-1.0) is the NaN,
+    // llPow(0.0,-1.0) the +infinity and 0.0 - llPow(0.0,-1.0) the -infinity.
+    // The two integer-argument cases pin the argument narrowing: the integer
+    // 2147483647 widens to 2147483648.0f, and all three conversions answer
+    // -2147483648 for it. The literal -2147483649.0 is not a float and becomes
+    // -2147483648.0f, so that case records the literal rounding;
+    // -2147483904.0, the next float below -2^31, is the one that crosses
+    // LslConvert.FloatToInteger's lower bound (LslConvert.cs 22-27). The zero
+    // of every `0.0` literal is the first script's +0.0 once compiled
+    // (TB255's pool dedup), and the conversion answers 0 for either sign.
+    private static readonly (string Name, string Expr)[] IntCases =
+    {
+        ("floor_zero", "llFloor(0.0)"),
+        ("floor_two_half", "llFloor(2.5)"),
+        ("floor_neg_two_half", "llFloor(-2.5)"),
+        ("floor_just_under_top", "llFloor(2147483520.0)"),
+        ("floor_top", "llFloor(2147483648.0)"),
+        ("floor_bottom", "llFloor(-2147483648.0)"),
+        ("floor_below_bottom", "llFloor(-2147483904.0)"),
+        ("floor_neg_2147483649", "llFloor(-2147483649.0)"),
+        ("floor_nan", "llFloor(llSqrt(-1.0))"),
+        ("floor_pos_inf", "llFloor(llPow(0.0,-1.0))"),
+        ("floor_neg_inf", "llFloor(0.0 - llPow(0.0,-1.0))"),
+        ("floor_int_max", "llFloor(2147483647)"),
+        ("floor_int_min", "llFloor(-2147483648)"),
+        ("ceil_zero", "llCeil(0.0)"),
+        ("ceil_two_half", "llCeil(2.5)"),
+        ("ceil_neg_two_half", "llCeil(-2.5)"),
+        ("ceil_just_under_top", "llCeil(2147483520.0)"),
+        ("ceil_top", "llCeil(2147483648.0)"),
+        ("ceil_bottom", "llCeil(-2147483648.0)"),
+        ("ceil_below_bottom", "llCeil(-2147483904.0)"),
+        ("ceil_neg_2147483649", "llCeil(-2147483649.0)"),
+        ("ceil_nan", "llCeil(llSqrt(-1.0))"),
+        ("ceil_pos_inf", "llCeil(llPow(0.0,-1.0))"),
+        ("ceil_neg_inf", "llCeil(0.0 - llPow(0.0,-1.0))"),
+        ("ceil_int_max", "llCeil(2147483647)"),
+        ("ceil_int_min", "llCeil(-2147483648)"),
+        ("round_zero", "llRound(0.0)"),
+        ("round_two_half", "llRound(2.5)"),
+        ("round_neg_two_half", "llRound(-2.5)"),
+        ("round_half", "llRound(0.5)"),
+        ("round_neg_half", "llRound(-0.5)"),
+        ("round_three_half", "llRound(3.5)"),
+        ("round_two_four", "llRound(2.4)"),
+        ("round_two_six", "llRound(2.6)"),
+        ("round_neg_two_four", "llRound(-2.4)"),
+        ("round_just_under_top", "llRound(2147483520.0)"),
+        ("round_top", "llRound(2147483648.0)"),
+        ("round_bottom", "llRound(-2147483648.0)"),
+        ("round_below_bottom", "llRound(-2147483904.0)"),
+        ("round_neg_2147483649", "llRound(-2147483649.0)"),
+        ("round_nan", "llRound(llSqrt(-1.0))"),
+        ("round_pos_inf", "llRound(llPow(0.0,-1.0))"),
+        ("round_neg_inf", "llRound(0.0 - llPow(0.0,-1.0))"),
+        ("round_int_max", "llRound(2147483647)"),
+        ("modpow_normal", "llModPow(2,10,1000)"),
+        ("modpow_exp_zero", "llModPow(5,0,7)"),
+        ("modpow_exp_neg", "llModPow(5,-1,7)"),
+        ("modpow_neg_base", "llModPow(-3,1,5)"),
+        ("modpow_neg_base_pow", "llModPow(-3,3,5)"),
+        ("modpow_base_ge_mod", "llModPow(7,1,5)"),
+        ("modpow_mod_one", "llModPow(123,456,1)"),
+        ("modpow_wide_mod", "llModPow(2147483646,2,2147483647)"),
+        ("modpow_big_exp", "llModPow(2,31,1000000007)"),
+    };
+
+    /// <summary>The F1.2 script: one llSay line per case, in list order.</summary>
+    private static string IntScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in IntCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>int-cases.txt: the case name and expression of every said line, tab separated.</summary>
+    private static string IntCasesText()
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in IntCases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    // The kill case (Q336): the pin's llModPow reduces `a` modulo `c` as its
+    // first statement (LSLSystemAPI.cs 1518-1527), so modulus 0 throws
+    // DivideByZeroException for every exponent, and the script dies with the
+    // shout the plan's section 1 records. The exponent here is 0 on purpose:
+    // an implementation that answered a non-positive exponent before reducing
+    // would return 1 and keep the script alive, and this recording would not
+    // match. The modulus is read from a run-time value, not written as the
+    // literal 0, so no compiler folding can answer the call before the engine
+    // runs it; llGetTime() * 0.0 is 0.0 on both engines and the cast is 0.
+    private const string KillScript =
+        "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"before\");\n"
+        + "        integer m = (integer)(llGetTime() * 0.0);\n"
+        + "        llModPow(1, 0, m);\n"
+        + "        llSay(0, \"after\");\n"
+        + "    }\n}\n";
+
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
     // exactly 64; then on_rez, touch_start and timer go on past it.
@@ -114,6 +268,173 @@ internal static class Program
         (SupportedEventList.Events.TIMER, 1),
         (SupportedEventList.Events.TOUCH_START, 1),
     };
+
+    // P4.F1.7 (Q341): the fifteen string functions in one script. Non-ASCII
+    // strings are built at run time with llChar, so the source stays ASCII.
+    // Every result is one say on channel 7 as "label|value". The last
+    // statement throws on purpose: Phlox kills the script there and shouts
+    // the error on DEBUG_CHANNEL, and that shout is part of the recording.
+    // The ids below pin the asset the kill shout names. The asset id is
+    // unique across every run of one process: the harness's asset service
+    // is shared, and two runs that pin the same id leave the later run's
+    // load reading the earlier run's text — the strings run and Q336's
+    // modulus-zero kill run once both pinned …5555, and the kill run
+    // executed the strings script.
+    private static readonly UUID StringsAsset = new("00000000-0000-0000-0000-000000005557");
+    private static readonly UUID StringsItem = new("00000000-0000-0000-0000-000000006666");
+
+    // The overflow edges (Q341 review fix): the ids the kill shout names.
+    private static readonly UUID OverflowAsset = new("00000000-0000-0000-0000-000000009999");
+    private static readonly UUID OverflowItem = new("00000000-0000-0000-0000-00000000aaaa");
+
+    private const string StringsScript = """
+        // Q341 (P4.F1.7): the fifteen string functions of the pure-function
+        // plan, recorded on the pin. Non-ASCII strings are built at run time
+        // with llChar, so this source stays ASCII. Every result is one say on
+        // channel 7 as "label|value". The last statement throws on purpose.
+
+        default {
+            state_entry() {
+                string emoji = llChar(128512);                     // U+1F600, one surrogate pair
+                string accented = "aBc" + llChar(231) + llChar(233);
+
+                llSay(7, "length.empty|" + (string)llStringLength(""));
+                llSay(7, "length.ascii|" + (string)llStringLength("abcdef"));
+                llSay(7, "length.pair|" + (string)llStringLength(emoji));
+
+                // The recording runs under the server's en-US culture
+                // (Culture.cs 84). The pin's casing is the simple 1:1
+                // mapping: the sharp s stays, where Unicode's full casing
+                // expands it to SS (docs/found/Q341.md).
+                llSay(7, "upper.plain|" + llToUpper(accented));
+                llSay(7, "lower.plain|" + llToLower(accented));
+                llSay(7, "lower.upper|" + llToLower("STRASSE"));
+                // The two code points the invariant culture left alone and
+                // the region's en-US maps: the dotless i up to I, the
+                // dotted I down to i.
+                llSay(7, "upper.dotless|" + llToUpper(llChar(305)));
+                llSay(7, "lower.dotted|" + llToLower(llChar(304)));
+                llSay(7, "upper.sharp|" + llToUpper("stra" + llChar(223) + "e"));
+
+                llSay(7, "getsub.mid|" + llGetSubString("abcdef", 1, 3));
+                llSay(7, "getsub.neg|" + llGetSubString("abcdef", -2, -1));
+                llSay(7, "getsub.inv|" + llGetSubString("abcdef", 3, 1));
+                llSay(7, "getsub.past|" + llGetSubString("abcdef", 4, 9));
+                llSay(7, "getsub.wrap|" + llGetSubString("abcdef", 2, 1));
+
+                llSay(7, "del.mid|" + llDeleteSubString("abcdef", 1, 2));
+                llSay(7, "del.neg|" + llDeleteSubString("abcdef", -1, -1));
+                llSay(7, "del.inv|" + llDeleteSubString("abcdef", 3, 1));
+                llSay(7, "del.all|" + llDeleteSubString("abcdef", 0, 100));
+
+                llSay(7, "insert.mid|" + llInsertString("abc", 1, "XY"));
+                llSay(7, "insert.neg|" + llInsertString("abc", -1, "Z"));
+                llSay(7, "insert.past|" + llInsertString("abc", 10, "Z"));
+
+                llSay(7, "trim.none|" + llStringTrim("  hi  ", 0));
+                llSay(7, "trim.head|" + llStringTrim("  hi  ", 1));
+                llSay(7, "trim.tail|" + llStringTrim("  hi  ", 2));
+                llSay(7, "trim.both|" + llStringTrim("  hi  ", 3));
+                llSay(7, "trim.tab|" + llStringTrim("\t x \n", 3));
+
+                llSay(7, "index.mid|" + (string)llSubStringIndex("abcabc", "c"));
+                llSay(7, "index.miss|" + (string)llSubStringIndex("abc", "z"));
+                llSay(7, "index.empty|" + (string)llSubStringIndex("abc", ""));
+                llSay(7, "index.nosrc|" + (string)llSubStringIndex("", "x"));
+
+                llSay(7, "repl.zero|" + llReplaceSubString("aXbXcX", "X", "__", 0));
+                llSay(7, "repl.one|" + llReplaceSubString("aXbXcX", "X", "__", 1));
+                llSay(7, "repl.end|" + llReplaceSubString("aXbXcX", "X", "__", -1));
+                llSay(7, "repl.miss|" + llReplaceSubString("abc", "z", "__", 1));
+
+                llSay(7, "char.neg|" + llChar(-1));
+                llSay(7, "char.ascii|" + llChar(65));
+                llSay(7, "char.nul|" + llChar(0));
+                llSay(7, "char.pair|" + llChar(128512));
+
+                llSay(7, "ord.pair|" + (string)llOrd(emoji, 0));
+                llSay(7, "ord.neg|" + (string)llOrd(emoji, -1));
+                llSay(7, "ord.out|" + (string)llOrd(emoji, 7));
+
+                llSay(7, "rev.pair|" + iwReverseString(emoji));
+                llSay(7, "rev.plain|" + iwReverseString("abc"));
+
+                llSay(7, "c2i.pair|" + (string)iwChar2Int(emoji, 0));
+                llSay(7, "c2i.neg|" + (string)iwChar2Int(emoji, -1));
+                llSay(7, "c2i.out|" + (string)iwChar2Int(emoji, 9));
+                llSay(7, "c2i.empty|" + (string)iwChar2Int("", 0));
+                // The chain the review names: a lone unit survives
+                // iwInt2Char, and iwChar2Int reads it back (15799, 15804).
+                llSay(7, "c2i.surro|" + (string)iwChar2Int(iwInt2Char(55296), 0));
+
+                llSay(7, "i2c.neg|" + iwInt2Char(-1));
+                llSay(7, "i2c.big|" + iwInt2Char(65536));
+                llSay(7, "i2c.surro|" + iwInt2Char(55296));
+                llSay(7, "i2c.cjk|" + iwInt2Char(19968));
+
+                llSay(7, "ssi.cs|" + (string)iwSubStringIndex("aBc", "B", 0, 1));
+                llSay(7, "ssi.ci|" + (string)iwSubStringIndex("aBc", "b", 0, 0));
+                llSay(7, "ssi.cimiss|" + (string)iwSubStringIndex("aBc", "b", 0, 1));
+                // The zero flag selects ordinal-ignore-case (15632): É
+                // holds é, and U+017F (long s) holds nothing but itself.
+                llSay(7, "ssi.fold|" + (string)iwSubStringIndex(llChar(201) + "tage", llChar(233), 0, 0));
+                llSay(7, "ssi.long1|" + (string)iwSubStringIndex("a" + llChar(383) + "b", "aSb", 0, 0));
+                llSay(7, "ssi.long2|" + (string)iwSubStringIndex("aSb", "a" + llChar(383) + "b", 0, 0));
+                llSay(7, "ssi.off|" + (string)iwSubStringIndex("abc", "c", 2, 0));
+                llSay(7, "ssi.negoff|" + (string)iwSubStringIndex("abc", "b", -5, 0));
+                llSay(7, "ssi.empty|" + (string)iwSubStringIndex("abc", "", 0, 0));
+                // The second-pass review's fold: OrdinalIgnoreCase folds
+                // supplementary pairs as the one code point they are —
+                // Deseret U+10400 holds U+10428 at 0 and at 1 after a
+                // unit, Adlam U+1E900 holds U+1E922, a different letter of
+                // the script does not, and the unassigned region .NET's
+                // comparison leaves folds with nothing but itself (probed
+                // on .NET 10.0.14, docs/found/Q341.md). llChar builds the
+                // characters: ConvertFromUtf32 carries supplementary
+                // scalars, so this source stays ASCII.
+                llSay(7, "ssi.deseret|" + (string)iwSubStringIndex(llChar(66560), llChar(66600), 0, 0));
+                llSay(7, "ssi.deseret.off|" + (string)iwSubStringIndex("a" + llChar(66560), llChar(66600), 0, 0));
+                llSay(7, "ssi.deseret.miss|" + (string)iwSubStringIndex(llChar(66560), llChar(66601), 0, 0));
+                llSay(7, "ssi.adlam|" + (string)iwSubStringIndex(llChar(125184), llChar(125218), 0, 0));
+                llSay(7, "ssi.unassigned|" + (string)iwSubStringIndex(llChar(93883), llChar(93856), 0, 0));
+
+                llSay(7, "done|before-throw");
+                // The kill: the offset is past the end. Phlox throws here,
+                // the script dies, and the error is shouted on
+                // DEBUG_CHANNEL. Nothing says after this line.
+                iwSubStringIndex("abc", "z", 99, 0);
+            }
+        }
+        """;
+
+    // Q341 (review fix): llReplaceSubString at the count edges. The pin's
+    // Math.Abs is checked: a count of i32::MIN throws OverflowException
+    // after the empty-input checks and before the search, even when the
+    // nonempty pattern has no match (LSLSystemAPI.cs 15689). LSL cannot
+    // write the literal -2147483648, so the expression wraps to it. The
+    // last statement throws on purpose, and the shout is part of the
+    // recording.
+    private const string OverflowScript = """
+        // Q341 (review fix): llReplaceSubString at the count edges, recorded
+        // on the pin. Every result is one say on channel 7 as
+        // "label|value". The last statement throws on purpose.
+
+        default {
+            state_entry() {
+                // Both counts are past the two matches, so each result
+                // replaces every match: the negative from the end.
+                llSay(7, "repl.min1|" + llReplaceSubString("aba", "a", "x", -2147483647));
+                llSay(7, "repl.max|" + llReplaceSubString("aba", "a", "x", 2147483647));
+
+                llSay(7, "done|before-throw");
+                // The kill: the count is i32::MIN. The pin's Math.Abs throws
+                // before the search, so the pattern missing changes nothing.
+                // Phlox kills the script there and shouts the error on
+                // DEBUG_CHANNEL. Nothing says after this line.
+                llReplaceSubString("abc", "z", "x", -2147483647 - 1);
+            }
+        }
+        """;
 
     // ── Reset and state change (P4.19g) ───────────────────────────────────────
 
@@ -220,22 +541,35 @@ internal static class Program
         string action = rest[0];
         string directory = Path.GetFullPath(rest[1]);
         string revision = rest[3];
-        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        // The server's culture: Culture.cs 84 and 99-107 set
+        // CultureInfo("en-US", false) on the thread and as
+        // DefaultThreadCurrentCulture, and llToUpper and llToLower read it
+        // (LSLSystemAPI.cs 15569-15570, no Invariant). The plan's row says
+        // the harness culture is en-US (PHASE4-FUNCTIONS-PURE.md, question 5).
+        CultureInfo.DefaultThreadCurrentCulture = ServerCulture;
+        CultureInfo.CurrentCulture = ServerCulture;
         // SceneHelpers loads the simulator service assemblies relative to the working directory.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
         string defaults;
         string flood;
+        string strings;
+        string overflow;
         string reset;
         string permissions;
+        string intValues;
+        string intKill;
         string service;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
+            strings = RunStrings(revision, yengine);
+            overflow = RunOverflow(revision, yengine);
             reset = RunReset(revision, yengine);
             permissions = RunPermissions(revision, yengine);
+            intValues = RunIntValues(revision, yengine);
+            intKill = RunIntKill(revision, yengine);
             service = RunServiceCall(revision, yengine);
         }
         catch (Exception e)
@@ -247,20 +581,35 @@ internal static class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
+        byte[] stringBytes = utf8.GetBytes(strings);
+        byte[] overflowBytes = utf8.GetBytes(overflow);
         byte[] resetBytes = utf8.GetBytes(reset);
         byte[] permissionsBytes = utf8.GetBytes(permissions);
+        byte[] intValuesBytes = utf8.GetBytes(intValues);
+        byte[] intKillBytes = utf8.GetBytes(intKill);
         byte[] serviceBytes = utf8.GetBytes(service);
-        string digest = Hex(SHA256.HashData(
-            defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(serviceBytes).ToArray())) + "\n";
+        string digest = Hex(
+            SHA256.HashData(
+                defaultBytes.Concat(floodBytes).Concat(stringBytes).Concat(overflowBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).Concat(serviceBytes).ToArray()))
+            + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
             ("flood.txt", floodBytes),
             ("flood.lsl", utf8.GetBytes(FloodScript)),
+            ("strings.txt", stringBytes),
+            ("strings.lsl", utf8.GetBytes(StringsScript)),
+            ("overflow.txt", overflowBytes),
+            ("overflow.lsl", utf8.GetBytes(OverflowScript)),
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("permissions.txt", permissionsBytes),
             ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
+            ("int.txt", intValuesBytes),
+            ("int.lsl", utf8.GetBytes(IntScript())),
+            ("int-cases.txt", utf8.GetBytes(IntCasesText())),
+            ("int-kill.txt", intKillBytes),
+            ("int-kill.lsl", utf8.GetBytes(KillScript)),
             ("service.txt", serviceBytes),
             ("service.lsl", utf8.GetBytes(ServiceLsl())),
             ("digest.txt", utf8.GetBytes(digest)),
@@ -521,6 +870,82 @@ internal static class Program
             if (index < 0) throw new InvalidOperationException("the queue holds an event the flood did not post: " + evt.EventType);
             Line(sb, $"queue {index + 1} {evt.EventType}");
         }
+        return sb.ToString();
+    }
+
+    // ── The strings (P4.F1.7, Q341) ───────────────────────────────────────────
+
+    private static string RunStrings(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        string source = StringsScript;
+        UUID item = h.RezScript(source, StringsAsset, StringsItem);
+        var tap = new EventTap(h, item);
+        // The script ends in a throw: PhloxExecutionScheduler.TerminateWithError
+        // sets RunState to Killed and shouts the error on DEBUG_CHANNEL. Either
+        // signal ends the pump; the shout is the one that carries the pin's
+        // exact wording, so it is recorded like every other say.
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Any(s => s.Message.StartsWith("Script error:")) || h.RunStateOf(item) == "Killed",
+                Cap))
+        {
+            throw new InvalidOperationException("the strings script did not reach its throw: " + h.Diagnose(item));
+        }
+        // A fixed window after the kill, so a line that comes late is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(200));
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        Line(sb, "asset " + StringsAsset + " item " + StringsItem);
+        foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "state " + h.RunStateOf(item));
+        Line(sb, "queue " + (h.InterpreterFor(item) == null
+            ? "(no interpreter)"
+            : tap.Queue().Count.ToString(CultureInfo.InvariantCulture)));
+        return sb.ToString();
+    }
+
+    // ── The overflow (Q341 review fix) ────────────────────────────────────────
+
+    private static string RunOverflow(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        string source = OverflowScript;
+        UUID item = h.RezScript(source, OverflowAsset, OverflowItem);
+        var tap = new EventTap(h, item);
+        // The script ends in a throw: PhloxExecutionScheduler.TerminateWithError
+        // sets RunState to Killed and shouts the OverflowException on
+        // DEBUG_CHANNEL. Either signal ends the pump; the shout is recorded
+        // like every other say.
+        if (!tap.PumpUntil(
+                () => h.SaidOn.Any(s => s.Message.StartsWith("Script error:")) || h.RunStateOf(item) == "Killed",
+                Cap))
+        {
+            throw new InvalidOperationException("the overflow script did not reach its throw: " + h.Diagnose(item));
+        }
+        // A fixed window after the kill, so a line that comes late is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(200));
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        Line(sb, "asset " + OverflowAsset + " item " + OverflowItem);
+        foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "state " + h.RunStateOf(item));
+        Line(sb, "queue " + (h.InterpreterFor(item) == null
+            ? "(no interpreter)"
+            : tap.Queue().Count.ToString(CultureInfo.InvariantCulture)));
         return sb.ToString();
     }
 
@@ -929,6 +1354,106 @@ internal static class Program
         Line(sb, "question " + taskID + " " + question);
         Line(sb, "answer " + question);
         Line(sb, "controls " + record[0] + " " + record[1] + " " + record[2]);
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    // ── The P4.F1.2 conversion cases ──────────────────────────────────────────
+
+    private static string RunIntValues(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
+        RequireEngines(h, yengine);
+        SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
+
+        var part = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = PrimName,
+            UUID = Source,
+            Scale = Vector3.One,
+        };
+        var group = new SceneObjectGroup(part);
+        h.Scene.AddNewSceneObject(group, false);
+        group.AbsolutePosition = PrimAt;
+
+        string source = IntScript();
+        UUID item = h.RezScriptInto(part, source);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= IntCases.Length && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the int script did not say every case: " + h.Diagnose(item));
+        // A fixed window after it, so a line that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the int script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != IntCases.Length)
+            throw new InvalidOperationException($"the int script said {h.SaidOn.Count} lines, not {IntCases.Length}");
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel != 0)
+                throw new InvalidOperationException("the int script said on channel " + channel);
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+        Line(sb, "queue " + tap.Queue().Count);
+        return sb.ToString();
+    }
+
+    private static string RunIntKill(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+
+        // RezScript rez's into the harness prim and takes the asset id, so
+        // the kill shout the pin records — TerminateWithError speaks the
+        // script's asset key (PhloxExecutionScheduler.cs 3475) — carries the
+        // fixed key below and the recording reproduces.
+        UUID item = h.RezScript(KillScript, KillAsset);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap))
+            throw new InvalidOperationException("the kill script was not killed: " + h.Diagnose(item));
+        // A fixed window after it, so chat that comes later is recorded too.
+        tap.PumpFor(TimeSpan.FromMilliseconds(500));
+
+        // The stop the pin records for the dead script: RunState Killed, the
+        // GeneralEnable flag off, and the termination reason the engine's
+        // message (TerminateWithError, PhloxExecutionScheduler.cs 3452-3476).
+        string status = h.StatusOf(item);
+        if (!status.Contains("RunState=Killed") || !status.Contains("GeneralEnable=False") ||
+            !status.Contains("terminated=Attempted to divide by zero."))
+            throw new InvalidOperationException("the killed script's status is " + status);
+        bool onRunQueue = h.IsOnRunQueue(item);
+        if (onRunQueue)
+            throw new InvalidOperationException("the killed script is still on the run queue");
+
+        // Exactly two lines of chat: the "before" say and the shout on
+        // DEBUG_CHANNEL. "after" was never said — the script died before it.
+        if (h.SaidOn.Count != 2)
+            throw new InvalidOperationException($"the kill run said {h.SaidOn.Count} lines, not two");
+        var (firstChannel, firstMessage) = h.SaidOn[0];
+        if (firstChannel != 0 || firstMessage != "before")
+            throw new InvalidOperationException($"the first say is {firstChannel} {firstMessage}");
+        var (shoutChannel, shoutMessage) = h.SaidOn[1];
+        if (shoutChannel != global::Phlox.ScriptEngine.SlConst.DEBUG_CHANNEL)
+            throw new InvalidOperationException("the kill shout is on channel " + shoutChannel);
+        string expected =
+            "Script error: Script " + KillAsset +
+            " encountered a problem and was stopped: Attempted to divide by zero.";
+        if (shoutMessage != expected)
+            throw new InvalidOperationException("the kill shout is " + shoutMessage);
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(KillScript))));
+        Line(sb, "asset " + KillAsset);
+        foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "status " + status);
+        Line(sb, "on-run-queue " + (onRunQueue ? "true" : "false"));
         Line(sb, "queue " + tap.Queue().Count);
         return sb.ToString();
     }

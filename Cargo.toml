@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/ferroan-testkit",
     "crates/ferroan-types",
     "crates/ferroan-db",
     "crates/ferroan-config",
