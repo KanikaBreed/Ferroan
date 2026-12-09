@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `ImprovedInstantMessage.EstateBlock`, the one block Ferroan's template adds
 //! to libopenmetaverse (Q409).

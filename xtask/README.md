@@ -1,10 +1,10 @@
 # xtask
 
-Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `cargo xtask check` is the check every change runs; [docs/TESTING.md](../docs/TESTING.md) lists the others. The module comments in `xtask/src/main.rs` describe each task.
+Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `cargo xtask check` is the check every change runs; [docs/TESTING.md](../docs/TESTING.md) lists the others. Its licence step (`src/licence.rs`, [D162](../docs/DECISIONS.md)) refuses a GPL, LGPL, AGPL or other copyleft `SPDX-License-Identifier` in any file Git tracks or would add (a scan that finds no header at all fails as well), and, in the full check, a locked dependency from `cargo metadata` whose licence has no choice that is not copyleft, a dependency that declares no SPDX licence, and a workspace crate that is not `MIT`. The module comments in `xtask/src/main.rs` describe each task.
 
 ## Tasks
 
-Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
 
 ## Oracles
 

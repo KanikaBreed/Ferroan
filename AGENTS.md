@@ -18,7 +18,7 @@ Only two native C++ libraries are allowed: Jolt (through `oxijolt-sys`) and Lind
 
 ## 3. Licensing and attribution
 
-Ferroan is GPL-3.0-or-later. Ported or copied code keeps its original licence and copyright notices. Follow the header rules in [PORTING.md](docs/PORTING.md) for every file derived from another project: the original notice, the source files and the revision from [REFERENCES.md](docs/REFERENCES.md). Record new sources in [NOTICE.md](NOTICE.md). Do not copy AGPL code (Benthic) or material whose redistribution rights are unclear.
+Ferroan is MIT ([D162](docs/DECISIONS.md)). Ported or copied code keeps its original licence and copyright notices. Follow the header rules in [PORTING.md](docs/PORTING.md) for every file derived from another project: the original notice, the source files and the revision from [REFERENCES.md](docs/REFERENCES.md). Record new sources in [NOTICE.md](NOTICE.md). Do not copy GPL, LGPL or AGPL code (Aurora Viewer, the Second Life viewer, Firestorm, Benthic) or material whose redistribution rights are unclear; Aurora Viewer may be referenced, not copied. Ferrobot (GPL) stays a separate process and is never linked. `cargo xtask check` refuses a GPL-family SPDX header and a copyleft-only dependency.
 
 ## 4. Authorized work, privacy and shared resources
 
@@ -45,7 +45,7 @@ Check `git worktree list` before creating or reusing one. Put temporary logs in 
 - Structured errors for anything from outside: packets, HTTP bodies, database rows, archives, configuration. No `unwrap()` or `expect()` on external input; tests and documented internal invariants may use them.
 - Bound every size that comes from outside: packet and LLSD sizes, queue depths, retries, cache sizes, archive entries. Once the diagnostics helper exists (P0.13a), every bound reports through it with a stable limit id listed in `docs/LIMITS.md`, so a limit hit always leaves a readout.
 - Networking and services run on tokio. The region frame loop, Jolt and the SLua engine each run on their own threads, not as async tasks ([D6](docs/DECISIONS.md)).
-- Keep dependencies maintained, justified and licence-compatible with GPL-3.0-or-later (no AGPL). Commit `Cargo.lock`.
+- Keep dependencies maintained, justified and licence-compatible with MIT: each must offer a permissive or file-level licence (no GPL, LGPL or AGPL-only crates). Commit `Cargo.lock`.
 - Prefer explicit byte order and checked lengths. Round-tripping only our own encoder and decoder proves nothing: check against bytes captured from the C# server.
 
 ## 7. Validation and honest status

@@ -42,7 +42,7 @@
 // Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Child view settings follow Source/OpenSim.Region.Framework/Scenes/Scene.cs
 // and ScenePresence.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
@@ -142,6 +142,11 @@ pub struct RegionConfig {
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
+    /// The region's `Permissions.PropagatePermissions()` for a copy to
+    /// inventory: the `propagate_permissions` key (code default true) under
+    /// enforcement, false under bypass, and true without the permissions
+    /// module (`Scene.Permissions.cs` 236–248 has no handler then).
+    pub propagate_permissions: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -239,11 +244,14 @@ pub struct RegionConfig {
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
-    /// Applied when true and the viewer object cache is off.
+    /// Applied when true; the viewer object cache no longer turns it off
+    /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
+    /// (`LLClientView.cs` 5962–5967).
     pub objects_culling_by_distance: bool,
     /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent is true,
-    /// as `LLUDPServer` starts. While this is on, distance culling stays off
-    /// and startup warns when culling was requested. Re-entry probes are later.
+    /// as `LLUDPServer` starts. `HandlerRegionHandshakeReply` stores the
+    /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
+    /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
@@ -437,6 +445,15 @@ impl RegionConfig {
         // RegionSettings is not an INI section. The handshake owner stays the
         // INI estate owner. Admission may replace it from the estate tables.
         let staff_permissions = StaffPermissions::read(server)?;
+        let propagate_permissions = match staff_permissions {
+            // No module: `ScenePermissions.PropagatePermissions` finds no
+            // handler and answers true.
+            StaffPermissions::NoModule => true,
+            // `PermissionsModule.PropagatePermissions` answers false while
+            // server-side object permissions are off.
+            StaffPermissions::Bypass => false,
+            StaffPermissions::Enforce => permission_flag(server, "propagate_permissions", true)?,
+        };
         let (allow_grid_gods, region_owner_is_god, region_manager_is_god) =
             if staff_permissions == StaffPermissions::NoModule {
                 (false, false, false)
@@ -473,6 +490,7 @@ impl RegionConfig {
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
             staff_permissions,
+            propagate_permissions,
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -2072,6 +2090,50 @@ mod tests {
         server.set("Permissions", "serverside_object_permissions", "unused");
         server.set("Permissions", "allow_grid_gods", "unused");
         assert_eq!(mode(&server), StaffPermissions::NoModule);
+    }
+
+    /// Whether a copy widens the item's permissions to its next owner is the
+    /// region's `PropagatePermissions()` answer. With no permissions module no
+    /// handler answers and the region propagates (`Scene.Permissions.cs`
+    /// 236–248); `PermissionsModule` answers false while server-side object
+    /// permissions are off (159, 684–690) and otherwise reads the
+    /// `propagate_permissions` key, whose code default is true (159).
+    #[test]
+    fn the_propagate_answer_follows_the_module_and_the_key() {
+        let propagate = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .propagate_permissions
+        };
+        // A value that is neither true nor false is an error, not a default.
+        let mut broken = server();
+        broken.set("Permissions", "propagate_permissions", "perhaps");
+        assert!(RegionConfig::from_configs(&broken, &regions()).is_err());
+        let mut server = server();
+        // No key anywhere: the code default is true.
+        assert!(propagate(&server));
+        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
+        // value: it falls through as `GetConfigVarFromSections` does.
+        server.set("Permissions", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "propagate_permissions", "");
+        server.set("Startup", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Startup", "propagate_permissions", "true");
+        assert!(propagate(&server));
+        // Server-side object permissions off: the module answers false whatever
+        // the key says.
+        server.set("Permissions", "propagate_permissions", "true");
+        server.set("Startup", "serverside_object_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "serverside_object_permissions", "true");
+        assert!(propagate(&server));
+        // No permissions module: no handler answers, and the region propagates
+        // whatever the key says.
+        server.set("Permissions", "propagate_permissions", "false");
+        server.set("Permissions", "serverside_object_permissions", "unused");
+        server.set("Startup", "permissionmodules", "PrimLimitsModule");
+        assert!(propagate(&server));
     }
 
     #[test]
