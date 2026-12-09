@@ -206,13 +206,15 @@ impl ProfilesStore {
         while let Some(row) = stream.try_next().await? {
             guard.row()?;
             guard.oversize(&row)?;
-            let (Ok(pick_uuid), Ok(name)) = (
-                text_cell(&row, "pickuuid")?
-                    .cast_string()
-                    .map(str::to_string),
-                text_cell(&row, "name")?.cast_string().map(str::to_string),
-            ) else {
-                break;
+            let (pick_uuid, name) = match pick_strings(&row) {
+                Ok(values) => values,
+                // What the doc above promises: a value the pin's hard cast
+                // would have refused, or one the driver will not materialise as
+                // text, ends the loop the way the pin's catch at 318 does and
+                // the rows already read are the answer. A query that never ran
+                // is not that and still reports.
+                Err(error) if ends_the_fill(&error) => break,
+                Err(error) => return Err(error),
             };
             let bytes = pick_uuid.len() + name.len();
             guard.keep(bytes, PickRecord { pick_uuid, name })?;
@@ -862,6 +864,17 @@ fn ends_the_fill(error: &StoreError) -> bool {
         ),
         _ => false,
     }
+}
+
+/// `GetAvatarPicks` 311-312, in the pin's order: `pickuuid` then `name`, each
+/// through [`Cell::cast_string`], the pin's hard `(string)` cast. Both a value
+/// the driver will not materialise as text and one the cast would refuse are
+/// errors the pin throws inside its loop and its catch at 318 answers, so the
+/// caller ends the read on either and keeps the rows it has.
+fn pick_strings(row: &SqliteRow) -> Result<(String, String), StoreError> {
+    let pick_uuid = text_cell(row, "pickuuid")?.cast_string()?.to_string();
+    let name = text_cell(row, "name")?.cast_string()?.to_string();
+    Ok((pick_uuid, name))
 }
 
 /// `GetPickInfo` 348-365, in the pin's order. Every read is a hard `(string)` or
