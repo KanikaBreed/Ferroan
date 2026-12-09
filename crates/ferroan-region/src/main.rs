@@ -68,6 +68,7 @@ use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
 use ferroan_region::source_hop::{HopEnv, HopLogin, HopPresence};
+use ferroan_region::staff::StaffGate;
 use ferroan_region::status::{
     RegionMeters, StatusState, metrics_router, region_router, with_request_counts,
 };
@@ -549,6 +550,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         stopped_circuits,
         StartGate::new(),
         hop,
+        simulation.staff_gate(),
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
@@ -1105,6 +1107,9 @@ struct DispatchCtx {
     /// Account, group and alias lookups, and the creator-name cache the
     /// circuit's `UUIDNameRequest` answers from.
     owners: ferroan_region::owners::RegionOwners,
+    /// The estate staff and god flags, sharing the admission level cache.
+    /// The login flow reads the viewer-god flag from it at attach.
+    staff: StaffGate,
 }
 
 fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
@@ -1471,6 +1476,7 @@ fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_circuits(
     circuit: CircuitServer,
     config: RegionConfig,
@@ -1479,6 +1485,8 @@ async fn dispatch_circuits(
     stop: watch::Receiver<bool>,
     started: Arc<StartGate>,
     hop: HopEnv,
+    // Shared with the admission gate: the level cache and the estate store.
+    staff: StaffGate,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -1507,6 +1515,7 @@ async fn dispatch_circuits(
         started,
         hop,
         owners,
+        staff,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -1623,6 +1632,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         mut stop,
         clients,
         hop,
+        staff,
         ..
     } = ctx;
     let LifecycleClients {
@@ -1681,6 +1691,12 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             agent.return_slot.is_child(),
             &members,
         );
+        // `GodController`'s initial `IsViewerUIGod`, built at the same point
+        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
+        // lookup runs only for a grid-god candidate and shares the admission
+        // cache; a failure reads as no level.
+        let god_level = staff.god_level(expect.agent_id).await;
+        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -1702,6 +1718,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
+                viewer_god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),
@@ -2470,6 +2487,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         // Attach registers the viewer. Edit still needs a seated presence;
@@ -2905,6 +2923,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -2999,6 +3018,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -3509,6 +3529,7 @@ mod tests {
                 stopped,
                 Arc::clone(&started),
                 hop,
+                state.staff_gate(),
             ));
             let tasks = vec![
                 mock.abort_handle(),
@@ -5501,6 +5522,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5583,6 +5605,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5714,6 +5737,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5859,6 +5883,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -5942,6 +5967,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -6103,6 +6129,7 @@ mod tests {
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
+                        viewer_god: false,
                     },
                 )
                 .unwrap()
@@ -6304,6 +6331,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()
@@ -6460,6 +6488,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let watcher = Uuid::from_u128(91);
         let watcher_link = ferroan_scene::ViewerLink {
@@ -6469,6 +6498,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -6617,6 +6647,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
                 },
             )
             .unwrap()

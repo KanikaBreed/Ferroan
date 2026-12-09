@@ -28,6 +28,10 @@
 // Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs,
 // and Source/OpenSim.Framework/ExpiringCacheOS.cs at Tranquillity
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The viewer-god flag follows Source/OpenSim.Region.Framework/Scenes/GodController.cs
+// and the GodController construction and `IsViewerUIGod` in
+// Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs at Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -52,6 +56,15 @@
 //!
 //! C# does not cap the bypass. The extra roots past `region.root-agents`
 //! share one pool of one estate owner plus `Constants.MaxEstateManagers`.
+//!
+//! The viewer-god flag (Q386) follows `GodController` separately from the
+//! admission gate: `CalcRightsGodLevel` builds the rights level from the
+//! folded flags, the account level and the estate identities, and the
+//! constructor's `automatic_gods` without `implicit_gods` fills the initial
+//! `viewergodlevel` that `IsViewerUIGod` reads. The frame stores the flag on
+//! the viewer's link at attach; the hide checks read it there. The runtime
+//! viewer toggle, the child `GodData` sync and `IsGod` stay with a
+//! GodController row.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -108,6 +121,8 @@ pub struct StaffGate {
     allow_grid_gods: bool,
     region_owner_is_god: bool,
     region_manager_is_god: bool,
+    automatic_gods: bool,
+    implicit_gods: bool,
     account_uri: String,
     scope_id: Uuid,
     levels: Arc<Mutex<LevelCache>>,
@@ -132,6 +147,8 @@ impl StaffGate {
             allow_grid_gods: config.allow_grid_gods,
             region_owner_is_god: config.region_owner_is_god,
             region_manager_is_god: config.region_manager_is_god,
+            automatic_gods: config.automatic_gods,
+            implicit_gods: config.implicit_gods,
             account_uri: config.user_account_server_uri.clone(),
             scope_id: config.scope_id,
             levels: Arc::new(Mutex::new(LevelCache::default())),
@@ -246,7 +263,78 @@ impl StaffGate {
         let level = level.or_else(|| self.cached_level(agent));
         self.allow_grid_gods && level.is_some_and(|value| value >= GOD_USER_LEVEL)
     }
+
+    /// Whether this agent needs an account level for the viewer-god flag.
+    /// Unlike the admission lookup ([`Self::needs_account_level`]) this does
+    /// not need the permissions module: `GodController` reads the config keys
+    /// directly (`GodController.cs` 74–99).
+    pub fn needs_god_level(&self, agent: Uuid) -> bool {
+        self.allow_grid_gods && !agent.is_nil() && !self.is_estate_staff(agent)
+    }
+
+    /// `GodController.CalcRightsGodLevel` (`GodController.cs` 135–152). The
+    /// folded `allow_grid_gods` already carries `force_grid_gods_only`, which
+    /// forces the grid flag on and the estate flags off; that makes C#'s
+    /// force early return equivalent to falling through with the estate flags
+    /// off. The implicit levels are `ImplicitGodLevels`: region owner 220,
+    /// estate manager 210. The manager check is `IsEstateManagerOrOwner`, so
+    /// it includes the owner even when `region_owner_is_god` is off.
+    pub fn rights_god_level(&self, agent: Uuid, level: Option<i32>) -> i32 {
+        let mut rights = 0;
+        if self.allow_grid_gods && level.is_some_and(|value| value >= GOD_USER_LEVEL) {
+            rights = level.unwrap_or_default();
+        }
+        if rights >= IMPLICIT_REGION_OWNER {
+            return rights;
+        }
+        if self.region_owner_is_god && agent == self.owner {
+            rights = IMPLICIT_REGION_OWNER;
+        }
+        if rights >= IMPLICIT_ESTATE_MANAGER {
+            return rights;
+        }
+        if self.region_manager_is_god && self.is_estate_staff(agent) {
+            rights = IMPLICIT_ESTATE_MANAGER;
+        }
+        rights
+    }
+
+    /// The initial `ScenePresence.IsViewerUIGod` (`GodController.cs`
+    /// 116–129): `viewergodlevel >= 200`. The constructor fills
+    /// `viewergodlevel` from the rights level only under `automatic_gods`,
+    /// and the `implicit_gods` branch suppresses it (it clears
+    /// `m_forceGodModeAlwaysOn`). The runtime viewer toggle
+    /// (`RequestGodlikePowers`), the child `GodData` sync and `IsGod` itself
+    /// are not ported on this row; they stay with a GodController row.
+    pub fn viewer_ui_god(&self, agent: Uuid, level: Option<i32>) -> bool {
+        self.automatic_gods
+            && !self.implicit_gods
+            && self.rights_god_level(agent, level) >= GOD_USER_LEVEL
+    }
+
+    /// One account level for the viewer-god flag. The admission lookup shares
+    /// this cache. A failed lookup reads as no level, as `GetUserAccount`
+    /// null does at the GodController construction (`ScenePresence.cs`
+    /// 1208–1218).
+    pub async fn god_level(&self, agent: Uuid) -> Option<i32> {
+        if !self.needs_god_level(agent) {
+            return None;
+        }
+        if let Some(level) = self.cached_level(agent) {
+            return Some(level);
+        }
+        let account =
+            crate::grid::account_user_level(self.account_uri(), self.scope_id(), agent).await?;
+        let level = account.level;
+        self.note_account(agent, account);
+        Some(level)
+    }
 }
+
+/// `GodController.ImplicitGodLevels.EstateManager`.
+const IMPLICIT_ESTATE_MANAGER: i32 = GOD_USER_LEVEL + 10;
+/// `GodController.ImplicitGodLevels.RegionOwner`.
+const IMPLICIT_REGION_OWNER: i32 = GOD_USER_LEVEL + 20;
 
 #[cfg(test)]
 mod tests {
@@ -262,6 +350,8 @@ mod tests {
             allow_grid_gods: allow,
             region_owner_is_god: owner_god,
             region_manager_is_god: manager_god,
+            automatic_gods: false,
+            implicit_gods: false,
             account_uri: String::new(),
             scope_id: Uuid::nil(),
             levels: Arc::new(Mutex::new(LevelCache::default())),
@@ -346,5 +436,73 @@ mod tests {
         assert!(!forced.region_owner_is_god);
         assert!(forced.bypasses(Uuid::from_u128(1), None));
         assert!(forced.bypasses(god, Some(GOD_USER_LEVEL)));
+    }
+
+    /// `GodController.CalcRightsGodLevel`: the grid level, then the implicit
+    /// estate levels 220 and 210, with the manager check covering the owner.
+    #[test]
+    fn rights_god_level_follows_the_controllers_implicit_levels() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(4);
+        let grid = sample(true, false, false, false);
+        assert_eq!(grid.rights_god_level(stranger, Some(199)), 0);
+        assert_eq!(grid.rights_god_level(stranger, Some(GOD_USER_LEVEL)), 200);
+        assert_eq!(grid.rights_god_level(stranger, Some(240)), 240);
+        assert_eq!(grid.rights_god_level(stranger, None), 0);
+        let no_grid = sample(false, false, false, false);
+        assert_eq!(no_grid.rights_god_level(stranger, Some(240)), 0);
+        // A grid level of 220 or more returns before the estate paths.
+        assert_eq!(
+            sample(true, true, true, false).rights_god_level(owner, Some(230)),
+            230
+        );
+        // The estate paths need no account level.
+        let owner_god = sample(false, true, false, false);
+        assert_eq!(owner_god.rights_god_level(owner, None), 220);
+        assert_eq!(owner_god.rights_god_level(manager, None), 0);
+        let manager_god = sample(false, false, true, false);
+        assert_eq!(manager_god.rights_god_level(manager, None), 210);
+        // `IsEstateManagerOrOwner`: the owner answers the manager check too.
+        assert_eq!(manager_god.rights_god_level(owner, None), 210);
+        // `force_grid_gods_only` forces the grid flag on and both estate flags off.
+        let forced = sample(true, true, true, true);
+        assert_eq!(forced.rights_god_level(owner, None), 0);
+        assert_eq!(forced.rights_god_level(stranger, Some(GOD_USER_LEVEL)), 200);
+    }
+
+    /// The initial `IsViewerUIGod`: `automatic_gods` without `implicit_gods`
+    /// and a rights level of 200 or more. The lookup gate does not need the
+    /// permissions module, unlike the admission one.
+    #[test]
+    fn viewer_ui_god_needs_automatic_gods_without_implicit_gods() {
+        let owner = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(4);
+        let mut gate = sample(true, false, false, false);
+        gate.automatic_gods = true;
+        assert!(gate.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        assert!(!gate.viewer_ui_god(stranger, Some(199)));
+        assert!(!gate.viewer_ui_god(stranger, None));
+        gate.automatic_gods = false;
+        assert!(!gate.viewer_ui_god(stranger, Some(240)));
+        gate.automatic_gods = true;
+        gate.implicit_gods = true;
+        assert!(!gate.viewer_ui_god(stranger, Some(240)));
+        // The estate paths fill the rights level without an account level.
+        let owner_gate = sample(false, true, false, false);
+        assert!(!owner_gate.viewer_ui_god(owner, None));
+        let mut auto_owner = owner_gate.clone();
+        auto_owner.automatic_gods = true;
+        assert!(auto_owner.viewer_ui_god(owner, None));
+        // The gate is the config flag, the nil agent and staff only: a region
+        // under bypass still looks a grid god up.
+        assert!(gate.needs_god_level(stranger));
+        assert!(!gate.needs_god_level(owner));
+        assert!(!gate.needs_god_level(Uuid::nil()));
+        let mut bypassed = gate.clone();
+        bypassed.permissions = StaffPermissions::Bypass;
+        assert!(bypassed.needs_god_level(stranger));
+        let closed = sample(false, false, false, false);
+        assert!(!closed.needs_god_level(stranger));
     }
 }

@@ -155,6 +155,14 @@ pub struct RegionConfig {
     pub region_owner_is_god: bool,
     /// `region_manager_is_god`. Forced off when `force_grid_gods_only` is set.
     pub region_manager_is_god: bool,
+    /// `automatic_gods`: the GodController fills the initial `viewergodlevel`
+    /// with the rights level, so a god account is `IsViewerUIGod` from
+    /// creation. Code default is false.
+    pub automatic_gods: bool,
+    /// `implicit_gods`: god actions without god mode. The constructor's
+    /// `implicit_gods` branch suppresses `automatic_gods`' viewer level, so
+    /// this reads false for the viewer-god flag. Code default is false.
+    pub implicit_gods: bool,
     /// `[UserAccountService] UserAccountServerURI`. Empty skips the level lookup.
     pub user_account_server_uri: String,
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
@@ -473,6 +481,17 @@ impl RegionConfig {
                     permission_flag(server, "force_grid_gods_only", false)?,
                 )
             };
+        // The GodController reads these keys directly, without the permissions
+        // module; Ferroan gates them with the admission flags above, so a
+        // region without the module grants no viewer god either.
+        let (automatic_gods, implicit_gods) = if staff_permissions == StaffPermissions::NoModule {
+            (false, false)
+        } else {
+            (
+                permission_flag(server, "automatic_gods", false)?,
+                permission_flag(server, "implicit_gods", false)?,
+            )
+        };
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);
@@ -502,6 +521,8 @@ impl RegionConfig {
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
+            automatic_gods,
+            implicit_gods,
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
@@ -2293,6 +2314,30 @@ mod tests {
         assert!(!config.region_manager_is_god);
 
         server.set("Permissions", "allow_grid_gods", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `automatic_gods` and `implicit_gods` read like the other god keys, and
+    /// a region without the permissions module grants no viewer god either.
+    #[test]
+    fn automatic_and_implicit_gods_follow_the_god_keys() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(!config.automatic_gods);
+        assert!(!config.implicit_gods);
+
+        let mut server = server();
+        server.set("Startup", "automatic_gods", "true");
+        server.set("Permissions", "implicit_gods", "true");
+        let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(config.automatic_gods);
+        assert!(config.implicit_gods);
+
+        server.set("Permissions", "automatic_gods", "false");
+        let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(!config.automatic_gods);
+        assert!(config.implicit_gods);
+
+        server.set("Permissions", "automatic_gods", "maybe");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 

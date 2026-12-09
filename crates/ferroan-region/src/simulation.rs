@@ -5373,6 +5373,7 @@ mod tests {
                 }),
                 teleport_flags: 1 << 7,
                 rights: ferroan_scene::DeleteRights::default(),
+                viewer_god: false,
             };
             let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
             let pose = ferroan_scene::Presence {
@@ -5448,6 +5449,7 @@ mod tests {
         let feed = frame.new_feed();
         let link = ferroan_scene::ViewerLink {
             rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
             feed: std::sync::Arc::clone(&feed),
             seeds_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
