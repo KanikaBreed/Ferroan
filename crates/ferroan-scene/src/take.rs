@@ -715,4 +715,296 @@ mod tests {
         let mixed = take_root(&[&[combined], &[twin]]).unwrap();
         assert_eq!(mixed.creator_id, Uuid::nil().to_string());
     }
+
+    // The take oracle replay: every case the pinned BasicInventoryAccessModule
+    // produced for Take and TakeCopy (Q212), read back through Ferroan's own
+    // XML reader, narrowed and bundled the way the frame and the region task
+    // do, and compared field by field with the recording. The service-call
+    // sequence, the folder lookups and the UpdateCreateInventoryItem replies
+    // belong to the region task; tools/take-oracle/README.md records them for
+    // the wire tests and for P2.8d2.
+
+    use serde::Deserialize;
+    use crate::{from_original_xml, to_coalesced_xml, to_original_xml};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeFixture {
+        cases: Vec<TakeCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct TakeCase {
+        input: TakeInput,
+        settings: TakeSettings,
+        expected: TakeExpected,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeInput {
+        name: String,
+        take: bool,
+        taker_owns: bool,
+        explicit_folder: bool,
+        group_count: i32,
+        split_owners: bool,
+        creators_differ: bool,
+        sale: bool,
+        task_item: bool,
+        add_item_fails: bool,
+        everyone_mask: u32,
+        next_owner_mask: u32,
+    }
+
+    // The settings keys keep the C# record's snake_case names, as the
+    // permissions replay does.
+    #[derive(Deserialize)]
+    struct TakeSettings {
+        propagate_permissions: bool,
+        coalesce_multiple_objects_to_inventory: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeExpected {
+        source_xml: Vec<String>,
+        assets: Vec<TakeAsset>,
+        items: Vec<TakeItem>,
+        calls: Vec<String>,
+        folder_lookups: Vec<i32>,
+        next_owner_masks: Vec<u32>,
+        from_folder_ids: Vec<String>,
+        create_updates: Vec<TakeCreateUpdate>,
+        copied_count: usize,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeAsset {
+        name: String,
+        description: String,
+        #[serde(rename = "type")]
+        asset_type: i32,
+        creator_id: String,
+        xml: String,
+        id_random: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeItem {
+        folder: String,
+        owner: String,
+        inv_type: i32,
+        asset_type: i32,
+        name: String,
+        description: String,
+        base_permissions: u32,
+        current_permissions: u32,
+        next_permissions: u32,
+        every_one_permissions: u32,
+        group_permissions: u32,
+        flags: u32,
+        creator_id: String,
+        creator_data: String,
+        sale_type: u8,
+        sale_price: i32,
+        id_random: bool,
+        asset_id_random: bool,
+        creation_date_unix: bool,
+        added: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TakeCreateUpdate {
+        folder: String,
+        owner: String,
+        name: String,
+    }
+
+    fn fixture_uuid(text: &str) -> Uuid {
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+    }
+
+    fn assert_same_xml(name: &str, what: &str, got: &str, want: &str) {
+        if got == want {
+            return;
+        }
+        let byte = got
+            .bytes()
+            .zip(want.bytes())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| got.len().min(want.len()));
+        let start = byte.saturating_sub(48);
+        let end = (byte + 64).min(got.len().max(want.len()));
+        let got_window = got.get(start..end).unwrap_or_default();
+        let want_window = want.get(start..end).unwrap_or_default();
+        panic!(
+            "{name}: {what} xml differs at byte {byte}\n  ferroan: {got_window:?}\n  pinned:  {want_window:?}"
+        );
+    }
+
+    #[test]
+    fn the_take_oracle_records_match_ferroan_s_plan_and_xml() {
+        let fixture: TakeFixture =
+            serde_json::from_str(include_str!("../../../fixtures/take/cases.json"))
+                .expect("the take fixture parses");
+        assert_eq!(fixture.cases.len(), 16);
+        let taker = fixture_uuid("00000000-0000-4000-8000-000000000001");
+        let objects = fixture_uuid("00000000-0000-4000-8000-000000000010");
+        let lost_and_found = fixture_uuid("00000000-0000-4000-8000-000000000011");
+        let explicit = fixture_uuid("00000000-0000-4000-8000-000000000030");
+        for case in &fixture.cases {
+            let name = case.input.name.as_str();
+            // The recorded pre-copy XML reads back and writes unchanged, so
+            // the comparison below is between two serializations of one prim.
+            let mut groups: Vec<ObjectGroup> = Vec::new();
+            for source in &case.expected.source_xml {
+                let mut group =
+                    from_original_xml(source).unwrap_or_else(|| panic!("{name}: the source xml parses"));
+                // The take path serializes store-loaded parts, which carry no
+                // inventory serial (`objects.rs` 1024) and take the writer's
+                // items-then-1 default. The reader bumps the parsed serial for
+                // its own consumers; the pin's reader assigns it unchanged, and
+                // the recorded source already carries the value that default
+                // reproduces.
+                for part in &mut group.parts {
+                    part.inventory_serial = None;
+                }
+                assert_same_xml(name, "source", &to_original_xml(&group), source);
+                groups.push(group);
+            }
+            assert_eq!(groups.len(), case.input.group_count as usize, "{name}: group count");
+            // The frame narrows every admitted root before the job rides.
+            let mut masks = Vec::new();
+            for group in &mut groups {
+                let root = group
+                    .parts
+                    .first_mut()
+                    .unwrap_or_else(|| panic!("{name}: the group has a root part"));
+                copy_next_owner_mask(root);
+                masks.push(root.next_owner_mask);
+            }
+            assert_eq!(masks, case.expected.next_owner_masks, "{name}: narrowed masks");
+            for from in &case.expected.from_folder_ids {
+                assert_eq!(fixture_uuid(from), Uuid::nil(), "{name}: FromFolderID stays zero");
+            }
+            // Ferroan's FromFolderID is always zero until P2.8e, so the plan
+            // sees the destination C# did.
+            let destination = if case.input.explicit_folder {
+                explicit
+            } else {
+                Uuid::nil()
+            };
+            let bundles = plan_bundles(
+                taker,
+                !case.input.take,
+                destination,
+                groups,
+                case.settings.propagate_permissions,
+            );
+            if name == "no-coalesce-config" {
+                // C# splits one item per group when the region config refuses
+                // to coalesce. Ferroan's region does not read that key and
+                // always coalesces by owner, so the plan yields the single
+                // coalesced bundle the recording does not have; the gap is
+                // recorded in docs/found/Q212.md and pinned here.
+                assert_eq!(bundles.len(), 1, "{name}: ferroan coalesces regardless");
+                assert_eq!(case.expected.copied_count, 2, "{name}: the recording split");
+                continue;
+            }
+            assert_eq!(bundles.len(), case.expected.copied_count, "{name}: bundle count");
+            assert_eq!(bundles.len(), case.expected.assets.len(), "{name}: asset count");
+            assert_eq!(bundles.len(), case.expected.items.len(), "{name}: item count");
+            // C# answers every item with UpdateCreateInventoryItem, isowner
+            // holding for every take; Ferroan's reply stays out until P2.8d2.
+            assert_eq!(
+                case.expected.create_updates.len(),
+                case.expected.copied_count,
+                "{name}: C# updates every copied item"
+            );
+            for (index, bundle) in bundles.iter().enumerate() {
+                let asset = &case.expected.assets[index];
+                let item = &case.expected.items[index];
+                let wanted = match bundle.folder {
+                    FolderSpec::Objects => objects,
+                    FolderSpec::LostAndFound => lost_and_found,
+                    FolderSpec::Explicit(id) => id,
+                };
+                if name == "take-explicit-folder-add-fails" {
+                    // The plan carries the viewer's destination, which
+                    // CreateItemForObject used as it is. The recording shows
+                    // the item in the Objects folder because the fake service
+                    // refused the first add and Scene.AddInventoryItem fell
+                    // back to the type folder (626–648); that fallback is the
+                    // region task's, and its wire test pins it.
+                    assert_eq!(
+                        bundle.folder,
+                        FolderSpec::Explicit(explicit),
+                        "{name}: the plan's folder"
+                    );
+                    assert_eq!(
+                        fixture_uuid(&item.folder),
+                        objects,
+                        "{name}: the fallback moved the item"
+                    );
+                } else {
+                    assert_eq!(fixture_uuid(&item.folder), wanted, "{name}: item folder");
+                }
+                assert_eq!(fixture_uuid(&item.owner), taker, "{name}: item owner");
+                assert!(item.added, "{name}: the item was added");
+                assert_eq!(item.inv_type, 6, "{name}: InventoryType.Object");
+                assert_eq!(item.asset_type, ASSET_TYPE_OBJECT, "{name}: item asset type");
+                assert_eq!(asset.asset_type, ASSET_TYPE_OBJECT, "{name}: asset type");
+                assert_eq!(
+                    fixture_uuid(&asset.creator_id),
+                    bundle.asset_creator,
+                    "{name}: asset creator"
+                );
+                assert!(
+                    asset.id_random && item.id_random && item.asset_id_random,
+                    "{name}: the random ids are version 4"
+                );
+                assert!(item.creation_date_unix, "{name}: unix creation date");
+                assert_eq!(item.name, bundle.root.name, "{name}: item name");
+                assert_eq!(item.description, bundle.root.description, "{name}: description");
+                assert_eq!(asset.name, bundle.root.name, "{name}: asset name");
+                assert_eq!(
+                    asset.description, bundle.root.description,
+                    "{name}: asset description"
+                );
+                assert_eq!(item.sale_type, bundle.root.sale_type, "{name}: sale type");
+                assert_eq!(item.sale_price, bundle.root.sale_price, "{name}: sale price");
+                assert_eq!(item.creator_id, bundle.root.creator_id, "{name}: creator");
+                assert_eq!(item.creator_data, bundle.root.creator_data, "{name}: creator data");
+                assert_eq!(item.base_permissions, bundle.perms.base, "{name}: base perms");
+                assert_eq!(
+                    item.current_permissions, bundle.perms.current,
+                    "{name}: current perms"
+                );
+                assert_eq!(item.next_permissions, bundle.perms.next, "{name}: next perms");
+                assert_eq!(
+                    item.every_one_permissions, bundle.perms.everyone,
+                    "{name}: everyone perms"
+                );
+                assert_eq!(item.group_permissions, bundle.perms.group, "{name}: group perms");
+                assert_eq!(item.flags, bundle.flags, "{name}: flags");
+                let xml = if bundle.groups.len() > 1 {
+                    to_coalesced_xml(&bundle.groups)
+                        .unwrap_or_else(|| panic!("{name}: the coalesced xml serializes"))
+                } else {
+                    to_original_xml(&bundle.groups[0])
+                };
+                // The recording carries the NUL `Utils.StringToBytes`
+                // terminates the stored asset data with; the region task
+                // appends that byte, so compare the text before it.
+                let stored = asset.xml.strip_suffix('\0').unwrap_or_else(|| {
+                    panic!("{name}: the asset xml is NUL-terminated")
+                });
+                assert_same_xml(name, "asset", &xml, stored);
+            }
+        }
+    }
 }
