@@ -125,8 +125,13 @@ pub fn alert_message(text: &str) -> AlertMessage {
 /// the message in the viewer's top-right box, unless it is modal or already
 /// carries one of the special formats the aware modules send. The agent id is
 /// the receiving viewer's own. `StringToBytes256` hands the text to
-/// `Utils.StringToBytes` with a 255 length (`Util.cs` 2851–2868); the text is
-/// cut at that bound on a character boundary, and the field is NUL-terminated.
+/// `Utils.StringToBytes` with a 255 length (`Util.cs` 2851–2868), and the
+/// pin's own assembly (UtopiaSkye.OpenMetaverse.Types 1.2.9, the version the
+/// pin's `Directory.Build.props` references) was probed with the boundary
+/// inputs: the text stops at its first NUL, the content is cut at 254 bytes
+/// on a character boundary, the terminator NUL is appended only when content
+/// was produced, and empty content is an empty field — so the whole field is
+/// at most 255 bytes, and a message of 255 or more characters loses its tail.
 pub fn agent_alert(agent: uuid::Uuid, message: &str, modal: bool) -> AgentAlertMessage {
     let special = message.starts_with("ALERT: ")
         || message.starts_with("NOTIFY: ")
@@ -140,7 +145,15 @@ pub fn agent_alert(agent: uuid::Uuid, message: &str, modal: bool) -> AgentAlertM
     let mut alert = AgentAlertMessage::default();
     alert.agent_data.agent_id = agent;
     alert.alert_data.modal = modal;
-    alert.alert_data.message = str_field(&text[..text.floor_char_boundary(255)]);
+    // The stop the probe read off the pin: the first NUL, else the content
+    // bound; `floor_char_boundary` then never cuts a character, and empty
+    // content is the empty field the pin emits, not a lone terminator.
+    let end = text.floor_char_boundary(text.find('\0').unwrap_or(text.len()).min(254));
+    alert.alert_data.message = if end == 0 {
+        Vec::new()
+    } else {
+        str_field(&text[..end])
+    };
     alert
 }
 
@@ -594,9 +607,10 @@ mod tests {
     /// P3.61 (Q181): `SendAgentAlertMessage` (LLClientView.cs 3232–3243) —
     /// the "/" that shows the message in the viewer's top-right box unless it
     /// is modal or already carries one of the special formats; the receiving
-    /// viewer's own agent id; and the text cut at the 255 length
-    /// `StringToBytes256` hands `Utils.StringToBytes`, NUL-terminated in the
-    /// 256 field.
+    /// viewer's own agent id; and the byte rule probed against the pin's own
+    /// `Utils.StringToBytes`: the first NUL stops the text, the content cuts
+    /// at 254 bytes on a character boundary, the terminator rides only when
+    /// content was produced, and empty content is the empty field.
     #[test]
     fn the_agent_alert_applies_the_slash_rule_the_agent_id_and_the_bound() {
         let agent = uuid::Uuid::from_u128(7);
@@ -625,28 +639,97 @@ mod tests {
         let alert = agent_alert(agent, text, true);
         assert!(alert.alert_data.modal);
         assert_eq!(ferroan_protocol::field_str(&alert.alert_data.message), text);
-        // The bound: 255 bytes of text and the terminator, cut on a character
-        // boundary — "/" plus 127 two-byte characters is 255.
+        // The bound as the probe read it off the pin: the content cuts at 254
+        // bytes on a character boundary, so "/" plus 300 two-byte characters
+        // keeps 126 of them — the 127th straddles byte 254 and is dropped
+        // whole — and the field is 254 bytes.
         let long = format!("/{}", "é".repeat(300));
         let alert = agent_alert(agent, &long, true);
         let bytes = &alert.alert_data.message;
-        assert_eq!(bytes.len(), 256);
+        assert_eq!(bytes.len(), 254);
         assert_eq!(bytes.last(), Some(&0));
         assert_eq!(
             ferroan_protocol::field_str(bytes),
-            format!("/{}", "é".repeat(127))
+            format!("/{}", "é".repeat(126))
         );
-        // The same bound where 255 is not a cut point: every byte of an ASCII
-        // run is a boundary, so a bound one byte wide would pass 256 bytes of
-        // text and overflow the field with the terminator.
+        // The same bound where 254 is a cut point: every byte of an ASCII run
+        // is a boundary, so the content is the full 254 and the field is 255
+        // — the probe's `a255` and `a256` cases, whose output is 255 bytes.
         let ascii = format!("/{}", "a".repeat(300));
         let alert = agent_alert(agent, &ascii, true);
         let bytes = &alert.alert_data.message;
-        assert_eq!(bytes.len(), 256);
+        assert_eq!(bytes.len(), 255);
         assert_eq!(bytes.last(), Some(&0));
         assert_eq!(
             ferroan_protocol::field_str(bytes),
-            format!("/{}", "a".repeat(254))
+            format!("/{}", "a".repeat(253))
         );
+    }
+
+    /// P3.61 (Q181): the byte rule at every edge the probe ran against the
+    /// pin's `Utils.StringToBytes` (the UtopiaSkye.OpenMetaverse.Types 1.2.9
+    /// assembly the pin references): the first NUL stops the text, a
+    /// character straddling the 254-byte content bound is dropped whole, and
+    /// empty content is the empty field — not a lone terminator.
+    #[test]
+    fn the_agent_alert_byte_rule_holds_at_every_edge_the_probe_ran() {
+        let agent = uuid::Uuid::from_u128(7);
+        // Empty content is an empty field; non-modal empty text still gains
+        // its slash and is one byte plus the terminator.
+        let alert = agent_alert(agent, "", true);
+        assert!(alert.alert_data.message.is_empty());
+        let alert = agent_alert(agent, "", false);
+        assert_eq!(alert.alert_data.message, vec![0x2F, 0x00]);
+        // A NUL stops the text: what follows it never reaches the wire, as
+        // the probe's `slash-nul` and `embedded-nul-short` cases show.
+        let alert = agent_alert(agent, "a\0b", true);
+        assert_eq!(alert.alert_data.message, vec![0x61, 0x00]);
+        let alert = agent_alert(agent, "a\0b", false);
+        assert_eq!(alert.alert_data.message, vec![0x2F, 0x61, 0x00]);
+        // A two-byte character straddling the bound is dropped whole: the
+        // probe's `mb-straddle` case (127 a's + 65 é's) keeps 127 a's and
+        // 63 é's — 253 content bytes — and the field is 254.
+        let straddle = format!("{}{}", "a".repeat(127), "é".repeat(65));
+        let alert = agent_alert(agent, &straddle, true);
+        let bytes = &alert.alert_data.message;
+        assert_eq!(bytes.len(), 254);
+        assert_eq!(bytes.last(), Some(&0));
+        assert_eq!(
+            ferroan_protocol::field_str(bytes),
+            format!("{}{}", "a".repeat(127), "é".repeat(63))
+        );
+        // A four-byte character starting at byte 253 is dropped whole too:
+        // the probe's `emoji-straddle` case keeps the 253 a's.
+        let emoji = format!("{}😀", "a".repeat(253));
+        let alert = agent_alert(agent, &emoji, true);
+        let bytes = &alert.alert_data.message;
+        assert_eq!(bytes.len(), 254);
+        assert_eq!(ferroan_protocol::field_str(bytes), "a".repeat(253));
+        // The special formats exactly as the pin spells them (LLClientView.cs
+        // 3237): each near-miss gains the slash, each exact format does not.
+        for near_miss in [
+            "ALERT:x",
+            "NOTIFY:x",
+            "Home position set",
+            "You died and have been teleported to your home location.",
+        ] {
+            let alert = agent_alert(agent, near_miss, false);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                format!("/{near_miss}")
+            );
+        }
+        for exact in [
+            "ALERT: x",
+            "NOTIFY: x",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let alert = agent_alert(agent, exact, false);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                exact
+            );
+        }
     }
 }
