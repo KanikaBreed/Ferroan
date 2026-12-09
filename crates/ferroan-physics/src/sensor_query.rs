@@ -134,6 +134,9 @@ pub trait AvatarOverlap {
     /// Pushes the unique bodies one `OverlapSphere` found into `window`,
     /// and returns how many the window holds, as `CollectUniqueBodies`
     /// returns the span's fill count (`JoltPhysicsBackend.cs` 4894–4910).
+    /// The handler caps every returned count at the hits the window stored,
+    /// so a seam that answers a larger count cannot spin the identity loops
+    /// past them.
     fn overlap_avatar(
         &mut self,
         center: [f32; 3],
@@ -196,12 +199,14 @@ pub fn sensor_test(
     // The near query and its identity loop (972–976). The loop does not
     // break: every hit resolves, and the last match stores its user data.
     let mut near = SensorWindow::new();
-    let near_count = backend.overlap_avatar(
-        near_center(avatar.position),
-        QUERY_RADIUS,
-        AVATAR_QUERY_FILTER,
-        &mut near,
-    );
+    let near_count = backend
+        .overlap_avatar(
+            near_center(avatar.position),
+            QUERY_RADIUS,
+            AVATAR_QUERY_FILTER,
+            &mut near,
+        )
+        .min(near.len());
     let mut near_found = false;
     let mut near_user_data = 0u32;
     for index in 0..near_count {
@@ -217,12 +222,14 @@ pub fn sensor_test(
     // The far query (978–981): the same identity, and only whether one hit
     // resolved. The loop does not break either, so every hit resolves.
     let mut far = SensorWindow::new();
-    let far_count = backend.overlap_avatar(
-        far_center(avatar.position),
-        QUERY_RADIUS,
-        AVATAR_QUERY_FILTER,
-        &mut far,
-    );
+    let far_count = backend
+        .overlap_avatar(
+            far_center(avatar.position),
+            QUERY_RADIUS,
+            AVATAR_QUERY_FILTER,
+            &mut far,
+        )
+        .min(far.len());
     let mut far_found = false;
     for index in 0..far_count {
         let Some(hit) = far.hit(index) else {
@@ -473,6 +480,48 @@ mod tests {
             ),
             "{metrics}"
         );
+    }
+
+    /// A seam that answers a larger count than it stored cannot spin the
+    /// identity loops past the stored hits: the handler caps both counts at
+    /// the hits the window stored, the text reports the capped counts, and
+    /// only the stored hits resolve.
+    #[test]
+    fn the_identity_loops_stop_at_the_stored_hits() {
+        struct LyingSensor;
+        impl AvatarOverlap for LyingSensor {
+            fn overlap_avatar(
+                &mut self,
+                _center: [f32; 3],
+                _radius: f32,
+                _filter: u32,
+                window: &mut SensorWindow,
+            ) -> usize {
+                window.push(101);
+                window.push(103);
+                window.len() + 8
+            }
+
+            fn body_user_data(&mut self, hit: u32) -> Option<u32> {
+                (hit == 103).then_some(7)
+            }
+        }
+        let avatar = SensorAvatar {
+            name: "SensorWalk".to_string(),
+            local_id: 7,
+            position: [0.0, 0.0, 0.0],
+            seated: false,
+        };
+        let text = sensor_test("North", false, Some(&mut LyingSensor), Some(&avatar));
+        assert!(
+            text.contains("NEAR overlap (sphere r=5 at avatar): 2 agent-layer hit(s)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("FAR  overlap (sphere r=5, +100 m):   2 agent-layer hit(s)"),
+            "{text}"
+        );
+        assert!(text.contains("(resolved id=7)"), "{text}");
     }
 
     /// The `case NAME LEN` blocks of the result payload, byte-exact.
