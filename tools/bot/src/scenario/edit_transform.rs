@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The estate owner rezzes a default box, then moves, rotates and scales it.
 //! An observer sees each result. The follow-up full update leaves the queue

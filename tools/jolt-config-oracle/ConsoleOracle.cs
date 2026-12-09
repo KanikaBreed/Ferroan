@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls the pinned jolt console formatters and the charframe handler.
 // Registered names, capacity text and metrics text come from fixed counts.

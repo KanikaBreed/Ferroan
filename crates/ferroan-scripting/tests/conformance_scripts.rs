@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-//! P4.28a1 and P4.28a5: the conformance cases of the Phase 4 plan's
-//! conformance paragraph, run as shipped on Ferroan's `Executor` host through
-//! the shim.
+//! P4.28a1, P4.28a2 and P4.28a5: the conformance cases of the Phase 4
+//! plan's conformance paragraph, run as shipped on Ferroan's `Executor` host
+//! through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -27,6 +27,13 @@
 //! what the P4.28a5 cases' own registrations add, the environment carries
 //! the constant globals and the `luaopen_ll` testing helpers, and
 //! `LLEvents` and `LLTimers` stay with the `Executor`.
+//!
+//! The four P4.28a2 cases (Integer bitwise operations, bit32.s32, llbase64
+//! and llcompat, `tests/SLConformance.test.cpp` 951, 956, 1025 and 1030)
+//! copy no C function: the scripts read only what the `Executor`'s
+//! environment already opens — `bit32`, `buffer`, `lljson`, `llbase64`,
+//! `ll` and `llcompat` (`Executor/src/Executor.cpp` kSafeLuaLibs and
+//! `luaopen_ll`) — beside the `integer` helper the test-only part carries.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -38,18 +45,22 @@ use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_scripting::{ConformanceCase, ScriptThread};
 use sha2::{Digest, Sha256};
 
-/// The scripts the cases run, in the order the digest file lists them. The
-/// first four are the P4.28a1 cases; `uuid.lua` and `quaternion.lua` call
-/// the test-only `give_uuid` and `give_quaternion`, the other two copy no C
-/// function. The last four are the P4.28a5 memory cases: memory hygiene
-/// copies no C function, the two OoM cases register `change_memcat`, and
+/// The scripts the cases run, in the order the digest file lists them: the
+/// four P4.28a1 cases, then the four P4.28a2 cases, then the four P4.28a5
+/// memory cases. `uuid.lua` and `quaternion.lua` call the test-only
+/// `give_uuid` and `give_quaternion`; the P4.28a2 cases and memory hygiene
+/// copy no C function; the two OoM cases register `change_memcat`, and
 /// `ruleset_builder_collection.lua` calls the registered `ruleset_apply` and
 /// `ruleset_serialize_rel`.
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 12] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
     "slfunctions.lua",
+    "integer_bitwise.lua",
+    "bit32_s32.lua",
+    "llbase64.lua",
+    "llcompat.lua",
     "memory_hygiene.lua",
     "table_clone_oom.lua",
     "weak_table_oom.lua",
@@ -158,6 +169,37 @@ fn push_quaternion_passes_with_ok() {
 #[test]
 fn slfunctions_passes_with_ok() {
     runs_ok("slfunctions.lua", ConformanceCase::Value);
+}
+
+// The four P4.28a2 cases below run the same host, on the values case's
+// environment, which carries everything they read. They copy no C function:
+// integer_bitwise.lua and bit32_s32.lua read `bit32` and the `integer`
+// helper, llbase64.lua reads `buffer` and `llbase64`, and llcompat.lua reads
+// `ll`, `llcompat` and `lljson` — all of which the Executor's environment
+// opens (kSafeLuaLibs, luaopen_ll) beside the test-only `integer`.
+
+/// Integer bitwise operations (tests/SLConformance.test.cpp 951).
+#[test]
+fn integer_bitwise_passes_with_ok() {
+    runs_ok("integer_bitwise.lua", ConformanceCase::Value);
+}
+
+/// bit32.s32 (tests/SLConformance.test.cpp 956).
+#[test]
+fn bit32_s32_passes_with_ok() {
+    runs_ok("bit32_s32.lua", ConformanceCase::Value);
+}
+
+/// llbase64 (tests/SLConformance.test.cpp 1025).
+#[test]
+fn llbase64_passes_with_ok() {
+    runs_ok("llbase64.lua", ConformanceCase::Value);
+}
+
+/// llcompat (tests/SLConformance.test.cpp 1030).
+#[test]
+fn llcompat_passes_with_ok() {
+    runs_ok("llcompat.lua", ConformanceCase::Value);
 }
 
 // The four P4.28a5 memory cases below. Memory hygiene and

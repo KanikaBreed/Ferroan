@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Two viewer-driven group-position edits, following LLClientView.HandleMultipleObjUpdate
 //! at Pin8 c401bceecd. Both viewers remain in their original regions.

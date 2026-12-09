@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
 //! every limit id is listed in `docs/LIMITS.md` and named from a call site,
 //! then runs formatting, clippy (warnings denied) and the workspace tests.
-//! With `--docs-only` it stops after the Markdown, limit-id, login-gate and
-//! personal-path checks.
+//! It refuses a copyleft SPDX header and a copyleft-only locked dependency
+//! (D162). With `--docs-only` it stops after the Markdown, limit-id,
+//! login-gate, personal-path and licence-header checks.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -25,6 +26,9 @@
 //! Grid, Presence and GridUser connectors against the status fixtures. Both
 //! need the .NET SDK and the reference checkouts. The Linux live workflow
 //! runs `verify` and `status-verify`.
+//!
+//! `login generate` and `login verify` run the pinned XML-RPC login handler
+//! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
@@ -90,6 +94,11 @@
 //! writer produces to the pin's `RecvArrays` and compares the text the pin
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
+//!
+//! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
+//! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
 //!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
@@ -161,6 +170,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_probe;
 mod jolt;
+mod licence;
 mod limit_ids;
 mod limits_probe;
 mod live;
@@ -186,6 +196,7 @@ mod signal;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
+mod yengine_globals;
 mod yengine_tokens;
 mod yengine_values;
 
@@ -217,6 +228,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask login generate
+       cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-bakes generate
@@ -265,6 +278,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -281,6 +295,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask take generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -362,6 +377,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
+        ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -411,6 +428,18 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["login", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "generate",
+        ),
+        ["login", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -511,6 +540,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["yengine-globals", "generate"] => yengine_globals::generate(),
+        ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
@@ -545,6 +576,7 @@ fn check(docs_only: bool) -> ExitCode {
         || !limit_ids::check(&root)
         || !login_gate::check(&root)
         || !personal_paths::check(&root)
+        || !licence::headers(&root)
     {
         return ExitCode::FAILURE;
     }
@@ -577,6 +609,9 @@ fn check(docs_only: bool) -> ExitCode {
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    if !licence::dependencies(&root, &cargo) {
+        return ExitCode::FAILURE;
+    }
     for step in steps {
         println!("$ cargo {}", step.join(" "));
         match Command::new(&cargo).args(step).current_dir(&root).status() {
