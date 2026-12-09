@@ -326,9 +326,9 @@ async fn table_rows(pool: &Pool, backend: &str) -> Value {
 /// The pin's plugins hand back every row the join finds and `PackageFriends`
 /// copies all of them into the reply; Ferroan stops at `MAX_ROWS`
 /// (4,096 in `crates/ferroan-services/src/friends/store.rs`) and the handler
-/// answers Failure. The mute-list bound has no SQLite case: that table keys on
-/// `AgentID` alone, so one agent holds one row there and the read cannot reach
-/// it.
+/// answers Failure. The mute-list bound's SQLite case rebuilds the table in
+/// the shape the other two backends have, because the committed `MuteList`
+/// keys on `AgentID` alone (TB258) and one agent holds one row there.
 #[tokio::test]
 async fn a_friends_read_past_the_row_bound_is_refused() {
     let dir = ferroan_testkit::TempDir::new("ferroan-friends-limit");
@@ -361,6 +361,68 @@ async fn a_friends_read_past_the_row_bound_is_refused() {
     );
     store.close().await;
     dir.assert_removed();
+}
+
+/// `friends.row-bytes`: rows wide enough to stay far under the row bound and
+/// past the byte bound, on SQLite, which needs no container. The read counts
+/// every character of every column of every row it keeps, because the reply
+/// copies all of them; Ferroan stops at `MAX_ROW_BYTES` (1 MiB in
+/// `crates/ferroan-services/src/friends/store.rs`) and the handler answers
+/// Failure. Four rows whose `Friend` is 300,000 characters are about 1.2 MB of
+/// column text and four rows of the 4,096 the read may return, so the byte
+/// bound is what fires: removing or raising it fails here, where the row bound
+/// alone cannot.
+#[tokio::test]
+async fn a_friends_read_past_the_byte_bound_is_refused() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-friends-bytes");
+    let path = dir.path().join("FriendsStore.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/FriendsStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    let principal = "99999999-9999-4999-8999-999999999999";
+    let mut tx = pool.sqlite().expect("a SQLite pool").begin().await.unwrap();
+    for index in 0..4u32 {
+        // SQLite does not enforce a column's declared width, so a row far
+        // wider than the pin's `varchar(255)` `Friend` holds one; the read
+        // counts every character of it.
+        let mut friend = "w".repeat(299_991);
+        friend.push_str(&format!("{index:09x}"));
+        sqlx::query(
+            "insert into Friends (PrincipalID, Friend, Flags, Offered) values (?, ?, '1', '0')",
+        )
+        .bind(principal)
+        .bind(friend)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let store = ferroan_services::friends::FriendsStore::new(pool, "Friends").unwrap();
+    let error = store.get_friends(principal).await.unwrap_err();
+    assert!(
+        matches!(error, ferroan_services::friends::StoreError::Limit),
+        "{error:?}"
+    );
+    assert!(
+        refused(ferroan_diag::FRIENDS_ROW_BYTES),
+        "friends.row-bytes reported the refusal, and not friends.rows"
+    );
+    store.close().await;
+    dir.assert_removed();
+}
+
+/// Whether a limit id reported a refusal through ferroan-diag, the readout
+/// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
+/// no other test in this executable crosses either friends bound's byte half,
+/// so the id's presence is this test's own.
+fn refused(id: &str) -> bool {
+    ferroan_diag::metrics().contains(&format!(
+        "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
+    ))
 }
 
 /// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`
