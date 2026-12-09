@@ -69,8 +69,12 @@
 //! * A SQL NULL is `DBNull`, so `(string)` on it throws and `Convert.ToString`
 //!   on it gives the empty string.
 //!
-//! Ferroan bounds what a list read keeps (`profiles.rows` and
-//! `profiles.row-bytes`); the pin reads every row a query returns.
+//! Ferroan bounds what a read keeps. A list read is charged against
+//! `profiles.rows` and `profiles.row-bytes`; a single-row read is charged
+//! against `profiles.row-bytes` over the text columns it decodes, before any of
+//! them is copied into an owned string. The pin reads every row and every column
+//! at whatever size the tables hold, so each of these is a Ferroan refusal the
+//! pin does not have.
 //!
 //! Four of the pin's reads put their whole body inside a `try` whose catch only
 //! logs: `GetPickInfo` 370-374, `GetClassifiedInfo` 281-285, `GetAvatarNotes`
@@ -109,6 +113,13 @@ pub const MAX_LIST_ROWS: usize = 4096;
 /// Text bytes one list read keeps. `docs/LIMITS.md` id `profiles.row-bytes`.
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
+/// Text bytes one single-row read keeps, over the columns it decodes into owned
+/// text. `docs/LIMITS.md` id `profiles.row-bytes`, the same bound and value a
+/// list read is charged against: SQLite gives a column's declared length no
+/// effect, so a `varchar` or `text` column can hold any size and the row's text
+/// is bounded here before a byte of it is decoded.
+pub const MAX_ROW_TEXT_BYTES: usize = MAX_LIST_BYTES;
+
 /// The six tables the pin's SQLite migration creates. The store names them
 /// directly; there is no realm to interpolate.
 const CLASSIFIEDS: &str = "classifieds";
@@ -126,7 +137,7 @@ pub enum StoreError {
     Backend,
     #[error("a profiles list read passed its row bound")]
     Rows,
-    #[error("a profiles list read passed its text bound")]
+    #[error("a profiles read passed its text bound")]
     RowBytes,
     #[error("a profiles column is not the type the pinned cast names")]
     Cast(#[from] super::convert::Cast),
@@ -234,9 +245,23 @@ impl ProfilesStore {
         pick_id: Uuid,
     ) -> Result<UserProfilePick, StoreError> {
         let pool = self.sqlite()?;
+        // 348-365 materialise ten columns as owned text; the bound is charged
+        // over those before any of them is decoded.
+        let oversize = row_oversize_sql(&[
+            "description",
+            "pickuuid",
+            "creatoruuid",
+            "parceluuid",
+            "snapshotuuid",
+            "posglobal",
+            "name",
+            "user",
+            "originalname",
+            "simname",
+        ]);
         let sql = format!(
             "SELECT pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, toppick, \
-             enabled, name, description, user, originalname, simname, sortorder \
+             enabled, name, description, user, originalname, simname, sortorder, {oversize} \
              FROM {USERPICKS} WHERE creatoruuid = ? AND pickuuid = ?"
         );
         let Some(row) = sqlx::query(&sql)
@@ -247,6 +272,7 @@ impl ProfilesStore {
         else {
             return Ok(UserProfilePick::new());
         };
+        single_row_bound(&row)?;
 
         let mut pick = UserProfilePick::new();
         // 336-375: the whole read sits inside one `try`, and the catch at
@@ -265,7 +291,12 @@ impl ProfilesStore {
     /// the model's string field, and the oracle's member form shows the text.
     pub async fn get_avatar_notes(&self, notes: &mut UserProfileNotes) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let sql = format!("SELECT notes FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
+        // 494 materialises `notes` as owned text; the bound is charged over it
+        // before it is decoded.
+        let oversize = row_oversize_sql(&["notes"]);
+        let sql = format!(
+            "SELECT notes, {oversize} FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?"
+        );
         let Some(row) = sqlx::query(&sql)
             .bind(notes.user_id.to_string())
             .bind(notes.target_id.to_string())
@@ -274,6 +305,7 @@ impl ProfilesStore {
         else {
             return Ok(true);
         };
+        single_row_bound(&row)?;
         // 481-504: the read sits inside one `try` whose catch only logs and
         // answers true, so a notes value that is not text leaves the caller's —
         // null on a miss — standing.
@@ -305,10 +337,25 @@ impl ProfilesStore {
         props: &mut UserProfileProperties,
     ) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
+        // 577-587 materialise nine columns as owned text — the six `text_cell`
+        // fields and the three `uuid_cell` fields, each of which casts to text
+        // first; the two `int_cell` masks are numbers and are not charged. The
+        // bound is charged over the nine before any of them is decoded.
+        let oversize = row_oversize_sql(&[
+            "profileURL",
+            "profileAboutText",
+            "profileFirstText",
+            "profileWantToText",
+            "profileSkillsText",
+            "profileLanguages",
+            "profileImage",
+            "profileFirstImage",
+            "profilePartner",
+        ]);
         let sql = format!(
             "SELECT profileURL, profileImage, profileAboutText, profileFirstImage, \
              profileFirstText, profilePartner, profileWantToMask, profileWantToText, \
-             profileSkillsMask, profileSkillsText, profileLanguages \
+             profileSkillsMask, profileSkillsText, profileLanguages, {oversize} \
              FROM {USERPROFILE} WHERE useruuid = ?"
         );
         let Some(row) = sqlx::query(&sql)
@@ -318,6 +365,7 @@ impl ProfilesStore {
         else {
             return self.insert_default_profile(props).await;
         };
+        single_row_bound(&row)?;
 
         props.web_url = text_cell(&row, "profileURL")?.cast_string()?.to_string();
         props.image_id = uuid_cell(&row, "profileImage")?;
@@ -353,10 +401,26 @@ impl ProfilesStore {
         ad: &mut UserClassifiedAdd,
     ) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
+        // 263-276 materialise nine columns as owned text: the three UUID
+        // columns through `new UUID(text)`, `category` through `Convert.ToInt32`
+        // (a `varchar` the driver gives as text), and the five free-text columns
+        // through `.ToString()`. The five integer columns are numbers and are not
+        // charged. The bound is charged over the nine before any is decoded.
+        let oversize = row_oversize_sql(&[
+            "creatoruuid",
+            "parceluuid",
+            "snapshotuuid",
+            "category",
+            "name",
+            "description",
+            "simname",
+            "posglobal",
+            "parcelname",
+        ]);
         let sql = format!(
             "SELECT creatoruuid, parceluuid, snapshotuuid, creationdate, expirationdate, \
              parentestate, classifiedflags, category, priceforlisting, name, description, \
-             simname, posglobal, parcelname \
+             simname, posglobal, parcelname, {oversize} \
              FROM {CLASSIFIEDS} WHERE classifieduuid = ?"
         );
         let Some(row) = sqlx::query(&sql)
@@ -366,6 +430,7 @@ impl ProfilesStore {
         else {
             return Ok(true);
         };
+        single_row_bound(&row)?;
 
         // 251-286: the whole fill sits inside one `try`, and the catch at
         // 281-285 only logs, so the first value the pin cannot convert ends the
@@ -392,7 +457,12 @@ impl ProfilesStore {
         result: &mut String,
     ) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let sql = format!("SELECT DataKey, DataVal FROM {USERDATA} WHERE UserId = ? AND TagId = ?");
+        // 894-895 materialise `DataKey` and `DataVal`, the two nullable columns,
+        // as owned text; the bound is charged over both before either is decoded.
+        let oversize = row_oversize_sql(&["DataKey", "DataVal"]);
+        let sql = format!(
+            "SELECT DataKey, DataVal, {oversize} FROM {USERDATA} WHERE UserId = ? AND TagId = ?"
+        );
         let Some(row) = sqlx::query(&sql)
             .bind(&props.user_id)
             .bind(&props.tag_id)
@@ -402,6 +472,7 @@ impl ProfilesStore {
             *result = APP_DATA_INSERT_FAILURE.to_string();
             return Ok(false);
         };
+        single_row_bound(&row)?;
         props.data_key = text_cell(&row, "DataKey")?.cast_string()?.to_string();
         props.data_val = text_cell(&row, "DataVal")?.cast_string()?.to_string();
         Ok(true)
@@ -753,6 +824,45 @@ fn list_sql(table: &str, first: &str, second: &str, key: &str) -> String {
          FROM {table} WHERE {key} = ? LIMIT {}",
         MAX_LIST_ROWS + 1
     )
+}
+
+/// The `__oversize` flag one single-row read's SELECT carries: `1` when the
+/// stored bytes of the columns it decodes into owned text are past
+/// `profiles.row-bytes`. SQLite gives a column's declared length no effect, so a
+/// `varchar` or `text` column can hold any size; the flag is computed from the
+/// stored length and checked before a single byte is decoded, the way [`list_sql`]
+/// charges a list row. The columns listed are exactly those the read
+/// materialises as an owned [`String`]; the integer and binary columns are read
+/// as numbers and cannot carry a megabyte of text, so they are not listed.
+/// Each length is wrapped in `coalesce` because a nullable column (`userdata`'s
+/// two) reads as SQL NULL, and `length(NULL)` is NULL rather than zero.
+fn row_oversize_sql(columns: &[&str]) -> String {
+    let lengths = columns
+        .iter()
+        .map(|column| format!("coalesce(length(CAST({column} AS BLOB)), 0)"))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    format!("CASE WHEN {lengths} > {MAX_ROW_TEXT_BYTES} THEN '1' ELSE '0' END AS __oversize")
+}
+
+/// Refuse a single-row read whose stored text is past `profiles.row-bytes`,
+/// before any of its columns is decoded into an owned string, and report the
+/// limit id through `ferroan-diag` like every other bound. The pin reads every
+/// column at whatever size the table holds, so this is a Ferroan refusal the pin
+/// does not have, the same divergence the two list bounds are.
+fn single_row_bound(row: &SqliteRow) -> Result<(), StoreError> {
+    let oversize: String = row.try_get("__oversize")?;
+    if oversize == "1" {
+        ferroan_diag::refuse(
+            ferroan_diag::PROFILES_ROW_BYTES,
+            ferroan_diag::Kind::Hard,
+            MAX_ROW_TEXT_BYTES as u64,
+            (MAX_ROW_TEXT_BYTES + 1) as u64,
+            "profiles",
+        );
+        return Err(StoreError::RowBytes);
+    }
+    Ok(())
 }
 
 /// Run one statement with every value bound as text, which is what the pin's

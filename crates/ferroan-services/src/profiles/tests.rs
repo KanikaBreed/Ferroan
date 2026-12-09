@@ -33,7 +33,7 @@ use super::model::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
 };
-use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, ProfilesStore, StoreError};
+use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
 
 const CREATOR: &str = "11111111-1111-4111-8111-111111111111";
 const TARGET: &str = "22222222-2222-4222-8222-222222222222";
@@ -468,6 +468,223 @@ async fn seed_classifieds(path: &Path, count: usize, name: &str) {
     }
     query.execute(pool.sqlite().unwrap()).await.unwrap();
     pool.close().await;
+}
+
+// ------------------------------------------------------ single-row text bound
+
+/// The ids the single-row bound test seeds one oversized row under. They are
+/// distinct from the cross-read's so the five reads under test do not meet.
+const NOTE_USER: &str = "a1111111-1111-4111-8111-111111111111";
+const NOTE_TARGET: &str = "a2222222-2222-4222-8222-222222222222";
+const APP_USER: &str = "a3333333-3333-4333-8333-333333333333";
+const APP_TAG: &str = "sr-tag";
+const PROFILE_USER: &str = "a4444444-4444-4444-8444-444444444444";
+const PICK_CREATOR: &str = "a5555555-5555-4555-8555-555555555555";
+const PICK_ID: &str = "a6666666-6666-4666-8666-666666666666";
+/// `seed_classifieds` writes index 0's `classifieduuid` as this and the test
+/// seeds one classified, so this is the id `GetClassifiedInfo` reads.
+const OVERSIZE_AD: &str = "00000000-0000-4000-8000-000000000000";
+
+/// The five single-row reads refuse a row whose text is past `profiles.row-bytes`
+/// before they decode a column, and report the limit id.
+///
+/// The pin reads every column at whatever size the table holds
+/// (`SQLiteUserProfilesData.cs` 348 `(string)reader["description"]`, 494
+/// `OSD.FromString((string)reader["notes"])`), so this is a Ferroan refusal the
+/// pin does not have — the same divergence the two list bounds are — and it is
+/// charged over the columns each read materialises as an owned string, computed
+/// from the stored length so a megabyte column is refused before one byte of it
+/// is copied. Each of the five is driven, so removing the bound or the `CASE`
+/// flag from any one of them fails here, and a notes row exactly at the bound is
+/// kept so the bound is not off by one in the refusing direction.
+#[tokio::test]
+async fn the_profiles_single_row_bounds_refuse_before_decoding() {
+    // The single-row text bound is the number LIMITS.md publishes for
+    // profiles.row-bytes and the same one a list read is charged against. This
+    // is written out and asserted equal rather than taken from the store, for
+    // the reason the list-bounds test gives: a seed sized from the constant it
+    // checks cannot see the constant move.
+    assert_eq!(
+        MAX_ROW_TEXT_BYTES, DOCUMENTED_MAX_LIST_BYTES,
+        "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_BYTES} bytes for profiles.row-bytes"
+    );
+
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-single-row-bounds");
+    let db = dir.path().join("single-row.db");
+    std::fs::copy(fixture_db(), &db).unwrap();
+
+    // One row past the bound in each of the five tables a single-row read reads,
+    // each under its own key. `over` is one byte past the bound, so the column
+    // each read charges crosses it.
+    let over = "x".repeat(DOCUMENTED_MAX_LIST_BYTES + 1);
+    seed_notes(&db, NOTE_USER, NOTE_TARGET, &over).await;
+    seed_userdata(&db, APP_USER, APP_TAG, "sr-key", &over).await;
+    seed_profile(&db, PROFILE_USER, &over).await;
+    seed_pick(&db, PICK_CREATOR, PICK_ID, PARCEL, &over).await;
+    // classifieds has fifteen NOT NULL columns; seed_classifieds already builds
+    // one and puts the oversized value in `name`, which the read charges.
+    seed_classifieds(&db, 1, &over).await;
+
+    let store = open(&db).await;
+    let before = refuse_count("profiles.row-bytes");
+
+    // GetAvatarNotes: the refused notes are never decoded, so the caller's null
+    // stands — the bound fires before `text_cell` copies the column.
+    let mut notes = UserProfileNotes::new(uuid(NOTE_USER), uuid(NOTE_TARGET));
+    let error = store
+        .get_avatar_notes(&mut notes)
+        .await
+        .expect_err("notes past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+    assert!(
+        notes.notes.is_none(),
+        "the refused notes must not be decoded"
+    );
+
+    // GetAvatarProperties: six `text_cell` fields and three `uuid_cell` fields,
+    // the about-text one of them.
+    let mut props = UserProfileProperties::new();
+    props.user_id = uuid(PROFILE_USER);
+    let error = store
+        .get_avatar_properties(&mut props)
+        .await
+        .expect_err("about-text past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+    assert!(
+        props.about_text.is_empty(),
+        "the refused about-text must not be decoded"
+    );
+
+    // GetClassifiedInfo: the oversized `name` crosses the bound charged over the
+    // nine text columns the fill materialises.
+    let mut ad = UserClassifiedAdd::new();
+    ad.classified_id = uuid(OVERSIZE_AD);
+    let error = store
+        .get_classified_info(&mut ad)
+        .await
+        .expect_err("a classified past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+
+    // GetPickInfo: the oversized `description` crosses the bound.
+    let error = store
+        .get_pick_info(uuid(PICK_CREATOR), uuid(PICK_ID))
+        .await
+        .expect_err("a pick past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+
+    // GetUserAppData: the oversized `DataVal`, one of the two nullable columns.
+    let mut app = UserAppData::new();
+    app.user_id = APP_USER.to_string();
+    app.tag_id = APP_TAG.to_string();
+    let mut result = String::new();
+    let error = store
+        .get_user_app_data(&mut app, &mut result)
+        .await
+        .expect_err("app-data past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+
+    store.close().await;
+
+    // Every refusal reports profiles.row-bytes through ferroan-diag. The counter
+    // is process-global and the list-bounds test shares it, so this asserts it
+    // rose by at least the five this test caused; only other refusals add to it.
+    let after = refuse_count("profiles.row-bytes");
+    assert!(
+        after >= before + 5,
+        "five single-row refusals must each report: {before} -> {after}"
+    );
+
+    // A notes row exactly at the bound is kept and decoded in full, so the bound
+    // is not off by one in the refusing direction.
+    let at = dir.path().join("notes-at.db");
+    std::fs::copy(fixture_db(), &at).unwrap();
+    let at_bound = "x".repeat(DOCUMENTED_MAX_LIST_BYTES);
+    seed_notes(&at, NOTE_USER, NOTE_TARGET, &at_bound).await;
+    let store = open(&at).await;
+    let mut notes = UserProfileNotes::new(uuid(NOTE_USER), uuid(NOTE_TARGET));
+    store
+        .get_avatar_notes(&mut notes)
+        .await
+        .expect("a notes row at the bound is kept");
+    assert_eq!(
+        notes.notes.as_deref().map(str::len),
+        Some(DOCUMENTED_MAX_LIST_BYTES),
+        "the kept notes are decoded in full at the bound"
+    );
+    store.close().await;
+
+    dir.assert_removed();
+}
+
+/// Run one INSERT against a copy of the fixture database and close the pool.
+async fn seed_row(path: &Path, sql: &str, binds: &[&str]) {
+    let pool = Pool::open(
+        Backend::Sqlite,
+        &format!("Data Source={};Version=3;", path.display()),
+        &["UserProfiles"],
+    )
+    .await
+    .unwrap();
+    let mut query = sqlx::query(sql);
+    for bind in binds {
+        query = query.bind(bind);
+    }
+    query.execute(pool.sqlite().unwrap()).await.unwrap();
+    pool.close().await;
+}
+
+async fn seed_notes(path: &Path, user: &str, target: &str, notes: &str) {
+    seed_row(
+        path,
+        "INSERT INTO usernotes (useruuid, targetuuid, notes) VALUES (?, ?, ?)",
+        &[user, target, notes],
+    )
+    .await;
+}
+
+async fn seed_userdata(path: &Path, user: &str, tag: &str, key: &str, val: &str) {
+    seed_row(
+        path,
+        "INSERT INTO userdata (UserId, TagId, DataKey, DataVal) VALUES (?, ?, ?, ?)",
+        &[user, tag, key, val],
+    )
+    .await;
+}
+
+async fn seed_profile(path: &Path, user: &str, about: &str) {
+    seed_row(
+        path,
+        "INSERT INTO userprofile (useruuid, profilePartner, profileAllowPublish, \
+         profileMaturePublish, profileURL, profileWantToMask, profileWantToText, \
+         profileSkillsMask, profileSkillsText, profileLanguages, profileImage, \
+         profileAboutText, profileFirstImage, profileFirstText) \
+         VALUES (?, '', 0, 0, '', 0, '', 0, '', '', '', ?, '', '')",
+        &[user, about],
+    )
+    .await;
+}
+
+async fn seed_pick(path: &Path, creator: &str, pick: &str, parcel: &str, description: &str) {
+    seed_row(
+        path,
+        "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
+         description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
+         enabled) VALUES (?, ?, 0, ?, '', ?, '', '', '', '', '<0,0,0>', 0, 0)",
+        &[pick, creator, parcel, description],
+    )
+    .await;
+}
+
+/// The number of `refuse` hits `ferroan-diag` has counted for one limit id, or
+/// zero when it has not been hit. The counter is process-global, so a test that
+/// caused refusals asserts it rose rather than that it holds an exact value.
+fn refuse_count(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 // ------------------------------------------------------------------- plumbing
