@@ -34,14 +34,15 @@
 //!
 //! The eighteen operations of `IProfilesData.cs` 37-54, in the order the
 //! interface declares them, each following `SQLiteUserProfilesData.cs` at the
-//! line the comment names. The five defects the Q34 capture confirmed are
-//! reproduced rather than corrected, and each has a row in
+//! line the comment names. The five defects the row names are reproduced rather
+//! than corrected, and each has a row in
 //! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
 //! written as 0 (415-418, TB266), the classified delete that never binds (223
 //! against 230, TB267), the preference read that always throws (774-776 against
-//! 785, TB268), the two insert fallbacks that never assign `CommandText`
-//! (797-806 and 847-861, TB269 and TB270), and `SetUserAppData` 894 binding
-//! `DataVal` from `DataKey` (TB271).
+//! 785, TB268), and the two insert fallbacks that never assign `CommandText`
+//! (797-806 and 847-861, TB269 and TB270). A sixth was found in the same file
+//! and gets its own row: `SetUserAppData` 894 binds `DataVal` from `DataKey`
+//! (TB271), which nothing on this backend can reach today.
 //!
 //! The store has **no realm**. `UserProfilesServiceBase.cs` 77 reads `Realm`
 //! from the section and 80 passes only the connection string to
