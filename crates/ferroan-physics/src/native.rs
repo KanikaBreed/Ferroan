@@ -6849,6 +6849,10 @@ mod tests {
             self.fields.get(key).expect(key).as_str()
         }
 
+        fn field_default<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
+            self.fields.get(key).map(String::as_str).unwrap_or(default)
+        }
+
         fn field_u32(&self, key: &str) -> u32 {
             self.field(key)
                 .parse()
@@ -7320,6 +7324,151 @@ mod tests {
             60.0,
             [4.096, 0.0, 0.0],
         );
+    }
+
+    /// The placed set-out (4287-4292), `SetClear` (4335-4343) and the
+    /// post-set-out refresh (4312-4318), closed against the pin: the harness
+    /// adds the avatar at 1 s at the middle of a fixed 2 m cube, as
+    /// ScenePresence.StandUp places one with no clearance check, and Jolt's
+    /// character moves it out in the first step. The recording's first state
+    /// line is the set-out step: the avatar reports no speed for it (moved
+    /// zeroed, the placement's set-out), stands clear of the cube's face
+    /// (SetClear's nudge) and finds the terrain as its ground again (the
+    /// refresh). The avatar arrives mid-run, so the recording carries the
+    /// heartbeats before it in `arrival` and its states and samples are the
+    /// avatar's alone; the replay runs the same timeline.
+    #[test]
+    fn avatar_stand_up_inside_matches_the_recording() {
+        const NAME: &str = "avatar-stand-up-inside";
+        let rec = AvatarRecording::parse(include_str!(
+            "../../../fixtures/jolt-record/avatar-stand-up-inside.txt"
+        ));
+        assert_eq!(rec.field("scenario"), NAME);
+        assert_eq!(rec.field("rate_hz"), "11");
+        assert_eq!(rec.field("physics_rate_hz"), "0");
+        assert_eq!(rec.field("reads"), "2");
+        assert_eq!(rec.field("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(rec.field("heartbeat"), "1/11");
+        // The scenario adds the avatar at 1 s (AvatarHitScenarios.At), the
+        // 11th heartbeat of the 1/11 s run; the cube stands before it.
+        let arrival: usize = rec.field_default("arrival", "0").parse().expect("arrival");
+        assert_eq!(arrival, 11, "the avatar arrives at 1 s");
+
+        // The course the scenario stands on, bit for bit.
+        let map = course_map(rec.slope);
+        for (row, bits) in rec.rows.iter().enumerate() {
+            assert_eq!(map[row * 256].to_bits(), *bits, "{NAME} terrain row {row}");
+        }
+        assert_eq!(
+            terrain_digest(&map),
+            rec.terrain_sha256,
+            "{NAME} terrain digest"
+        );
+
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&map).expect("terrain");
+        // The harness warms the terrain before the scenario's Setup.
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+
+        // The scene settings the engine builds from the same config.
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let scene = SceneSettings::new(jolt.gravity, jolt.max_bodies)
+            .expect("scene settings")
+            .with_two_sided_meshes(jolt.two_sided_mesh_collision)
+            .with_avatar(
+                jolt.avatar_enhanced_edge_removal,
+                jolt.avatar_push_max_speed,
+                jolt.avatar_push_recovery,
+            );
+
+        // The fixed 2 m cube at the harness's first part id, the material a
+        // new prim gets, its base 1 cm over the level ground (170, 60).
+        let ground = course_height(60.0, rec.slope);
+        let cube = ScenePrim {
+            local: 1100,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [1.0; 3] }),
+            position: [170.0, 60.0, ground + 1.01],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            dynamics: None,
+            link_root: 1100,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![cube])
+                .expect("sync"),
+            1
+        );
+        for _ in 0..arrival {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+
+        // The harness spawn: the cube's middle, a metre over the ground. The
+        // avatar's feet there stand 5 cm under the terrain, and the pin's
+        // scene layer lifts an arrival whose centre sits below its terrain
+        // seat — terrainZ + standHalf + feetOffset, `ArrivalCentreZ` over
+        // `TryComputeUnbury` with no epsilon — onto that seat plus 1 cm:
+        // 25.0 + 1.05 + 0 + 0.01 = 26.06. The backend `CreateCharacter` this
+        // replay drives receives the lifted centre, so the descriptor is
+        // built there; the lift itself is the scene layer's and a later row
+        // ports it.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let asked_z = ground + 1.0;
+        let spawn_z = if asked_z < ground + stand_half {
+            ground + stand_half + 0.01
+        } else {
+            asked_z
+        };
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: [170.0, 60.0, spawn_z],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: jolt.avatar_jump_speed,
+            subscribed_ms: 100,
+            user_data: 1000,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        let factors = crate::SpeedFactors {
+            walk: jolt.avatar_walk_speed_factor,
+            run: jolt.avatar_run_speed_factor,
+            fly: jolt.avatar_fly_speed_factor,
+            fly_down: jolt.avatar_fly_down_speed_factor,
+        };
+        // The scenario sets no target: the intent stays zero.
+        let desired = crate::desired_velocity(crate::Intent {
+            target: [0.0, 0.0, 0.0],
+            flying: false,
+            always_run: false,
+            factors,
+        });
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "{NAME} character count");
+        let marker_handle = states[0].marker_handle;
+        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+
+        // State 0 is the state at creation, before the first heartbeat; the
+        // first step is the set-out step.
+        compare_avatar_state(NAME, 0, &states[0], &rec.states[0]);
+        for beat in 0..rec.frames {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            assert_eq!(states.len(), 1, "{NAME} character count");
+            compare_avatar_sample(NAME, beat, &states[0], &rec.samples[beat]);
+            if beat + 1 < rec.frames {
+                compare_avatar_state(NAME, beat + 1, &states[0], &rec.states[beat + 1]);
+            }
+        }
     }
 
     /// The refusals and the lifecycle the thread API answers: a non-finite

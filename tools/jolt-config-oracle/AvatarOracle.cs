@@ -1,12 +1,22 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Q394 (P3.3h): the avatar-stand and avatar-walk recordings. Both run the
-// harness scenario of the same name (Harness.cs: avatar-stand stands 10 s on
-// the slope course's first slope; avatar-walk walks the scene's walk speed
-// 4.096 m/s east for 5 s on level ground) at physics rate 0, one step per
+// Q394 (P3.3h): the avatar-stand, avatar-walk and avatar-stand-up-inside
+// recordings. The first two run the harness scenarios of the same name
+// (Harness.cs: avatar-stand stands 10 s on the slope course's first slope;
+// avatar-walk walks the scene's walk speed 4.096 m/s east for 5 s on level
+// ground); avatar-stand-up-inside runs the harness scenario of that name in
+// AvatarHitScenarios.cs — an avatar added at 1 s at the middle of a fixed
+// 2 m cube, as ScenePresence.StandUp places one with no clearance check,
+// the placed set-out case. All three run at physics rate 0, one step per
 // 1/11 s heartbeat, on the deterministic linux-x64 joltc the pin records
 // (origin Rebuilt, joltc 886e0886, Jolt e77f1755).
+//
+// A scenario whose avatar arrives mid-run (avatar-stand-up-inside) captures
+// from the heartbeat that adds it: the recording's `arrival` field counts
+// the heartbeats before the avatar, its state and sample lines are the
+// avatar's alone, and `frames` counts those pairs. The pre-arrival samples
+// are the cube part's and are not written.
 //
 // Each recording stores:
 //   - the provenance of the run (anchor, revision, baseline, options);
@@ -69,6 +79,15 @@ static partial class RecordOracle
         return first;
     }
 
+    static string AvatarStandUpInsideText()
+    {
+        string first = CaptureAvatar("avatar-stand-up-inside");
+        string second = CaptureAvatar("avatar-stand-up-inside");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-stand-up-inside recording differed between two reads");
+        return first;
+    }
+
     static string CaptureAvatar(string scenarioName)
     {
         NativeIdentity native = RequireAnchor();
@@ -118,12 +137,36 @@ static partial class RecordOracle
         /// <summary>The descriptor and intent block, read while the run is alive.</summary>
         internal string CharacterBlock;
 
+        /// <summary>Set once the avatar's record has been attached.</summary>
+        internal bool Attached;
+
+        /// <summary>The heartbeats whose Input ran before this call; at attach
+        /// it is the count of the run's heartbeats before the avatar arrived.</summary>
+        internal int Calls;
+
+        /// <summary>The heartbeats that ran before the avatar arrived: the run's
+        /// samples from there on are the avatar's, and its states are captured
+        /// from there on. Zero for a scenario whose avatar exists at Setup.</summary>
+        internal int Arrival;
+
+        /// <summary>A scenario whose avatar arrives mid-run waits here for the
+        /// heartbeat that adds it, then attaches.</summary>
+        internal (string Name, Run Run)? Pending;
+
         internal void Attach(string scenarioName, Run run)
         {
             if (run.PhysicsScene is not JoltScene scene)
                 throw new InvalidOperationException(scenarioName + " scene was not Jolt");
             Backend = Member(scene, "_backend") as IPhysicsBackend
                 ?? throw new InvalidOperationException(scenarioName + " backend is missing");
+            if (!HasCharacter(run.Actor))
+            {
+                // avatar-stand-up-inside adds its avatar mid-run, at 1 s, as
+                // ScenePresence.StandUp places one with no clearance check;
+                // the attach retries on a later heartbeat.
+                Pending = (scenarioName, run);
+                return;
+            }
             object character = Member(run.Actor, "_character");
             object value = Member(character, "Value");
             if (value is not uint handle)
@@ -141,11 +184,35 @@ static partial class RecordOracle
             // The backend tears the character records down when the run ends, so
             // everything the text reads from the record is taken here.
             CharacterBlock = CharacterText(record, markerRecord);
+            Arrival = Calls;
+            Attached = true;
+        }
+
+        /// <summary>True when the actor's runtime type carries a non-null
+        /// `_character` member: the avatar actors (JoltCharacter) do, a prim
+        /// part's actor (JoltPrim) does not.</summary>
+        internal static bool HasCharacter(object actor)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type type = actor.GetType();
+            PropertyInfo property = type.GetProperty("_character", flags);
+            if (property != null)
+                return property.GetValue(actor) != null;
+            FieldInfo field = type.GetField("_character", flags);
+            return field != null && field.GetValue(actor) != null;
         }
 
         // The harness calls Input before every heartbeat, so the capture taken here is the state the coming
-        // step will read: state 0 is the state at creation, state k the state after heartbeat k-1.
-        internal void BeforeHeartbeat() => Capture();
+        // step will read: state 0 is the state at creation, state k the state after heartbeat k-1. A scenario
+        // whose avatar arrives mid-run attaches on the heartbeat that adds it and captures from there.
+        internal void BeforeHeartbeat()
+        {
+            if (!Attached && Pending is (var name, var run))
+                Attach(name, run);
+            if (Attached)
+                Capture();
+            Calls++;
+        }
 
         private object CharacterRecord()
         {
@@ -195,10 +262,11 @@ static partial class RecordOracle
         internal void Finish(string scenarioName, RunResult result)
         {
             int frames = result.Samples.Count;
-            if (States.Count != frames)
+            int avatarFrames = frames - Arrival;
+            if (States.Count != avatarFrames)
                 throw new InvalidOperationException(
                     scenarioName + " captured " + States.Count.ToString(CultureInfo.InvariantCulture)
-                    + " states for " + frames.ToString(CultureInfo.InvariantCulture) + " frames");
+                    + " states for " + avatarFrames.ToString(CultureInfo.InvariantCulture) + " frames");
             if (frames < 2)
                 throw new InvalidOperationException(scenarioName + " produced too few samples");
         }
@@ -215,7 +283,9 @@ static partial class RecordOracle
             text.Append("physics_rate_hz ").Append(result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
             text.Append("duration ").Append((result.Samples.Count / result.RateHz)
                 .ToString("R", CultureInfo.InvariantCulture)).Append('\n');
-            text.Append("frames ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("frames ").Append(States.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (Arrival > 0)
+                text.Append("arrival ").Append(Arrival.ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("reads 2\n");
             text.Append("baseline ").Append(Baseline).Append('\n');
             text.Append("heartbeat 1/11\n");
@@ -230,8 +300,11 @@ static partial class RecordOracle
             text.Append(CharacterBlock);
             foreach (string line in States)
                 text.Append(line).Append('\n');
-            foreach (Sample sample in result.Samples)
+            // The samples before the avatar arrived are the scenario's first
+            // actor's (a mid-run arrival); the recording carries the avatar's.
+            for (int at = Arrival; at < result.Samples.Count; at++)
             {
+                Sample sample = result.Samples[at];
                 text.Append("sample ")
                     .Append(F(sample.Position.X)).Append(' ').Append(F(sample.Position.Y)).Append(' ').Append(F(sample.Position.Z))
                     .Append(' ').Append(F(sample.Velocity.X)).Append(' ').Append(F(sample.Velocity.Y)).Append(' ').Append(F(sample.Velocity.Z))

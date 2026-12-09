@@ -23,9 +23,11 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
-// It also writes avatar-stand.txt and avatar-walk.txt (Q394): the harness
-// scenarios of those names at physics rate 0, the character's per-heartbeat
-// state, the query marker's synced pose and the terrain the avatar stands on.
+// It also writes avatar-stand.txt, avatar-walk.txt and
+// avatar-stand-up-inside.txt (Q394): the harness scenarios of those names at
+// physics rate 0, the character's per-heartbeat state, the query marker's
+// synced pose and the terrain the avatar stands on. The stand-up-inside
+// avatar arrives mid-run and its recording carries the heartbeats before it.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -244,6 +246,9 @@ static partial class RecordOracle
         string avatarWalk = AvatarWalkText();
         RejectMachinePaths(avatarWalk, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-walk.txt"), avatarWalk);
+        string avatarStandUpInside = AvatarStandUpInsideText();
+        RejectMachinePaths(avatarStandUpInside, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand-up-inside.txt"), avatarStandUpInside);
     }
 
 
