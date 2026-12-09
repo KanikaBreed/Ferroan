@@ -194,7 +194,7 @@ internal static partial class Program
     {
         var handles = exe.GetType().GetField("m_TimerHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(exe);
-        return ((System.Collections.ICollection)handles).Count;
+        return ((ICollection)handles).Count;
     }
 
     /// <summary>The min-delay wakes the scheduler has armed, one per script at most (TrackMinDelayWake).</summary>
@@ -202,7 +202,7 @@ internal static partial class Program
     {
         var handles = exe.GetType().GetField("m_MinDelayHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(exe);
-        return ((System.Collections.ICollection)handles).Count;
+        return ((ICollection)handles).Count;
     }
 
     /// <summary>
@@ -411,8 +411,8 @@ internal static partial class Program
         var latest = type.GetField("m_LatestSerial", flags)?.GetValue(loader) as System.Collections.IDictionary;
         sb.Append($" posted={(latest is not null && latest.Contains(item))}");
         sb.Append($" compilesOutstanding={type.GetField("m_CompilesOutstanding", flags)?.GetValue(loader)}");
-        sb.Append($" inFlight={(type.GetField("m_InFlight", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
-        sb.Append($" deferredByPrim={(type.GetField("m_DeferredByPrim", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
+        sb.Append($" inFlight={(type.GetField("m_InFlight", flags)?.GetValue(loader) as ICollection)?.Count ?? -1}");
+        sb.Append($" deferredByPrim={(type.GetField("m_DeferredByPrim", flags)?.GetValue(loader) as ICollection)?.Count ?? -1}");
         var wfce = type.GetMethod("WaitForCompileErrors", flags);
         object? outcome = wfce?.Invoke(loader, new object[] { item, TimeSpan.FromSeconds(3) });
         sb.Append(outcome is null
