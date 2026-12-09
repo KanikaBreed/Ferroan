@@ -39,37 +39,11 @@ pub(crate) fn ticks_to_seconds(ticks: i64) -> f64 {
     ticks as f64 / TICKS_PER_SECOND as f64
 }
 
-fn ticks_from_parts(secs: i64, nanos: u32) -> i64 {
-    secs.saturating_mul(TICKS_PER_SECOND)
-        .saturating_add((nanos as i64) / 100)
-}
-
-/// Read a date string the way the XML and notation parsers do.
-///
-/// The fraction in the text is kept (`.12` is 120 ms). It is not passed
-/// through `AddSeconds`, which would turn that same instant into 119 ms.
-pub(crate) fn parse_date(s: &str) -> i64 {
-    let s = s.trim();
-    if s.is_empty() {
-        return 0;
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return ticks_from_parts(dt.timestamp(), dt.timestamp_subsec_nanos());
-    }
-    // People API dates: "2010-04-16T21:34:02+00:00Z" (offset and Z).
-    if let Some(t) = s
-        .strip_suffix('Z')
-        .filter(|t| t.len() > 6 && matches!(t.as_bytes()[t.len() - 6], b'+' | b'-'))
-        && let Ok(dt) = DateTime::parse_from_rfc3339(t)
-    {
-        return ticks_from_parts(dt.timestamp(), dt.timestamp_subsec_nanos());
-    }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
-        let u = dt.and_utc();
-        return ticks_from_parts(u.timestamp(), u.timestamp_subsec_nanos());
-    }
-    0
-}
+/// `DateTime.TryParse` under en-US with the process in UTC, as ticks since
+/// the Unix epoch (see [`crate::date_parse`]).
+#[cfg(test)]
+pub(crate) use crate::date_parse::parse_date_text;
+pub(crate) use crate::date_parse::parse_date_within;
 
 /// `OSDDate.AsString`.
 pub(crate) fn format_date(ticks: i64) -> String {
@@ -207,6 +181,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dates_read_the_iso_forms_try_parse_reads() {
+        let at = |s: &str| parse_date_text(s);
+        assert_eq!(at("2020-01-02T03:04:05Z"), Some(15_779_342_450_000_000));
+        assert_eq!(at(" 2020-01-02 03:04:05 "), Some(15_779_342_450_000_000));
+        assert_eq!(at("2020-01-02"), Some(15_779_232_000_000_000));
+        assert_eq!(
+            at("2020-01-02T03:04:05.5+02:00"),
+            Some(15_779_270_455_000_000)
+        );
+        assert_eq!(
+            at("2020-01-02T03:04:05.1234567Z"),
+            Some(15_779_342_451_234_567)
+        );
+        assert_eq!(at("1970-01-01T00:00:00Z"), Some(0));
+        // Read by .NET (C# probe, 7 Dec 2026): more fraction digits round,
+        // a space allows one-digit time fields.
+        assert_eq!(
+            at("2020-01-02T03:04:05.12345678Z"),
+            Some(15_779_342_451_234_568)
+        );
+        assert_eq!(at("2020-01-02 3:4"), Some(15_779_342_400_000_000));
+        assert_eq!(at("2020-1-2T03:04:05Z"), Some(15_779_342_450_000_000));
+        for bad in [
+            "",
+            "bogus",
+            "2010-04-16T21:34:02+00:00Z",
+            "2020-13-01",
+            "2020-02-30",
+            "2020-01-02T24:00:00",
+            "2020-01-02T3:04:05.12Z",
+            "2020-01-02T03:4:05Z",
+            "2020-01-02T03Z",
+            "2020-01-02 003:04:05",
+        ] {
+            assert_eq!(at(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn general_format_matches_en_us_icu() {
         let cases: &[(u64, &str)] = &[
             (0x0000_0000_0000_0000, "0"),
@@ -275,7 +288,7 @@ mod tests {
             );
             assert_eq!(format_date(ticks), *text);
         }
-        let written = parse_date("2020-01-02T03:04:05.12Z");
+        let written = parse_date_text("2020-01-02T03:04:05.12Z").unwrap();
         assert_eq!(format_date(written), "2020-01-02T03:04:05.12Z");
         let collapsed = seconds_to_ticks(ticks_to_seconds(written));
         assert_ne!(written, collapsed);

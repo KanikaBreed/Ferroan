@@ -255,7 +255,8 @@ pub(crate) fn test_refusals(id: &str) -> u64 {
 }
 
 /// One lock for every test in this crate that counts a refusal it shares
-/// with another module, so the terrain and create-time counts do not race.
+/// with another module, so the terrain, create-time, mesh, extrusion and
+/// shape-cook counts do not race.
 #[cfg(test)]
 pub(crate) fn test_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
