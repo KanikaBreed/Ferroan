@@ -119,6 +119,7 @@ mod region_start;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod set_appearance;
 mod settings;
 mod sim_stats;
 mod store;
