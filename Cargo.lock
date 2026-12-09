@@ -470,6 +470,7 @@ name = "ferroan-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "ferroan-config",
  "ferroan-diag",
  "ferroan-llsd",
  "indexmap",
