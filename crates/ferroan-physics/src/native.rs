@@ -9122,6 +9122,7 @@ mod tests {
                     phantom: false,
                     physical: true,
                     convex: true,
+                    shape_none: false,
                     dynamics: Some(crate::PrimDynamics {
                         density,
                         gravity_modifier,
@@ -10463,6 +10464,7 @@ mod tests {
                         phantom: false,
                         physical: false,
                         convex: false,
+                        shape_none: false,
                         // The harness's `AddPart` gives a physical part density
                         // 1000; this one is static and carries none.
                         dynamics: None,
