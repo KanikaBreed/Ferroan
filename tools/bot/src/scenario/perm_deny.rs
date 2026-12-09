@@ -255,9 +255,11 @@ async fn exercise(
         .send(&allowed, true)
         .await
         .map_err(|error| error.to_string())?;
-    wait_terse(owner, other, seen.local_id, MOVED).await?;
-    watch.record("owner", &format!("terse at {MOVED:?}"));
-    watch.record("requester", &format!("terse at {MOVED:?}"));
+    // The recorded positions are the ones each circuit actually received,
+    // like every other step's entries, not the position the bot sent.
+    let (owner_at, other_at) = wait_terse(owner, other, seen.local_id, MOVED).await?;
+    watch.record("owner", &format!("terse at {}", rounded(owner_at)));
+    watch.record("requester", &format!("terse at {}", rounded(other_at)));
     Ok((alert, owner_item))
 }
 

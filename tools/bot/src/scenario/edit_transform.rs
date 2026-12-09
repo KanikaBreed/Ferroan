@@ -179,38 +179,54 @@ fn consider(session: &mut Session, known: &BTreeSet<Uuid>, slot: &mut Option<See
     }
 }
 
+/// Waits for a terse update at `position` on both circuits and returns the
+/// position each circuit actually received, so a trace records observed
+/// packets rather than what was sent.
 pub(super) async fn wait_terse(
     owner: &mut Session,
     other: &mut Session,
     local_id: u32,
     position: [f32; 3],
-) -> Result<(), String> {
+) -> Result<([f32; 3], [f32; 3]), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
-    let mut owner_seen = false;
-    let mut other_seen = false;
+    let mut owner_at: Option<[f32; 3]> = None;
+    let mut other_at: Option<[f32; 3]> = None;
     while Instant::now() < deadline {
         drive(owner, other).await?;
-        owner_seen |= terse_at(owner, local_id, position);
-        other_seen |= terse_at(other, local_id, position);
-        if owner_seen && other_seen {
-            return Ok(());
+        if owner_at.is_none() {
+            owner_at = terse_seen_at(owner, local_id, position);
+        }
+        if other_at.is_none() {
+            other_at = terse_seen_at(other, local_id, position);
+        }
+        if let (Some(owner_at), Some(other_at)) = (owner_at, other_at) {
+            return Ok((owner_at, other_at));
         }
     }
     Err(format!(
-        "the moved box was not a terse update at {position:?} on both circuits; owner {owner_seen}, observer {other_seen}"
+        "the moved box was not a terse update at {position:?} on both circuits; owner {}, observer {}",
+        owner_at.is_some(),
+        other_at.is_some()
     ))
 }
 
-pub(super) fn terse_at(session: &mut Session, local_id: u32, position: [f32; 3]) -> bool {
-    let mut found = false;
+/// The first terse of `local_id` at `position` the inbox carries, draining
+/// it like the wait before this function did.
+pub(super) fn terse_seen_at(
+    session: &mut Session,
+    local_id: u32,
+    position: [f32; 3],
+) -> Option<[f32; 3]> {
+    let mut seen = None;
     while let Some(packet) = session.poll_inbox() {
         for (id, avatar, place) in world::terse_in(&packet) {
-            if !avatar && id == local_id && near(place.to_array(), position, 0.05) {
-                found = true;
+            if seen.is_none() && !avatar && id == local_id && near(place.to_array(), position, 0.05)
+            {
+                seen = Some(place.to_array());
             }
         }
     }
-    found
+    seen
 }
 
 async fn wait_full(

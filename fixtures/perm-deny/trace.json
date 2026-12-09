@@ -28,12 +28,12 @@
     {
       "step": "owner-move",
       "circuit": "owner",
-      "event": "terse at [140.0, 130.0, 22.25]"
+      "event": "terse at [140, 130, 22.25]"
     },
     {
       "step": "owner-move",
       "circuit": "requester",
-      "event": "terse at [140.0, 130.0, 22.25]"
+      "event": "terse at [140, 130, 22.25]"
     }
   ],
   "inventory": [
