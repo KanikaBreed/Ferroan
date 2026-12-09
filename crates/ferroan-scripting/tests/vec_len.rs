@@ -373,6 +373,19 @@ fn a_region_start_sees_the_phlox_vec_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
+    // The drive's completed events ride to the sink beside the says, as one
+    // `Ran` note handed after them (P4.6): the start reported its own list
+    // and the sink is handed that same list, so a drive that dropped a code
+    // or altered one fails here instead of passing on silence. Nothing else
+    // may arrive in the window.
+    match rx.recv_timeout(SETTLE) {
+        Ok(RegionNote::Ran(ran)) => {
+            assert!(!ran.is_empty(), "the finished start ran no event");
+            assert_eq!(ran, start.ran, "the ran note is not the start's own list");
+        }
+        Ok(other) => panic!("the note after the says is not the ran trace: {other:?}"),
+        Err(error) => panic!("no ran note arrived: {error}"),
+    }
     if let Ok(note) = rx.recv_timeout(SETTLE) {
         panic!("a note arrived inside the settle window: {note:?}");
     }
