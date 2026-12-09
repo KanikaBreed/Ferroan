@@ -184,9 +184,9 @@ pub use mesh_cache::{
     same_asset, wants_mesh_asset,
 };
 pub use native::{
-    AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
-    PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim, ScenePrimShape,
-    SceneRayHit,
+    AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
+    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim,
+    ScenePrimShape, SceneRayHit, ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
