@@ -167,6 +167,32 @@ fn notice(group_id: &str, notice_id: &str, tmstamp: &str) -> NoticeData {
     }
 }
 
+/// How far before the clock phase 6 runs on its fresh notice is stamped, in
+/// days. Both delete-old windows are two weeks wide, so this leaves 46 days of
+/// margin on either side of the instant each side computes.
+const FRESH_NOTICE_DAYS: u64 = 60;
+
+/// Phase 6's fresh notice stamp: `FRESH_NOTICE_DAYS` before the clock this test
+/// runs on, as the unsigned seconds the `int unsigned` column holds.
+///
+/// An absolute literal is fresh only while the wall clock stays inside the range
+/// it assumed. `2000000000` is 2033-05-18, so a literal there would have made
+/// the phase's "the fresh notice survived both windows" assertions start failing
+/// in May 2033, and the old rows' literals (`1700000000`, `1600000000`) are old
+/// for as long as the clock moves forward and so need no such care. Deriving
+/// the stamp is also what the assertions mean: the plugin's window is `NOW() -
+/// INTERVAL 2 WEEK` in the server's clock and its notices window binds
+/// `(uint)Util.UnixTimeSinceEpoch()` minus the same interval, and this store's
+/// binds `SystemTime::now()` minus it, all three on this host's clock.
+fn fresh_notice_stamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the system clock is before the Unix epoch");
+    now.as_secs()
+        .saturating_sub(FRESH_NOTICE_DAYS.saturating_mul(24 * 60 * 60))
+        .to_string()
+}
+
 fn ban(group_id: &str, principal_id: &str, ban_time: &str) -> BanData {
     BanData {
         group_id: uuid(group_id),
@@ -1618,7 +1644,7 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
             .await
             .expect("store fresh invite")
     );
-    let fresh_notice = notice(G1, NOT3, "2000000000");
+    let fresh_notice = notice(G1, NOT3, &fresh_notice_stamp());
     assert!(
         store
             .store_notice(&fresh_notice)
@@ -1659,7 +1685,8 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
             .retrieve_notice(fresh_notice.notice_id)
             .await
             .expect("read fresh notice")
-            .is_some()
+            .is_some(),
+        "the fresh notice did not survive the plugin's window"
     );
 
     // Then Rust's own window over rows the plugin wrote.
@@ -1714,13 +1741,17 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
             .is_none(),
         "the plugin's old notice survived Rust's window"
     );
-    // The fresh rows are still there after both windows.
+    // The fresh rows are still there after both windows. The fresh invite
+    // carries the column's `CURRENT_TIMESTAMP` default, so it is stamped by the
+    // server at the moment this phase stores it and is inside neither window
+    // whatever the clock reads.
     assert!(
         store
             .retrieve_invitation(fresh_invite.invite_id)
             .await
-            .expect("read")
-            .is_some()
+            .expect("read the fresh invite")
+            .is_some(),
+        "the fresh invite did not survive Rust's window"
     );
     let got = csharp(
         oracle,
