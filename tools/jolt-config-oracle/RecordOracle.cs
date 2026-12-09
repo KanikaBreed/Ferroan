@@ -28,7 +28,12 @@
 // static support kinematic, and the step that then moves that body.
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
-// mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// mesh, and a two-hull linkset compound, and for each cell case the real
+// Build acceptance over the same rings (HullCellsOracle.cs).
+// It also writes prim-cells.txt: the hole two physical default-type prims
+// keep, the rays down them on the Static|Dynamic filter, the convex
+// contrast that fills the hole, and each actor's mass bits
+// (PrimCellsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -176,6 +181,7 @@ static partial class RecordOracle
         manifest.Append("camera-tip").Append('\n');
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
+        manifest.Append("prim-cells").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -247,6 +253,9 @@ static partial class RecordOracle
         string hullCells = HullCellsText();
         RejectMachinePaths(hullCells, reference);
         File.WriteAllText(Path.Combine(directory, "hull-cells.txt"), hullCells);
+        string primCells = PrimCellsText();
+        RejectMachinePaths(primCells, reference);
+        File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
     }
 
 
