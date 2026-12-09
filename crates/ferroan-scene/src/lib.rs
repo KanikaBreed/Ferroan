@@ -125,6 +125,7 @@ mod store;
 mod stored_scene;
 mod viewer_cache;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub mod take;
 pub mod terse;
 #[cfg(test)]
 mod test_store;
@@ -196,6 +197,10 @@ pub use settings::{
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
+};
+pub use take::{
+    ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
+    TakeInbox, TakeJob, plan_bundles,
 };
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;
