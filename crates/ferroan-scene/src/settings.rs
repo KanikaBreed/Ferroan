@@ -257,6 +257,43 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
     }))))
 }
 
+/// The store's read half: one region's stored row and spawn points exactly
+/// as they stand, with no `Scene.Init` terrain fill. A C# readback instance
+/// reads a row this way; the OAR settings fixture comparison uses it to
+/// check what a load wrote.
+pub(crate) async fn read_stored_settings(
+    pool: &Pool,
+    region: Uuid,
+) -> Result<Option<RegionSettings>, ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let wanted = region.as_hyphenated().to_string();
+    let Some(row) = sqlx::query(SETTINGS_SQL)
+        .bind(&wanted)
+        .fetch_optional(sqlite)
+        .await
+        .map_err(|error| ObjectError::Store(error.to_string()))?
+    else {
+        return Ok(None);
+    };
+    let settings = read_settings_row(&row, region)?;
+    let spawns = sqlx::query(SPAWN_SQL)
+        .bind(&wanted)
+        .bind(SPAWN_FETCH)
+        .fetch_all(sqlite)
+        .await
+        .map_err(|error| ObjectError::Store(error.to_string()))?;
+    let mut spawn_points = Vec::with_capacity(spawns.len());
+    for spawn in bound_spawns(spawns) {
+        spawn_points.push(read_spawn(&spawn)?);
+    }
+    Ok(Some(RegionSettings {
+        spawn_points,
+        ..settings
+    }))
+}
+
 const MYSQL_SETTINGS_SQL: &str = "\
 SELECT regionUUID AS region_uuid, block_terraform, block_fly, allow_damage, \
 restrict_pushing, allow_land_resell, allow_land_join_divide, block_show_in_search, \

@@ -806,6 +806,11 @@ impl DayCycle {
             sky_tracks: [None, None, None],
             water_frames: Vec::new(),
             sky_frames: Vec::new(),
+            // The C# `Name` is a plain field, null until `FromOSD` finds a
+            // `name` key; `None` is that null. The notation writer records a
+            // null name as the empty string: the Pin10 fixture stores the
+            // default cycle as `'name':''`, both for the seeded environment
+            // and for a parsed member without a `day_cycle`.
             name: None,
         }
     }
@@ -897,10 +902,10 @@ impl DayCycle {
         }
         let mut cycle = Map::new();
         cycle.insert("frames".to_owned(), Llsd::Map(frames));
-        // The C# records `OSDString(null)` here and the notation writer
-        // throws on it; the failure surfaces at serialization, so `None`
-        // stands in for the whole step.
-        cycle.insert("name".to_owned(), Llsd::String(self.name.clone()?));
+        // The C# `Name` is a plain field: its null — like an empty string —
+        // records as the empty string, which the Pin10 fixture shows for the
+        // default cycle.
+        cycle.insert("name".to_owned(), Llsd::String(self.name.clone().unwrap_or_default()));
         let mut tracks = Vec::with_capacity(5);
         tracks.push(track_array(&self.water_track));
         tracks.push(track_array(&self.sky_track0));
@@ -1035,9 +1040,10 @@ impl ViewerEnvironment {
         }
     }
 
-    /// `ToOSD` plus `SerializeLLSDNotationFull`. `None` is the
-    /// `NullReferenceException` a null day-cycle name raises in the notation
-    /// writer; every other value serializes.
+    /// `ToOSD` plus `SerializeLLSDNotationFull`. Every value serializes: the
+    /// C# day-cycle name is a plain field whose null the writer records as
+    /// the empty string (the Pin10 fixture stores `'name':''` for the
+    /// default cycle), so nothing on this path fails.
     pub fn to_osd_string(&self) -> Option<String> {
         let mut map = Map::new();
         map.insert("day_cycle".to_owned(), self.cycle.to_osd()?);
@@ -1365,7 +1371,7 @@ mod tests {
         // An empty or whitespace body deserializes to the undefined OSD
         // (verified against the pin's OpenMetaverse.dll): FromOSD keeps the
         // fresh defaults, so it is a valid environment, not a failure. Its
-        // null day-cycle name is what fails later, at serialization.
+        // null day-cycle name records as the empty string at serialization.
         for empty in ["", "   "] {
             let environment = ViewerEnvironment::from_osd_string(empty);
             assert_eq!(environment.as_ref().map(|a| a.version), Some(0));
@@ -1414,16 +1420,25 @@ mod tests {
     }
 
     #[test]
-    fn to_osd_string_fails_only_on_a_null_name() {
-        // A fresh environment has the null name; the notation writer's
-        // EscapeCharacter(null) throws, so the text is None.
+    fn to_osd_string_records_a_null_name_as_the_empty_string() {
+        // A fresh environment has the C# null name, and the notation writer
+        // records it as the empty string: the Pin10 fixture stores the
+        // seeded environment's cycle as `'name':''`, and a parsed member
+        // without a `day_cycle` stores the same shape.
         let environment = ViewerEnvironment::new();
-        assert!(environment.to_osd_string().is_none());
-        // A parsed member whose day_cycle carried a name serializes.
-        let text =
-            "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{},'tracks':[[],[],[],[],[]]}}";
-        let environment = ViewerEnvironment::from_osd_string(text);
-        assert_eq!(environment.map(|a| a.to_osd_string().is_some()), Some(true));
+        let text = environment
+            .to_osd_string()
+            .expect("the default environment serializes");
+        assert!(text.contains("'name':''"), "{text}");
+        // A parsed member whose day_cycle carried a name keeps it.
+        let named = ViewerEnvironment::from_osd_string(
+            "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{},'tracks':[[],[],[],[],[]]}}",
+        )
+        .expect("the named cycle parses");
+        assert!(named
+            .to_osd_string()
+            .expect("the named environment serializes")
+            .contains("'name':'n'"));
     }
 
     #[test]

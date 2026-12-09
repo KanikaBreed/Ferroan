@@ -44,7 +44,11 @@
 //! [`load_oar_settings`] keeps every `settings/` member a non-`--merge` load
 //! reaches — `oar.settings-bytes` bounds each kept member — then applies them
 //! in archive order the way `DearchiveRegion`'s settings branch does:
-//! `RegionSettingsSerializer.Deserialize` followed by `LoadRegionSettings`.
+//! `RegionSettingsSerializer.Deserialize` followed by `LoadRegionSettings`. A
+//! walk that completes runs the archive's tail for every scene a member
+//! resolved to; this loader models the settings-visible half of it —
+//! `LoadObjects`' last check zeroes a live telehub that no loaded object
+//! matched and clears its spawn points, with no save.
 //!
 //! The parser reproduces the reader sequence of `Deserialize` over the raw
 //! node stream, quirks included. `ReadStartElement` leaves the cursor after
@@ -218,7 +222,10 @@ pub enum OarEstateWrite {
 
 /// `DearchiveRegion`'s settings branch for one archive: keep every
 /// `settings/` member a non-merge load reaches, then apply them in archive
-/// order. `state.merge` skips the members entirely, as `--merge` does.
+/// order. `state.merge` skips the members entirely, as `--merge` does. A
+/// walk that completes runs the tail's settings-visible half: for each
+/// scene a member resolved to, a live telehub that no loaded object matched
+/// is zeroed and its spawn points cleared, with no save.
 pub async fn load_oar_settings(
     pool: &Pool,
     root: &SimulatorRegion,
@@ -253,6 +260,36 @@ pub async fn load_oar_settings(
         outcomes.push(outcome);
         if abort.is_some() {
             break;
+        }
+    }
+    // The DearchiveRegion tail: one context per scene any member resolved
+    // to, created at dispatch before the member ran, `--merge` included,
+    // and skipped only by a walk abort. The tail loads the scene's parcels
+    // and objects — none in an archive this loader keeps — and
+    // `LoadObjects`' last check then finds the live telehub missing when
+    // it is not the zero UUID: it logs a warning, zeroes the telehub and
+    // clears the spawn points, with no `Save`, so the stored row keeps
+    // what the member saved. The objects branch that could find a telehub
+    // among the loaded objects and skip the reset belongs to another item;
+    // a settings load matches C# for archives without objects.
+    if abort.is_none() {
+        let mut scenes: Vec<Uuid> = Vec::new();
+        for entry in &report.entries {
+            if let Some(scene) = entry.scene_id {
+                if !scenes.contains(&scene) {
+                    scenes.push(scene);
+                }
+            }
+        }
+        for scene in scenes {
+            // The caller seeds a live scene for every scene the walk can
+            // match; a missing entry cannot occur.
+            if let Some(live) = state.scenes.get_mut(&scene) {
+                if live.settings.telehub_object != Uuid::nil() {
+                    live.settings.telehub_object = Uuid::nil();
+                    live.settings.spawn_points.clear();
+                }
+            }
         }
     }
     if let Some(error) = abort {
@@ -1940,5 +1977,621 @@ mod tests {
         assert!(parse_uuid_ignoring_tail("").is_none());
         assert!(parse_uuid_ignoring_tail("garbage").is_none());
         assert!(parse_uuid_ignoring_tail("12345678-90ab-cdef-1234-567890abcdeg").is_none());
+    }
+
+    // ---- The Pin10 fixture observations ----
+    //
+    // `tools/oar-settings-oracle` runs the C# load over seeded scratch stores
+    // and records what the live object, the stored row, the environment row
+    // and the estate row become. This drives `load_oar_settings` over the same
+    // archive bytes and compares. The cache id is `UUID.Random()` on every
+    // load, so it folds to the recorded "changed from the seeded decoy"
+    // booleans instead of a value.
+
+    use crate::environment::{load_region_environment, store_region_environment};
+    use crate::estate_store::{link_region, load_estate};
+    use crate::settings::read_stored_settings;
+    use serde_json::{json, Value};
+
+    /// The estate tables the region-store fixture does not carry: the same
+    /// schema as the estate_store tests, minus the migrations, which the
+    /// fixture has its own of and only gains the `EstateStore` row.
+    const ESTATE_TABLES: &[&str] = &[
+        "CREATE TABLE estate_map (RegionID TEXT, EstateID INTEGER)",
+        "CREATE UNIQUE INDEX estate_map_region_id ON estate_map(RegionID)",
+        "CREATE TABLE estate_settings (
+            EstateID INTEGER PRIMARY KEY,
+            EstateName TEXT,
+            AllowLandmark INTEGER,
+            AllowParcelChanges INTEGER,
+            AllowSetHome INTEGER,
+            ParentEstateID INTEGER,
+            BillableFactor REAL,
+            PricePerMeter INTEGER,
+            RedirectGridX INTEGER,
+            RedirectGridY INTEGER,
+            UseGlobalTime INTEGER,
+            FixedSun INTEGER,
+            SunPosition REAL,
+            AllowVoice INTEGER,
+            AllowDirectTeleport INTEGER,
+            DenyAnonymous INTEGER,
+            DenyIdentified INTEGER,
+            DenyTransacted INTEGER,
+            AbuseEmailToEstateOwner INTEGER,
+            BlockDwell INTEGER,
+            EstateSkipScripts INTEGER,
+            ResetHomeOnTeleport INTEGER,
+            TaxFree INTEGER,
+            PublicAccess INTEGER,
+            AbuseEmail TEXT,
+            EstateOwner TEXT,
+            DenyMinors INTEGER,
+            AllowEnviromentOverride INTEGER
+        )",
+        "CREATE TABLE estate_managers (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estate_users (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estate_groups (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estate_allowed_experiences (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estate_key_experiences (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estate_blocked_experiences (EstateID INTEGER, uuid TEXT)",
+        "CREATE TABLE estateban (
+            EstateID INTEGER,
+            bannedUUID TEXT,
+            bannedIp TEXT,
+            bannedIpHostMask TEXT,
+            bannedNameMask TEXT,
+            banningUUID TEXT,
+            banTime INTEGER
+        )",
+    ];
+
+    /// One case's store: the region fixture copy plus the estate tables.
+    async fn settings_store() -> (ferroan_testkit::TempDir, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-oar-settings-fixture");
+        let path = dir.path().join("RegionStore.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/RegionStore.db");
+        std::fs::copy(&fixture, &path).unwrap();
+        let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let db = pool.sqlite().unwrap();
+        sqlx::query("INSERT INTO migrations (name, version) VALUES ('EstateStore', 13)")
+            .execute(db)
+            .await
+            .unwrap();
+        for statement in ESTATE_TABLES {
+            sqlx::query(statement).execute(db).await.unwrap();
+        }
+        (dir, pool)
+    }
+
+    fn header_only(path: &str, size: i32) -> Vec<u8> {
+        let mut header = vec![0u8; 512];
+        header[..path.len()].copy_from_slice(path.as_bytes());
+        let field = format!("{size:011o}");
+        header[124..135].copy_from_slice(field.as_bytes());
+        header[156] = b'0';
+        header
+    }
+
+    fn tar_member(path: &str, data: &[u8]) -> Vec<u8> {
+        let mut bytes = header_only(path, i32::try_from(data.len()).unwrap());
+        bytes.extend(data);
+        if !data.len().is_multiple_of(512) {
+            bytes.extend(vec![0u8; 512 - (data.len() % 512)]);
+        }
+        bytes
+    }
+
+    /// The oracle's decoy row: `DecoySettings()` over the same
+    /// `new RegionSettings()` base as [`fresh_settings`]. Every case checks
+    /// this mirror against the fixture's own seed dump.
+    fn decoy(region: Uuid) -> RegionSettings {
+        let mut settings = fresh_settings();
+        settings.region_id = region;
+        settings.agent_limit = 91;
+        settings.maturity = 3;
+        settings.object_bonus = 0.75;
+        settings.water_height = 25.0;
+        settings.terrain_start_heights[0] = 11.0;
+        settings.terrain_height_ranges[0] = 61.0;
+        settings.terrain_textures = [
+            "00000000-0000-0000-0000-0000000000e1",
+            "00000000-0000-0000-0000-0000000000e2",
+            "00000000-0000-0000-0000-0000000000e3",
+            "00000000-0000-0000-0000-0000000000e4",
+        ]
+        .map(|text| Uuid::parse_str(text).unwrap());
+        settings.terrain_pbr = [
+            "00000000-0000-0000-0000-0000000000e5",
+            "00000000-0000-0000-0000-0000000000e6",
+            "00000000-0000-0000-0000-0000000000e7",
+            "00000000-0000-0000-0000-0000000000e8",
+        ]
+        .map(|text| Uuid::parse_str(text).unwrap());
+        settings.telehub_object = Uuid::parse_str("00000000-0000-0000-0000-0000000000d2").unwrap();
+        settings.sandbox = true;
+        settings.god_block_search = true;
+        settings.casino = true;
+        settings.covenant_datetime = 1234567;
+        settings.cache_id = Some(Uuid::new_v4());
+        settings.spawn_points = vec![SpawnPoint {
+            yaw: 9.0,
+            pitch: 8.0,
+            distance: 7.0,
+        }];
+        settings
+    }
+
+    /// The oracle's seeded estate: `LoadEstateSettings(regionId, true)` creates
+    /// the first estate (id 101), then three fields are set before the store.
+    /// The fields the dump does not record keep plausible defaults; the row
+    /// comparison only reads the four it records.
+    fn seed_estate(region: Uuid) -> StoredEstate {
+        StoredEstate {
+            estate_id: 101,
+            regions: vec![region],
+            name: "seeded estate".to_owned(),
+            owner: Uuid::nil(),
+            abuse_email: String::new(),
+            parent_estate_id: 0,
+            price_per_meter: 0,
+            redirect_grid_x: 0,
+            redirect_grid_y: 0,
+            billable_factor: 1.0,
+            sun_position: 0.0,
+            allow_landmark: true,
+            allow_parcel_changes: true,
+            allow_set_home: true,
+            use_global_time: false,
+            fixed_sun: false,
+            allow_voice: true,
+            allow_direct_teleport: false,
+            deny_anonymous: false,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: true,
+            deny_minors: false,
+            allow_environment_override: false,
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// The oracle's `SettingsDump`, key for key. The sun fields are the inert
+    /// getters' constants, as C# dumps them. One insert per key: a single
+    /// `json!` of this width exceeds the macro recursion limit.
+    #[allow(clippy::too_many_lines)]
+    fn settings_json(settings: &RegionSettings) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("regionUuid".into(), json!(settings.region_id.to_string()));
+        map.insert("agentLimit".into(), json!(settings.agent_limit));
+        map.insert("allowDamage".into(), json!(settings.allow_damage));
+        map.insert("allowLandJoinDivide".into(), json!(settings.allow_land_join_divide));
+        map.insert("allowLandResell".into(), json!(settings.allow_land_resell));
+        map.insert("blockFly".into(), json!(settings.block_fly));
+        map.insert("blockLandShowInSearch".into(), json!(settings.block_show_in_search));
+        map.insert("blockTerraform".into(), json!(settings.block_terraform));
+        map.insert("disableCollisions".into(), json!(settings.disable_collisions));
+        map.insert("disablePhysics".into(), json!(settings.disable_physics));
+        map.insert("disableScripts".into(), json!(settings.disable_scripts));
+        map.insert("maturity".into(), json!(settings.maturity));
+        map.insert("restrictPushing".into(), json!(settings.restrict_pushing));
+        map.insert("objectBonus".into(), json!(settings.object_bonus));
+        map.insert("elevation1Sw".into(), json!(settings.terrain_start_heights[0]));
+        map.insert("elevation1Nw".into(), json!(settings.terrain_start_heights[1]));
+        map.insert("elevation1Se".into(), json!(settings.terrain_start_heights[2]));
+        map.insert("elevation1Ne".into(), json!(settings.terrain_start_heights[3]));
+        map.insert("elevation2Sw".into(), json!(settings.terrain_height_ranges[0]));
+        map.insert("elevation2Nw".into(), json!(settings.terrain_height_ranges[1]));
+        map.insert("elevation2Se".into(), json!(settings.terrain_height_ranges[2]));
+        map.insert("elevation2Ne".into(), json!(settings.terrain_height_ranges[3]));
+        map.insert("waterHeight".into(), json!(settings.water_height));
+        map.insert("terrainRaiseLimit".into(), json!(settings.terrain_raise_limit));
+        map.insert("terrainLowerLimit".into(), json!(settings.terrain_lower_limit));
+        map.insert("useEstateSun".into(), json!(settings.use_estate_sun));
+        map.insert("sandbox".into(), json!(settings.sandbox));
+        map.insert("fixedSun".into(), json!(settings.fixed_sun));
+        map.insert("sunPosition".into(), json!(settings.sun_position));
+        map.insert(
+            "telehubObject".into(),
+            json!(settings.telehub_object.to_string()),
+        );
+        map.insert("terrainTexture1".into(), json!(settings.terrain_textures[0].to_string()));
+        map.insert("terrainTexture2".into(), json!(settings.terrain_textures[1].to_string()));
+        map.insert("terrainTexture3".into(), json!(settings.terrain_textures[2].to_string()));
+        map.insert("terrainTexture4".into(), json!(settings.terrain_textures[3].to_string()));
+        map.insert("terrainPbr1".into(), json!(settings.terrain_pbr[0].to_string()));
+        map.insert("terrainPbr2".into(), json!(settings.terrain_pbr[1].to_string()));
+        map.insert("terrainPbr3".into(), json!(settings.terrain_pbr[2].to_string()));
+        map.insert("terrainPbr4".into(), json!(settings.terrain_pbr[3].to_string()));
+        map.insert("covenant".into(), json!(settings.covenant.to_string()));
+        map.insert("covenantChangedDateTime".into(), json!(settings.covenant_datetime));
+        map.insert("terrainImageId".into(), json!(settings.map_tile_id.to_string()));
+        map.insert("parcelImageId".into(), json!(settings.parcel_tile_id.to_string()));
+        map.insert("godBlockSearch".into(), json!(settings.god_block_search));
+        map.insert("casino".into(), json!(settings.casino));
+        map.insert(
+            "loadedCreationDateTime".into(),
+            json!(settings.loaded_creation_datetime),
+        );
+        map.insert(
+            "loadedCreationId".into(),
+            json!(settings.loaded_creation_id),
+        );
+        map.insert(
+            "spawnPoints".into(),
+            json!(settings
+                .spawn_points
+                .iter()
+                .map(|point| {
+                    json!({
+                        "yaw": f64::from(point.yaw),
+                        "pitch": f64::from(point.pitch),
+                        "distance": f64::from(point.distance),
+                    })
+                })
+                .collect::<Vec<_>>()),
+        );
+        Value::Object(map)
+    }
+
+    /// The oracle's `EstateDump`: the four recorded estate fields.
+    fn estate_json(estate: &StoredEstate) -> Value {
+        json!({
+            "estateId": estate.estate_id,
+            "name": estate.name,
+            "allowDirectTeleport": estate.allow_direct_teleport,
+            "allowEnvironmentOverride": estate.allow_environment_override,
+        })
+    }
+
+    /// C#'s `LoadedCreationID` is a null string until the copy list sets it,
+    /// and the SQLite settings table has no column for it — the boundary
+    /// [`crate::settings`] records: a missing or NULL cell loads as the empty
+    /// string here. Fold the fixture's nulls so the comparison covers the
+    /// fields where both models agree; the copy list itself always writes a
+    /// real id, which both models carry.
+    fn fold_loaded_creation_id(value: &mut Value) {
+        if let Some(object) = value.as_object_mut() {
+            if let Some(field) = object.get_mut("loadedCreationId") {
+                if field.is_null() {
+                    *field = json!("");
+                }
+            }
+        }
+    }
+
+    /// A recursive compare that treats numbers as numbers: the fixture holds
+    /// C# `float` fields in their shortest round-trip form and Rust widens
+    /// them to f64, so `9` and `9.0` must compare equal.
+    fn assert_same(actual: &Value, expected: &Value, path: &str) {
+        match (actual, expected) {
+            (Value::Number(one), Value::Number(other)) => {
+                let (one, other) = (one.as_f64().unwrap(), other.as_f64().unwrap());
+                assert!(
+                    one == other || (one.is_nan() && other.is_nan()),
+                    "{path}: {actual} != {expected}"
+                );
+            }
+            (Value::Array(one), Value::Array(other)) => {
+                assert_eq!(one.len(), other.len(), "{path}: length differs");
+                for (index, (a, b)) in one.iter().zip(other).enumerate() {
+                    assert_same(a, b, &format!("{path}[{index}]"));
+                }
+            }
+            (Value::Object(one), Value::Object(other)) => {
+                assert_eq!(one.len(), other.len(), "{path}: key count differs");
+                for (key, value) in one {
+                    let expected_value =
+                        other.get(key).unwrap_or_else(|| panic!("{path}: missing key {key}"));
+                    assert_same(value, expected_value, &format!("{path}.{key}"));
+                }
+            }
+            _ => assert_eq!(actual, expected, "{path}"),
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn pin10_settings_loads_match_the_recorded_observations() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../../fixtures/oar-settings/load.json"))
+                .unwrap();
+        let references = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/REFERENCES.md"),
+        )
+        .unwrap();
+        let revision = document["revision"].as_str().unwrap();
+        assert!(
+            references.contains(&format!("`{revision}`")),
+            "{revision} missing from REFERENCES.md"
+        );
+        let cases = document["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20, "only {} cases", cases.len());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let seed = &case["seed"];
+            let post = &case["post"];
+            let region =
+                Uuid::parse_str(seed["settings"]["regionUuid"].as_str().unwrap()).unwrap();
+            let at = |what: &str| format!("{name}: {what}");
+
+            let (_dir, pool) = settings_store().await;
+
+            // Seed the way the oracle does: the decoy row, the environment row
+            // and the created estate.
+            let decoy = decoy(region);
+            let mut expected = seed["settings"].clone();
+            fold_loaded_creation_id(&mut expected);
+            assert_same(&settings_json(&decoy), &expected, &at("seed decoy"));
+            store_region_settings(&pool, &decoy).await.unwrap();
+            let env_seed = seed["environment"].as_str();
+            if let Some(text) = env_seed {
+                store_region_environment(&pool, region, text).await.unwrap();
+            }
+            let seeded_estate = seed["estate"].as_bool().unwrap();
+            let mut estate_seed = None;
+            if seeded_estate {
+                let estate = seed_estate(region);
+                let db = pool.sqlite().unwrap();
+                sqlx::query("INSERT INTO estate_settings (EstateID) VALUES (?1)")
+                    .bind(i64::from(estate.estate_id))
+                    .execute(db)
+                    .await
+                    .unwrap();
+                write_estate(&pool, &estate).await.unwrap();
+                link_region(&pool, region, estate.estate_id).await.unwrap();
+                estate_seed = Some(estate);
+            }
+
+            let mut state = OarSettings::default();
+            state.merge = case["merge"].as_bool().unwrap();
+            state.scenes.insert(
+                region,
+                OarSceneSettings {
+                    settings: decoy.clone(),
+                    estate: estate_seed,
+                    environment_version: seed["envVersion"].as_i64().unwrap() as i32,
+                },
+            );
+
+            // The same archive bytes the C# loader read: control first, then
+            // the members, then the two zero blocks the writer appends.
+            let root = SimulatorRegion {
+                id: region,
+                loc_x: 0,
+                loc_y: 0,
+            };
+            let mut bytes =
+                tar_member("archive.xml", case["control"].as_str().unwrap().as_bytes());
+            for member in case["members"].as_array().unwrap() {
+                let body: Vec<u8> = match member["text"].as_str() {
+                    Some(text) => text.as_bytes().to_vec(),
+                    None => member["bytes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|byte| byte.as_u64().unwrap() as u8)
+                        .collect(),
+                };
+                bytes.extend(tar_member(member["path"].as_str().unwrap(), &body));
+            }
+            bytes.extend(vec![0u8; 1024]);
+
+            let load =
+                load_oar_settings(&pool, &root, &[root], &bytes, OarSource::TarNoSeek, &mut state)
+                    .await;
+
+            // Nothing escaped the C# walk, and the walk's own outcome matches.
+            assert!(
+                post["threw"].is_null(),
+                "{}: the C# walk threw {post}",
+                at("no escape")
+            );
+            assert_eq!(
+                load.report.error.is_some(),
+                post["abortLogged"].as_bool().unwrap(),
+                "{}: abort",
+                at("walk")
+            );
+            assert_eq!(
+                load.report.error.is_none(),
+                post["completedLogged"].as_bool().unwrap(),
+                "{}: completion",
+                at("walk")
+            );
+            let members = case["members"].as_array().unwrap();
+            assert_eq!(
+                load.outcomes.len(),
+                if state.merge { 0 } else { members.len() },
+                "{}: outcome count",
+                at("walk")
+            );
+            assert_eq!(
+                load.outcomes
+                    .iter()
+                    .any(|outcome| outcome.parse_error.is_some()),
+                post["parseLogged"].as_bool().unwrap(),
+                "{}: parse failure",
+                at("walk")
+            );
+            // The tail ran for every scene any member resolved to, and the
+            // object clear only on a non-merge load. The telehub reset the
+            // tail's LoadObjects performs shows up in the memory dump below.
+            let contexts = load.report.entries.iter().any(|entry| entry.scene_id.is_some());
+            assert_eq!(
+                contexts,
+                post["tailLogged"].as_bool().unwrap(),
+                "{}: tail",
+                at("walk")
+            );
+            assert_eq!(
+                contexts && !state.merge,
+                post["clearingLogged"].as_bool().unwrap(),
+                "{}: clearing",
+                at("walk")
+            );
+
+            // One handshake per viewer per applied member.
+            let applied = load.outcomes.iter().filter(|outcome| outcome.applied).count();
+            let handshakes = post["handshakes"].as_array().unwrap();
+            assert_eq!(handshakes.len(), 2, "{}: viewers", at("handshake"));
+            assert_eq!(
+                handshakes[0], handshakes[1],
+                "{}: viewers disagree",
+                at("handshake")
+            );
+            assert_eq!(
+                handshakes[0].as_u64().unwrap(),
+                applied as u64,
+                "{}: count",
+                at("handshake")
+            );
+            assert_eq!(
+                load.outcomes
+                    .iter()
+                    .filter(|outcome| outcome.handshake)
+                    .count(),
+                applied,
+                "{}: flags",
+                at("handshake")
+            );
+
+            // The live object and the stored row, field by field.
+            let live = &state.scenes[&region].settings;
+            let mut expected = post["memory"].clone();
+            fold_loaded_creation_id(&mut expected);
+            assert_same(&settings_json(live), &expected, &at("memory"));
+            // The stored row as the C# readback instance reads it: the store's
+            // raw row, without the `Scene.Init` terrain fill that
+            // `open_region_settings` applies.
+            let stored = read_stored_settings(&pool, region)
+                .await
+                .unwrap()
+                .unwrap_or_else(|| panic!("{}", at("stored row missing")));
+            let mut expected = post["stored"].clone();
+            fold_loaded_creation_id(&mut expected);
+            assert_same(&settings_json(&stored), &expected, &at("stored"));
+            assert_eq!(
+                live.cache_id != decoy.cache_id,
+                post["memoryCacheIdChanged"].as_bool().unwrap(),
+                "{}: memory cache id",
+                at("cache")
+            );
+            assert_eq!(
+                stored.cache_id != decoy.cache_id,
+                post["storedCacheIdChanged"].as_bool().unwrap(),
+                "{}: stored cache id",
+                at("cache")
+            );
+
+            // The environment row: text, version and removal.
+            let env_row = load_region_environment(&pool, region).await.unwrap();
+            assert_eq!(
+                env_row,
+                post["environmentRow"].as_str().unwrap_or(""),
+                "{}: environment row",
+                at("environment")
+            );
+            let last_environment = load
+                .outcomes
+                .iter()
+                .filter_map(|outcome| outcome.environment.as_ref())
+                .last();
+            match (post["environmentRow"].as_str(), last_environment) {
+                (Some(text), Some(environment)) => {
+                    assert_eq!(
+                        environment.stored.as_deref(),
+                        Some(text),
+                        "{}: written text",
+                        at("environment")
+                    );
+                    assert!(
+                        environment.error.is_none(),
+                        "{}: store error {:?}",
+                        at("environment"),
+                        environment.error
+                    );
+                }
+                (Some(text), None) => {
+                    // Nothing stored an environment: the seeded row stands.
+                    assert_eq!(
+                        text,
+                        env_seed.unwrap(),
+                        "{}: seeded row stands",
+                        at("environment")
+                    );
+                }
+                (None, Some(environment)) => {
+                    assert!(environment.removed, "{}: removal", at("environment"));
+                    assert_eq!(environment.version, -1, "{}: version", at("environment"));
+                    assert!(
+                        post["regionEnvironmentVersion"].is_null(),
+                        "{}: version dump",
+                        at("environment")
+                    );
+                }
+                (None, None) => panic!("{}: no environment anywhere", at("environment")),
+            }
+            // The counter the next load continues from: the recorded version
+            // while an environment stands, -1 once the row is removed.
+            let version = state.scenes[&region].environment_version;
+            match post["regionEnvironmentVersion"].as_i64() {
+                Some(recorded) => {
+                    assert_eq!(version as i64, recorded, "{}: counter", at("environment"))
+                }
+                None => assert_eq!(version, -1, "{}: counter", at("environment")),
+            }
+
+            // The estate row and the in-memory merge. Without a seeded estate
+            // there is no row to read and no in-memory object: C# merges into
+            // a default it then fails to store, the recorded `Skipped`.
+            let estate_row = load_estate(&pool, region).await.unwrap();
+            if seeded_estate {
+                let row = estate_row.unwrap_or_else(|| panic!("{}", at("seeded estate gone")));
+                assert_same(&estate_json(&row), &post["estateRow"], &at("estate row"));
+                let memory = state.scenes[&region].estate.as_ref().unwrap();
+                assert_eq!(
+                    memory.allow_direct_teleport,
+                    post["memoryEstate"]["allowDirectTeleport"].as_bool().unwrap(),
+                    "{}: memory teleport",
+                    at("estate")
+                );
+                assert_eq!(
+                    memory.allow_environment_override,
+                    post["memoryEstate"]["allowEnvironmentOverride"].as_bool().unwrap(),
+                    "{}: memory override",
+                    at("estate")
+                );
+                for outcome in &load.outcomes {
+                    if let Some(write) = &outcome.estate {
+                        assert!(
+                            matches!(write, OarEstateWrite::Written),
+                            "{}: estate write {write:?}",
+                            at("estate")
+                        );
+                    }
+                }
+            } else {
+                assert!(estate_row.is_none(), "{}: unexpected estate row", at("estate"));
+            }
+
+            pool.close().await;
+        }
     }
 }

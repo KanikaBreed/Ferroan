@@ -28,6 +28,7 @@
 //   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
 //     (RegionLoaded, StoreOnRegion)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (StoreOnRegion recorded at 7dbaf74dd6d4c520d31875b7e37a31fade29323a)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -550,8 +551,10 @@ pub struct StoreOnRegionOutcome {
 /// keeps whatever it reached before the throw. A null environment removes
 /// the row and resets the counter to -1, but only once the removal
 /// succeeded. A stored environment increments the counter first, writes the
-/// environment's `version` into it, and serializes to notation; a null
-/// day-cycle name fails there, before any write.
+/// environment's `version` into it, and serializes to notation. No parsed
+/// state fails that serialization — the null day-cycle name records as the
+/// empty string (Pin10 fixture) — so [`EnvironmentError::Serialize`] stays a
+/// defensive variant.
 pub async fn store_on_region(
     pool: &Pool,
     region: Uuid,
