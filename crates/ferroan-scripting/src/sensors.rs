@@ -120,18 +120,23 @@ mod tests {
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let text = include_str!("../../../fixtures/script-oracle/sensors.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/sensors.lsl");
 
         // The digest covers the whole recording set — default, flood, strings,
         // overflow, reset, permissions, int, int-kill, parsestring2list,
-        // mindelay, timers and sensors, joined in that order — and the run is
-        // of this script.
+        // mindelay, timers, vec and the three json recordings, and sensors,
+        // joined in that order — and the run is of this script.
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{text}"
                 )
                 .as_bytes()
             ),

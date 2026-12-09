@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The script oracle (P4.19, extended by P4.F1.7, the F1.2 family, P4.F2.8,
-// P4.19f, P4.19b and P4.19d). A real Phlox engine on a Tranquillity test scene, through the pin's
+// The script oracle (P4.19, extended by P4.F1.7, the F1.2 and F1.3 families,
+// P4.F2.6, P4.F2.8, P4.19f, P4.19b and P4.19d). A real Phlox engine on a
+// Tranquillity test scene, through the pin's
 // Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork pumped by hand.
-// It records twelve runs:
+// It records sixteen runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -80,6 +81,21 @@
 //                    the interval, the armed wake, the queued event and the timer
 //                    handles are read from the engine's own state, not written
 //                    from the recorder's constants.
+//   vec.txt          P4.F1.3's vector cases (Q337, the ll half): llVecMag,
+//                    llVecNorm and llVecDist, one llSay line per case, the case
+//                    name and the answer in the exact text of the script's own
+//                    F and V functions (sign, 24-bit significand, power of two).
+//                    vec.lsl is the script and vec-cases.txt the name and
+//                    expression of every line.
+//   json.txt         P4.F2.6's JSON getter cases (Q360): one llSay line per case,
+//                    in the order the script says them. The Rust compare in
+//                    crates/ferroan-scripting/src/json.rs mirrors the same table.
+//   json-lone-surrogate-get.txt
+//                    P4.F2.6: llJsonGetValue of a string holding a lone \ud800
+//                    escape. The script dies; the shout, the stopped state and the
+//                    terminated reason are recorded.
+//   json-lone-surrogate-list.txt
+//                    P4.F2.6: the same string through llJson2List.
 //   sensors.txt      P4.19d's sensors: llSensorRepeat holds one repeater in the
 //                    plugin and a re-arm replaces it, a rate of 0 removes it,
 //                    and the repeat's own sweep posts sensor with one detect
@@ -101,8 +117,9 @@
 // The runs execute under the server's culture, en-US (Culture.cs 84), which
 // llToUpper and llToLower read. digest.txt is SHA-256 of default.txt, flood.txt,
 // strings.txt, overflow.txt, reset.txt, permissions.txt, int.txt, int-kill.txt,
-// parsestring2list.txt, mindelay.txt, timers.txt and sensors.txt joined, in
-// that order.
+// parsestring2list.txt, mindelay.txt, timers.txt, vec.txt, json.txt,
+// json-lone-surrogate-get.txt, json-lone-surrogate-list.txt and sensors.txt
+// joined, in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -422,6 +439,117 @@ internal static class Program
         + "    }\n"
         + "}\n";
 
+    // ── Exact float text (P4.F1.3 onward) ─────────────────────────────────────
+
+    // (string)(float) says six decimals, so an answer one ulp off the pin's
+    // reads the same. The float rows' scripts say their answers through these
+    // two functions instead: F writes a float as its sign, its 24-bit
+    // significand and its power of two ("+10485760p-21" is 5.0), as +0 or -0,
+    // as +inf or -inf, or as nan; V writes a vector as three of those. Every
+    // step is exact on both engines: halving a value at or above 2 and
+    // doubling one below 1 lose no bit, and the significand is an integer
+    // below 2^24. The sign of a zero is read with llAtan2(0.0, f), which is pi
+    // for -0 and 0 for +0, because a negative zero compares equal to zero.
+    private const string ExactText =
+        "string F(float f)\n{\n"
+        + "    if (f != f) return \"nan\";\n"
+        + "    string s = \"+\";\n"
+        + "    if (f < 0.0)\n    {\n        s = \"-\";\n        f = -f;\n    }\n"
+        + "    else if (f == 0.0)\n    {\n"
+        + "        if (llAtan2(0.0, f) > 1.0) s = \"-\";\n"
+        + "        return s + \"0\";\n    }\n"
+        + "    if (f - f != 0.0) return s + \"inf\";\n"
+        + "    integer e = 0;\n"
+        + "    while (f >= 2.0)\n    {\n        f = f / 2.0;\n        e = e + 1;\n    }\n"
+        + "    while (f < 1.0)\n    {\n        f = f * 2.0;\n        e = e - 1;\n    }\n"
+        + "    return s + (string)((integer)(f * 8388608.0)) + \"p\" + (string)(e - 23);\n}\n\n"
+        + "string V(vector v)\n{\n"
+        + "    return \"<\" + F(v.x) + \",\" + F(v.y) + \",\" + F(v.z) + \">\";\n}\n\n";
+
+    /// <summary>A said-case script: <see cref="ExactText"/>, then one llSay line per case, in list order.</summary>
+    private static string ExactScript((string Name, string Expr)[] cases)
+    {
+        var sb = new StringBuilder(ExactText);
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        foreach (var (name, expr) in cases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + ").Append(expr).Append(");\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>The case name and expression of every said line, tab separated.</summary>
+    private static string CasesText((string Name, string Expr)[] cases)
+    {
+        var sb = new StringBuilder();
+        foreach (var (name, expr) in cases)
+        {
+            sb.Append(name).Append('\t').Append(expr).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    // ── Vector length, normalization and distance (P4.F1.3) ──────────────────
+
+    // The P4.F1.3 cases (Q337): llVecMag, llVecNorm and llVecDist
+    // (LSLSystemAPI.cs 1385-1387), one-line calls into OpenMetaverse's Vector3
+    // (libopenmetaverse a3596616c1, Vector3.cs 194-204, 717-730, 816-846).
+    // On this x64 host Length and Normalize take their SSE4.1 paths. The cases
+    // pin what those paths do to the last bit: the DPPS dot product
+    // (vecmag_rounding is one ulp under the double-precision length),
+    // Normalize dividing by the root rather than multiplying by its
+    // reciprocal (vecnorm_divide differs between the two in two lanes), its
+    // 1e-6f cut-off on either side, a NaN component answering the zero
+    // vector, an infinite one answering NaN in its own lane, an overflowing
+    // dot product answering zeros, float overflow and underflow of the
+    // squares, and a negative zero kept through the division. NaN and the
+    // infinities are made at run time (TB253), and so is the negative zero:
+    // -1.0 * llSqrt(0.0), because the pin's constant pool gives every 0.0
+    // literal one sign.
+    private const string Nan = "llSqrt(-1.0)";
+    private const string Inf = "llPow(0.0,-1.0)";
+    private const string NegZero = "(-1.0 * llSqrt(0.0))";
+
+    private static readonly (string Name, string Expr)[] VecCases =
+    {
+        ("vecmag_zero", "F(llVecMag(<0.0,0.0,0.0>))"),
+        ("vecmag_345", "F(llVecMag(<3.0,4.0,0.0>))"),
+        ("vecmag_123", "F(llVecMag(<1.0,2.0,3.0>))"),
+        ("vecmag_neg", "F(llVecMag(<-1.5,2.25,-3.125>))"),
+        ("vecmag_fraction", "F(llVecMag(<0.1,0.2,0.3>))"),
+        ("vecmag_rounding", "F(llVecMag(<9.12,8.96,-8.87>))"),
+        ("vecmag_underflow", "F(llVecMag(<1.0e-20,0.0,0.0>))"),
+        ("vecmag_overflow", "F(llVecMag(<3.0e38,3.0e38,0.0>))"),
+        ("vecmag_big", "F(llVecMag(<1.0e19,1.0e19,1.0e19>))"),
+        ("vecmag_nan", "F(llVecMag(<" + Nan + ",0.0,0.0>))"),
+        ("vecmag_inf", "F(llVecMag(<" + Inf + ",1.0,0.0>))"),
+        ("vecmag_neg_inf", "F(llVecMag(<0.0,0.0 - " + Inf + ",0.0>))"),
+        ("vecnorm_zero", "V(llVecNorm(<0.0,0.0,0.0>))"),
+        ("vecnorm_unit", "V(llVecNorm(<1.0,0.0,0.0>))"),
+        ("vecnorm_123", "V(llVecNorm(<1.0,2.0,3.0>))"),
+        ("vecnorm_neg", "V(llVecNorm(<-3.0,4.0,-12.0>))"),
+        ("vecnorm_fraction", "V(llVecNorm(<0.1,0.2,0.3>))"),
+        ("vecnorm_divide", "V(llVecNorm(<3.03,5.77,-8.12>))"),
+        ("vecnorm_cutoff_below", "V(llVecNorm(<0.0009,0.0,0.0>))"),
+        ("vecnorm_cutoff_at", "V(llVecNorm(<0.001,0.0,0.0>))"),
+        ("vecnorm_cutoff_above", "V(llVecNorm(<0.0011,0.0,0.0>))"),
+        ("vecnorm_small_spread", "V(llVecNorm(<0.0006,0.0006,0.0006>))"),
+        ("vecnorm_nan", "V(llVecNorm(<" + Nan + ",1.0,0.0>))"),
+        ("vecnorm_inf", "V(llVecNorm(<" + Inf + ",1.0,0.0>))"),
+        ("vecnorm_overflow", "V(llVecNorm(<3.0e38,3.0e38,0.0>))"),
+        ("vecnorm_neg_zero", "V(llVecNorm(<" + NegZero + ",2.0,0.0>))"),
+        ("vecdist_same", "F(llVecDist(<1.0,2.0,3.0>,<1.0,2.0,3.0>))"),
+        ("vecdist_345", "F(llVecDist(<0.0,0.0,0.0>,<3.0,4.0,0.0>))"),
+        ("vecdist_123", "F(llVecDist(<1.0,2.0,3.0>,<4.0,6.0,8.0>))"),
+        ("vecdist_fraction", "F(llVecDist(<0.1,0.2,0.3>,<-0.4,0.5,1.7>))"),
+        ("vecdist_cancel", "F(llVecDist(<16777216.0,0.0,0.0>,<16777215.0,0.0,0.0>))"),
+        ("vecdist_overflow", "F(llVecDist(<2.0e19,0.0,0.0>,<0.0,0.0,0.0>))"),
+        ("vecdist_huge", "F(llVecDist(<3.0e38,0.0,0.0>,<-3.0e38,0.0,0.0>))"),
+        ("vecdist_nan", "F(llVecDist(<" + Nan + ",0.0,0.0>,<0.0,0.0,0.0>))"),
+        ("vecdist_inf", "F(llVecDist(<" + Inf + ",0.0,0.0>,<1.0,0.0,0.0>))"),
+    };
+
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
     // exactly 64; then on_rez, touch_start and timer go on past it.
@@ -697,6 +825,138 @@ internal static class Program
 
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
+    // P4.F2.6 (Q360). Each case says one line on channel 0, in this order; the
+    // Rust compare in crates/ferroan-scripting/src/json.rs mirrors the table.
+    // Tags: g llJsonGetValue, t llJsonValueType, d the depth cases, j
+    // llJson2List. The constants are the pin's: U+FDD0 invalid, U+FDD1 object,
+    // U+FDD2 array, U+FDD3 number, U+FDD4 string, U+FDD5 null, U+FDD6 true,
+    // U+FDD7 false (LSLSystemAPI.cs 17875-17882).
+    private static readonly string JsonScript = """
+        // JSON getters (P4.F2.6, Q360). One llSay line per case, in order.
+        // The helpers are top-level functions and each loop variable is
+        // declared before its for: Phlox's grammar takes event definitions
+        // only in a state block, and a for-init is an expression, not a
+        // declaration (grammar/LSL.g: stateBlockContent, funcDef, forStmt).
+
+        // A document with d nested arrays around 1.
+        string deep(integer d)
+        {
+            string s = "1";
+            integer i;
+            for (i = 0; i < d; i++)
+            {
+                s = "[" + s + "]";
+            }
+            return s;
+        }
+
+        // A specifier list of n integer zeros.
+        list zeros(integer n)
+        {
+            list s = [];
+            integer i;
+            for (i = 0; i < n; i++)
+            {
+                s = s + [0];
+            }
+            return s;
+        }
+
+        // A list as text: n<length>, then " <type>:<value>" per element.
+        // The type is llGetListEntryType (1 integer, 2 float, 3 string);
+        // the value is llList2String, six digits for a float.
+        string show(list v)
+        {
+            integer n = llGetListLength(v);
+            string s = "n" + (string)n;
+            integer i;
+            for (i = 0; i < n; i++)
+            {
+                s = s + " " + (string)llGetListEntryType(v, i) + ":" + llList2String(v, i);
+            }
+            return s;
+        }
+
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "g01 " + llJsonGetValue("true", []));
+                llSay(0, "g02 " + llJsonGetValue("{\"greeting\": \"hello\"}", ["greeting"]));
+                llSay(0, "g03 " + llJsonGetValue("[10, 20, 30]", [1]));
+                llSay(0, "g04 " + llJsonGetValue("{ \"a\" : {\"b\" : 1} }", ["a"]));
+                llSay(0, "g05 " + llJsonGetValue("[10, 20.50, 1e2]", [1]));
+                llSay(0, "g06 " + llJsonGetValue("[10]", ["a"]));
+                llSay(0, "g07 " + llJsonGetValue("{\"a\": 1}", [0]));
+                llSay(0, "g08 " + llJsonGetValue(llChar(65279) + "{\"a\": [1, 2]}", ["a", 1]));
+                llSay(0, "g09 " + llJsonGetValue("{\"a\": 1}", ["b"]));
+                llSay(0, "g10 " + llJsonGetValue("[10]", [5]));
+                llSay(0, "g11 " + llJsonGetValue("[10]", [-1]));
+                llSay(0, "g12 " + llJsonGetValue("{\"a\": 1, \"a\": 2}", ["a"]));
+                llSay(0, "g13 " + llJsonGetValue("True", []));
+                llSay(0, "t01 " + llJsonValueType("{\"a\": 1}", []));
+                llSay(0, "t02 " + llJsonValueType("[1]", []));
+                llSay(0, "t03 " + llJsonValueType("5", []));
+                llSay(0, "t04 " + llJsonValueType("\"abc\"", []));
+                llSay(0, "t05 " + llJsonValueType("true", []));
+                llSay(0, "t06 " + llJsonValueType("false", []));
+                llSay(0, "t07 " + llJsonValueType("null", []));
+                llSay(0, "t08 " + llJsonValueType("{\"a\": 1}", ["b"]));
+                llSay(0, "t09 " + llJsonValueType("\"\\ud800\"", []));
+                llSay(0, "d01 " + llJsonGetValue(deep(64), zeros(64)));
+                llSay(0, "d02 " + llJsonGetValue(deep(65), zeros(65)));
+                llSay(0, "d03 " + llJsonValueType(deep(65), zeros(65)));
+                llSay(0, "d04 " + show(llJson2List(deep(65))));
+                llSay(0, "j01 " + show(llJson2List("")));
+                llSay(0, "j02 " + show(llJson2List("not json")));
+                llSay(0, "j03 " + show(llJson2List("[1, 1.0]")));
+                llSay(0, "j04 " + show(llJson2List("[3000000000]")));
+                llSay(0, "j05 " + show(llJson2List("[1e2]")));
+                llSay(0, "j06 " + show(llJson2List("[12345678901234567890]")));
+                llSay(0, "j07 " + show(llJson2List("{\"a\": 1, \"b\": \"two\"}")));
+                llSay(0, "j08 " + show(llJson2List("[1, [2, 3], {\"b\": 4}]")));
+                llSay(0, "j09 " + show(llJson2List("true")));
+            }
+        }
+        """;
+
+    // The lone-surrogate scripts (P4.F2.6): a JSON string holding a lone
+    // \ud800 escape. Phlox's GetString() is not caught (LSLSystemAPI.cs
+    // 17777, 18238), so the script stops. Each says one marker line first, so
+    // the recording shows the script ran and died in the JSON call.
+    private static readonly string SurrogateGetScript = """
+        // P4.F2.6 (Q360): llJsonGetValue of a lone \ud800 escape stops the script.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "before");
+                string v = llJsonGetValue("\"\\ud800\"", []);
+            }
+        }
+        """;
+
+    private static readonly string SurrogateListScript = """
+        // P4.F2.6 (Q360): llJson2List of a lone \ud800 escape stops the script.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "before");
+                list v = llJson2List("[\"\\ud800\"]");
+            }
+        }
+        """;
+
+    // The death runs rez with both ids pinned, so the shout's asset id is fixed.
+    private static readonly UUID SurrogateGetAsset = new("00000000-0000-0000-0000-000000005151");
+    private static readonly UUID SurrogateGetItem = new("00000000-0000-0000-0000-000000005152");
+    private static readonly UUID SurrogateListAsset = new("00000000-0000-0000-0000-000000005251");
+    private static readonly UUID SurrogateListItem = new("00000000-0000-0000-0000-000000005252");
+
+    // SlConst.cs 77: the error channel ShoutError speaks on.
+    private const int DebugChannel = 2147483647;
+
     private static int Main(string[] args)
     {
         bool yengine = args.Contains("--yengine");
@@ -730,6 +990,10 @@ internal static class Program
         string parseString2List;
         string minDelay;
         string timers;
+        string vecValues;
+        string json;
+        string jsonGetDies;
+        string jsonListDies;
         string sensors;
         try
         {
@@ -744,6 +1008,10 @@ internal static class Program
             parseString2List = RunParseString2List(revision, yengine);
             minDelay = RunMinDelay(revision, yengine);
             timers = RunTimers(revision, yengine);
+            vecValues = RunSaidCases(revision, yengine, "vec", ExactScript(VecCases), VecCases.Length);
+            json = RunJson(revision, yengine);
+            jsonGetDies = RunJsonDies(revision, yengine, SurrogateGetScript, SurrogateGetAsset, SurrogateGetItem);
+            jsonListDies = RunJsonDies(revision, yengine, SurrogateListScript, SurrogateListAsset, SurrogateListItem);
             sensors = RunSensors(revision, yengine);
         }
         catch (Exception e)
@@ -764,10 +1032,14 @@ internal static class Program
         byte[] parseBytes = utf8.GetBytes(parseString2List);
         byte[] minDelayBytes = utf8.GetBytes(minDelay);
         byte[] timersBytes = utf8.GetBytes(timers);
+        byte[] vecValuesBytes = utf8.GetBytes(vecValues);
+        byte[] jsonBytes = utf8.GetBytes(json);
+        byte[] jsonGetBytes = utf8.GetBytes(jsonGetDies);
+        byte[] jsonListBytes = utf8.GetBytes(jsonListDies);
         byte[] sensorsBytes = utf8.GetBytes(sensors);
         string digest = Hex(
             SHA256.HashData(
-                defaultBytes.Concat(floodBytes).Concat(stringBytes).Concat(overflowBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).Concat(parseBytes).Concat(minDelayBytes).Concat(timersBytes).Concat(sensorsBytes).ToArray()))
+                defaultBytes.Concat(floodBytes).Concat(stringBytes).Concat(overflowBytes).Concat(resetBytes).Concat(permissionsBytes).Concat(intValuesBytes).Concat(intKillBytes).Concat(parseBytes).Concat(minDelayBytes).Concat(timersBytes).Concat(vecValuesBytes).Concat(jsonBytes).Concat(jsonGetBytes).Concat(jsonListBytes).Concat(sensorsBytes).ToArray()))
             + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
@@ -792,6 +1064,15 @@ internal static class Program
             ("mindelay.lsl", utf8.GetBytes(MinDelayScript)),
             ("timers.txt", timersBytes),
             ("timers.lsl", utf8.GetBytes(TimerScript)),
+            ("vec.txt", vecValuesBytes),
+            ("vec.lsl", utf8.GetBytes(ExactScript(VecCases))),
+            ("vec-cases.txt", utf8.GetBytes(CasesText(VecCases))),
+            ("json.txt", jsonBytes),
+            ("json.lsl", utf8.GetBytes(JsonScript)),
+            ("json-lone-surrogate-get.txt", jsonGetBytes),
+            ("json-lone-surrogate-get.lsl", utf8.GetBytes(SurrogateGetScript)),
+            ("json-lone-surrogate-list.txt", jsonListBytes),
+            ("json-lone-surrogate-list.lsl", utf8.GetBytes(SurrogateListScript)),
             ("sensors.txt", sensorsBytes),
             ("sensors.lsl", utf8.GetBytes(SensorsScript)),
             ("digest.txt", utf8.GetBytes(digest)),
@@ -1188,6 +1469,39 @@ internal static class Program
         return sb.ToString();
     }
 
+    // ── The JSON getters (P4.F2.6, Q360) ─────────────────────────────────────
+
+    /// <summary>
+    /// P4.F2.6's cases on one script. Each case says its line on channel 0; the
+    /// run ends when state_entry is done and the script waits. An error shout on
+    /// the debug channel stops the run, so a case that dies hides nothing.
+    /// </summary>
+    private static string RunJson(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID item = h.RezScript(JsonScript);
+        if (!h.PumpUntil(() => Settled(h, item), Cap))
+            throw new InvalidOperationException(
+                "the JSON script did not settle: " + h.Diagnose(item) + DiagnoseLoader(h.Loader, item));
+        h.PumpFor(TimeSpan.FromMilliseconds(200));
+        string state = h.RunStateOf(item);
+        if (state != "Waiting")
+            throw new InvalidOperationException("the JSON script is " + state + ": " + h.Diagnose(item));
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(JsonScript))));
+        Line(sb, "state " + state);
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel == DebugChannel)
+                throw new InvalidOperationException("a JSON case raised an error: " + message);
+            Line(sb, "say " + Hex(Encoding.UTF8.GetBytes(message)));
+        }
+        return sb.ToString();
+    }
+
     /// <summary>
     /// The state change (PhloxExecutionScheduler.OnStateChange): state_exit then state_entry, the event
     /// queue cleared with the touches waiting on it, and the listens released. Three touch_start posts
@@ -1542,7 +1856,15 @@ internal static class Program
 
     // ── The P4.F1.2 conversion cases ──────────────────────────────────────────
 
-    private static string RunIntValues(string revision, bool yengine)
+    private static string RunIntValues(string revision, bool yengine) =>
+        RunSaidCases(revision, yengine, "int", IntScript(), IntCases.Length);
+
+    /// <summary>
+    /// One run of a said-case script: rez <paramref name="source"/> in a prim with the pin's ChatModule, pump until
+    /// it said <paramref name="count"/> lines and waits, and record every line. <paramref name="what"/> names the
+    /// script in the errors.
+    /// </summary>
+    private static string RunSaidCases(string revision, bool yengine, string what, string source, int count)
     {
         using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
         RequireEngines(h, yengine);
@@ -1558,17 +1880,16 @@ internal static class Program
         h.Scene.AddNewSceneObject(group, false);
         group.AbsolutePosition = PrimAt;
 
-        string source = IntScript();
         UUID item = h.RezScriptInto(part, source);
         var tap = new EventTap(h, item);
-        if (!tap.PumpUntil(() => h.SaidOn.Count >= IntCases.Length && h.RunStateOf(item) == "Waiting", Cap))
-            throw new InvalidOperationException("the int script did not say every case: " + h.Diagnose(item));
+        if (!tap.PumpUntil(() => h.SaidOn.Count >= count && h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException("the " + what + " script did not say every case: " + h.Diagnose(item));
         // A fixed window after it, so a line that comes later is recorded too.
         tap.PumpFor(TimeSpan.FromMilliseconds(500));
         if (h.RunStateOf(item) != "Waiting")
-            throw new InvalidOperationException("the int script is " + h.RunStateOf(item));
-        if (h.SaidOn.Count != IntCases.Length)
-            throw new InvalidOperationException($"the int script said {h.SaidOn.Count} lines, not {IntCases.Length}");
+            throw new InvalidOperationException("the " + what + " script is " + h.RunStateOf(item));
+        if (h.SaidOn.Count != count)
+            throw new InvalidOperationException($"the {what} script said {h.SaidOn.Count} lines, not {count}");
 
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
@@ -1577,7 +1898,7 @@ internal static class Program
         foreach (var (channel, message) in h.SaidOn)
         {
             if (channel != 0)
-                throw new InvalidOperationException("the int script said on channel " + channel);
+                throw new InvalidOperationException("the " + what + " script said on channel " + channel);
             Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         }
         Line(sb, "queue " + tap.Queue().Count);
@@ -1644,6 +1965,78 @@ internal static class Program
     private static List<(UUID TaskID, UUID ItemID, int Question)> Questions(TestClient client)
     {
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
+    }
+
+    /// <summary>
+    /// One lone-surrogate script (P4.F2.6). It dies in the JSON call; the
+    /// recording holds the marker say, the stopped state, the terminated reason
+    /// and the shout TerminateWithError makes
+    /// (PhloxExecutionScheduler.cs 3452-3476, LSLSystemAPI.cs 658-662).
+    /// </summary>
+    private static string RunJsonDies(string revision, bool yengine, string script, UUID asset, UUID rezzedItem)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID itemId = h.RezScript(script, asset, rezzedItem);
+        if (!h.PumpUntil(() => h.RunStateOf(itemId) == "Killed", Cap))
+            throw new InvalidOperationException(
+                "the lone-surrogate script did not die: " + h.Diagnose(itemId) + DiagnoseLoader(h.Loader, itemId));
+        h.PumpFor(TimeSpan.FromMilliseconds(200));
+        if (h.RunStateOf(itemId) != "Killed")
+            throw new InvalidOperationException("the lone-surrogate script woke: " + h.RunStateOf(itemId));
+        string status = h.StatusOf(itemId);
+        int at = status.IndexOf("terminated=", StringComparison.Ordinal);
+        if (at < 0) throw new InvalidOperationException("the status has no terminated reason: " + status);
+        string reason = status.Substring(at + "terminated=".Length);
+        if (reason == "-") throw new InvalidOperationException("the script died without a reason");
+        var markers = h.SaidOn.Where(s => s.Channel != DebugChannel).ToArray();
+        var errors = h.SaidOn.Where(s => s.Channel == DebugChannel).ToArray();
+        if (errors.Length != 1)
+            throw new InvalidOperationException("expected one error shout, found " + errors.Length);
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        Line(sb, "asset " + asset);
+        Line(sb, "item " + itemId);
+        foreach (var (_, message) in markers) Line(sb, "say " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "state Killed");
+        Line(sb, "terminated " + reason);
+        Line(sb, "error " + Hex(Encoding.UTF8.GetBytes(errors[0].Message)));
+        return sb.ToString();
+    }
+
+    /// <summary>Whether the script left its first event: waiting, or stopped for good.</summary>
+    private static bool Settled(SchedulerHarness h, UUID item)
+    {
+        string state = h.RunStateOf(item);
+        return state == "Waiting" || state == "Killed";
+    }
+
+    /// <summary>
+    /// The loader's own view of one item, past what the harness's Diagnose shows: whether a load
+    /// was posted for it, where its compile job sits, and the compile outcome the editor would get
+    /// (WaitForCompileErrors answers null when Phlox has no load of the item). Read-only reflection
+    /// over the pin's internals.
+    /// </summary>
+    private static string DiagnoseLoader(object loader, UUID item)
+    {
+        var type = loader.GetType();
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var sb = new StringBuilder(" loader:");
+        var latest = type.GetField("m_LatestSerial", flags)?.GetValue(loader) as System.Collections.IDictionary;
+        sb.Append($" posted={(latest is not null && latest.Contains(item))}");
+        sb.Append($" compilesOutstanding={type.GetField("m_CompilesOutstanding", flags)?.GetValue(loader)}");
+        sb.Append($" inFlight={(type.GetField("m_InFlight", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
+        sb.Append($" deferredByPrim={(type.GetField("m_DeferredByPrim", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
+        var wfce = type.GetMethod("WaitForCompileErrors", flags);
+        object? outcome = wfce?.Invoke(loader, new object[] { item, TimeSpan.FromSeconds(3) });
+        sb.Append(outcome is null
+            ? " outcome=null"
+            : outcome is System.Collections.Generic.List<string> errors
+                ? $" outcome=[{string.Join("; ", errors)}]"
+                : $" outcome={outcome}");
+        return sb.ToString();
     }
 
     // ── The minimum event delay (P4.19f) ──────────────────────────────────────
