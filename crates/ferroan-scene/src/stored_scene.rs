@@ -1607,8 +1607,11 @@ impl StoredScene {
     /// text and selection overlays fold away, and the admitted entries stay
     /// for the counts. `meta` is the inventory metadata the merged C# group
     /// object carries; the root takes the `HasGroupChanged` dirty mark the
-    /// merge leaves. A malformed list, a hidden member, or a root that is
-    /// another linkset's member returns false and changes nothing.
+    /// merge leaves. A malformed list or a hidden member returns false and
+    /// changes nothing. A member still inside another linkset leaves it
+    /// through the dissolve: the delink re-link commits a remainder whose old
+    /// root is not in the list, and whatever the list does not take stays
+    /// behind consistently (Q71).
     pub(crate) fn commit_link(&self, members: Vec<LinkMember>, meta: (Uuid, Option<String>)) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
         if members.len() < 2 {
@@ -4472,5 +4475,195 @@ mod physics_cost_tests {
             part.physics_cost(actor).unwrap().to_bits(),
             expected("none")
         );
+    }
+}
+
+#[cfg(test)]
+mod link_runtime_tests {
+    use super::*;
+
+    /// A two-part group and a solo, admitted with sequential local ids from
+    /// 10: the group owns 10 and 11, the solo owns 12.
+    fn scene_with_linkset_and_solo() -> (StoredScene, u32, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        let mut solo = crate::xml::blank_part();
+        solo.uuid = Uuid::from_u128(3);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xF1),
+                    rez_parameter: Some("rez param".to_owned()),
+                    parts: vec![solo],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let solo_id = scene.groups[1].parts[0].local_id;
+        (scene, root_id, child_id, solo_id)
+    }
+
+    /// A commit member from the live view: the part with its block and word,
+    /// as the frame's commit path builds it from a plan.
+    fn member(scene: &StoredScene, local_id: u32) -> LinkMember {
+        let view = scene.view(local_id).expect("live view");
+        LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: FULL_UPDATE,
+        }
+    }
+
+    #[test]
+    fn a_committed_linkset_shadows_its_admitted_groups() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        assert_eq!(scene.live_prim_count(), 3);
+        let meta = (Uuid::from_u128(0xB0), Some("rez param".to_owned()));
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (meta.0, meta.1.clone())));
+
+        // Every reader resolves through the runtime layer.
+        let facts = scene.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, root_id);
+        assert!(!facts.is_root);
+        assert!(scene.describe(root_id).expect("root facts").is_root);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("child ids"),
+            vec![root_id, child_id]
+        );
+        let live = scene.live_linkset(root_id).expect("live linkset");
+        assert_eq!(live.root.local_id, root_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+
+        // The snapshot merges the runtime order with the commit metadata, and
+        // the metadata reads back for the root.
+        let snapshot = scene.snapshot_group(root_id).expect("snapshot");
+        assert_eq!(snapshot.parts.len(), 2);
+        assert_eq!(snapshot.parts[0].local_id, root_id);
+        assert_eq!(snapshot.parts[1].local_id, child_id);
+        assert_eq!(snapshot.from_item_id, meta.0);
+        assert_eq!(snapshot.rez_parameter.as_deref(), meta.1.as_deref());
+        assert_eq!(scene.group_meta(root_id), meta);
+
+        // The counts read the runtime set once: the shadowed admitted entries
+        // do not double.
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // A runtime linkset is not culled, as a rezzed group is not; the
+        // untouched admitted group still culls.
+        assert!(scene.cull_group_at(0).is_none());
+        assert!(scene.cull_group_at(1).is_some());
+    }
+
+    #[test]
+    fn a_committed_solo_leaves_its_linkset() {
+        let (scene, root_id, child_id, _) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // Then take the child out: the delink commit makes it a solo carrying
+        // the nil metadata a fresh C# group starts with.
+        assert!(scene.commit_solo(member(&scene, child_id), (Uuid::nil(), None)));
+        let facts = scene.describe(child_id).expect("child facts");
+        assert!(facts.is_root);
+        assert_eq!(facts.root_local_id, child_id);
+        assert_eq!(scene.group_local_ids(child_id).expect("ids"), vec![child_id]);
+        assert_eq!(scene.group_meta(child_id), (Uuid::nil(), None));
+
+        // The old linkset keeps only its root, and the counts stay at three.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert!(live.children.is_empty());
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    #[test]
+    fn a_link_commit_splits_a_linkset_it_no_longer_holds() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![
+            member(&scene, root_id),
+            member(&scene, child_id),
+            member(&scene, solo_id),
+        ];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The delink re-link commits the remainder whose old root is not in
+        // the list: the commit dissolves the old structure and the root stays
+        // behind as a solo (Q71).
+        assert!(scene.commit_link(
+            vec![member(&scene, child_id), member(&scene, solo_id)],
+            (Uuid::nil(), None)
+        ));
+        let live = scene.live_linkset(child_id).expect("remainder live");
+        assert_eq!(live.root.local_id, child_id);
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, solo_id);
+        let facts = scene.describe(root_id).expect("left-behind root");
+        assert!(facts.is_root);
+        assert_eq!(scene.live_prim_count(), 3);
+
+        // The affected-group commit then takes the left-behind root as a solo
+        // carrying the group's metadata.
+        let meta = (Uuid::from_u128(0xC0), None);
+        assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
+        assert_eq!(scene.group_meta(root_id), meta);
+        assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    #[test]
+    fn removing_a_runtime_linkset_drops_every_member() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+        let members = vec![member(&scene, root_id), member(&scene, child_id)];
+        assert!(scene.commit_link(members, (Uuid::nil(), None)));
+
+        // A member id alone is not a root: the removal refuses.
+        assert!(!scene.remove_group(child_id));
+        // The root leaves the whole runtime linkset, and its admitted-origin
+        // members hide with it so the startup entries do not resurface.
+        assert!(scene.remove_group(root_id));
+        assert!(scene.view(root_id).is_none());
+        assert!(scene.view(child_id).is_none());
+        // The untouched admitted solo stays.
+        assert!(scene.view(solo_id).is_some());
+        assert_eq!(scene.live_prim_count(), 1);
+    }
+
+    #[test]
+    fn a_malformed_link_commit_changes_nothing() {
+        let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // A single member is not a linkset.
+        assert!(!scene.commit_link(
+            vec![member(&scene, root_id)],
+            (Uuid::nil(), None)
+        ));
+        // A hidden member refuses the whole commit: the removed solo is hidden.
+        let blocked = vec![member(&scene, root_id), member(&scene, solo_id)];
+        assert!(scene.remove_group(solo_id));
+        assert!(!scene.commit_link(blocked, (Uuid::nil(), None)));
+        // The refused commits left the admitted groups alone.
+        let live = scene.live_linkset(root_id).expect("root live");
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+        assert_eq!(scene.live_prim_count(), 2);
     }
 }

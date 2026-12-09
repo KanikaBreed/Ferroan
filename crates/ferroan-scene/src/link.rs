@@ -1589,7 +1589,7 @@ mod tests {
 
     #[test]
     fn a_source_group_is_never_touched_by_a_duplicate() {
-        let mut source = group(&[5, 6], owner());
+        let source = group(&[5, 6], owner());
         let before = source.clone();
         let _ = plan_duplicate(
             &source,
