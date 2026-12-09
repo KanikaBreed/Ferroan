@@ -35,6 +35,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -57,6 +58,91 @@ using Luau::Executor::RunWindow;
 using Luau::Executor::Script;
 using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
+
+// ---------------------------------------------------------------------------
+// The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
+// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
+// below call is in crates/ferroan-scripting/src/executor.rs, the D123
+// boundary that marshals the Lua values. The ids and the status codes match
+// the constants in that file.
+// ---------------------------------------------------------------------------
+
+/// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
+/// three string arguments and up to two integer arguments, in call order
+/// within each kind; the function id says which slots the call uses.
+struct FerroanPureArgs {
+    const uint8_t *str[3];
+    size_t str_len[3];
+    int32_t str_count;
+    int32_t ints[2];
+    int32_t int_count;
+};
+
+/// The function ids, matching `PURE_*` in executor.rs.
+enum : int32_t {
+    FERROAN_PURE_STRING_LENGTH = 0,
+    FERROAN_PURE_TO_UPPER = 1,
+    FERROAN_PURE_TO_LOWER = 2,
+    FERROAN_PURE_GET_SUB_STRING = 3,
+    FERROAN_PURE_DELETE_SUB_STRING = 4,
+    FERROAN_PURE_INSERT_STRING = 5,
+    FERROAN_PURE_STRING_TRIM = 6,
+    FERROAN_PURE_SUB_STRING_INDEX = 7,
+    FERROAN_PURE_REPLACE_SUB_STRING = 8,
+    FERROAN_PURE_CHAR = 9,
+    FERROAN_PURE_ORD = 10,
+    FERROAN_PURE_IW_SUB_STRING_INDEX = 11,
+    FERROAN_PURE_IW_REVERSE_STRING = 12,
+    FERROAN_PURE_IW_CHAR2INT = 13,
+    FERROAN_PURE_IW_INT2CHAR = 14,
+};
+
+/// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
+/// executor.rs. A throw or an internal error carries its text in `err`.
+enum : int32_t {
+    FERROAN_PURE_OK_INT = 0,
+    FERROAN_PURE_OK_STR = 1,
+    FERROAN_PURE_THROW = 2,
+    FERROAN_PURE_INTERNAL = 3,
+};
+
+extern "C" {
+/// One pure function call. The Rust side reads the argument block for the
+/// duration of the call and writes at most one result. A string result is a
+/// heap block the shim frees with `ferroan_pure_free_string` after the push
+/// copied its bytes.
+int32_t ferroan_pure_call(int32_t func, const FerroanPureArgs *args, int32_t *int_result,
+                          uint8_t **out, size_t *out_len, size_t *out_cap, char *err, size_t err_cap);
+/// Frees a string block a call wrote. A null pointer does nothing.
+void ferroan_pure_free_string(uint8_t *ptr, size_t len, size_t cap);
+}
+
+namespace Tailslide {
+// The LSL compiler loads the symbol table itself with the embedded builtins
+// file (LSLCompiler.cpp 2312-2318), and the first load wins
+// (builtins.cc 258-274). Declared here because lslmini.hh is not on the
+// shim's include path; the signature is the library's.
+bool tailslide_init_builtins_from_data(const char *data);
+}
+
+// The four `iw` declarations P4.F1.7 needs, from `ISystemAPI` at the pin
+// (LSLSystemAPI.cs 15629-15633, 15788-15804). The embedded builtins.txt does
+// not carry them, so an LSL script that calls `iwSubStringIndex` is refused
+// at compile ("undeclared"). The LSL compiler strips the first two characters
+// of a builtin name and imports the rest from the `ll` table
+// (LSLCompiler.cpp 1694-1701, 2066-2071); in the Release build the engine
+// ships (build.rs passes -DNDEBUG) the `LUAU_ASSERT(name.find("ll") == 0)`
+// there is a no-op, so `iwSubStringIndex` imports `ll.SubStringIndex` — the
+// same entry `llSubStringIndex` uses, which dispatches on arity. S1.2 of
+// SLUA_TRANQUILLITY.md replaces this with a compiler hook. The lines are
+// appended after the embedded text, so the event order and the handler masks
+// are unchanged.
+const char *const FERROAN_EXTRA_BUILTINS =
+    "\n// Ferroan (P4.F1.7): the four iw declarations the embedded file lacks.\n"
+    "integer iwSubStringIndex( string source, string pattern, integer offset, integer isCaseSensitive )\n"
+    "string iwReverseString( string src )\n"
+    "integer iwChar2Int( string src, integer index )\n"
+    "string iwInt2Char( integer num )\n";
 
 namespace {
 
@@ -234,6 +320,11 @@ extern "C" int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, 
 
 namespace {
 
+struct PureSay {
+    int32_t channel;
+    std::string message;
+};
+
 struct SayRecord {
     bool have = false;
     bool bad = false;
@@ -245,7 +336,90 @@ struct SayRecord {
     // the script thread last stored them (LSL_Api.cs 7860-7871).
     float sim_fps = 0.0f;
     float time_dilation = 0.0f;
+    // P4.F1.7: the every-say entry records each say, in order, up to two
+    // caps the Rust side passes. The first-say fields above stay the first
+    // say, so the default-script path reads them as before. A say past a cap
+    // sets `say_over` and stops the list: 1 is the line cap, 2 the byte cap.
+    // `say_over_observed` is the value that crossed it — the line count
+    // including the say past the line cap, or the message-byte total
+    // including the say past the byte cap. A say the record cannot take sets
+    // `bad`.
+    bool list_all = false;
+    int say_over = 0;
+    uint64_t say_over_observed = 0;
+    size_t say_count_cap = 0;
+    size_t say_bytes_cap = 0;
+    size_t say_bytes = 0;
+    std::vector<PureSay> says;
 };
+
+// The pure string functions hand a lone unpaired UTF-16 unit on to the next
+// call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
+// the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
+// print records below — must not carry it: each such encoding becomes U+FFFD,
+// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
+// chat and print bytes match the pin's. The conversion is in place and
+// length-preserving (three bytes to three), so the caps above are unchanged.
+std::string strict_utf8_text(const char *text, size_t len) {
+    std::string out(text, len);
+    for (size_t i = 0; i + 2 < out.size(); ++i) {
+        auto b0 = static_cast<unsigned char>(out[i]);
+        if (b0 != 0xED) {
+            continue;
+        }
+        auto b1 = static_cast<unsigned char>(out[i + 1]);
+        auto b2 = static_cast<unsigned char>(out[i + 2]);
+        if (b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF) {
+            out[i] = '\xEF';
+            out[i + 1] = '\xBF';
+            out[i + 2] = '\xBD';
+            i += 2;
+        }
+    }
+    return out;
+}
+
+// Appends one say in list mode. The caps come from the Rust side; a say past
+// a cap sets `say_over` to that cap — 1 the line cap, 2 the byte cap — with
+// the value that crossed it, which the entry reports as the say-list limit.
+// The bounds are the same ones `ll.Say` below applies to one message.
+void say_list_append(SayRecord *record, lua_State *L) {
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return;
+    }
+    int is_integer = 0;
+    int32_t channel = static_cast<int32_t>(lua_tointegerx(L, 1, &is_integer));
+    if (is_integer == 0 || lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr || text_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        record->bad = true;
+        return;
+    }
+    if (record->says.size() >= record->say_count_cap) {
+        record->say_over = 1;
+        record->say_over_observed = static_cast<uint64_t>(record->says.size()) + 1;
+        return;
+    }
+    if (static_cast<uint64_t>(record->say_bytes) + text_len >
+        static_cast<uint64_t>(record->say_bytes_cap)) {
+        record->say_over = 2;
+        record->say_over_observed = static_cast<uint64_t>(record->say_bytes) + text_len;
+        return;
+    }
+    record->says.push_back(PureSay{channel, strict_utf8_text(text, text_len)});
+    record->say_bytes += text_len;
+    if (!record->have) {
+        record->channel = channel;
+        record->message = strict_utf8_text(text, text_len);
+        record->have = true;
+    }
+}
 
 int ll_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
@@ -253,7 +427,16 @@ int ll_say(lua_State *L) {
         return 0;
     }
     auto *record = static_cast<SayRecord *>(script->getHostContext());
-    if (record == nullptr || record->have || record->bad) {
+    if (record == nullptr) {
+        return 0;
+    }
+    if (record->list_all) {
+        if (!record->bad && record->say_over == 0) {
+            say_list_append(record, L);
+        }
+        return 0;
+    }
+    if (record->have || record->bad) {
         return 0;
     }
     if (std::this_thread::get_id() != record->owner) {
@@ -278,7 +461,7 @@ int ll_say(lua_State *L) {
         return 0;
     }
     record->channel = static_cast<int32_t>(channel);
-    record->message.assign(text, text_len);
+    record->message = strict_utf8_text(text, text_len);
     record->have = true;
     return 0;
 }
@@ -318,6 +501,328 @@ void register_say(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "GetRegionFPS");
         lua_pushcfunction(L, ll_get_region_time_dilation, "GetRegionTimeDilation");
         lua_rawsetfield(L, -2, "GetRegionTimeDilation");
+    }
+    lua_pop(L, 1);
+}
+
+// ── The pure string functions (P4.F1.7) ───────────────────────────────────
+
+// Reads one string argument. The LSL compiler types every argument, so an
+// LSL script always passes a string; a SLua script can pass anything, and a
+// wrong type or an overlong string is a Lua error, the way the VM refuses
+// one. The engine bounds a script string by its memory limit; the byte cap
+// is the defense below it, the same cap `ll.Say` applies to one message.
+const uint8_t *pure_string(lua_State *L, int idx, size_t *len) {
+    if (lua_type(L, idx) != LUA_TSTRING) {
+        luaL_error(L, "pure function: argument %d is not a string", idx);
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, idx, &text_len);
+    if (text == nullptr || text_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        luaL_error(L, "pure function: argument %d is not a usable string", idx);
+    }
+    *len = text_len;
+    return reinterpret_cast<const uint8_t *>(text);
+}
+
+int32_t pure_int(lua_State *L, int idx) {
+    int is_integer = 0;
+    int32_t value = static_cast<int32_t>(lua_tointegerx(L, idx, &is_integer));
+    if (is_integer == 0) {
+        luaL_error(L, "pure function: argument %d is not an integer", idx);
+    }
+    return value;
+}
+
+// The block a guarded push hands the VM. It lives on `pure_invoke`'s frame
+// for the duration of the protected call below.
+struct PurePushBlock {
+    uint8_t *ptr;
+    size_t len;
+    size_t cap;
+};
+
+// The guarded push itself. The VM can refuse it: interning a string runs
+// the `beforeallocate` check, and `findstring` (lstring.cpp) refuses a
+// script that is at its memory limit with LUA_ERRMEM even for a string the
+// interning table already holds. The VM raises that error through its own
+// longjmp chain - every host build keeps longjmp mode (build.rs) - so a
+// C++ catch cannot see it, and only a protected call of the VM's can. The
+// block is Rust-owned and must be released on the refusal too; the caller
+// frees it once this call returns non-zero.
+int pure_push_entry(lua_State *L) {
+    auto *block = static_cast<PurePushBlock *>(lua_touserdata(L, 1));
+    lua_pushlstring(L, reinterpret_cast<const char *>(block->ptr), block->len);
+    return 1;
+}
+
+// Calls one Rust entry and pushes the result. A throw or an internal error
+// raises a Lua error, which stops the script the way the pin's kill stops
+// it. The string block is freed after the push copied its bytes - on the
+// push's success and on the VM's refusal of it both - so the Lua string
+// owns its own copy and nothing Rust-owned outlives the call; a block is
+// never even allocated before the protected call is in place.
+int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    int32_t int_result = 0;
+    uint8_t *out = nullptr;
+    size_t out_len = 0;
+    size_t out_cap = 0;
+    char err[512];
+    err[0] = '\0';
+    // The closure goes on before the Rust call. Its own allocation is the
+    // VM's, and the VM refuses it with LUA_ERRMEM when the script is at
+    // its memory limit: the closure goes through luaF_newCclosure into
+    // the script's memcat (lfunc.cpp 166-168, lmem.cpp 725-729), and the
+    // debug name's interning runs the same refusal (lstring.cpp
+    // 201-206). That refusal is a longjmp no C++ catch sees, so nothing
+    // Rust-owned may exist when it fires: with this order, a refused
+    // closure push leaves no block behind, and a block exists only
+    // between the Rust call and the protected call's release.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+    int32_t status =
+        ferroan_pure_call(func, &args, &int_result, &out, &out_len, &out_cap, err, sizeof(err));
+    if (status == FERROAN_PURE_OK_INT) {
+        // The integer path never pushes through the closure; the stack
+        // goes back where it was found.
+        lua_settop(L, top);
+        return luaSL_pushnativeinteger(L, int_result);
+    }
+    if (status == FERROAN_PURE_OK_STR) {
+        // The push runs inside a protected call: a result larger than the
+        // script's whole memory limit is refused before it is copied (the
+        // engine's memory callback rejects a single allocation that can
+        // never fit), and the refusal is the VM's longjmp, which would
+        // otherwise skip the release below.
+        PurePushBlock block{out, out_len, out_cap};
+        lua_pushlightuserdata(L, &block);
+        int pushed = lua_pcall(L, 1, 1, 0);
+        if (pushed == 0) {
+            // The Lua string owns its own copy; the block is free.
+            ferroan_pure_free_string(out, out_len, out_cap);
+            return 1;
+        }
+        // The refusal left the VM's error object on the stack. Read its
+        // text, drop it, free the block, and re-raise the VM's own error,
+        // so the script dies as the engine's memory error kills it (the
+        // fault reads "not enough memory", Script.cpp) and not as a new
+        // failure of the shim's.
+        char msg[512];
+        msg[0] = '\0';
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            size_t msg_len = 0;
+            const char *text = lua_tolstring(L, -1, &msg_len);
+            if (text != nullptr) {
+                size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                std::memcpy(msg, text, n);
+                msg[n] = '\0';
+            }
+        }
+        lua_settop(L, top);
+        ferroan_pure_free_string(out, out_len, out_cap);
+        luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
+        return 0;
+    }
+    luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
+    return 0;
+}
+
+// One entry per LSL function, each marshalling its documented signature.
+// The ids match `PURE_*` in executor.rs.
+
+int ll_string_length(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_STRING_LENGTH, args);
+}
+
+int ll_to_upper(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_TO_UPPER, args);
+}
+
+int ll_to_lower(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_TO_LOWER, args);
+}
+
+int ll_get_substring(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.ints[1] = pure_int(L, 3);
+    args.int_count = 2;
+    return pure_invoke(L, FERROAN_PURE_GET_SUB_STRING, args);
+}
+
+int ll_delete_substring(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.ints[1] = pure_int(L, 3);
+    args.int_count = 2;
+    return pure_invoke(L, FERROAN_PURE_DELETE_SUB_STRING, args);
+}
+
+int ll_insert_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t src_len = 0;
+    args.str[1] = pure_string(L, 3, &src_len);
+    args.str_len[1] = src_len;
+    args.str_count = 2;
+    args.ints[0] = pure_int(L, 2);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_INSERT_STRING, args);
+}
+
+int ll_string_trim(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_STRING_TRIM, args);
+}
+
+// One entry for two LSL functions. The compiler strips the first two
+// characters of a builtin name, so `llSubStringIndex` and `iwSubStringIndex`
+// both import `ll.SubStringIndex` (LSLCompiler.cpp 2066-2071). The arity
+// tells them apart: two arguments are `llSubStringIndex(source, pattern)`,
+// four are `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`.
+// The builtins file declares those signatures, and a call with another
+// count is not a call to either function.
+int ll_substring_index(lua_State *L) {
+    int n = lua_gettop(L);
+    if (n == 2 || n == 4) {
+        FerroanPureArgs args{};
+        size_t len = 0;
+        args.str[0] = pure_string(L, 1, &len);
+        args.str_len[0] = len;
+        size_t pattern_len = 0;
+        args.str[1] = pure_string(L, 2, &pattern_len);
+        args.str_len[1] = pattern_len;
+        args.str_count = 2;
+        if (n == 4) {
+            args.ints[0] = pure_int(L, 3);
+            args.ints[1] = pure_int(L, 4);
+            args.int_count = 2;
+            return pure_invoke(L, FERROAN_PURE_IW_SUB_STRING_INDEX, args);
+        }
+        return pure_invoke(L, FERROAN_PURE_SUB_STRING_INDEX, args);
+    }
+    luaL_error(L, "SubStringIndex takes two or four arguments");
+    return 0;
+}
+
+int ll_replace_substring(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    size_t pattern_len = 0;
+    args.str[1] = pure_string(L, 2, &pattern_len);
+    args.str_len[1] = pattern_len;
+    size_t replacement_len = 0;
+    args.str[2] = pure_string(L, 3, &replacement_len);
+    args.str_len[2] = replacement_len;
+    args.str_count = 3;
+    args.ints[0] = pure_int(L, 4);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_REPLACE_SUB_STRING, args);
+}
+
+int ll_char(lua_State *L) {
+    FerroanPureArgs args{};
+    args.ints[0] = pure_int(L, 1);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_CHAR, args);
+}
+
+int ll_ord(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_ORD, args);
+}
+
+int ll_reverse_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_IW_REVERSE_STRING, args);
+}
+
+int ll_char2int(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    args.ints[0] = pure_int(L, 2);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_IW_CHAR2INT, args);
+}
+
+int ll_int2char(lua_State *L) {
+    FerroanPureArgs args{};
+    args.ints[0] = pure_int(L, 1);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_IW_INT2CHAR, args);
+}
+
+void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
+    lua_pushcfunction(L, fn, name);
+    lua_rawsetfield(L, -2, name);
+}
+
+// Registers the stripped names the LSL compiler imports on a table: the
+// eleven `ll` functions of P4.F1.7 and the four `iw` functions whose LSL
+// names strip to the same shape (`SubStringIndex` is the dispatch entry).
+void register_pure(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        pure_set(L, "StringLength", ll_string_length);
+        pure_set(L, "ToUpper", ll_to_upper);
+        pure_set(L, "ToLower", ll_to_lower);
+        pure_set(L, "GetSubString", ll_get_substring);
+        pure_set(L, "DeleteSubString", ll_delete_substring);
+        pure_set(L, "InsertString", ll_insert_string);
+        pure_set(L, "StringTrim", ll_string_trim);
+        pure_set(L, "SubStringIndex", ll_substring_index);
+        pure_set(L, "ReplaceSubString", ll_replace_substring);
+        pure_set(L, "Char", ll_char);
+        pure_set(L, "Ord", ll_ord);
+        pure_set(L, "ReverseString", ll_reverse_string);
+        pure_set(L, "Char2Int", ll_char2int);
+        pure_set(L, "Int2Char", ll_int2char);
     }
     lua_pop(L, 1);
 }
@@ -448,6 +953,24 @@ void register_intconv(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// The `iw` table of D124, for SLua scripts. The engine does not create it;
+// this makes it, with the four `iw` functions of P4.F1.7. `SubStringIndex`
+// is the same arity-dispatch entry the `ll` table carries.
+void register_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "SubStringIndex", ll_substring_index);
+    pure_set(L, "ReverseString", ll_reverse_string);
+    pure_set(L, "Char2Int", ll_char2int);
+    pure_set(L, "Int2Char", ll_int2char);
+    lua_setglobal(L, "iw");
+}
+
 // The F1.2 family installs into both builtin tables from this one setup
 // (Q336), at the same three sites the say and memory bindings install: the
 // default-script run, the region start and the quanta sessions, so a
@@ -559,13 +1082,17 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_vector(L, "llcompat");
 }
 
-// A script run here sees the memory functions and the F1.2 and F1.3
-// families too, so LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work
-// beside `Say`, `GetRegionFPS` and `GetRegionTimeDilation`.
+// A script run here sees the memory functions, the pure string functions of
+// P4.F1.7 and the F1.2 and F1.3 families too, so LSL `llGetMemoryLimit` and
+// SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
+// `GetRegionTimeDilation`. The pure string functions join on `ll` for the
+// LSL scripts and on `iw` for the SLua ones.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
+    register_pure(L, "ll");
+    register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
 }
@@ -575,10 +1102,23 @@ void populate_say(IEnvironment &environment, lua_State *L) {
 // symbol table (Tailslide/tailslide/builtins.cc 265-285), so a second script
 // thread could compile LSL against a half-filled table. The first LSL compile
 // loads it (LSLCompiler.cpp 2312-2318), so one compile runs inside the once.
+// P4.F1.7 loads the extended symbol table here, before that compile: the
+// first load wins, so the compiler's own load becomes the no-op.
 void init_builtins() {
     static std::once_flag once;
     std::call_once(once, [] {
         luauSL_init_global_builtins(nullptr);
+        std::string builtins = luauSL_default_builtins_text();
+        builtins += FERROAN_EXTRA_BUILTINS;
+        if (!Tailslide::tailslide_init_builtins_from_data(builtins.c_str())) {
+            // The loader marks the table loaded before it parses
+            // (builtins.cc 265-274), so a failure here leaves the process
+            // unable to compile LSL correctly. That is a shim bug, not a
+            // runtime condition; stop as the engine's own builtins failure
+            // does (LSLBuiltins.cpp 233-237).
+            fprintf(stderr, "ferroan executor: the extended builtins did not parse\n");
+            abort();
+        }
         static const char warm[] = "default{state_entry(){}}";
         size_t warm_len = 0;
         bool warm_error = false;
@@ -587,31 +1127,32 @@ void init_builtins() {
     });
 }
 
-int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
-                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
-                 size_t err_cap) {
+// Runs one compiled asset through the steps both run entries take: the
+// environment, the image, the script, and the staged main plus `state_entry`
+// loop. `record` carries the owner and the sim FPS, and the list fields when
+// the caller set them. Returns 0 finished, 1 fault or unfinished (text in
+// `fault`), 2 the say-list cap stopped it.
+int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record, char *fault,
+              size_t fault_cap) {
     Luau::BytecodeHeader header;
     size_t bytecode_start = 0;
     if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
-        write_cstr(err, err_cap, "asset header did not parse");
+        write_cstr(fault, fault_cap, "asset header did not parse");
         return 1;
     }
     if (header.isLSL != is_lsl || header.apiVersion != 0) {
-        write_cstr(err, err_cap, "asset header does not match the environment");
+        write_cstr(fault, fault_cap, "asset header does not match the environment");
         return 1;
     }
 
-    SayRecord record;
     record.owner = std::this_thread::get_id();
-    record.sim_fps = sim_fps;
-    record.time_dilation = time_dilation;
     HostCallbacks callbacks;
     callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
     callbacks.populateEnvironment = populate_say;
     auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
     auto environment = provisioner->createEnvironment(is_lsl, 0);
     if (!environment || environment->getBaseState() == nullptr) {
-        write_cstr(err, err_cap, "script environment did not open");
+        write_cstr(fault, fault_cap, "script environment did not open");
         return 1;
     }
 
@@ -625,7 +1166,7 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
         if (why == nullptr || why[0] == '\0') {
             why = "script image did not build";
         }
-        write_cstr(err, err_cap, why);
+        write_cstr(fault, fault_cap, why);
         return 1;
     }
 
@@ -633,7 +1174,7 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     script_config.hostContext = &record;
     auto script = provisioner->instantiateScript(image, script_config);
     if (!script || !script->loadDefaultState()) {
-        write_cstr(err, err_cap, "default state did not load");
+        write_cstr(fault, fault_cap, "default state did not load");
         return 1;
     }
 
@@ -672,19 +1213,52 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     }
 
     if (result.status == HandlerRunStatus::Fault) {
-        const char *fault = script->getFaultString().c_str();
-        if (fault == nullptr || fault[0] == '\0') {
-            fault = "script faulted";
+        // A runtime fault keeps the engine's short string at the generic
+        // "runtime error" (Script.cpp 515-519); the Lua error message is the
+        // first line of the extended one (Script.cpp 521-527). The message is
+        // what the pin's kill shout carries (PhloxExecutionScheduler.cs
+        // 3475-3476), so it is what this reports. An out-of-memory or timeout
+        // fault already keeps its message in the short string.
+        const std::string &short_text = script->getFaultString();
+        const std::string *text = &short_text;
+        std::string message;
+        if (script->getFaultKind() == Luau::Executor::FaultKind::Runtime) {
+            const std::string &extended = script->getExtendedFaultString();
+            const std::string::size_type newline = extended.find('\n');
+            message = newline == std::string::npos ? extended : extended.substr(0, newline);
+            if (!message.empty()) {
+                text = &message;
+            }
         }
-        write_cstr(err, err_cap, fault);
+        const char *cstr = text->c_str();
+        if (cstr == nullptr || cstr[0] == '\0') {
+            cstr = "script faulted";
+        }
+        write_cstr(fault, fault_cap, cstr);
         return 1;
     }
     if (result.status != HandlerRunStatus::Ok) {
-        write_cstr(err, err_cap, "state_entry did not finish");
+        write_cstr(fault, fault_cap, "state_entry did not finish");
         return 1;
     }
     if (record.off_thread) {
-        write_cstr(err, err_cap, "say ran off the calling thread");
+        write_cstr(fault, fault_cap, "say ran off the calling thread");
+        return 1;
+    }
+    if (record.say_over != 0) {
+        return 2;
+    }
+    return 0;
+}
+
+int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
+                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
+                 size_t err_cap) {
+    SayRecord record;
+    record.sim_fps = sim_fps;
+    record.time_dilation = time_dilation;
+    int status = run_asset(asset, asset_len, is_lsl, record, err, err_cap);
+    if (status != 0) {
         return 1;
     }
     if (record.bad || !record.have) {
@@ -801,11 +1375,20 @@ int ll_start_say(lua_State *L) {
         record->trunc_observed = record->bytes + text_len;
         return 0;
     }
+    // The outbox carries strict UTF-8 the way the say and print records
+    // do: each three-byte lone-surrogate encoding becomes U+FFFD, the
+    // byte .NET's UTF-8 encoder writes and the pin's chat conversion
+    // carries — the strings recording's `i2c.surro` say pins it — so the
+    // scene chat gets the pin's bytes. Without the conversion the
+    // consumer's lossy read would expand each encoding into three
+    // U+FFFDs, one per byte of it. The conversion is length-preserving
+    // (three bytes to three), so the caps above are unchanged.
+    std::string message = strict_utf8_text(text, text_len);
     size_t at = record->packed.size();
     record->packed.resize(at + 8 + text_len);
     put_i32(record->packed.data() + at, channel);
     put_u32(record->packed.data() + at + 4, static_cast<uint32_t>(text_len));
-    memcpy(record->packed.data() + at + 8, text, text_len);
+    memcpy(record->packed.data() + at + 8, message.data(), text_len);
     record->count += 1;
     record->bytes += text_len;
     return 0;
@@ -870,12 +1453,20 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions, the region clock pair and the F1.2 and F1.3 families, the same
-// bindings the default-script run installs beside the sleep.
+// functions, the region clock pair, the P4.F1.7 string bindings and the
+// F1.2 and F1.3 families — the same bindings the default-script run installs
+// beside the sleep. The region start is the production path for a loaded
+// prim's scripts (ferroan_executor_region_open), and a script there calls
+// the same functions the default run does: the review's fault was a region
+// start calling llStringLength or iwReverseString faulting with "runtime
+// error" where the default run returned the pin's values, because this
+// environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    register_pure(L, "ll");
+    register_iw(L);
     populate_intconv(environment, L);
     populate_vector(environment, L);
 }
@@ -1334,6 +1925,54 @@ extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
     delete reinterpret_cast<RegionSession *>(handle);
 }
 
+
+// Writes every recorded say, in order: a little-endian int32 channel, a
+// little-endian uint32 byte length, then the bytes. `*out_len` is the total
+// the records need and `*says` their count, whether or not the buffer fits,
+// the way the one-say entry reports its length first. Returns 0 written, 2
+// the buffer is too small.
+int write_say_records(const SayRecord &record, uint8_t *out, size_t out_cap, size_t *out_len,
+                      size_t *says, char *err, size_t err_cap) {
+    // Each message is at most FERROAN_EXECUTOR_CHUNK_BYTES and the count is
+    // at most the cap the Rust side passed, so the total cannot wrap; the
+    // saturating add keeps it honest anyway.
+    uint64_t total = 0;
+    for (const PureSay &say : record.says) {
+        const uint64_t add = 8 + static_cast<uint64_t>(say.message.size());
+        if (add > UINT64_MAX - total) {
+            total = UINT64_MAX;
+        } else {
+            total += add;
+        }
+    }
+    if (total > SIZE_MAX) {
+        write_cstr(err, err_cap, "say record exceeds the buffer");
+        return 2;
+    }
+    *out_len = static_cast<size_t>(total);
+    *says = record.says.size();
+    if (out == nullptr || total > out_cap) {
+        write_cstr(err, err_cap, "say record exceeds the buffer");
+        return 2;
+    }
+    size_t pos = 0;
+    for (const PureSay &say : record.says) {
+        uint32_t channel = static_cast<uint32_t>(say.channel);
+        uint32_t len = static_cast<uint32_t>(say.message.size());
+        out[pos++] = static_cast<uint8_t>(channel);
+        out[pos++] = static_cast<uint8_t>(channel >> 8);
+        out[pos++] = static_cast<uint8_t>(channel >> 16);
+        out[pos++] = static_cast<uint8_t>(channel >> 24);
+        out[pos++] = static_cast<uint8_t>(len);
+        out[pos++] = static_cast<uint8_t>(len >> 8);
+        out[pos++] = static_cast<uint8_t>(len >> 16);
+        out[pos++] = static_cast<uint8_t>(len >> 24);
+        std::memcpy(out + pos, say.message.data(), say.message.size());
+        pos += say.message.size();
+    }
+    return 0;
+}
+
 double still_clock() { return 0.0; }
 
 // Pin9 declares the four memory functions as LSL integers (LSLSystemAPI.cs
@@ -1610,6 +2249,92 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
     }
 }
 
+// P4.F1.7: like ferroan_executor_run_script, but records every say in order,
+// up to the two caps the Rust side passes. The says go into `out`, each as a
+// little-endian int32 channel, a little-endian uint32 byte length and the
+// bytes; `*says` is the count. The recorded says are written even when the
+// script faulted or the list cap stopped it, so the compare sees everything
+// the script said before that. Returns 0 finished, 1 the script or a say
+// failed (text in `err`), 2 the buffer is too small (`*out_len` is the size
+// it needs), 3 a say passed the line cap, 4 a say passed the byte cap. Under
+// 3 and 4 `*say_over` is the value that crossed: the line count including the
+// say past the line cap, or the message-byte total including the say past the
+// byte cap.
+extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
+                                                float sim_fps, float time_dilation,
+                                                size_t say_count_cap, size_t say_bytes_cap,
+                                                uint8_t *out, size_t out_cap, size_t *out_len,
+                                                size_t *says, uint64_t *say_over, char *err,
+                                                size_t err_cap) {
+    if (out_len == nullptr || says == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (is_lsl != 0 && is_lsl != 1) {
+        write_cstr(err, err_cap, "unknown script kind");
+        return 1;
+    }
+    try {
+        init_builtins();
+        SayRecord record;
+        record.sim_fps = sim_fps;
+        record.time_dilation = time_dilation;
+        record.list_all = true;
+        record.say_count_cap = say_count_cap;
+        record.say_bytes_cap = say_bytes_cap;
+        char fault[512];
+        fault[0] = '\0';
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        int status;
+        if (is_lsl == 1) {
+            size_t asset_len = 0;
+            bool is_error = false;
+            FreeBuf asset;
+            asset.bytes = luau_lsl_compile_asset(text, len, 0, &asset_len, &is_error);
+            if (asset.bytes == nullptr || is_error) {
+                write_err(err, err_cap, asset.bytes, asset_len);
+                return 1;
+            }
+            status = run_asset(asset.bytes, asset_len, true, record, fault, sizeof(fault));
+        } else {
+            std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+            status = run_asset(asset.data(), asset.size(), false, record, fault, sizeof(fault));
+        }
+        if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
+            return 2;
+        }
+        if (record.bad) {
+            write_cstr(err, err_cap, "a say did not fit the record");
+            return 1;
+        }
+        if (status == 1) {
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (status == 2) {
+            if (say_over != nullptr) {
+                *say_over = record.say_over_observed;
+            }
+            return record.say_over == 2 ? 4 : 3;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
 extern "C" int ferroan_executor_memory_grow(const uint8_t *source, size_t len, int *grew, int *kept, int *used,
                                             int *limit, char *err, size_t err_cap) {
     if (grew == nullptr || kept == nullptr || used == nullptr || limit == nullptr) {
@@ -1840,15 +2565,18 @@ int capture_print(lua_State *L) {
     if (extra != 0) {
         record->text.push_back('\n');
     }
-    record->text.append(text, text_len);
+    // The print record is read back as strict UTF-8, so a lone surrogate a
+    // pure function handed here becomes U+FFFD, the byte the pin writes.
+    record->text.append(strict_utf8_text(text, text_len));
     return 0;
 }
 
-// A quanta script sees the memory functions and the F1.2 and F1.3 families
-// too, the same bindings the default-script run installs, so a scheduled
-// script and a default script resolve `ll.Floor`, `ll.VecMag` and the rest
-// the same way (Q336, Q337). The Say replacement is not installed here:
-// the quanta host context is the print record, not the say record `ll.Say`
+// A quanta script sees the memory functions, the F1.2 and F1.3 families and
+// the P4.F1.7 pure string bindings too: the scheduled scripts run the same
+// fifteen functions on `ll` and the four `iw` names the default script's
+// environment carries (populate_say), and resolve `ll.Floor`, `ll.VecMag`
+// and the rest the same way (Q336, Q337). The say functions stay out: the
+// quanta host context is the print record, not the say record `ll.Say`
 // reads.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
@@ -1856,6 +2584,8 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     populate_vector(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
+    register_pure(L, "ll");
+    register_iw(L);
 }
 
 std::mutex &quanta_mutex() {

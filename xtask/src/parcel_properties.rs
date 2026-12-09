@@ -801,9 +801,7 @@ mod tests {
     #[test]
     fn replay_rejects_an_element_that_includes_the_poll_id() {
         let fixture = crate::repo_root().join("fixtures/parcel-properties");
-        let dir =
-            std::env::temp_dir().join(format!("parcel-properties-poll-id-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = ferroan_testkit::TempDir::new("parcel-properties-poll-id");
         for file in PUBLISHED {
             let mut bytes = fs::read(fixture.join(file)).unwrap();
             if file == "walk.bin" {
@@ -817,10 +815,9 @@ mod tests {
                     b"<key>id</key><integer>1</integer>".iter().copied(),
                 );
             }
-            fs::write(dir.join(file), &bytes).unwrap();
+            fs::write(dir.path().join(file), &bytes).unwrap();
         }
-        let error = replay(&dir).unwrap_err();
-        let _ = fs::remove_dir_all(&dir);
+        let error = replay(dir.path()).unwrap_err();
         assert!(
             error.contains("walk.bin includes the poll envelope"),
             "{error}"
