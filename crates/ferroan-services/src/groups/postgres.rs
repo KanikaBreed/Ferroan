@@ -277,13 +277,11 @@ impl PgGroupsStore {
         &self.pool
     }
 
-    /// The realm plus a table suffix, quoted: `os_groups_groups` by default.
-    /// The plugin leaves its realm unquoted
-    /// (`PGSQLGenericTableHandler.cs` 191), which PostgreSQL folds to
-    /// lowercase; a realm written in capitals therefore answers a different
-    /// table on the two sides, and the default realm is lowercase on both.
+    /// The realm plus a table suffix, spelled as the plugin spells it and
+    /// therefore left unquoted: `os_groups_groups` by default. See
+    /// [`table_name`] for why the quotes are absent.
     fn table(&self, spec: &Table) -> String {
-        quote(&format!("{}{}", self.realm, spec.suffix))
+        table_name(&self.realm, spec)
     }
 
     // ---------------------------------------------------------------- groups
@@ -1211,6 +1209,37 @@ fn first<T>(
     }
 }
 
+/// The realm plus a table suffix, the name every statement spells its table
+/// with, and left **unquoted** to match the plugin.
+///
+/// `PGSQLGenericTableHandler` interpolates `m_Realm` into all nine of its
+/// statements without quotes (191, 221, 250, 335, 424, 456, 501, 537, 552)
+/// and `PGSQLGroupsData` does the same in the two `DeleteOld` statements
+/// (461, 487), so PostgreSQL case-folds the name to lowercase. The two
+/// catalog reads agree with that folding rather than fighting it:
+/// `LoadFieldTypes` asks for `table_name = lower('{0}')` (105) and
+/// `GetConstraints` for `t.relname = lower('{0}')` (162). The migration the
+/// plugin runs on its first call then creates the lowercase tables by
+/// name (`Resources/os_groups_Store.migrations`, version 1's
+/// `CREATE TABLE os_groups_groups`), so a `[Groups] Realm` written in
+/// capitals reaches the table the C# grid migrated.
+///
+/// Quoting the name here would break that: `"OS_Groups_groups"` is a
+/// different relation from `os_groups_groups`, so a configuration file that
+/// works on a C# grid would fail on Ferroan with "relation does not exist",
+/// which AGENTS.md section 1 forbids. The sibling PostgreSQL store already
+/// emits its realm unquoted for the same reason
+/// (`crate::agentprefs::store`'s `qtable`).
+///
+/// This is injection-safe only because `crate::sql_ident` has already
+/// refused a realm that is not one `[A-Za-z_][A-Za-z0-9_]{0,63}` identifier
+/// (`PgGroupsStore::new`), which is also exactly the set of characters an
+/// unquoted PostgreSQL identifier may contain. A realm that is a reserved
+/// word fails here as it fails on the pin.
+fn table_name(realm: &str, spec: &Table) -> String {
+    format!("{realm}{}", spec.suffix)
+}
+
 fn quote(name: &str) -> String {
     format!("\"{name}\"")
 }
@@ -1428,6 +1457,44 @@ mod tests {
         for (spec, expected) in cases {
             assert_eq!(pk_columns(spec), expected, "{}", spec.suffix);
         }
+    }
+
+    /// The table name goes into every statement unquoted, as the plugin
+    /// spells it, so a mixed-case realm case-folds to the lowercase table
+    /// `Resources/os_groups_Store.migrations` creates. Quoting it would ask
+    /// PostgreSQL for a relation of the realm's own case that nothing made.
+    #[test]
+    fn table_name_is_unquoted_and_folds_to_the_migrated_table() {
+        // The default realm is already lowercase, so this is the name every
+        // existing statement carries.
+        assert_eq!(table_name(DEFAULT_REALM, &GROUPS), "os_groups_groups");
+
+        // A realm written in capitals is emitted as written and carries no
+        // delimiter, which is the whole difference: PostgreSQL folds it.
+        let mixed = table_name("OS_Groups", &GROUPS);
+        assert_eq!(mixed, "OS_Groups_groups");
+        assert!(!mixed.contains('"'), "the table name was quoted: {mixed}");
+        assert_eq!(mixed.to_lowercase(), "os_groups_groups");
+
+        // Every one of the eight tables folds to the name the migration's
+        // `CREATE TABLE` hardcodes, so the realm's case cannot part the two
+        // sides.
+        for spec in &TABLES {
+            let name = table_name("OS_Groups", spec);
+            assert!(!name.contains('"'), "{} was quoted: {name}", spec.suffix);
+            assert_eq!(
+                name.to_lowercase(),
+                format!("os_groups{}", spec.suffix),
+                "{}",
+                spec.suffix
+            );
+        }
+
+        // The fold is only safe because the realm cannot carry a statement:
+        // `PgGroupsStore::new` refuses anything `sql_ident` rejects, and an
+        // identifier is exactly what an unquoted PostgreSQL name may be.
+        assert!(crate::sql_ident("OS_Groups"));
+        assert!(!crate::sql_ident("OS_Groups\"; drop table x; --"));
     }
 
     /// The handler's count test with the empty pair the row names: the
