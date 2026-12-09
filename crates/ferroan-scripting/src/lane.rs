@@ -85,10 +85,29 @@
 //!
 //! The script thread is the pin's scheduler thread: it alone owns the
 //! outstanding list, the parked map, the sweep and the guarded apply. The
-//! workers are `std::thread`s (D6: the engine and its lane run on their own
-//! threads, not as async tasks); they dequeue a call, run its body and post
-//! the return, then wake the script loop. [`LaneCore`] is the shared state
-//! behind an [`Arc`]; [`Lane`] is the script-thread side and is never `Send`.
+//! workers are `std::thread`s, not tokio tasks: up to [`SERVICE_CALL_THREADS`]
+//! `ferroan-service` threads and [`ASYNC_WORKERS`] `ferroan-async` drain
+//! threads. They dequeue a call, run its body and post the return, then wake
+//! the script loop, and at stop [`LaneCore::stop_and_join`] waits for them
+//! inside one budget.
+//!
+//! D6 gives the region frame loop, Jolt and the SLua engine a thread of their
+//! own and names no lane, so these follow the pin rather than D6: the service
+//! lane's are the pin's own (`new Thread(ServiceLoop)` with `IsBackground`,
+//! `PhloxExecutionScheduler.cs` 1131-1146), while its async lane reaches the
+//! CLR thread pool (`Task.Run(DrainAsyncQueue)`, 3486-3502) and Rust has no
+//! equivalent bounded pool to hand a closure to, so those are `std::thread`s
+//! counted against the same cap of six.
+//!
+//! What the dedicated threads oblige is the rule a body lives by. A body is
+//! registered code running on a lane thread, and it must not hand work to a
+//! tokio worker and wait for it: that parks a lane thread on the pool the whole
+//! region shares. A body that needs an async service takes a runtime `Handle`
+//! and `block_on`s it on its own lane thread, which is the shape the pin's own
+//! service calls have — blocking calls off the scheduler thread.
+//!
+//! [`LaneCore`] is the shared state behind an [`Arc`]; [`Lane`] is the
+//! script-thread side and is never `Send`.
 //!
 //! # Bounds
 //!
