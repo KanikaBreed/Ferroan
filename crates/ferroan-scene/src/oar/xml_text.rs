@@ -40,6 +40,12 @@
 //! the id the fixture records for `&#xD800;`. The caller's loop reads the next
 //! element. It does not skip the element that follows a content read.
 //!
+//! The settings member parser (`oar/settings.rs`) reads the raw node stream
+//! with [`XmlText::next_event`], which also sees end tags, text and CDATA:
+//! its section loops end at an end element and its optional-section checks
+//! stop at the first visible node, so it needs the nodes
+//! [`XmlText::next_element`] skips.
+//!
 //! The fixture is what this reader is checked against. A missing root, a
 //! character reference whose value fits in a code point, a DOCTYPE whose
 //! internal subset is skipped, a DOCTYPE inside the root, a name's first
@@ -75,6 +81,23 @@ enum Node {
     Start(StartEl),
     End(String),
     Text(String),
+    /// A CDATA section's content. A content read appends it like text;
+    /// `IsStartElement` does not skip it, even when it is whitespace only,
+    /// which is why [`Event`] keeps it apart from [`Node::Text`].
+    Cdata(String),
+}
+
+/// One node of the reader's stream, the shape `XmlTextReader.Read` returns.
+pub(super) enum Event {
+    Start(StartEl),
+    End,
+    /// Character data. Whitespace text and other text share this variant;
+    /// the caller's skip checks tell them apart by content.
+    Text(String),
+    /// A CDATA section. `IsStartElement` does not skip it, even when its
+    /// content is whitespace only, which is why it is not [`Event::Text`].
+    /// A content read appends the section's text through [`Node::Cdata`].
+    Cdata,
 }
 
 pub(super) struct XmlText {
@@ -104,9 +127,24 @@ impl XmlText {
             match self.read_node()? {
                 None => return Ok(None),
                 Some(Node::Start(element)) => return Ok(Some(element)),
-                Some(Node::End(_) | Node::Text(_)) => {}
+                Some(Node::End(_) | Node::Text(_) | Node::Cdata(_)) => {}
             }
         }
+    }
+
+    /// `XmlTextReader.Read`: the next node, or `None` at the end of the
+    /// stream. [`XmlText::next_element`] hides the nodes a settings section
+    /// loop inspects; this shows them. At the end of the stream an unclosed
+    /// element is an error and an empty stack is `None`, which is also the
+    /// validation `XmlTextReader.Close` performs.
+    pub(super) fn next_event(&mut self) -> Result<Option<Event>, String> {
+        Ok(match self.read_node()? {
+            None => None,
+            Some(Node::Start(element)) => Some(Event::Start(element)),
+            Some(Node::End(_)) => Some(Event::End),
+            Some(Node::Text(text)) => Some(Event::Text(text)),
+            Some(Node::Cdata(_)) => Some(Event::Cdata),
+        })
     }
 
     /// `ReadElementContentAsString` for the element `next_element` just returned.
@@ -117,7 +155,7 @@ impl XmlText {
         let mut text = String::new();
         loop {
             match self.read_node()? {
-                Some(Node::Text(value)) => text.push_str(&value),
+                Some(Node::Text(value) | Node::Cdata(value)) => text.push_str(&value),
                 Some(Node::End(name)) if name == element.name => return Ok(text),
                 Some(Node::Start(child)) => {
                     return Err(format!(
@@ -609,7 +647,7 @@ impl XmlText {
         if self.stack.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Node::Text(out)))
+        Ok(Some(Node::Cdata(out)))
     }
 
     fn parse_pi(&mut self, at_start: bool) -> Result<(), String> {

@@ -112,7 +112,10 @@ const MIN_TERRAIN: f64 = -100.0;
 const MAX_TERRAIN: f64 = 4000.0;
 const MIN_WATER: f64 = 0.0;
 const MAX_WATER: f64 = 8000.0;
-const DEFAULT_TEXTURES: [u128; 4] = [
+/// `DEFAULT_TERRAIN_TEXTURE_1` to `_4` (`RegionSettings.cs`). The OAR
+/// settings load substitutes them through the classic texture setter when it
+/// copies a zero, as [`prepared`] does on the write side.
+pub(crate) const DEFAULT_TEXTURES: [u128; 4] = [
     0xb8d3_965a_ad78_bf43_699b_bff8_eca6_c975,
     0xabb7_83e6_3e93_26c0_248a_2476_6685_5da3,
     0x179c_dabd_398a_9b6b_1391_4dc3_33ba_321f,
@@ -406,8 +409,9 @@ fn prepared(settings: &RegionSettings) -> RegionSettings {
 
 /// `Utils.Clamp` (`Util.cs` 644): above the maximum returns the maximum,
 /// below the minimum returns the minimum. .NET's `Double.CompareTo` ranks a
-/// NaN above every value, so a NaN returns the maximum.
-fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
+/// NaN above every value, so a NaN returns the maximum. The OAR settings
+/// load applies the same comparison through the property setters.
+pub(crate) fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
     if value.is_nan() {
         return max;
     }

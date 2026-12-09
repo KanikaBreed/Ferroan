@@ -1,0 +1,1891 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework.Serialization/External/RegionSettingsSerializer.cs
+//     (Deserialize, and the Serialize member format)
+//   Source/OpenSim.Framework/RegionSettings.cs (field defaults, the property
+//     setters, SpawnPoint.Parse and SpawnPoint.ToString)
+//   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
+//     (the settings/ branch of DearchiveRegion, LoadRegionSettings)
+//   Source/OpenSim.Region.CoreModules/World/Archiver/DearchiveScenesGroup.cs
+//     (GetRegionFromPath, GetOriginalRegionID)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   OpenMetaverse.Types/Utils.cs (Clamp)
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The `settings/` member of an OAR: its parse, the load it applies and the
+//! signals it leaves for the console row.
+//!
+//! [`load_oar_settings`] keeps every `settings/` member a non-`--merge` load
+//! reaches — `oar.settings-bytes` bounds each kept member — then applies them
+//! in archive order the way `DearchiveRegion`'s settings branch does:
+//! `RegionSettingsSerializer.Deserialize` followed by `LoadRegionSettings`.
+//!
+//! The parser reproduces the reader sequence of `Deserialize` over the raw
+//! node stream, quirks included. `ReadStartElement` leaves the cursor after
+//! the matched start tag, so a compact member skips its first child element
+//! and ends that section early. A section loop ends at the first end element
+//! and `ReadEndElement` consumes whatever it finds there without checking the
+//! name, which turns an unknown paired element into a parse failure inside
+//! `General`, `GroundTextures` or `Terrain`, and into a truncated member past
+//! them. The three optional sections fire from one visible node: whitespace
+//! text and comments are skipped, a CDATA section, text, an end element or
+//! any other element stops all three checks, and after a section fires the
+//! next check starts over — so `<Estate>` before `<Environment>` never runs
+//! the Environment section. `Close` fails only when the stream ended with
+//! elements open; trailing content after the root, including a second root,
+//! is never read. Member bytes go through `Encoding.ASCII`, so every byte at
+//! or above 0x80 — a `∞` symbol from the writer's UTF-8, a UTF-16 file —
+//! reaches the parsers as `?`.
+//!
+//! The scalars follow the pinned runtime's en-US behaviour, measured against
+//! the assemblies it runs: `bool.Parse` accepts only `true`/`false`
+//! case-insensitively, trimmed; `int.Parse` only an optional sign and digits;
+//! `double.Parse` and `float.Parse` accept the `∞` and `NaN` symbols (the
+//! word `Infinity` throws) and thousands separators between digits, leniently
+//! — "1,,000" is 1000 and "1," is 1, while ",000" and any comma after the
+//! decimal point throw. A parsed elevation, water height or limit passes the
+//! property setter's clamp, `Utils.Clamp` of OpenMetaverse.Types, whose
+//! comparison ranks a NaN above every value and so stores the maximum. A zero
+//! classic texture takes the shipped default at parse time; the PBR setters
+//! do not substitute. `FixedSun` and `SunPosition` parse and are discarded —
+//! their setters are no-ops — but a malformed value still fails the member.
+//! `UUID.Parse` is the strict form: no trailing spaces.
+//!
+//! [`LoadRegionSettings`] then runs in its recorded order: the environment
+//! store (`EnvironmentModule.StoreOnRegion`, whose caught failures leave the
+//! member applied and its `WindlightRefresh(0)` still signalled), the copy
+//! list onto the live settings, `ClearSpawnPoints` plus the adds in order, the
+//! creation date and id from the control file, a fresh cache id, the settings
+//! save and the estate write. A save or estate database failure is not
+//! caught: the walk aborts with `[ARCHIVER]: Aborting load with error in
+//! archive file ...` and the remaining members are not applied. A parse
+//! failure fails that member only and the walk continues, and so does the
+//! null scene `GetRegionFromPath` can pass through — the `NullReferenceException`
+//! it raises inside `LoadRegionSettings` is caught by its own `try`. The
+//! estate merge mutates the live estate during the parse, so a later parse
+//! failure leaves the partial merge in memory exactly as C# does, and nothing
+//! is written for it.
+//!
+//! `WindlightRefresh(0)` and `sendRegionHandshakeToAll` are signals on
+//! [`OarSettingsOutcome`]; the console row turns them into the viewer packets.
+//! The caller seeds [`OarSceneSettings`] per loaded scene from startup: the
+//! live region settings, the estate from `estate_map` when there is one, and
+//! the environment module's version counter from `RegionLoaded`. A kept
+//! member whose scene has no seeded state aborts the walk, a state C# cannot
+//! represent. The parse-failure subjects on the outcome are Ferroan's own
+//! descriptions, not the exception messages C# logs; the quoted element text
+//! is bounded. The spawn list is bounded by the kept-member cap on the way
+//! in and by `region.spawn-points` on the write, as every other path.
+
+use std::collections::HashMap;
+
+use ferroan_db::Pool;
+use uuid::Uuid;
+
+use super::control::ascii_bytes;
+use super::xml_text::{Event, StartEl, XmlText};
+use super::{OarEntry, OarReport, OarSource, SimulatorRegion, load_oar_with};
+use crate::environment::{StoreOnRegionOutcome, store_on_region};
+use crate::estate::EstateError;
+use crate::estate_store::{StoredEstate, write_estate};
+use crate::settings::{
+    RegionSettings, SpawnPoint, clamp_csharp, store_region_settings, DEFAULT_TEXTURES,
+};
+use crate::viewer_environment::{ViewerEnvironment, parse_uuid_ignoring_tail};
+
+/// `Constants.MinTerrainHeightmap` and `MaxTerrainHeightmap` (`Constants.cs`),
+/// which the elevation setters take as doubles.
+const MIN_TERRAIN: f64 = -100.0;
+const MAX_TERRAIN: f64 = 4000.0;
+const MIN_WATER: f64 = 0.0;
+const MAX_WATER: f64 = 8000.0;
+const RAISE_MIN: f64 = 0.0;
+const RAISE_MAX: f64 = 200.0;
+const LOWER_MIN: f64 = -200.0;
+const LOWER_MAX: f64 = 0.0;
+
+/// The caller's live-scene state for a settings load, seeded at region
+/// startup. [`load_oar_settings`] mutates it and writes the store.
+#[derive(Clone, Debug, Default)]
+pub struct OarSettings {
+    /// `--merge`: the walk skips every `settings/` member, as `!m_merge`
+    /// does.
+    pub merge: bool,
+    /// One entry per loaded scene. A kept member whose scene is missing
+    /// aborts the walk.
+    pub scenes: HashMap<Uuid, OarSceneSettings>,
+}
+
+/// One scene's live state during a settings load.
+#[derive(Clone, Debug)]
+pub struct OarSceneSettings {
+    /// The live region settings the copy list writes onto.
+    pub settings: RegionSettings,
+    /// The live estate the `Estate` section merges into, when the region has
+    /// an `estate_map` row. `None` records the write as skipped.
+    pub estate: Option<StoredEstate>,
+    /// The environment module's version counter, the startup `RegionLoaded`
+    /// result. `StoreOnRegion` continues from it and the outcome replaces it.
+    pub environment_version: i32,
+}
+
+/// The walk result: the control-file report plus one outcome per kept member.
+#[derive(Debug)]
+pub struct OarSettingsLoad {
+    /// `load_oar_with`'s report. `error` carries a walk abort, including the
+    /// `[ARCHIVER]: Aborting load...` of a failed save or estate write.
+    pub report: OarReport,
+    /// One outcome per kept `settings/` member, in archive order, stopping at
+    /// the member that aborted the walk.
+    pub outcomes: Vec<OarSettingsOutcome>,
+}
+
+/// What one kept member did.
+#[derive(Debug)]
+pub struct OarSettingsOutcome {
+    /// The tar member path.
+    pub path: String,
+    /// The live scene the member resolved to. `None` is the null scene the
+    /// path gate can pass through; the member fails as the caught
+    /// `NullReferenceException` does.
+    pub scene: Option<Uuid>,
+    /// The full load ran: parse, environment store, copy, save, estate write
+    /// and both signals. `LoadRegionSettings` returns this as `true`.
+    pub applied: bool,
+    /// The parse failure, the subject of C#'s `Could not parse region
+    /// settings file` log line. `None` when the parse succeeded.
+    pub parse_error: Option<String>,
+    /// The environment module result after `StoreOnRegion`: the counter, the
+    /// stored text or removal, and the caught failure.
+    pub environment: Option<StoreOnRegionOutcome>,
+    /// `WindlightRefresh(0)` ran.
+    pub environment_refresh: bool,
+    /// What the estate write did. `None` when the parse failed before the
+    /// write, or the walk aborted before it.
+    pub estate: Option<OarEstateWrite>,
+    /// `sendRegionHandshakeToAll` ran.
+    pub handshake: bool,
+}
+
+/// The estate write behind `EstateDataServiceSafe.StoreEstateSettings`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OarEstateWrite {
+    /// The scene has no `estate_map` row; there is no live estate to merge
+    /// into and nothing is written. C# would write its default in-memory
+    /// estate — a no-op update on SQLite and PostgreSQL, an id-0 insert on
+    /// MySQL, which [`crate::write_estate`] refuses (recorded, not
+    /// reproduced).
+    Skipped,
+    /// The estate row was written.
+    Written,
+    /// SQLite or PostgreSQL updated no row; C#'s update is the same silent
+    /// no-op and its lists were still replaced.
+    NoRow,
+    /// The write failed. A database error aborts the walk; the other variants
+    /// cannot occur for an estate this load read and leave the walk running.
+    Failed(String),
+}
+
+/// `DearchiveRegion`'s settings branch for one archive: keep every
+/// `settings/` member a non-merge load reaches, then apply them in archive
+/// order. `state.merge` skips the members entirely, as `--merge` does.
+pub async fn load_oar_settings(
+    pool: &Pool,
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &[u8],
+    source: OarSource,
+    state: &mut OarSettings,
+) -> OarSettingsLoad {
+    let report = load_oar_with(root, scenes, bytes, source, |_, _, _, relative, use_entry| {
+        use_entry && !state.merge && relative.starts_with("settings/")
+    });
+    let mut outcomes = Vec::new();
+    let mut report = report;
+    if report.error.is_some() {
+        return OarSettingsLoad { report, outcomes };
+    }
+    // The keep predicate decided retention during the walk; the same
+    // predicate over the entries picks the members out again, in order.
+    let retained: Vec<usize> = report
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry.use_entry && !state.merge && entry.relative.starts_with("settings/")
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let mut abort: Option<String> = None;
+    for index in retained {
+        let outcome =
+            process_member(pool, state, &report.entries[index], &report, &mut abort).await;
+        outcomes.push(outcome);
+        if abort.is_some() {
+            break;
+        }
+    }
+    if let Some(error) = abort {
+        report.error = Some(error);
+    }
+    OarSettingsLoad { report, outcomes }
+}
+
+/// `LoadRegionSettings` for one kept member. The estate merge mutates
+/// `state` during the parse, so a parse failure leaves the partial merge in
+/// place exactly as C# does.
+async fn process_member(
+    pool: &Pool,
+    state: &mut OarSettings,
+    entry: &OarEntry,
+    report: &OarReport,
+    abort: &mut Option<String>,
+) -> OarSettingsOutcome {
+    let mut outcome = OarSettingsOutcome {
+        path: entry.path.clone(),
+        scene: entry.scene_id,
+        applied: false,
+        parse_error: None,
+        environment: None,
+        environment_refresh: false,
+        estate: None,
+        handshake: false,
+    };
+    // The null scene: `LoadRegionSettings(null, ...)` dereferences the scene
+    // inside its own `try`, so the member fails and the walk continues.
+    let Some(scene) = entry.scene_id else {
+        outcome.parse_error = Some(format!(
+            "Object reference not set to an instance of an object. ({} resolved to no scene)",
+            entry.path
+        ));
+        return outcome;
+    };
+    let Some(live) = state.scenes.get_mut(&scene) else {
+        // C# cannot represent this state: a matched scene always has its
+        // RegionInfo and settings. A caller that did not seed the scene is
+        // an internal error; stop the walk as an uncaught throw would.
+        *abort = Some(format!(
+            "[ARCHIVER]: Aborting load with error in archive file {}: the load has no live \
+             settings for scene {scene}",
+            entry.path
+        ));
+        return outcome;
+    };
+    let mut parsed = match parse_member(&entry.body, &mut live.estate) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            outcome.parse_error = Some(error);
+            return outcome;
+        }
+    };
+    // `mEnv.StoreOnRegion(regionEnv)` then `mEnv.WindlightRefresh(0)`.
+    let environment =
+        store_on_region(pool, scene, parsed.environment.as_mut(), live.environment_version).await;
+    live.environment_version = environment.version;
+    outcome.environment = Some(environment);
+    outcome.environment_refresh = true;
+    // The copy list, the creation fields, the fresh cache id and `Save()`.
+    copy_into(
+        &mut live.settings,
+        parsed.settings,
+        report.creation_time,
+        original_id(report, scene),
+    );
+    if let Err(error) = store_region_settings(pool, &live.settings).await {
+        *abort = Some(format!(
+            "[ARCHIVER]: Aborting load with error in archive file {}: {error}",
+            entry.path
+        ));
+        return outcome;
+    }
+    // `scene.EstateDataServiceSafe?.StoreEstateSettings(...)`.
+    if let Some(estate) = live.estate.as_ref() {
+        match write_estate(pool, estate).await {
+            Ok(()) => outcome.estate = Some(OarEstateWrite::Written),
+            Err(EstateError::Missing) => outcome.estate = Some(OarEstateWrite::NoRow),
+            Err(EstateError::Database(error)) => {
+                outcome.estate = Some(OarEstateWrite::Failed(error.to_string()));
+                *abort = Some(format!(
+                    "[ARCHIVER]: Aborting load with error in archive file {}: {error}",
+                    entry.path
+                ));
+                return outcome;
+            }
+            Err(error) => outcome.estate = Some(OarEstateWrite::Failed(error.to_string())),
+        }
+    } else {
+        outcome.estate = Some(OarEstateWrite::Skipped);
+    }
+    // `estateModule.sendRegionHandshakeToAll()` and the `true` return.
+    outcome.applied = true;
+    outcome.handshake = true;
+    outcome
+}
+
+/// `dearchivedScenes.GetOriginalRegionID(scene.RegionInfo.RegionID)`: the
+/// matched region's archived id, and the control file's default when the map
+/// has no entry.
+fn original_id(report: &OarReport, scene: Uuid) -> String {
+    report
+        .regions
+        .iter()
+        .find(|region| region.scene_id == Some(scene))
+        .map_or_else(
+            || report.default_original_id.clone(),
+            |region| region.original_id.clone(),
+        )
+}
+
+/// The copy list of `LoadRegionSettings`, through the property setters: the
+/// elevation, water and limit setters clamp, the classic texture setter takes
+/// the shipped default for a zero, and the `FixedSun` and `SunPosition`
+/// setters are no-ops, so those two copies change nothing. `Maturity` is not
+/// in the list and keeps its live value.
+fn copy_into(
+    live: &mut RegionSettings,
+    parsed: RegionSettings,
+    creation_time: i32,
+    creation_id: String,
+) {
+    live.agent_limit = parsed.agent_limit;
+    live.allow_damage = parsed.allow_damage;
+    live.allow_land_join_divide = parsed.allow_land_join_divide;
+    live.allow_land_resell = parsed.allow_land_resell;
+    live.block_fly = parsed.block_fly;
+    live.block_show_in_search = parsed.block_show_in_search;
+    live.block_terraform = parsed.block_terraform;
+    live.disable_collisions = parsed.disable_collisions;
+    live.disable_physics = parsed.disable_physics;
+    live.disable_scripts = parsed.disable_scripts;
+    for index in 0..4 {
+        live.terrain_start_heights[index] =
+            clamp_csharp(parsed.terrain_start_heights[index], MIN_TERRAIN, MAX_TERRAIN);
+        live.terrain_height_ranges[index] =
+            clamp_csharp(parsed.terrain_height_ranges[index], MIN_TERRAIN, MAX_TERRAIN);
+        live.terrain_textures[index] = if parsed.terrain_textures[index].is_nil() {
+            Uuid::from_u128(DEFAULT_TEXTURES[index])
+        } else {
+            parsed.terrain_textures[index]
+        };
+        live.terrain_pbr[index] = parsed.terrain_pbr[index];
+    }
+    live.water_height = clamp_csharp(parsed.water_height, MIN_WATER, MAX_WATER);
+    live.terrain_raise_limit = clamp_csharp(parsed.terrain_raise_limit, RAISE_MIN, RAISE_MAX);
+    live.terrain_lower_limit = clamp_csharp(parsed.terrain_lower_limit, LOWER_MIN, LOWER_MAX);
+    live.use_estate_sun = parsed.use_estate_sun;
+    live.object_bonus = parsed.object_bonus;
+    live.restrict_pushing = parsed.restrict_pushing;
+    live.telehub_object = parsed.telehub_object;
+    // FixedSun and SunPosition: the setters discard the value. SunVector and
+    // the rest of the list's absences are not copied at all.
+    // `ClearSpawnPoints()` then `AddSpawnPoint` each, in order.
+    live.spawn_points = parsed.spawn_points;
+    live.loaded_creation_datetime = creation_time;
+    live.loaded_creation_id = creation_id;
+    // `CacheID = UUID.Random()`.
+    live.cache_id = Some(Uuid::new_v4());
+}
+
+/// What one member's parse produced: the deserialized `RegionSettings` — the
+/// C# property values with the setter semantics applied — and the `regionEnv`
+/// the serializer's out parameter carries.
+struct Parsed {
+    settings: RegionSettings,
+    environment: Option<ViewerEnvironment>,
+}
+
+impl std::fmt::Debug for Parsed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parsed")
+            .field("settings", &self.settings)
+            .field("environment", &self.environment.as_ref().map(|_| ()))
+            .finish()
+    }
+}
+
+/// `new RegionSettings()`: the field initializers of `RegionSettings.cs`.
+/// `RegionUUID` is `UUID.Zero`. The constructor's `CacheID = UUID.Random()`
+/// and the creation fields are not observable: the copy list never reads
+/// them and the load replaces them on the live settings.
+fn fresh_settings() -> RegionSettings {
+    RegionSettings {
+        region_id: Uuid::nil(),
+        block_terraform: false,
+        block_fly: false,
+        allow_damage: false,
+        restrict_pushing: false,
+        allow_land_resell: true,
+        allow_land_join_divide: true,
+        block_show_in_search: false,
+        agent_limit: 40,
+        object_bonus: 1.0,
+        maturity: 0,
+        disable_scripts: false,
+        disable_collisions: false,
+        disable_physics: false,
+        terrain_textures: [Uuid::nil(); 4],
+        terrain_pbr: [Uuid::nil(); 4],
+        terrain_start_heights: [10.0; 4],
+        terrain_height_ranges: [60.0; 4],
+        water_height: 20.0,
+        terrain_raise_limit: 100.0,
+        terrain_lower_limit: -100.0,
+        use_estate_sun: true,
+        sandbox: false,
+        sun_vector: [0.0; 3],
+        fixed_sun: false,
+        sun_position: 0.0,
+        covenant: Uuid::nil(),
+        covenant_datetime: 0,
+        map_tile_id: Uuid::nil(),
+        telehub_object: Uuid::nil(),
+        parcel_tile_id: Uuid::nil(),
+        god_block_search: false,
+        casino: false,
+        cache_id: None,
+        loaded_creation_datetime: 0,
+        loaded_creation_id: String::new(),
+        spawn_points: Vec::new(),
+    }
+}
+
+/// `RegionSettingsSerializer.Deserialize` over one member's bytes. A
+/// `Err` is the exception C# catches and logs; the estate mutations already
+/// made stay, as they do on the C# object.
+fn parse_member(body: &[u8], estate: &mut Option<StoredEstate>) -> Result<Parsed, String> {
+    let mut settings = fresh_settings();
+    let mut environment = None;
+    let mut cursor = Cursor {
+        reader: XmlText::new(ascii_bytes(body)),
+        current: None,
+        eof: false,
+    };
+    cursor.read_start_element("RegionSettings")?;
+    cursor.read_start_element("General")?;
+    cursor.general_section(&mut settings)?;
+    cursor.read_start_element("GroundTextures")?;
+    cursor.ground_section(&mut settings)?;
+    cursor.read_start_element("Terrain")?;
+    cursor.terrain_section(&mut settings)?;
+    cursor.optional_sections(&mut settings, &mut environment, estate)?;
+    Ok(Parsed {
+        settings,
+        environment,
+    })
+}
+
+/// `XmlTextReader`'s state the serializer's call sequence depends on: the
+/// node `Read` last returned (`current`), which sits after the byte cursor
+/// of the underlying reader. Each C# call is one step here: `Read` returns
+/// the next node; `ReadStartElement` consumes a matched start tag — the
+/// current node when it already is one — and advances, so a section loop's
+/// first read steps over the element's first node; `ReadElementContentAsString`
+/// consumes an element and leaves the node after its end tag current;
+/// `ReadEndElement` advances past the end the loop stopped at;
+/// `IsStartElement` checks the current node, skipping whitespace text.
+struct Cursor {
+    reader: XmlText,
+    current: Option<Event>,
+    /// The stream ended: a `Read` returned `None`. The first call has no
+    /// current node either, and only this tells the two apart.
+    eof: bool,
+}
+
+impl Cursor {
+    /// `Read`: the next node becomes the current one. At the end of the
+    /// stream an unclosed element is an error and an empty stack is `None`.
+    fn read(&mut self) -> Result<(), String> {
+        self.current = self.reader.next_event()?;
+        self.eof = self.current.is_none();
+        Ok(())
+    }
+
+    /// `ReadStartElement(name)`: a start element that is current is checked
+    /// immediately, matched or not; whitespace text is scanned past; a
+    /// non-whitespace text node, a CDATA section, an end element, a
+    /// differently named start element or the end of the stream throws. The
+    /// match consumes the start tag and advances, so the caller's first read
+    /// lands after the element's first node.
+    fn read_start_element(&mut self, name: &str) -> Result<(), String> {
+        loop {
+            let skip = match &self.current {
+                Some(Event::Text(text)) if text.trim().is_empty() => true,
+                None if !self.eof => true,
+                _ => false,
+            };
+            if !skip {
+                return self.start_element(name);
+            }
+            self.read()?;
+        }
+    }
+
+    fn start_element(&mut self, name: &str) -> Result<(), String> {
+        match self.current.take() {
+            Some(Event::Start(element)) if element.name == name => self.read(),
+            Some(Event::Start(element)) => Err(format!(
+                "Element '{name}' was not found (found '{}').",
+                element.name
+            )),
+            Some(Event::End) => Err(invalid_node("EndElement")),
+            Some(Event::Text(_)) => Err(invalid_node("Text")),
+            Some(Event::Cdata) => Err(invalid_node("Text")),
+            None => Err(invalid_node("None")),
+        }
+    }
+
+    /// One `while (xtr.Read() && xtr.NodeType != XmlNodeType.EndElement)`
+    /// loop. `true` stopped at the section's end element; `false` is the end
+    /// of the stream, which `ReadEndElement` rejects. `known` sees every
+    /// start element; a section's match ignores the ones it does not read.
+    fn section_loop(
+        &mut self,
+        mut known: impl FnMut(&mut Self, &StartEl) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        loop {
+            self.read()?;
+            match self.current.take() {
+                None => return Ok(false),
+                Some(Event::End) => return Ok(true),
+                Some(Event::Text(_)) | Some(Event::Cdata) => {}
+                Some(Event::Start(element)) => known(self, &element)?,
+            }
+        }
+    }
+
+    /// `ReadElementContentAsString` for a dispatched element: the content,
+    /// and the node after the end tag as the new current one.
+    fn content(&mut self, element: &StartEl) -> Result<String, String> {
+        let text = self.reader.read_content(element)?;
+        self.read()?;
+        Ok(text)
+    }
+
+    /// `ReadEndElement` after a section loop: the end the loop stopped at is
+    /// consumed and the reader advances; the end of the stream is the `None`
+    /// node the call rejects.
+    fn read_end(&mut self, ended: bool) -> Result<(), String> {
+        if ended {
+            self.read()
+        } else {
+            Err(invalid_node("None"))
+        }
+    }
+
+    fn general_section(&mut self, settings: &mut RegionSettings) -> Result<(), String> {
+        let ended = self.section_loop(|cursor, element| {
+            match element.name.as_str() {
+                "AllowDamage" => settings.allow_damage = cursor.content_bool(element)?,
+                "AllowLandResell" => settings.allow_land_resell = cursor.content_bool(element)?,
+                "AllowLandJoinDivide" => {
+                    settings.allow_land_join_divide = cursor.content_bool(element)?
+                }
+                "BlockFly" => settings.block_fly = cursor.content_bool(element)?,
+                "BlockLandShowInSearch" => {
+                    settings.block_show_in_search = cursor.content_bool(element)?
+                }
+                "BlockTerraform" => settings.block_terraform = cursor.content_bool(element)?,
+                "DisableCollisions" => settings.disable_collisions = cursor.content_bool(element)?,
+                "DisablePhysics" => settings.disable_physics = cursor.content_bool(element)?,
+                "DisableScripts" => settings.disable_scripts = cursor.content_bool(element)?,
+                "MaturityRating" => settings.maturity = cursor.content_int(element)?,
+                "RestrictPushing" => settings.restrict_pushing = cursor.content_bool(element)?,
+                "AgentLimit" => settings.agent_limit = cursor.content_int(element)?,
+                "ObjectBonus" => settings.object_bonus = cursor.content_real(element)?,
+                _ => {}
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    fn ground_section(&mut self, settings: &mut RegionSettings) -> Result<(), String> {
+        let ended = self.section_loop(|cursor, element| {
+            match element.name.as_str() {
+                "Texture1" => settings.terrain_textures[0] = cursor.content_texture(element, 0)?,
+                "Texture2" => settings.terrain_textures[1] = cursor.content_texture(element, 1)?,
+                "Texture3" => settings.terrain_textures[2] = cursor.content_texture(element, 2)?,
+                "Texture4" => settings.terrain_textures[3] = cursor.content_texture(element, 3)?,
+                "PBR1" => settings.terrain_pbr[0] = cursor.content_uuid(element)?,
+                "PBR2" => settings.terrain_pbr[1] = cursor.content_uuid(element)?,
+                "PBR3" => settings.terrain_pbr[2] = cursor.content_uuid(element)?,
+                "PBR4" => settings.terrain_pbr[3] = cursor.content_uuid(element)?,
+                "ElevationLowSW" => {
+                    settings.terrain_start_heights[0] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationLowNW" => {
+                    settings.terrain_start_heights[1] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationLowSE" => {
+                    settings.terrain_start_heights[2] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationLowNE" => {
+                    settings.terrain_start_heights[3] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationHighSW" => {
+                    settings.terrain_height_ranges[0] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationHighNW" => {
+                    settings.terrain_height_ranges[1] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationHighSE" => {
+                    settings.terrain_height_ranges[2] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                "ElevationHighNE" => {
+                    settings.terrain_height_ranges[3] =
+                        cursor.content_clamped(element, MIN_TERRAIN, MAX_TERRAIN)?
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    fn terrain_section(&mut self, settings: &mut RegionSettings) -> Result<(), String> {
+        let ended = self.section_loop(|cursor, element| {
+            match element.name.as_str() {
+                "WaterHeight" => {
+                    settings.water_height = cursor.content_clamped(element, MIN_WATER, MAX_WATER)?
+                }
+                "TerrainRaiseLimit" => {
+                    settings.terrain_raise_limit =
+                        cursor.content_clamped(element, RAISE_MIN, RAISE_MAX)?
+                }
+                "TerrainLowerLimit" => {
+                    settings.terrain_lower_limit =
+                        cursor.content_clamped(element, LOWER_MIN, LOWER_MAX)?
+                }
+                "UseEstateSun" => settings.use_estate_sun = cursor.content_bool(element)?,
+                // The setters are no-ops: the value parses and is discarded,
+                // but a malformed one still fails the member.
+                "FixedSun" => {
+                    cursor.content_bool(element)?;
+                }
+                "SunPosition" => {
+                    cursor.content_real(element)?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    /// The three optional sections. One visible node decides all three
+    /// checks: whitespace text is skipped past it, a CDATA section, text, an
+    /// end element or any other element stops them, and the member succeeds
+    /// with whatever parsed. A self-closing section is skipped; otherwise
+    /// its loop runs to its end element. After a section fires, the next
+    /// check starts over. `Close` itself needs no step: it fails only at the
+    /// end of the stream with elements open, which the reads above already
+    /// turned into errors.
+    fn optional_sections(
+        &mut self,
+        settings: &mut RegionSettings,
+        environment: &mut Option<ViewerEnvironment>,
+        estate: &mut Option<StoredEstate>,
+    ) -> Result<(), String> {
+        loop {
+            while matches!(&self.current, Some(Event::Text(text)) if text.trim().is_empty()) {
+                self.read()?;
+            }
+            match self.current.take() {
+                Some(Event::Start(element)) if element.name == "Telehub" => {
+                    if element.empty {
+                        self.read()?;
+                    } else {
+                        self.telehub_section(settings)?;
+                    }
+                }
+                Some(Event::Start(element)) if element.name == "Environment" => {
+                    if element.empty {
+                        self.read()?;
+                    } else {
+                        self.environment_section(environment)?;
+                    }
+                }
+                Some(Event::Start(element)) if element.name == "Estate" => {
+                    if element.empty {
+                        self.read()?;
+                    } else {
+                        self.estate_section(estate)?;
+                    }
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn telehub_section(&mut self, settings: &mut RegionSettings) -> Result<(), String> {
+        // `ReadStartElement` on the matched current start: consume, advance.
+        self.read()?;
+        let ended = self.section_loop(|cursor, element| {
+            match element.name.as_str() {
+                "TelehubObject" => settings.telehub_object = cursor.content_uuid(element)?,
+                "SpawnPoint" => {
+                    let text = cursor.content(element)?;
+                    settings.spawn_points.push(
+                        parse_spawn(&text).ok_or_else(|| invalid_text(&text, "spawn point"))?,
+                    );
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    fn environment_section(
+        &mut self,
+        environment: &mut Option<ViewerEnvironment>,
+    ) -> Result<(), String> {
+        self.read()?;
+        let ended = self.section_loop(|cursor, element| {
+            if element.name == "data" {
+                // `regionEnv = ViewerEnvironment.FromOSDString(...)`: an
+                // unparseable document assigns null, and a later data
+                // element overwrites an earlier one.
+                let text = cursor.content(element)?;
+                *environment = ViewerEnvironment::from_osd_string(&text);
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    fn estate_section(&mut self, estate: &mut Option<StoredEstate>) -> Result<(), String> {
+        self.read()?;
+        let ended = self.section_loop(|cursor, element| {
+            match element.name.as_str() {
+                "AllowDirectTeleport" => {
+                    let value = cursor.content_bool(element)?;
+                    if let Some(estate) = estate {
+                        estate.allow_direct_teleport = value;
+                    }
+                }
+                "AllowEnvironmentOverride" => {
+                    let value = cursor.content_bool(element)?;
+                    if let Some(estate) = estate {
+                        estate.allow_environment_override = value;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        self.read_end(ended)
+    }
+
+    fn content_bool(&mut self, element: &StartEl) -> Result<bool, String> {
+        let text = self.content(element)?;
+        parse_bool(&text).ok_or_else(|| invalid_text(&text, "boolean"))
+    }
+
+    fn content_int(&mut self, element: &StartEl) -> Result<i32, String> {
+        let text = self.content(element)?;
+        parse_int(&text).ok_or_else(|| invalid_text(&text, "integer"))
+    }
+
+    fn content_real(&mut self, element: &StartEl) -> Result<f64, String> {
+        let text = self.content(element)?;
+        parse_real(&text).ok_or_else(|| invalid_text(&text, "number"))
+    }
+
+    fn content_clamped(&mut self, element: &StartEl, min: f64, max: f64) -> Result<f64, String> {
+        let value = self.content_real(element)?;
+        // The property setter's clamp; the copy applies it again, idempotently.
+        Ok(clamp_csharp(value, min, max))
+    }
+
+    fn content_uuid(&mut self, element: &StartEl) -> Result<Uuid, String> {
+        let text = self.content(element)?;
+        parse_uuid_ignoring_tail(&text).ok_or_else(|| invalid_text(&text, "UUID"))
+    }
+
+    fn content_texture(&mut self, element: &StartEl, index: usize) -> Result<Uuid, String> {
+        let value = self.content_uuid(element)?;
+        // The classic texture setter: a zero takes the shipped default. The
+        // PBR setters do not, so PBR content stays the parsed value.
+        Ok(if value.is_nil() {
+            Uuid::from_u128(DEFAULT_TEXTURES[index])
+        } else {
+            value
+        })
+    }
+}
+
+fn invalid_node(node: &str) -> String {
+    format!("'{node}' is an invalid XmlNodeType.")
+}
+
+/// A parse-failure subject. C# exception messages carry the whole element
+/// text; a member can be four megabytes, so the quoted text is bounded.
+fn invalid_text(text: &str, expected: &str) -> String {
+    let shown: String = text.chars().take(80).collect();
+    let ellipsis = if text.chars().count() > 80 { "…" } else { "" };
+    format!("the {expected} value '{shown}{ellipsis}' is not valid")
+}
+
+/// `bool.Parse`: `true` or `false`, any case, trimmed. `None` is the
+/// `FormatException`.
+fn parse_bool(text: &str) -> Option<bool> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if trimmed.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// `int.Parse`: an optional sign and digits in `i32` range. A comma, a
+/// decimal point, an exponent or a hex prefix throws, as does an overflow.
+fn parse_int(text: &str) -> Option<i32> {
+    let trimmed = text.trim();
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse().ok()
+}
+
+/// `double.Parse` under the pinned runtime's en-US culture, which the
+/// single-argument and `NumberFormatInfo` overloads share: the `∞` and `NaN`
+/// symbols, an optional sign, and [`number_shape`]'s number. `None` is the
+/// `FormatException`.
+fn parse_real(text: &str) -> Option<f64> {
+    let (negative, rest) = split_sign(text.trim());
+    if rest == "∞" {
+        return Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    number_shape(rest).and_then(|clean| {
+        let clean = if negative { format!("-{clean}") } else { clean };
+        clean.parse().ok()
+    })
+}
+
+/// `float.Parse`, the same grammar at f32 width. `SpawnPoint.Parse` reads its
+/// parts through it.
+fn parse_f32(text: &str) -> Option<f32> {
+    let (negative, rest) = split_sign(text.trim());
+    if rest == "∞" {
+        return Some(if negative {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        });
+    }
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(f32::NAN);
+    }
+    number_shape(rest).and_then(|clean| {
+        let clean = if negative { format!("-{clean}") } else { clean };
+        clean.parse().ok()
+    })
+}
+
+fn split_sign(text: &str) -> (bool, &str) {
+    match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    }
+}
+
+/// The en-US number grammar, measured against the pinned runtime: at least
+/// one digit; thousands separators only between digits of the integer part
+/// and only after the first digit ("1,,000" and "1," are 1000 and 1, ",000"
+/// throws); at most one decimal point, digits on either side of it allowed;
+/// one optional exponent `e`/`E` with an optional sign and at least one
+/// digit, and nothing after it. The separators are dropped; the rest parses
+/// as a Rust number, which accepts exactly this shape. `None` is the
+/// `FormatException`.
+fn number_shape(rest: &str) -> Option<String> {
+    let bytes = rest.as_bytes();
+    let mut index = 0;
+    let mut digits = 0;
+    let mut saw_point = false;
+    let mut saw_exponent = false;
+    let mut exponent_digits = 0;
+    let mut seen_digit = false;
+    let mut out = String::with_capacity(bytes.len());
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if saw_exponent {
+            if !byte.is_ascii_digit() {
+                return None;
+            }
+            exponent_digits += 1;
+            out.push(byte as char);
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'0'..=b'9' => {
+                digits += 1;
+                seen_digit = true;
+                out.push(byte as char);
+            }
+            // A separator: dropped, and only between digits before the point.
+            b',' if seen_digit && !saw_point => {}
+            b'.' if !saw_point => {
+                saw_point = true;
+                out.push('.');
+            }
+            b'e' | b'E' => {
+                saw_exponent = true;
+                out.push('e');
+                index += 1;
+                if bytes.get(index) == Some(&b'+') || bytes.get(index) == Some(&b'-') {
+                    out.push(*bytes.get(index)? as char);
+                    index += 1;
+                }
+                continue;
+            }
+            _ => return None,
+        }
+        index += 1;
+    }
+    if digits == 0 || (saw_exponent && exponent_digits == 0) {
+        return None;
+    }
+    Some(out)
+}
+
+/// `SpawnPoint.Parse`: exactly three comma-separated parts, each a
+/// `float.Parse` — Yaw, Pitch, Distance. `None` is the `ArgumentException`
+/// or the `FormatException`.
+fn parse_spawn(text: &str) -> Option<SpawnPoint> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let [yaw, pitch, distance] = parts.as_slice() else {
+        return None;
+    };
+    Some(SpawnPoint {
+        yaw: parse_f32(yaw)?,
+        pitch: parse_f32(pitch)?,
+        distance: parse_f32(distance)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(sections: &str) -> Vec<u8> {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<RegionSettings>\n{sections}</RegionSettings>"
+        )
+        .into_bytes()
+    }
+
+    fn general(inner: &str) -> String {
+        format!("  <General>\n{inner}  </General>\n")
+    }
+
+    fn ground(inner: &str) -> String {
+        format!("  <GroundTextures>\n{inner}  </GroundTextures>\n")
+    }
+
+    fn terrain(inner: &str) -> String {
+        format!("  <Terrain>\n{inner}  </Terrain>\n")
+    }
+
+    fn scalar(name: &str, text: &str) -> String {
+        format!("    <{name}>{text}</{name}>\n")
+    }
+
+    fn no_estate(body: &[u8]) -> Result<Parsed, String> {
+        parse_member(body, &mut None)
+    }
+
+    #[test]
+    fn canonical_member_parses_every_field() {
+        let body = member(&format!(
+            "{}{}{}{}{}{}{}",
+            general(&format!(
+                "{}{}{}{}{}{}{}{}{}{}{}{}{}",
+                scalar("AllowDamage", "true"),
+                scalar("AllowLandResell", "false"),
+                scalar("AllowLandJoinDivide", "false"),
+                scalar("BlockFly", "true"),
+                scalar("BlockLandShowInSearch", "true"),
+                scalar("BlockTerraform", "true"),
+                scalar("DisableCollisions", "true"),
+                scalar("DisablePhysics", "true"),
+                scalar("DisableScripts", "true"),
+                scalar("MaturityRating", "3"),
+                scalar("RestrictPushing", "true"),
+                scalar("AgentLimit", "55"),
+                scalar("ObjectBonus", "2.5"),
+            )),
+            ground(&format!(
+                "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+                scalar("Texture1", "12345678-90ab-cdef-1234-567890abcdef"),
+                scalar("Texture2", "12345678-90ab-cdef-1234-567890abcdea"),
+                scalar("Texture3", "12345678-90ab-cdef-1234-567890abcdef"),
+                scalar("Texture4", "12345678-90ab-cdef-1234-567890abcdea"),
+                scalar("PBR1", "abcdef01-2345-6789-abcd-ef0123456789"),
+                scalar("PBR2", "abcdef01-2345-6789-abcd-ef012345678a"),
+                scalar("PBR3", "abcdef01-2345-6789-abcd-ef012345678b"),
+                scalar("PBR4", "abcdef01-2345-6789-abcd-ef012345678c"),
+                scalar("ElevationLowSW", "12.5"),
+                scalar("ElevationLowNW", "13.5"),
+                scalar("ElevationLowSE", "14.5"),
+                scalar("ElevationLowNE", "15.5"),
+                scalar("ElevationHighSW", "62.5"),
+                scalar("ElevationHighNW", "63.5"),
+                scalar("ElevationHighSE", "64.5"),
+                scalar("ElevationHighNE", "65.5"),
+            )),
+            terrain(&format!(
+                "{}{}{}{}{}{}",
+                scalar("WaterHeight", "30"),
+                scalar("TerrainRaiseLimit", "120"),
+                scalar("TerrainLowerLimit", "-120"),
+                scalar("UseEstateSun", "false"),
+                scalar("FixedSun", "true"),
+                scalar("SunPosition", "1.25"),
+            )),
+            "  <Telehub>\n",
+            "    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n    \
+             <SpawnPoint>128,0,10</SpawnPoint>\n    <SpawnPoint>1,2,3</SpawnPoint>\n  </Telehub>\n",
+            "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
+            "  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n    \
+             <AllowEnvironmentOverride>false</AllowEnvironmentOverride>\n  </Estate>\n",
+        ));
+        let mut holder = Some(StoredEstate {
+            allow_direct_teleport: false,
+            allow_environment_override: true,
+            ..test_estate()
+        });
+        let parsed = parse_member(&body, &mut holder).unwrap();
+        let estate = holder.as_ref().unwrap();
+        let settings = parsed.settings;
+        assert!(settings.allow_damage);
+        assert!(!settings.allow_land_resell);
+        assert!(!settings.allow_land_join_divide);
+        assert!(settings.block_fly);
+        assert!(settings.block_show_in_search);
+        assert!(settings.block_terraform);
+        assert!(settings.disable_collisions);
+        assert!(settings.disable_physics);
+        assert!(settings.disable_scripts);
+        assert!(settings.restrict_pushing);
+        assert_eq!(settings.agent_limit, 55);
+        assert_eq!(settings.object_bonus, 2.5);
+        // Maturity parses but the copy list never reads it.
+        assert_eq!(settings.maturity, 3);
+        // FixedSun and SunPosition parsed and were discarded.
+        assert!(!settings.fixed_sun);
+        assert_eq!(settings.sun_position, 0.0);
+        assert_eq!(
+            settings.terrain_textures[0].to_string(),
+            "12345678-90ab-cdef-1234-567890abcdef"
+        );
+        assert_eq!(
+            settings.terrain_pbr[3].to_string(),
+            "abcdef01-2345-6789-abcd-ef012345678c"
+        );
+        assert_eq!(settings.terrain_start_heights, [12.5, 13.5, 14.5, 15.5]);
+        assert_eq!(settings.terrain_height_ranges, [62.5, 63.5, 64.5, 65.5]);
+        assert_eq!(settings.water_height, 30.0);
+        assert_eq!(settings.terrain_raise_limit, 120.0);
+        assert_eq!(settings.terrain_lower_limit, -120.0);
+        assert!(!settings.use_estate_sun);
+        assert_eq!(
+            settings.telehub_object.to_string(),
+            "abcdef01-2345-6789-abcd-ef0123456789"
+        );
+        assert_eq!(settings.spawn_points.len(), 2);
+        assert_eq!(settings.spawn_points[0].yaw, 128.0);
+        assert_eq!(settings.spawn_points[1].distance, 3.0);
+        let environment = parsed.environment.unwrap();
+        assert_eq!(environment.day_length, 14400);
+        assert!(estate.allow_direct_teleport);
+        assert!(!estate.allow_environment_override);
+    }
+
+    fn test_estate() -> StoredEstate {
+        StoredEstate {
+            estate_id: 1,
+            regions: Vec::new(),
+            name: "test".to_owned(),
+            owner: Uuid::nil(),
+            abuse_email: String::new(),
+            parent_estate_id: 0,
+            price_per_meter: 0,
+            redirect_grid_x: 0,
+            redirect_grid_y: 0,
+            billable_factor: 0.0,
+            sun_position: 0.0,
+            allow_landmark: false,
+            allow_parcel_changes: false,
+            allow_set_home: false,
+            use_global_time: false,
+            fixed_sun: false,
+            allow_voice: false,
+            allow_direct_teleport: false,
+            deny_anonymous: false,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: false,
+            deny_minors: false,
+            allow_environment_override: false,
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fresh_defaults_are_the_csharp_field_initializers() {
+        let settings = fresh_settings();
+        assert!(settings.allow_land_resell);
+        assert!(settings.allow_land_join_divide);
+        assert!(settings.use_estate_sun);
+        assert!(!settings.allow_damage);
+        assert!(!settings.block_fly);
+        assert_eq!(settings.agent_limit, 40);
+        assert_eq!(settings.object_bonus, 1.0);
+        assert_eq!(settings.maturity, 0);
+        assert!(settings.terrain_textures.iter().all(Uuid::is_nil));
+        assert!(settings.terrain_pbr.iter().all(Uuid::is_nil));
+        assert_eq!(settings.terrain_start_heights, [10.0; 4]);
+        assert_eq!(settings.terrain_height_ranges, [60.0; 4]);
+        assert_eq!(settings.water_height, 20.0);
+        assert_eq!(settings.terrain_raise_limit, 100.0);
+        assert_eq!(settings.terrain_lower_limit, -100.0);
+        assert!(!settings.sandbox);
+        assert!(!settings.fixed_sun);
+        assert_eq!(settings.sun_position, 0.0);
+        assert!(settings.covenant.is_nil());
+        assert!(settings.telehub_object.is_nil());
+        assert!(settings.spawn_points.is_empty());
+        assert!(settings.cache_id.is_none());
+    }
+
+    #[test]
+    fn a_compact_member_skips_its_first_child() {
+        // ReadStartElement consumes the matched start tag and advances, so
+        // the loop's first Read steps over the first child. With one child
+        // its end element ends the section early and the next check rejects
+        // the root's end tag; with two, the section ends after the first and
+        // the next required section is looked for where the second sits.
+        let single = b"<RegionSettings><General><AllowDamage>true</AllowDamage></General><GroundTextures></GroundTextures><Terrain></Terrain></RegionSettings>".to_vec();
+        let error = no_estate(&single).unwrap_err();
+        assert!(error.contains("EndElement"), "{error}");
+        let multiple = b"<RegionSettings><General><AllowDamage>true</AllowDamage><AgentLimit>55</AgentLimit></General><GroundTextures></GroundTextures><Terrain></Terrain></RegionSettings>".to_vec();
+        let error = no_estate(&multiple).unwrap_err();
+        assert!(error.contains("GroundTextures"), "{error}");
+        assert!(error.contains("AgentLimit"), "{error}");
+    }
+
+    #[test]
+    fn junk_text_between_required_sections_fails() {
+        let body = member(&format!(
+            "{}junk\n{}{}",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("invalid XmlNodeType"), "{error}");
+    }
+
+    #[test]
+    fn junk_between_terrain_and_telehub_truncates_the_optional_sections() {
+        let body = member(&format!(
+            "{}{}{}junk\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        let parsed = parse_member(&body, &mut holder).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert!(parsed.environment.is_none());
+        assert!(parsed.settings.telehub_object.is_nil());
+        // The merge never ran: the checks stopped at the junk text.
+        assert!(!holder.unwrap().allow_direct_teleport);
+    }
+
+    #[test]
+    fn an_unknown_self_closing_element_is_invisible() {
+        let body = member(&format!(
+            "  <General>\n    <Foo/>\n{}\n  </General>\n{}{}{}",
+            scalar("AllowDamage", "true"),
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+    }
+
+    #[test]
+    fn an_unknown_paired_element_in_a_required_section_fails() {
+        let body = member(&format!(
+            "  <General>\n    <AllowDamage>true</AllowDamage>\n    <Foo>x</Foo>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("EndElement"), "{error}");
+        // A nested unknown pair ends the loop at the inner end element.
+        let nested = member(&format!(
+            "  <General>\n    <Foo><Bar/></Foo>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&nested).unwrap_err();
+        assert!(error.contains("EndElement"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_paired_element_in_terrain_truncates_the_optional_sections() {
+        let body = member(&format!(
+            "{}{}  <Terrain>\n{}\n    <Foo>x</Foo>\n  </Terrain>\n  <Environment>\n    <data>abc</data>\n  </Environment>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            scalar("WaterHeight", "30"),
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert_eq!(parsed.settings.water_height, 30.0);
+        assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn an_empty_known_element_fails_its_scalar_parse() {
+        let body = member(&format!(
+            "  <General>\n    <AllowDamage/>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("boolean"), "{error}");
+    }
+
+    #[test]
+    fn a_known_element_with_children_fails() {
+        let body = member(&format!(
+            "  <General>\n    <ObjectBonus><b/></ObjectBonus>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("child elements"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_element_in_environment_skips_the_data_after_it() {
+        let body = member(&format!(
+            "{}{}{}  <Environment>\n    <Foo>x</Foo>\n    <data>abc</data>\n  </Environment>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn a_self_closing_optional_section_is_skipped_and_the_next_fires() {
+        let body = member(&format!(
+            "{}{}{}  <Environment/>\n  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
+            general(&scalar("AllowDamage", "true")),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        let parsed = parse_member(&body, &mut holder).unwrap();
+        assert!(parsed.environment.is_none());
+        assert!(holder.unwrap().allow_direct_teleport);
+    }
+
+    #[test]
+    fn data_with_children_fails() {
+        let body = member(&format!(
+            "{}{}{}  <Environment>\n    <data><a/></data>\n  </Environment>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("child elements"), "{error}");
+    }
+
+    #[test]
+    fn estate_before_environment_never_runs_the_environment() {
+        let body = member(&format!(
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Environment>\n    <data>abc</data>\n  </Environment>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        let parsed = parse_member(&body, &mut holder).unwrap();
+        assert!(holder.as_ref().unwrap().allow_direct_teleport);
+        assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn trailing_content_after_the_root_is_never_read() {
+        // A trailing element, trailing text, a second root: `Close` finds the
+        // reader on a node and succeeds with whatever parsed.
+        let tail = member(&format!("{}{}{}", general(""), ground(""), terrain("")))
+            .into_iter()
+            .chain(b"\n<extra/>".iter().copied())
+            .collect::<Vec<u8>>();
+        assert!(no_estate(&tail).is_ok());
+        let text = member(&format!("{}{}{}", general(""), ground(""), terrain("")))
+            .into_iter()
+            .chain(b"trailing".iter().copied())
+            .collect::<Vec<u8>>();
+        assert!(no_estate(&text).is_ok());
+        let second = member(&format!("{}{}{}", general(""), ground(""), terrain("")))
+            .into_iter()
+            .chain(b"<extra/>".iter().copied())
+            .collect::<Vec<u8>>();
+        assert!(no_estate(&second).is_ok());
+    }
+
+    #[test]
+    fn an_unclosed_root_fails_the_close_check() {
+        // Close validates only at the end of the stream: with the root open
+        // the reader is on a node or at the EOF with elements open, and the
+        // EOF case throws.
+        let closed_tail = member(&format!("{}{}{}", general(""), ground(""), terrain("")));
+        assert!(no_estate(&closed_tail).is_ok());
+        let unclosed: Vec<u8> = closed_tail
+            .iter()
+            .copied()
+            .take(closed_tail.len() - "</RegionSettings>".len())
+            .collect();
+        let error = no_estate(&unclosed).unwrap_err();
+        assert!(error.contains("not closed"), "{error}");
+        // The same after an optional section fired.
+        let with_section = member(&format!(
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let cut: Vec<u8> = with_section
+            .iter()
+            .copied()
+            .take(with_section.len() - "</RegionSettings>".len())
+            .collect();
+        let error = no_estate(&cut).unwrap_err();
+        assert!(error.contains("not closed"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_root_and_a_late_declaration_fail() {
+        assert_eq!(
+            no_estate(b"").unwrap_err(),
+            "Root element is missing."
+        );
+        let late = b"<?xml version=\"1.0\"?>\n<?xml version=\"1.0\"?>\n<RegionSettings/>".to_vec();
+        assert!(no_estate(&late).is_err());
+        let junk = b"junk\n<?xml version=\"1.0\"?>\n<RegionSettings/>".to_vec();
+        assert!(no_estate(&junk).is_err());
+    }
+
+    #[test]
+    fn text_inside_a_section_between_elements_is_harmless() {
+        let body = member(&format!(
+            "  <General>\n    <AllowDamage>true</AllowDamage>\n    some text\n    <AgentLimit>55</AgentLimit>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        assert_eq!(parsed.settings.agent_limit, 55);
+    }
+
+    #[test]
+    fn cdata_is_content_but_blocks_the_optional_checks() {
+        let body = member(&format!(
+            "  <General>\n    <AllowDamage><![CDATA[true]]></AllowDamage>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.allow_damage);
+        // Whitespace CDATA is not whitespace text: the checks stop at it.
+        let truncated = member(&format!(
+            "{}{}{}  <![CDATA[ ]]>\n  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        parse_member(&truncated, &mut holder).unwrap();
+        assert!(!holder.unwrap().allow_direct_teleport);
+    }
+
+    #[test]
+    fn a_doctype_and_comments_between_sections_are_skipped() {
+        let mut body =
+            b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE RegionSettings SYSTEM \"x.dtd\">\n".to_vec();
+        body.extend_from_slice(
+            format!(
+                "<RegionSettings>\n{}<!-- c -->\n{}{}{}\n</RegionSettings>",
+                general(""),
+                ground(""),
+                terrain(""),
+                ""
+            )
+            .as_bytes(),
+        );
+        assert!(no_estate(&body).is_ok());
+    }
+
+    #[test]
+    fn section_names_are_case_sensitive() {
+        let body = member(&format!(
+            "  <general>\n    <AllowDamage>true</AllowDamage>\n  </general>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("General"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_required_section_fails() {
+        let body = member(&format!(
+            "{}{}{}",
+            general(""),
+            terrain(""),
+            ""
+        ));
+        let error = no_estate(&body).unwrap_err();
+        assert!(error.contains("GroundTextures"), "{error}");
+    }
+
+    #[test]
+    fn a_duplicate_known_element_last_wins() {
+        let body = member(&format!(
+            "  <General>\n    <AllowDamage>true</AllowDamage>\n    <AllowDamage>false</AllowDamage>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(!parsed.settings.allow_damage);
+    }
+
+    #[test]
+    fn the_last_data_element_wins_including_a_null() {
+        let body = member(&format!(
+            "{}{}{}  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n    <data>nonsense</data>\n  </Environment>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        // `nonsense` throws inside FromOSDString, which returns null: the
+        // second assignment overwrites the first.
+        assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn empty_and_array_data_assign_the_documented_environments() {
+        let body = |data: &str| {
+            member(&format!(
+                "{}{}{}  <Environment>\n    <data>{data}</data>\n  </Environment>\n",
+                general(""),
+                ground(""),
+                terrain("")
+            ))
+        };
+        // Empty content: a valid document whose day-cycle name is null.
+        let parsed = no_estate(&body("")).unwrap();
+        let environment = parsed.environment.unwrap();
+        assert_eq!(environment.version, 0);
+        assert!(environment.cycle.name.is_none());
+        // An array document is not a map: the fields keep their defaults.
+        let parsed = no_estate(&body("&lt;? llsd/notation ?&gt;[i1,i2,i3]")).unwrap();
+        let environment = parsed.environment.unwrap();
+        assert_eq!(environment.version, 0);
+        // An unparseable document assigns null, and the row is removed.
+        let parsed = no_estate(&body("nonsense")).unwrap();
+        assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn the_estate_merge_survives_a_later_parse_failure() {
+        let body = member(&format!(
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n    <AllowEnvironmentOverride>maybe</AllowEnvironmentOverride>\n  </Estate>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        let error = parse_member(&body, &mut holder).unwrap_err();
+        assert!(error.contains("boolean"), "{error}");
+        // The first merge already happened; the second did not.
+        let estate = holder.unwrap();
+        assert!(estate.allow_direct_teleport);
+        assert!(!estate.allow_environment_override);
+    }
+
+    #[test]
+    fn the_estate_section_without_a_live_estate_is_harmless() {
+        let body = member(&format!(
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        assert!(no_estate(&body).is_ok());
+    }
+
+    #[test]
+    fn spawn_points_keep_their_order_and_form() {
+        let body = member(&format!(
+            "{}{}{}  <Telehub>\n    <SpawnPoint>128,0,10</SpawnPoint>\n    <SpawnPoint>-1.5,2,3e2</SpawnPoint>\n    <SpawnPoint> 4 , 5 , 6 </SpawnPoint>\n  </Telehub>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        let points = &parsed.settings.spawn_points;
+        assert_eq!(points.len(), 3);
+        assert_eq!((points[0].yaw, points[0].pitch, points[0].distance), (128.0, 0.0, 10.0));
+        assert_eq!((points[1].yaw, points[1].pitch, points[1].distance), (-1.5, 2.0, 300.0));
+        assert_eq!((points[2].yaw, points[2].pitch, points[2].distance), (4.0, 5.0, 6.0));
+        for bad in ["128,0", "", "a,b,c", "1,2,3,4", "1,2"] {
+            let body = member(&format!(
+                "{}{}{}  <Telehub>\n    <SpawnPoint>{bad}</SpawnPoint>\n  </Telehub>\n",
+                general(""),
+                ground(""),
+                terrain("")
+            ));
+            assert!(no_estate(&body).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn a_zero_classic_texture_takes_the_default_and_pbr_does_not() {
+        let zero = Uuid::nil().to_string();
+        let body = member(&format!(
+            "{}  <GroundTextures>\n    <Texture1>{zero}</Texture1>\n    <PBR1>{zero}</PBR1>\n  </GroundTextures>\n{}{}",
+            general(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert_eq!(parsed.settings.terrain_textures[0], Uuid::from_u128(DEFAULT_TEXTURES[0]));
+        assert!(parsed.settings.terrain_pbr[0].is_nil());
+        // An absent texture stays zero in the parsed object; the copy
+        // substitutes it.
+        let body = member(&format!("{}{}{}", general(""), ground(""), terrain("")));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.terrain_textures[0].is_nil());
+    }
+
+    #[test]
+    fn clamped_values_follow_the_setters() {
+        // ASCII only: the writer's UTF-8 infinity signs decode to `???`,
+        // which no scalar accepts (the non-ASCII test covers that). An out
+        // of range value clamps through the setter, and a NaN ranks above
+        // every value: the maximum.
+        let body = member(&format!(
+            "{}{}{}",
+            general(""),
+            ground(&format!(
+                "{}{}",
+                scalar("ElevationLowSW", "-5000"),
+                scalar("ElevationHighNE", "99999"),
+            )),
+            terrain(&format!(
+                "{}{}{}",
+                scalar("WaterHeight", "NaN"),
+                scalar("TerrainRaiseLimit", "99999"),
+                scalar("TerrainLowerLimit", "-99999"),
+            )),
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert_eq!(parsed.settings.terrain_start_heights[0], MIN_TERRAIN);
+        assert_eq!(parsed.settings.terrain_height_ranges[3], MAX_TERRAIN);
+        assert_eq!(parsed.settings.water_height, MAX_WATER);
+        assert_eq!(parsed.settings.terrain_raise_limit, RAISE_MAX);
+        // A value below the minimum takes the minimum: the clamp's comparison
+        // ranks NaN above every value, and a too-low finite value below them.
+        assert_eq!(parsed.settings.terrain_lower_limit, LOWER_MIN);
+    }
+
+    #[test]
+    fn object_bonus_keeps_what_the_parse_produces() {
+        let body = member(&format!(
+            "  <General>\n    <ObjectBonus>NaN</ObjectBonus>\n    <ObjectBonus>1,250.5</ObjectBonus>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert_eq!(parsed.settings.object_bonus, 1250.5);
+        let body = member(&format!(
+            "  <General>\n    <ObjectBonus>NaN</ObjectBonus>\n  </General>\n{}{}{}",
+            ground(""),
+            terrain(""),
+            ""
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.settings.object_bonus.is_nan());
+    }
+
+    #[test]
+    fn non_ascii_bytes_reach_the_parsers_as_questions() {
+        // The writer's UTF-8 `∞` (E2 88 9E) decodes to `???`, which no
+        // scalar accepts; `NaN` is pure ASCII and parses.
+        let infinity = member(&format!(
+            "{}{}  <Terrain>\n    <WaterHeight>∞</WaterHeight>\n  </Terrain>\n",
+            general(""),
+            ground("")
+        ));
+        assert!(no_estate(&infinity).is_err());
+        let nan = member(&format!(
+            "{}{}  <Terrain>\n    <WaterHeight>NaN</WaterHeight>\n  </Terrain>\n",
+            general(""),
+            ground("")
+        ));
+        let parsed = no_estate(&nan).unwrap();
+        assert_eq!(parsed.settings.water_height, MAX_WATER);
+    }
+
+    #[test]
+    fn the_copy_list_applies_the_setters_and_leaves_the_rest() {
+        let mut live = fresh_settings();
+        live.maturity = 3;
+        live.fixed_sun = true;
+        live.sun_position = 5.5;
+        live.use_estate_sun = true;
+        live.telehub_object = Uuid::new_v4();
+        let old_cache = Uuid::new_v4();
+        live.cache_id = Some(old_cache);
+        live.spawn_points = vec![SpawnPoint {
+            yaw: 9.0,
+            pitch: 9.0,
+            distance: 9.0,
+        }];
+        let mut parsed = fresh_settings();
+        parsed.use_estate_sun = false;
+        parsed.agent_limit = 55;
+        parsed.allow_damage = true;
+        parsed.maturity = 7;
+        parsed.fixed_sun = true;
+        parsed.sun_position = 9.0;
+        parsed.object_bonus = 2.5;
+        parsed.water_height = 30.0;
+        parsed.telehub_object = Uuid::from_u128(0xabcd);
+        parsed.spawn_points = vec![
+            SpawnPoint {
+                yaw: 1.0,
+                pitch: 2.0,
+                distance: 3.0,
+            },
+            SpawnPoint {
+                yaw: 4.0,
+                pitch: 5.0,
+                distance: 6.0,
+            },
+        ];
+        copy_into(&mut live, parsed, 1700000000, "abc".to_owned());
+        assert_eq!(live.agent_limit, 55);
+        assert!(live.allow_damage);
+        assert_eq!(live.object_bonus, 2.5);
+        assert_eq!(live.water_height, 30.0);
+        // Maturity, FixedSun and SunPosition keep their live values.
+        assert_eq!(live.maturity, 3);
+        assert!(live.fixed_sun);
+        assert_eq!(live.sun_position, 5.5);
+        assert!(!live.use_estate_sun);
+        assert_eq!(live.telehub_object, Uuid::from_u128(0xabcd));
+        assert_eq!(live.spawn_points.len(), 2);
+        assert_eq!(live.loaded_creation_datetime, 1700000000);
+        assert_eq!(live.loaded_creation_id, "abc");
+        assert!(live.cache_id.is_some_and(|id| id != old_cache));
+        // A zero classic texture took the shipped default; PBR did not.
+        assert_eq!(live.terrain_textures[0], Uuid::from_u128(DEFAULT_TEXTURES[0]));
+        assert!(live.terrain_pbr[0].is_nil());
+    }
+
+    #[test]
+    fn bool_parse_accepts_only_the_two_words() {
+        for good in ["true", "TRUE", " true ", "False", "fAlSe"] {
+            assert_eq!(parse_bool(good), Some(good.trim().eq_ignore_ascii_case("true")), "{good:?}");
+        }
+        for bad in ["1", "0", "", "yes", "tru", "true false", "t\0rue"] {
+            assert_eq!(parse_bool(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn int_parse_rejects_commas_points_and_exponents() {
+        for good in ["5", " 5 ", "+5", "-0", "2147483647", "-2147483648", "007"] {
+            assert!(parse_int(good).is_some(), "{good:?}");
+        }
+        for bad in [
+            "1,000", "5.0", "1e2", "0x10", "", "--1", "++1", "1-2", "2147483648",
+            "-2147483649", "99999999999999999999", "1 2", "5.", ".5", "Infinity", "∞",
+        ] {
+            assert_eq!(parse_int(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn real_parse_follows_the_en_us_grammar() {
+        // Measured against the pinned runtime's assemblies.
+        let good: &[(&str, f64)] = &[
+            ("1,000", 1000.0),
+            ("1,000.5", 1000.5),
+            ("1,,000", 1000.0),
+            ("1,", 1.0),
+            ("1,00", 100.0),
+            ("1,0000", 10000.0),
+            ("5", 5.0),
+            ("  7  ", 7.0),
+            ("5.", 5.0),
+            (".5", 0.5),
+            ("1e5", 100000.0),
+            ("1E5", 100000.0),
+            ("1e+5", 100000.0),
+            ("0.1e-1", 0.01),
+            ("5,000.25e-2", 50.0025),
+            ("1,234567.89", 1234567.89),
+            ("-0", -0.0),
+            ("+3.5", 3.5),
+            // Overflow and underflow saturate to the limits, as the pinned
+            // runtime's assemblies do; a Rust parse gives the same values.
+            ("1e400", f64::INFINITY),
+            ("-1e400", f64::NEG_INFINITY),
+            ("1e309", f64::INFINITY),
+            ("1e-400", 0.0),
+            ("0e400", 0.0),
+            ("1.7976931348623158e308", f64::MAX),
+        ];
+        for (text, expected) in good {
+            let parsed = parse_real(text).unwrap_or_else(|| panic!("{text:?} did not parse"));
+            assert_eq!(parsed.to_bits(), expected.to_bits(), "{text:?}");
+        }
+        assert!(parse_real("∞").is_some_and(|v| v == f64::INFINITY));
+        assert!(parse_real("-∞").is_some_and(|v| v == f64::NEG_INFINITY));
+        // A negative underflow keeps its sign: -0.
+        assert!(parse_real("-1e-400").is_some_and(|v| v == 0.0 && v.is_sign_negative()));
+        assert!(parse_real("∞").is_some_and(|v| v.is_infinite()));
+        for text in ["NaN", "nan", "NAN", "-NaN"] {
+            assert!(parse_real(text).is_some_and(|v| v.is_nan()), "{text:?}");
+        }
+        for bad in [
+            "Infinity", "-Infinity", ",000", "1.000,5", "1,000.5,5", "0x10", "1_000", "1 2",
+            "", "--1", "++1", "1-2", "1.5.5", "5..5", "e5", ".e5", "1e", "1e+", "1.5e", "1e5.5",
+            "١٢٣", ".", "e", "+", "-", "1..", "∞5", "5∞", "NaN5", "1e5e5",
+        ] {
+            assert_eq!(parse_real(bad), None, "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn float_parse_matches_the_double_grammar_at_f32_width() {
+        assert_eq!(parse_f32("123.456"), Some(123.456));
+        assert_eq!(parse_f32("1,000"), Some(1000.0));
+        assert!(parse_f32("∞").is_some_and(|v| v == f32::INFINITY));
+        assert!(parse_f32("-∞").is_some_and(|v| v == f32::NEG_INFINITY));
+        assert!(parse_f32("nan").is_some_and(|v| v.is_nan()));
+        assert_eq!(parse_f32("Infinity"), None);
+        assert_eq!(parse_f32("1,000.5,5"), None);
+        // The f32 overflow and underflow limits, as the runtime reports them.
+        assert!(parse_f32("1e40").is_some_and(|v| v == f32::INFINITY));
+        assert!(parse_f32("3.4028236e38").is_some_and(|v| v == f32::INFINITY));
+        assert_eq!(parse_f32("1e-50"), Some(0.0));
+    }
+
+    #[test]
+    fn spawn_parse_needs_exactly_three_numeric_parts() {
+        let point = parse_spawn("1,2,3").unwrap();
+        assert_eq!((point.yaw, point.pitch, point.distance), (1.0, 2.0, 3.0));
+        assert_eq!(parse_spawn("1,∞,3").unwrap().pitch, f32::INFINITY);
+        for bad in ["", "1", "1,2", "1,2,3,4", "a,b,c", "1,2,", "1,,3"] {
+            assert_eq!(parse_spawn(bad), None, "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn uuid_parse_ignores_the_tail_after_the_fixed_part() {
+        // `UUID.Parse`, as the serializer calls it: the tail after the fixed
+        // part is ignored, so trailing spaces and garbage after 36 (or 32)
+        // characters are accepted; the fixed part must still be exact.
+        assert_eq!(
+            parse_uuid_ignoring_tail("12345678-90ab-cdef-1234-567890abcdef"),
+            Uuid::parse_str("12345678-90ab-cdef-1234-567890abcdef").ok()
+        );
+        assert!(parse_uuid_ignoring_tail("12345678-90ab-cdef-1234-567890abcdef ").is_some());
+        assert!(parse_uuid_ignoring_tail("12345678-90ab-cdef-1234-567890abcdefxyz").is_some());
+        assert!(parse_uuid_ignoring_tail("1234567890abcdef1234567890abcdef").is_some());
+        assert!(parse_uuid_ignoring_tail("").is_none());
+        assert!(parse_uuid_ignoring_tail("garbage").is_none());
+        assert!(parse_uuid_ignoring_tail("12345678-90ab-cdef-1234-567890abcdeg").is_none());
+    }
+}
