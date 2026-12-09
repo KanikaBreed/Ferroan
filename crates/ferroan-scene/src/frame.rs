@@ -13977,35 +13977,42 @@ mod tests {
         quat
     }
 
-    /// The seeded two-part linkset of the riderless crossing capture
-    /// (`fixtures/object-cross`): root at (130, 128, 40), child offset
-    /// (1, 2, 0.5), owned by `owner`.
-    fn crossing_frame(owner: Uuid, die_at_edge: bool) -> TerrainFrame {
-        let part = |id: u128, link_num: i32| {
+    /// The seeded two-part linksets of the riderless crossing capture
+    /// (`fixtures/object-cross`): `count` linksets, root `i` at
+    /// (130 + 4·i, 128, 40) with child offset (1, 2, 0.5), owned by
+    /// `owner`. Group 0 is the single-capture layout.
+    fn crossing_frames(owner: Uuid, count: usize, die_at_edge: bool) -> TerrainFrame {
+        let part = |id: u128, link_num: i32, x: f32| {
             let mut part = crate::xml::blank_part();
             part.uuid = Uuid::from_u128(id);
             part.owner_id = owner;
             part.last_owner_id = owner;
             part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
             part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
-            part.group_position = [130.0, 128.0, 40.0];
+            part.group_position = [x, 128.0, 40.0];
             part.shape.pcode = 9;
             part.shape.scale = [1.0, 1.0, 1.0];
             part.link_num = link_num;
             part
         };
-        let mut root = part(0x6500, 1);
-        root.die_at_edge = die_at_edge;
-        let mut child = part(0x6501, 2);
-        child.offset = [1.0, 2.0, 0.5];
+        let groups = (0..count)
+            .map(|i| {
+                let x = 130.0 + 4.0 * i as f32;
+                let mut root = part(0x6500 + 2 * i as u128, 1, x);
+                root.die_at_edge = die_at_edge;
+                let mut child = part(0x6501 + 2 * i as u128, 2, x);
+                child.offset = [1.0, 2.0, 0.5];
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                }
+            })
+            .collect();
         TerrainFrame::with_object_settings(
             None,
             None,
-            Arc::new(vec![crate::ObjectGroup {
-                from_item_id: Uuid::nil(),
-                rez_parameter: None,
-                parts: vec![root, child],
-            }]),
+            Arc::new(groups),
             None,
             PhysicsScaleLimits::default(),
             true,
@@ -14013,6 +14020,23 @@ mod tests {
             default_jolt_config().unwrap(),
         )
         .unwrap()
+    }
+
+    fn crossing_frame(owner: Uuid, die_at_edge: bool) -> TerrainFrame {
+        crossing_frames(owner, 1, die_at_edge)
+    }
+
+    /// The `region.cross-jobs` refusal counter is process-global, so the
+    /// bound test (which refuses once) and the closed-queue test (which
+    /// asserts no report) take this lock in turn.
+    static CROSS_JOBS_METRICS: Mutex<()> = Mutex::new(());
+
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
     }
 
     fn wait_cross_job(
@@ -14160,5 +14184,148 @@ mod tests {
         assert!(inbox.try_recv().is_none());
         assert!(!frame.objects.in_transit(root));
         assert_eq!(avatar_kills(&owner_feed), vec![root]);
+    }
+
+    #[test]
+    fn the_sixteenth_crossing_fills_the_bound_and_the_seventeenth_is_refused() {
+        let _guard = CROSS_JOBS_METRICS.lock().unwrap();
+        let owner = Uuid::from_u128(80);
+        let frame = crossing_frames(owner, crate::crossing::CROSS_JOBS + 1, false);
+        let mut inbox = frame.cross_inbox().unwrap();
+        let (_, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([172.0, 128.0, 35.0]));
+        let groups = frame.stored_groups();
+        let roots: Vec<u32> = groups.iter().map(|group| group.parts[0].local_id).collect();
+        let children: Vec<u32> = groups.iter().map(|group| group.parts[1].local_id).collect();
+        let _ = full_flags(&owner_feed, owner);
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_JOBS);
+
+        // The first sixteen groups ride to the inbox, and the test keeps
+        // the jobs: the channel drains while all sixteen crossings stay in
+        // flight, so the bound is tested as a count of crossings in flight,
+        // not of jobs buffered in the channel.
+        let edits: Vec<crate::object_change::PrimEdit> = roots
+            .iter()
+            .take(crate::crossing::CROSS_JOBS)
+            .map(|root| prim_edit(*root, 9, [264.0, 128.0, 40.0]))
+            .collect();
+        frame.object_change(owner, edits).unwrap();
+        for (index, root) in roots.iter().take(crate::crossing::CROSS_JOBS).enumerate() {
+            let job = wait_cross_job(&frame, &mut inbox);
+            assert_eq!(job.root, *root);
+            assert_eq!(job.root_id, Uuid::from_u128(0x6500 + 2 * index as u128));
+            assert_eq!(job.target, [264.0, 128.0, 40.0]);
+        }
+        for index in 0..crate::crossing::CROSS_JOBS {
+            assert!(
+                frame.objects.in_transit(roots[index]) && frame.objects.in_transit(children[index]),
+                "group {index} left transit at the bound"
+            );
+        }
+
+        // With the channel empty and sixteen crossings in flight, a send
+        // would succeed: the seventeenth edit must be refused by the bound
+        // before it is marked, and the refusal reported.
+        let last = crate::crossing::CROSS_JOBS;
+        frame
+            .object_change(owner, vec![prim_edit(roots[last], 9, [264.0, 128.0, 40.0])])
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut ids = Vec::new();
+        loop {
+            let _ = frames(&frame);
+            ids.extend(
+                drain_updates(&owner_feed)
+                    .into_iter()
+                    .filter_map(|update| match update {
+                        crate::terse::ViewerUpdate::Full { queued, .. } => Some(queued.local_id),
+                        _ => None,
+                    }),
+            );
+            if ids.len() >= 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the refused group was never sent again"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = frames(&frame);
+        assert!(
+            inbox.try_recv().is_none(),
+            "the bound let a seventeenth job through"
+        );
+        // The seventeenth group (root at x = 194) stays as if the neighbour
+        // had refused it: out of transit, at its old place, stopped, and
+        // sent again — every part, though the bound path passes no ids.
+        assert!(!frame.objects.in_transit(roots[last]));
+        assert!(!frame.objects.in_transit(children[last]));
+        assert_eq!(
+            frame.objects.view(roots[last]).unwrap().part.group_position,
+            [194.0, 128.0, 40.0]
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_JOBS),
+            before + 1,
+            "the bound must be reported"
+        );
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&roots[last]) && ids.contains(&children[last]));
+        assert!(avatar_kills(&owner_feed).is_empty());
+    }
+
+    #[test]
+    fn a_closed_cross_queue_keeps_the_group_without_reporting() {
+        let _guard = CROSS_JOBS_METRICS.lock().unwrap();
+        let owner = Uuid::from_u128(80);
+        let frame = crossing_frame(owner, false);
+        // No worker holds the queue: the send reports `Closed`, which keeps
+        // the group and logs — it is not a bound hit and reports nothing.
+        drop(frame.cross_inbox().unwrap());
+        let (_, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([172.0, 128.0, 35.0]));
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let child = frame.stored_groups()[0].parts[1].local_id;
+        let _ = full_flags(&owner_feed, owner);
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_JOBS);
+
+        frame
+            .object_change(owner, vec![prim_edit(root, 9, [264.0, 128.0, 40.0])])
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut ids = Vec::new();
+        loop {
+            let _ = frames(&frame);
+            ids.extend(
+                drain_updates(&owner_feed)
+                    .into_iter()
+                    .filter_map(|update| match update {
+                        crate::terse::ViewerUpdate::Full { queued, .. } => Some(queued.local_id),
+                        _ => None,
+                    }),
+            );
+            if ids.len() >= 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the kept group was never sent again"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = frames(&frame);
+        assert!(!frame.objects.in_transit(root) && !frame.objects.in_transit(child));
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.group_position,
+            [130.0, 128.0, 40.0]
+        );
+        assert!(ids.contains(&root) && ids.contains(&child), "{ids:?}");
+        assert!(avatar_kills(&owner_feed).is_empty());
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_JOBS),
+            before,
+            "a closed queue must not report the bound"
+        );
     }
 }
