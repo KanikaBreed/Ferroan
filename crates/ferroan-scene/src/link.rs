@@ -1417,6 +1417,72 @@ mod tests {
     }
 
     #[test]
+    fn a_deeded_remainder_stays_delinked_as_solos() {
+        // The pin's re-link calls `LinkObjects(newRoot, newSet)` (SceneGraph.cs
+        // 2105), and its deeded exit — `OwnerID == GroupID`, 1951–1953 —
+        // returns before the collection and the lock: the parts the delink
+        // already detached stay solo, and the re-link schedules nothing (Q71).
+        let deeded = owner();
+        let mut shared = group(&[1, 2, 3], deeded);
+        for part in &mut shared {
+            part.group_id = deeded;
+        }
+        let plans = plan_delink(
+            &[DelinkInput {
+                part: shared[0].clone(),
+                group: Rc::from(shared),
+            }],
+            0,
+            true,
+        );
+        // No merged group survives: the new root and both remainders are solo.
+        assert!(plans.iter().all(|plan| plan.parts.len() == 1));
+        let mut ids: Vec<u32> = plans
+            .iter()
+            .flat_map(|plan| plan.parts.iter().map(|part| part.local_id))
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_relink_resets_the_sale_the_remainder_carried() {
+        // The pin's collection resets every collected child root's sale
+        // (SceneGraph.cs 1970–1976) before the merge, and the re-link's
+        // children are the remainder solos: the absorbed part's sale resets
+        // while the new root — the parent, never collected — keeps its own
+        // (Q71).
+        let mut shared = group(&[1, 2, 3], owner());
+        shared[1].sale_type = 2;
+        shared[1].sale_price = 300;
+        shared[2].sale_type = 2;
+        shared[2].sale_price = 500;
+        let plans = plan_delink(
+            &[DelinkInput {
+                part: shared[0].clone(),
+                group: Rc::from(shared),
+            }],
+            0,
+            true,
+        );
+        let merged = plans
+            .iter()
+            .find(|plan| plan.parts.len() == 2)
+            .expect("relinked");
+        // The new root (part 2) is the re-link's parent: its sale stands.
+        assert_eq!(merged.parts[0].local_id, 2);
+        assert_eq!(
+            (merged.parts[0].sale_type, merged.parts[0].sale_price),
+            (2, 300)
+        );
+        // The absorbed child (part 3) was a collected solo root: reset.
+        assert_eq!(
+            (merged.parts[1].sale_type, merged.parts[1].sale_price),
+            (0, SALE_RESET_PRICE)
+        );
+    }
+
+    #[test]
     fn a_child_takes_the_old_roots_last_owner_and_rezzer() {
         let mut full = group(&[1, 2], owner());
         full[0].last_owner_id = stranger();
