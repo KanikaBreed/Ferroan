@@ -527,7 +527,11 @@ impl RegionScene {
     /// The Step phase 1 (5131-5147): step every controller, sync its marker
     /// to the just-stepped pose, and forget the removed bodies. The caller
     /// holds `system_lock` for the phase and the `Update2` after it:
-    /// `ExtendedUpdate` draws on the same `TempAllocator`.
+    /// `ExtendedUpdate` does not draw on the scene's `TempAllocator` — joltc's
+    /// character calls draw on the process-global `s_TempAllocator`
+    /// (joltc.cpp 8745, 8761) while `Update2` draws on the scene's. The lock
+    /// is what makes the global safe: every Jolt entry point in this repo
+    /// runs under it, so no two calls ever share the allocator.
     pub(crate) fn step_characters(&mut self, dt: f32) {
         for index in 0..self.characters.len() {
             self.step_character(index, dt);
@@ -699,9 +703,12 @@ impl RegionScene {
         // contacts its (unwired) listener would receive.
         // Lifetime: `ext` is a local Jolt reads during the call.
         // Threading: the caller holds `system_lock`, which is the pool gate
-        // rule the C# `Enter` marks: `ExtendedUpdate` draws on the same
-        // `TempAllocator` as `Update2`. The layer is one of the ten
-        // configured; the filters are null, as C# passes them.
+        // rule the C# `Enter` marks. `ExtendedUpdate` draws on joltc's
+        // process-global `s_TempAllocator` (joltc.cpp 8745, 8761), not the
+        // scene's `TempAllocator` as `Update2` does, and every Jolt entry
+        // point in this repo runs under this lock, so no two calls share the
+        // global allocator. The layer is one of the ten configured; the
+        // filters are null, as C# passes them.
         // Bounds: one controller, one finite `dt`, one vector.
         unsafe {
             if JPH_CharacterVirtual_GetMass(ch) != character_mass {

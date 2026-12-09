@@ -1359,7 +1359,10 @@ impl RegionScene {
         // controller is stepped BEFORE the solve, so it sees the world at
         // frame start, and each query marker is synced to the just-stepped
         // pose. The lock spans the phase as it spans the `Update2` below:
-        // `ExtendedUpdate` draws on the same `TempAllocator`.
+        // `ExtendedUpdate` draws on joltc's process-global `s_TempAllocator`
+        // (joltc.cpp 8745) while `Update2` draws on the scene's, and every
+        // Jolt entry point in this repo runs under this lock, so no two calls
+        // ever share the global allocator.
         self.step_characters(delta_time);
         // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
         // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.

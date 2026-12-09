@@ -22,7 +22,8 @@
 //! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
 //! off-grid rest ray and the three analytic rays on that scene, bit for bit.
 //! P3.3h steps a `CharacterVirtual` avatar outside the solve on that scene:
-//! the stand and walk recordings close bit for bit on linux-x64.
+//! the stand, walk and stand-up-inside recordings close bit for bit on
+//! linux-x64, and the pushes recording closes `ApplyPushes` directly.
 //! P3.3b replays
 //! the dilation window and
 //! the stats
