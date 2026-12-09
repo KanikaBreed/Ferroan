@@ -2775,10 +2775,21 @@ impl RegionScene {
     /// marked for [`Self::drain_dirty_links`], which replaces the root's body
     /// at the top of the next heartbeat.
     ///
+    /// The re-cook carries the new axis correction where the part is held, as
+    /// the pin carries it on the actor: `Rebuild` (972) and `RecookLinkedShape`
+    /// (502) both run `_shape = CookOwnShape(out _axisCorrection,
+    /// out _shapeKind)`, the next `RebuildCompoundNow` places a child with
+    /// `c.BodyOrientationOf(c._orientation)` (2119) and `CreateBodyInternal`
+    /// gives the root's body `BodyOrientationOf(_orientation)` (572), and the
+    /// drain undoes the same correction (693). A stale one would turn a part
+    /// re-cooked to or from a cylinder a quarter turn off the pin, so the
+    /// welded child's `part.axis`, the entry's `axis` and, for a part with a
+    /// weld, its `WeldPart.axis` all take the correction this cook returned.
+    ///
     /// `Ok(true)` is an applied change, `Ok(false)` is a part the scene does not
     /// hold, and `Err` is a refusal.
     fn recook_prim(&mut self, prim: &ScenePrim, dirty: &mut Vec<u32>) -> Result<bool, NativeError> {
-        let (_, size, rotation, _) = Self::cook_inputs(prim);
+        let (_, size, rotation, axis_correction) = Self::cook_inputs(prim);
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !prim.position.iter().all(|v| v.is_finite())
             || !rotation.iter().all(|v| v.is_finite())
@@ -2821,6 +2832,9 @@ impl RegionScene {
                     return Err(NativeError::Bounds);
                 };
                 let previous = std::mem::replace(&mut child.shape, shape);
+                // `_axisCorrection` on the child's actor, which the next
+                // `RebuildCompoundNow` places it with (2119).
+                child.part.axis = axis_correction;
                 child.part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
@@ -2841,7 +2855,12 @@ impl RegionScene {
             if compound_root {
                 // A compound root: `RecookLinkedShape` on the root's own shape.
                 let previous = std::mem::replace(&mut held.shape, shape);
+                // The entry's copy for the readout and the `weld`'s for the
+                // rebuild, which gives the root's new body
+                // `BodyOrientationOf(_orientation)` (572).
+                held.axis = axis_correction;
                 if let Some(part) = held.weld.as_mut() {
+                    part.axis = axis_correction;
                     part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
                 }
                 if !previous.is_null() {
@@ -2885,7 +2904,13 @@ impl RegionScene {
                     }
                 }
             }
+            // The body keeps its transform, so the correction moves no body
+            // here; the readout undoes it as the pin's drain does (693), from
+            // the entry's copy and from the weld's, which `with_body` writes
+            // the prim rotation back with.
+            held.axis = axis_correction;
             if let Some(part) = held.weld.as_mut() {
+                part.axis = axis_correction;
                 part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
             }
             let previous = std::mem::replace(&mut held.shape, shape);
