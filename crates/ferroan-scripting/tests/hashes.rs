@@ -1,0 +1,430 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The P4.F1.9 hash cases (Q343) against the Phlox recordings. The recording
+//! is `fixtures/script-oracle/hash.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the pin: every case said with `llSay` on
+//! channel 0 as the case name and the value the pin writes for `(string)(expr)`,
+//! with a `ShoutError` line on DEBUG_CHANNEL before the say of every case
+//! whose algorithm is unknown. `hash.lsl` is the script the recording is of,
+//! and `hash-cases.txt` the name, expression and shout flag of every case,
+//! from the tool's one case list.
+//!
+//! The value cases are replayed here on the Ferroan engine with the same name
+//! and expression, and the said text must match the recording byte for byte.
+//! Two cases — the two-argument `llSHA256String` — compile on the pin's
+//! compiler only; the engine's builtins.txt declares the one-argument form
+//! alone and a second equal declaration would make the compiler's symbol
+//! lookup platform-dependent (docs/found/Q343.md). Those two are replayed
+//! through the SLua path the engine can run, against the same recorded bytes.
+//! Two later tests cover the entries the production path uses: the
+//! scheduled quanta entry and the region start see the family through both
+//! builtin tables, and the region start records the shouts and the says in
+//! the pin's order with the script alive afterwards.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, DEBUG_CHANNEL, HostSay, RegionNote, RegionSink, ScriptThread,
+};
+use uuid::Uuid;
+
+/// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The pin's fixed window that proves something did not happen
+/// (`tools/region-trace-oracle` `Settle`: 200 ms).
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The two cases the engine's LSL compiler cannot express (docs/found/Q343.md).
+const NONCE_CASES: [&str; 2] = ["sha256_nonce_empty", "sha256_nonce_abc"];
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+/// One recorded case: the name and expression from `hash-cases.txt`, the
+/// shout the pin spoke before the say when the case flags one, and the say.
+struct HashCase {
+    name: &'static str,
+    expr: &'static str,
+    shouts: bool,
+    shout: Option<Vec<u8>>,
+    say: Vec<u8>,
+}
+
+impl HashCase {
+    /// The recorded say with the `"<name> "` prefix the script writes off,
+    /// the value the pin answered for the expression.
+    fn value(&self) -> String {
+        let prefix = format!("{} ", self.name);
+        let text = String::from_utf8(self.say.clone()).unwrap();
+        assert!(
+            text.starts_with(&prefix),
+            "the {name} say does not carry its name: {text}",
+            name = self.name
+        );
+        text[prefix.len()..].to_owned()
+    }
+}
+
+struct HashRecording {
+    cases: Vec<HashCase>,
+}
+
+fn hash_recording() -> HashRecording {
+    let text = include_str!("../../../fixtures/script-oracle/hash.txt");
+    let cases = include_str!("../../../fixtures/script-oracle/hash-cases.txt");
+    let script = include_str!("../../../fixtures/script-oracle/hash.lsl");
+    let mut script_hash: Option<String> = None;
+    let mut queue: Option<usize> = None;
+    let mut said: Vec<(i32, Vec<u8>)> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => assert_eq!(
+                words.next(),
+                Some(PIN),
+                "hash.txt is not the recording at the pin"
+            ),
+            Some("engine") => assert_eq!(
+                words.next(),
+                Some("InWorldz.Phlox"),
+                "hash.txt was not recorded on the pinned Phlox engine"
+            ),
+            Some("script") => script_hash = words.next().map(str::to_owned),
+            Some("said") => {
+                let channel: i32 = words.next().unwrap().parse().unwrap();
+                let bytes = hex_decode(words.next().unwrap());
+                assert!(words.next().is_none(), "a said line has extra words");
+                said.push((channel, bytes));
+            }
+            Some("queue") => queue = words.next().and_then(|n| n.parse::<usize>().ok()),
+            _ => panic!("unknown line in hash.txt: {line}"),
+        }
+    }
+    assert_eq!(
+        script_hash.as_deref(),
+        Some(sha256_hex(script.as_bytes()).as_str()),
+        "hash.txt is not the recording of hash.lsl"
+    );
+    assert_eq!(queue, Some(0), "the recording left events in the queue");
+
+    // The chat comes in case order: a shouted case carries its DEBUG_CHANNEL
+    // line immediately before its channel-0 say. Walk the two lists together.
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    for line in cases.lines() {
+        let mut fields = line.split('\t');
+        let name = fields.next().unwrap();
+        let expr = fields.next().unwrap_or_else(|| panic!("a case line has no expression: {line}"));
+        let flag = fields.next().unwrap_or_else(|| panic!("a case line has no shout flag: {line}"));
+        assert!(fields.next().is_none(), "a case line has extra fields: {line}");
+        assert!(flag == "0" || flag == "1", "the {name} shout flag is {flag}");
+        let shouts = flag == "1";
+        let shout = if shouts {
+            let (channel, bytes) = said.get(at).unwrap_or_else(|| panic!("the {name} shout is missing"));
+            at += 1;
+            assert_eq!(
+                *channel, DEBUG_CHANNEL,
+                "the {name} shout is not on DEBUG_CHANNEL"
+            );
+            assert!(
+                bytes.starts_with(b"Script error: "),
+                "the {name} shout does not carry the pin's prefix"
+            );
+            Some(bytes.clone())
+        } else {
+            None
+        };
+        let (channel, bytes) = said.get(at).unwrap_or_else(|| panic!("the {name} say is missing"));
+        at += 1;
+        assert_eq!(*channel, 0, "the {name} say was not said on channel 0");
+        out.push(HashCase {
+            name,
+            expr,
+            shouts,
+            shout,
+            say: bytes.clone(),
+        });
+    }
+    assert_eq!(at, said.len(), "every recorded line belongs to a case");
+    assert!(!out.is_empty());
+    HashRecording { cases: out }
+}
+
+/// Every LSL-expressible case, replayed on the Ferroan engine: the
+/// default-script run says the recorded text byte for byte, and a shouted
+/// case's first chat is the pin's shout — the recorded bytes, on the
+/// recorded channel. The two nonce cases compile on the pin's compiler only
+/// and are replayed through the SLua path in their own test. The recording
+/// is the pin's, and the digest covers the whole recording set, so the
+/// comparison is against Phlox's own answers, not a Ferroan round trip.
+#[test]
+fn the_hash_cases_match_the_phlox_recording() {
+    let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+    let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+    let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+    let int = include_str!("../../../fixtures/script-oracle/int.txt");
+    let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let text = include_str!("../../../fixtures/script-oracle/hash.txt");
+    let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+    assert_eq!(
+        sha256_hex(format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recordings"
+    );
+
+    let recording = hash_recording();
+    let mut worker = ScriptThread::start().unwrap();
+    for case in &recording.cases {
+        if NONCE_CASES.contains(&case.name) {
+            continue;
+        }
+        let source =
+            format!("default{{state_entry(){{llSay(0, \"{} \" + (string)({}));}}}}", case.name, case.expr);
+        let (run, _) = worker
+            .run_script(source.as_bytes(), true)
+            .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
+        if case.shouts {
+            let shout = case.shout.as_ref().unwrap();
+            assert_eq!(
+                run.channel, DEBUG_CHANNEL,
+                "case {} did not shout on DEBUG_CHANNEL",
+                case.name
+            );
+            assert_eq!(
+                run.message, *shout,
+                "case {}: Ferroan shouts {:?}, the Phlox recording says {:?}",
+                case.name,
+                String::from_utf8_lossy(&run.message),
+                String::from_utf8_lossy(shout)
+            );
+        } else {
+            assert_eq!(run.channel, 0, "case {} did not say on channel 0", case.name);
+            assert_eq!(
+                run.message, case.say,
+                "case {}: Ferroan says {:?}, the Phlox recording says {:?}",
+                case.name,
+                String::from_utf8_lossy(&run.message),
+                String::from_utf8_lossy(&case.say)
+            );
+        }
+    }
+    worker.stop().unwrap();
+}
+
+/// The two-argument `llSHA256String` through the SLua path: the engine's LSL
+/// compiler declares the one-argument form alone (builtins.txt 396), and the
+/// entry dispatches on the argument count, so the nonce form is reachable
+/// from a scheduled script. Both builtin tables, against the recorded bytes.
+#[test]
+fn the_nonce_cases_match_through_the_slua_path() {
+    let recording = hash_recording();
+    let empty = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "sha256_nonce_empty")
+        .unwrap_or_else(|| panic!("the fixture records no sha256_nonce_empty case"));
+    let abc = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "sha256_nonce_abc")
+        .unwrap_or_else(|| panic!("the fixture records no sha256_nonce_abc case"));
+    let source = b"print(ll.SHA256String(\"\", 0))\n\
+                   print(ll.SHA256String(\"abc\", 7))\n\
+                   print(llcompat.SHA256String(\"\", 0))\n\
+                   print(llcompat.SHA256String(\"abc\", 7))\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines.len(), 4, "printed: {:?}", slice.printed);
+    let expected = [empty.value(), abc.value(), empty.value(), abc.value()];
+    for (line, want) in lines.iter().zip(expected.iter()) {
+        assert_eq!(
+            *line, want,
+            "the SLua nonce form is not the recorded sha256 nonce value"
+        );
+    }
+    worker.stop().unwrap();
+}
+
+/// The scheduled entry sees the family through both builtin tables
+/// (`populate_print` installs it where `begin_script` and `run_quanta` build
+/// their environment). A recorded value per shape: the two nonce-free digest
+/// entries, the osSHA256 entry (`ll.SHA256`, the name the compiler imports
+/// for `osSHA256`), the iwSHA256String entry (the same `ll.SHA256String` the
+/// one-argument `llSHA256String` imports), the `md5_sha1` form, the base64
+/// HMAC and the integer hash.
+#[test]
+fn a_scheduled_script_sees_the_phlox_hash_values() {
+    let recording = hash_recording();
+    let wanted = [
+        "md5_abc_zero",
+        "sha1_abc",
+        "sha256_abc",
+        "os_sha256_abc",
+        "iw_sha256_abc",
+        "compute_md5_sha1",
+        "hmac_sha256",
+        "hash_abc",
+        "hash_surrogate",
+    ];
+    let selected: Vec<&HashCase> = wanted
+        .iter()
+        .map(|name| {
+            recording
+                .cases
+                .iter()
+                .find(|case| case.name == *name)
+                .unwrap_or_else(|| panic!("the fixture records no {name} case"))
+        })
+        .collect();
+    let calls = [
+        "print(ll.MD5String(\"abc\", 0))",
+        "print(ll.SHA1String(\"abc\"))",
+        "print(ll.SHA256String(\"abc\"))",
+        "print(ll.SHA256(\"abc\"))",
+        "print(ll.SHA256String(\"abc\"))",
+        "print(ll.ComputeHash(\"abc\", \"md5_sha1\"))",
+        "print(ll.HMAC(\"abc\", \"key\", \"sha256\"))",
+        "print(tostring(ll.Hash(\"abc\")))",
+        "print(tostring(ll.Hash(\"😀\")))",
+        "print(llcompat.MD5String(\"abc\", 0))",
+    ];
+    let mut source = String::new();
+    for call in calls {
+        source.push_str(call);
+        source.push('\n');
+    }
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker
+        .begin_script(1, source.as_bytes(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    // The nine selected values plus the llcompat repeat of the first.
+    assert_eq!(lines.len(), 10, "printed: {:?}", slice.printed);
+    let mut want: Vec<String> = selected.iter().map(|case| case.value()).collect();
+    want.push(selected[0].value());
+    for (line, expected) in lines.iter().zip(want.iter()) {
+        assert_eq!(
+            *line, expected,
+            "a scheduled hash value is not the recorded one"
+        );
+    }
+    worker.stop().unwrap();
+}
+
+/// The region start sees the whole family in the production order: every
+/// LSL-expressible case in list order, the shout of a flagged case recorded
+/// before the case's own say, the session held after the start as any
+/// finished start is, and nothing killed inside the settle window — the pin
+/// shouts and keeps running (LSLSystemAPI.cs 658-662). The two nonce cases
+/// are not in the script; the SLua test above carries their recorded values.
+#[test]
+fn a_region_start_sees_the_phlox_hash_values() {
+    let recording = hash_recording();
+    let selected: Vec<&HashCase> = recording
+        .cases
+        .iter()
+        .filter(|case| !NONCE_CASES.contains(&case.name))
+        .collect();
+    let mut source = String::from("default\n{\n    state_entry()\n    {\n");
+    for case in &selected {
+        source.push_str(&format!(
+            "        llSay(0, \"{} \" + (string)({}));\n",
+            case.name, case.expr
+        ));
+    }
+    source.push_str("    }\n}\n");
+    let mut expected = Vec::new();
+    for case in &selected {
+        if let Some(shout) = &case.shout {
+            expected.push(HostSay {
+                channel: DEBUG_CHANNEL,
+                message: shout.clone(),
+            });
+        }
+        expected.push(HostSay {
+            channel: 0,
+            message: case.say.clone(),
+        });
+    }
+
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x33605);
+    let asset = Uuid::from_u128(0x933605);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+        )
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says, expected, "the says the start recorded");
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => {
+            assert_eq!(says, expected, "the says the sink was handed")
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    if let Ok(note) = rx.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the finished start stays held"
+    );
+    worker.stop().unwrap();
+}
