@@ -1179,6 +1179,11 @@ impl State {
                 },
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
+                // `SendAgentAlertMessage` is reliable and not zero-coded
+                // (`LLClientView.cs` 3232–3243), on the task category like
+                // the chat seat's alert (`SendAgentAlertMessage` queues on
+                // the task category).
+                AvatarPacket::AgentAlert(alert) => encode_payload(alert)?,
                 // `SendSimStats` writes the buffer with `SendUDPPacket`, so
                 // the reliable flag stays off.
                 AvatarPacket::SimStats(stats) => Payload {

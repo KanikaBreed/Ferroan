@@ -59,8 +59,9 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
-    ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
+    CoarseLocationUpdate, ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation,
+    kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -103,6 +104,10 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
+    /// `SendAgentAlertMessage`: reliable, not zero-coded, queued on the task
+    /// category (`LLClientView.cs` 3232–3243). The message carries the
+    /// receiving viewer's own agent id.
+    AgentAlert(AgentAlertMessage),
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
@@ -114,6 +119,29 @@ pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = str_field(text);
     message
+}
+
+/// `SendAgentAlertMessage` (`LLClientView.cs` 3232–3243): the "/" that puts
+/// the message in the viewer's top-right box, unless it is modal or already
+/// carries one of the special formats the aware modules send. The agent id is
+/// the receiving viewer's own. `StringToBytes256` hands the text to
+/// `Utils.StringToBytes` with a 255 length (`Util.cs` 2851–2868); the text is
+/// cut at that bound on a character boundary, and the field is NUL-terminated.
+pub fn agent_alert(agent: uuid::Uuid, message: &str, modal: bool) -> AgentAlertMessage {
+    let special = message.starts_with("ALERT: ")
+        || message.starts_with("NOTIFY: ")
+        || message == "Home position set."
+        || message == "You died and have been teleported to your home location";
+    let text = if !modal && !special {
+        format!("/{message}")
+    } else {
+        message.to_owned()
+    };
+    let mut alert = AgentAlertMessage::default();
+    alert.agent_data.agent_id = agent;
+    alert.alert_data.modal = modal;
+    alert.alert_data.message = str_field(&text[..text.floor_char_boundary(255)]);
+    alert
 }
 
 impl AvatarPacket {
