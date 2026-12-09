@@ -1022,6 +1022,13 @@ impl ViewerFeed {
         }
     }
 
+    /// Drop every queued update for these ids, as `SendEntityUpdate` with
+    /// `SendInTransit` alone does. A crossed group's queue is emptied this
+    /// way before its transit mark is cleared.
+    pub(crate) fn drop_queued(&self, local_ids: &[u32]) {
+        self.queue().remove(local_ids);
+    }
+
     /// One full prim update.
     pub fn offer_full(&self, priority: u8, local_id: u32) {
         let queued = self.queue().enqueue(priority, local_id, FULL_UPDATE);
@@ -1164,6 +1171,13 @@ impl ViewerFeed {
                     if self.note_pass_kill(local_id) {
                         return Some(ViewerUpdate::Kill { local_id });
                     }
+                    continue;
+                }
+                // `LLClientView.cs` 5070: a group a crossing has taken sends
+                // nothing unless the update is flagged `SendInTransit`.
+                if queued.flags & crate::entity_queue::SEND_IN_TRANSIT == 0
+                    && self.objects.in_transit(queued.local_id)
+                {
                     continue;
                 }
                 // Distance test for a part that is not already in view. Kills are
