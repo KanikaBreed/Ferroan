@@ -47,6 +47,15 @@ const ITEM_TWO: &str = "11111111-2222-4222-8222-222222222205";
 const PIN_ROOT: &str = "deadbeef-dead-4ead-8ead-deadbeefdead";
 const PIN_CHILD: &str = "feedface-feed-4ead-8ead-feedfaceface";
 const PIN_ITEM: &str = "0badc0de-0bad-4c0d-8c0d-0badc0dec0de";
+/// The folder move and delete phase's own subtree. Every row belongs to
+/// `AGENT`, no other phase asserts a version on these ids, and the family
+/// carries hex letters so the upper-case move spelling is a real one.
+const FOLD_SRC: &str = "d3333333-3333-4333-8333-333333333301";
+const FOLD_DST: &str = "d3333333-3333-4333-8333-333333333302";
+const FOLD_MOV: &str = "d3333333-3333-4333-8333-333333333303";
+const FOLD_PINDEL: &str = "d3333333-3333-4333-8333-333333333304";
+const FOLD_ARR1: &str = "d3333333-3333-4333-8333-333333333305";
+const FOLD_ARR2: &str = "d3333333-3333-4333-8333-333333333306";
 /// The agents of the raw rows the phases below seed: no store operation writes
 /// a NULL cell, an oversized `new_parent` or a spelling the schema refuses, so
 /// each phase's rows stay inside their own agent.
@@ -765,6 +774,267 @@ async fn inventory_mysql_plugins_cross_read() {
     );
     store.close().await;
 
+    // The folder move and delete phase. `move_folder`'s MySQL arm reads the
+    // row and takes its old parent before `apply_move`, and `delete_folders`'s
+    // MySQL arm is the whole of a folder delete — folder deletes add no
+    // version, the increment override being the items' — so neither had a
+    // Rust call site here, and dropping either arm would have left the suite
+    // green. The pin answers the same operations through the oracle, and each
+    // side reads what the other changed.
+    let store = open_store().await;
+    assert!(
+        store
+            .store_folder(&folder(FOLD_SRC, "Move source", 0, MISSING))
+            .await
+            .expect("the move source")
+    );
+    assert!(
+        store
+            .store_folder(&folder(FOLD_DST, "Move destination", 0, MISSING))
+            .await
+            .expect("the move destination")
+    );
+    assert!(
+        store
+            .store_folder(&folder(FOLD_MOV, "Moved folder", 0, FOLD_SRC))
+            .await
+            .expect("the moved folder")
+    );
+    assert!(
+        store
+            .store_folder(&folder(FOLD_PINDEL, "Pin deletes", 0, FOLD_DST))
+            .await
+            .expect("the pin-delete folder")
+    );
+    assert!(
+        store
+            .store_folder(&folder(FOLD_ARR1, "Array delete one", 0, FOLD_DST))
+            .await
+            .expect("the first array-delete folder")
+    );
+    assert!(
+        store
+            .store_folder(&folder(FOLD_ARR2, "Array delete two", 0, FOLD_DST))
+            .await
+            .expect("the second array-delete folder")
+    );
+    assert_eq!(
+        store
+            .get_folder("folderID", FOLD_DST)
+            .await
+            .expect("the one-field folder read")
+            .len(),
+        1,
+        "the one-field read delegates to the field-list read"
+    );
+    assert_eq!(
+        version(&store, FOLD_SRC).await,
+        1,
+        "the store under it added one; the absent parents added nothing"
+    );
+    assert_eq!(version(&store, FOLD_DST).await, 3, "DST after three stores");
+    // Rust moves the folder by the upper-case spelling the columns' collation
+    // matches, from SRC to DST: one to the old parent and one to the new.
+    let mov_upper = FOLD_MOV.to_uppercase();
+    assert!(
+        store
+            .move_folder(&mov_upper, FOLD_DST)
+            .await
+            .expect("Rust's folder move"),
+        "the move reports the matched row"
+    );
+    store.close().await;
+
+    // The pin reads what Rust moved: the row's new parent, and both parents'
+    // versions.
+    let moved = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_MOV]}),
+    );
+    assert_eq!(moved["count"], json!(1));
+    assert_eq!(
+        moved["rows"][0]["parentFolderID"],
+        json!(FOLD_DST),
+        "the pin reads the folder Rust moved"
+    );
+    let src = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_SRC]}),
+    );
+    assert_eq!(
+        src["rows"][0]["version"],
+        json!(2),
+        "Rust's move added one to the old parent"
+    );
+    let dst = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_DST]}),
+    );
+    assert_eq!(
+        dst["rows"][0]["version"],
+        json!(4),
+        "Rust's move added one to the new parent"
+    );
+
+    // The pin moves the same folder back, and Rust reads the pin's move: the
+    // row's parent, and both parents' versions again.
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "move-folder",
+            &json!({"id": FOLD_MOV, "new_parent": FOLD_SRC})
+        )["moved"],
+        json!(true),
+        "the pin's folder move reports the matched row"
+    );
+    let store = open_store().await;
+    assert_eq!(
+        one_folder(&store, "folderID", FOLD_MOV)
+            .await
+            .parent_folder_id,
+        uuid(FOLD_SRC),
+        "Rust reads the pin's folder move"
+    );
+    assert_eq!(
+        version(&store, FOLD_SRC).await,
+        3,
+        "the pin's move added one to the new parent"
+    );
+    assert_eq!(
+        version(&store, FOLD_DST).await,
+        5,
+        "the pin's move added one to the old parent"
+    );
+
+    // Rust deletes the folder by one field, and the pin reads it gone with no
+    // version added anywhere — folder deletes do not touch versions.
+    assert!(
+        store
+            .delete_folder("folderID", FOLD_MOV)
+            .await
+            .expect("Rust's folder delete"),
+        "the folder delete reports the matched row"
+    );
+    store.close().await;
+    let gone = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_MOV]}),
+    );
+    assert_eq!(
+        gone["count"],
+        json!(0),
+        "the pin reads the folder Rust deleted"
+    );
+    let src = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_SRC]}),
+    );
+    assert_eq!(
+        src["rows"][0]["version"],
+        json!(3),
+        "the folder delete added no version"
+    );
+
+    // The pin deletes a folder Rust wrote, and Rust reads the pin's delete:
+    // gone, and the parent's version untouched.
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "delete-folder",
+            &json!({"field": "folderID", "val": FOLD_PINDEL})
+        )["deleted"],
+        json!(true),
+        "the pin's folder delete reports the matched row"
+    );
+    let store = open_store().await;
+    assert!(
+        store
+            .get_folders(&["folderID"], &[FOLD_PINDEL])
+            .await
+            .expect("read the pin's delete")
+            .is_empty(),
+        "Rust reads the folder the pin deleted"
+    );
+    assert_eq!(
+        version(&store, FOLD_DST).await,
+        5,
+        "the pin's folder delete added no version"
+    );
+
+    // The array form deletes both folders under DST at once, and the empty
+    // field list answers false here as the pin's handler does, before it
+    // builds a statement.
+    assert!(
+        store
+            .delete_folders(&["agentID", "parentFolderID"], &[AGENT, FOLD_DST])
+            .await
+            .expect("Rust's array delete"),
+        "the array delete reports the matched rows"
+    );
+    assert!(
+        !store
+            .delete_folders(&[], &[])
+            .await
+            .expect("an empty folder delete"),
+        "Rust answers the empty folder delete with false"
+    );
+    store.close().await;
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "delete-folders",
+            &json!({"fields": [], "vals": []})
+        )["deleted"],
+        json!(false),
+        "the pin answers the empty folder delete with false"
+    );
+    let one = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_ARR1]}),
+    );
+    assert_eq!(
+        one["count"],
+        json!(0),
+        "the pin reads the first array-delete folder gone"
+    );
+    let two = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_ARR2]}),
+    );
+    assert_eq!(
+        two["count"],
+        json!(0),
+        "the pin reads the second array-delete folder gone"
+    );
+    let dst = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [FOLD_DST]}),
+    );
+    assert_eq!(
+        dst["rows"][0]["version"],
+        json!(5),
+        "no folder delete added a version"
+    );
+
     // The uuid spellings the columns can hold. The braced, `urn:uuid:` and
     // tab-padded cells the SQLite cross-read seeds are 37 to 47 characters
     // and `STRICT_TRANS_TABLES` refuses them at the seed itself; what fits
@@ -1109,27 +1379,130 @@ fn parse_json(stdout: &str) -> Value {
     serde_json::from_str(line).unwrap_or_else(|error| panic!("json {error}: {}", scrub(stdout)))
 }
 
+/// Redact every spelling a connection string can carry a credential in before
+/// any of it reaches a panic message: the four keywords MySqlConnector and
+/// the URL builders accept — `password`, `pwd`, `user id`, `uid` — in the
+/// `key=value` and the `"key": "value"` forms, and the URL's `user:pass@`
+/// form. The repository's capture redactor is fixture-shaped and no
+/// dependency carries a general one, so this scans by hand; over-redacting a
+/// log line is acceptable here, a missing credential is not.
 fn scrub(text: &str) -> String {
+    const KEYWORDS: [&str; 4] = ["password", "pwd", "user id", "uid"];
     let mut result = String::new();
     let mut rest = text;
     loop {
+        // The URL form. A `host:port` or a bare `user@host` authority carries
+        // no credential and stays as written.
+        if let Some((head, tail)) = url_credential(rest) {
+            result.push_str(head);
+            result.push_str("redacted");
+            rest = tail;
+            continue;
+        }
+        // The keyword form: the earliest keyword wins, and at one position the
+        // longest, so `uid` never cuts a `user id` apart.
         let lower = rest.to_ascii_lowercase();
-        let Some(at) = lower.find("password") else {
+        let mut found: Option<(usize, &str)> = None;
+        for keyword in KEYWORDS {
+            let mut from = 0;
+            while let Some(offset) = lower[from..].find(keyword) {
+                let at = from + offset;
+                let better = match found {
+                    None => true,
+                    Some((seen_at, seen)) => {
+                        at < seen_at || (at == seen_at && keyword.len() > seen.len())
+                    }
+                };
+                if better {
+                    found = Some((at, keyword));
+                }
+                from = at + 1;
+            }
+        }
+        let Some((at, keyword)) = found else {
             result.push_str(rest);
             break;
         };
-        result.push_str(&rest[..at + "password".len()]);
-        rest = &rest[at + "password".len()..];
+        result.push_str(&rest[..at + keyword.len()]);
+        rest = &rest[at + keyword.len()..];
+        // Optional whitespace, then the quote closing a `"key"` form's key.
         let trimmed = rest.trim_start();
         result.push_str(&rest[..rest.len() - trimmed.len()]);
         rest = trimmed;
-        if let Some(stripped) = rest.strip_prefix('=') {
-            result.push_str("=redacted");
-            let end = stripped
-                .find(|ch: char| ch == ';' || ch.is_whitespace())
-                .unwrap_or(stripped.len());
-            rest = &stripped[end..];
+        let without_quote = rest.strip_prefix('"').unwrap_or(rest);
+        result.push_str(&rest[..rest.len() - without_quote.len()]);
+        rest = without_quote;
+        // Optional whitespace, then the `:` or `=` separator. A keyword with
+        // no separator is prose, not a credential, and stays as written.
+        let trimmed = rest.trim_start();
+        result.push_str(&rest[..rest.len() - trimmed.len()]);
+        rest = trimmed;
+        if !rest.starts_with([':', '=']) {
+            continue;
         }
+        result.push_str(&rest[..1]);
+        rest = &rest[1..];
+        // Optional whitespace, then the value's opening quote.
+        let trimmed = rest.trim_start();
+        result.push_str(&rest[..rest.len() - trimmed.len()]);
+        rest = trimmed;
+        if let Some(inner) = rest.strip_prefix('"') {
+            result.push_str("\"");
+            rest = inner;
+        }
+        // The value runs to `;`, whitespace or a quote.
+        let end = rest
+            .find(|ch: char| ch == ';' || ch.is_whitespace() || ch == '"' || ch == '\'')
+            .unwrap_or(rest.len());
+        result.push_str("redacted");
+        rest = &rest[end..];
     }
     result
+}
+
+/// The head and tail of a `scheme://user:pass@` credential: the head ends
+/// with the `:` that starts the password, the tail with the `@` that ends
+/// the authority. `None` when the text carries no such credential.
+fn url_credential(text: &str) -> Option<(&str, &str)> {
+    let scheme = text.find("://")?;
+    let after = &text[scheme + 3..];
+    let colon = after.find(':')?;
+    let user = &after[..colon];
+    let authority = &after[colon + 1..];
+    let mark = authority.find('@')?;
+    let pass = &authority[..mark];
+    if user.is_empty() || pass.is_empty() || pass.contains(['/', '?', '#']) {
+        return None;
+    }
+    Some((&text[..scheme + 3 + colon + 1], &authority[mark..]))
+}
+
+/// The scrubber keeps a credential out of every panic message the oracle's
+/// output feeds, in each spelling a connection string or a URL can carry it.
+#[test]
+fn scrub_redacts_every_credential_spelling() {
+    const SECRET: &str = "hunter2";
+    for line in [
+        format!("Password={SECRET};Pooling=false"),
+        format!("password = {SECRET}"),
+        format!("Pwd={SECRET};"),
+        format!("pwd={SECRET};User ID=ferroan"),
+        format!("User ID={SECRET};Uid={SECRET}"),
+        format!("\"Password\":\"{SECRET}\""),
+        format!("\"pwd\" : \"{SECRET}\" ; tail"),
+        format!("mysql://ferroan:{SECRET}@127.0.0.1:13306/ferroan"),
+        format!("Server=127.0.0.1;Password={SECRET};Port=23326"),
+    ] {
+        let scrubbed = scrub(&format!("connector failed: {line} (tail)"));
+        assert!(
+            !scrubbed.contains(SECRET),
+            "the scrubber left a credential: {scrubbed}"
+        );
+    }
+    // Text with no credential passes through unchanged, so a log line stays
+    // readable, and a scrubbed line scrubs again without change.
+    let plain = "MySqlException: Authentication failed against 127.0.0.1:23326";
+    assert_eq!(scrub(plain), plain);
+    let once = scrub("Password=hunter2;Uid=ferroan");
+    assert_eq!(scrub(&once), once);
 }
