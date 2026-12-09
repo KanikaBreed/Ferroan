@@ -13165,18 +13165,20 @@ mod tests {
                 other => panic!("unknown resize record {other}"),
             }
         }
-        // The link a case gives: in `link` the hollow is welded as a child of the
-        // root, so every part of that case answers to the root's local id, and
-        // the root answers to itself.
-        let root = fixture
-            .parts
-            .iter()
-            .find(|(case, which, _)| case == "link" && which == "root")
-            .map(|(_, _, prim)| prim.local)
-            .expect("the link case places a root");
-        for (case, _, prim) in fixture.parts.iter_mut() {
-            if case == "link" {
-                prim.link_root = root;
+        // The link a case gives: a case that places a `root` welds the rest of its
+        // parts as that root's children, so every part of it answers to the root's
+        // local id, and the root answers to itself.
+        for case in ["link", "linkroot"] {
+            let root = fixture
+                .parts
+                .iter()
+                .find(|(found, which, _)| found == case && which == "root")
+                .map(|(_, _, prim)| prim.local)
+                .unwrap_or_else(|| panic!("the {case} case places a root"));
+            for (found, _, prim) in fixture.parts.iter_mut() {
+                if found == case {
+                    prim.link_root = root;
+                }
             }
         }
         for (_, ray) in &fixture.rays {
@@ -13226,15 +13228,19 @@ mod tests {
         );
     }
 
-    /// The allowance the welded compound's hit depth and normal get: four ULPs
-    /// of depth and `1e-5` of one normal component. The recording's welded side
-    /// hits read one and two ULPs off at `resting` and `shrunk`, and one
-    /// component of the first hit's normal is `1.8e-7` off. The smallest feature
-    /// these rays resolve is the `0.1` m and `0.35` m offsets of the notch ray,
-    /// so no geometry difference reaches this, and the lone case — whose cells
-    /// compound matches bit for bit — gets none of it.
+    /// The allowance the welded compound's hit depth, normal and point get: four
+    /// ULPs of depth, `1e-5` of one normal component and `1e-5` of one point
+    /// component. The recording's welded side hits read one and two ULPs off at
+    /// `resting` and `shrunk`, one component of the first hit's normal is
+    /// `1.8e-7` off, and the third case's sibling hit on the untouched east
+    /// child's top face reads one ULP under `26.0`. The smallest feature these
+    /// rays resolve is the `0.1` m and `0.35` m offsets of the notch ray, four
+    /// orders of magnitude above the allowance, so no geometry difference reaches
+    /// it, and the lone case — whose cells compound matches bit for bit — gets
+    /// none of it.
     const RESIZE_WELDED_ULPS: u32 = 4;
     const RESIZE_WELDED_NORMAL: f32 = 1e-5;
+    const RESIZE_WELDED_POINT: f32 = 1e-5;
 
     /// Compare one phase of one case: every ray the recording cast there against
     /// the scene's own answer, bit for bit, and return the body handles the
@@ -13252,8 +13258,9 @@ mod tests {
     /// child, not another hit: the plan's section 3 puts hit or miss on the
     /// linkset channel as exact and leaves the winning pair, the mass bits and
     /// the timing to the matched build, and the row puts exact geometry with the
-    /// mesher compare. So the welded case allows what `RESIZE_WELDED_ULPS` and
-    /// `RESIZE_WELDED_NORMAL` state, and the lone case allows nothing.
+    /// mesher compare. So the welded case allows what `RESIZE_WELDED_ULPS`,
+    /// `RESIZE_WELDED_NORMAL` and `RESIZE_WELDED_POINT` state, and the lone case
+    /// allows nothing.
     fn compare_resize_rays(
         physics: &crate::Physics,
         fixture: &ResizeFixture,
@@ -13279,13 +13286,15 @@ mod tests {
                     "{}: struck child (body {:X} sub shape {:X})",
                     ray.name, hit.body, hit.sub_shape
                 );
-                assert_eq!(
-                    hit.point.map(f32::to_bits),
-                    want.point,
-                    "{}: point",
-                    ray.name
-                );
                 if depth {
+                    assert_eq!(
+                        hit.point.map(f32::to_bits),
+                        want.point,
+                        "{}: point {:X?} against {:X?}",
+                        ray.name,
+                        hit.point.map(f32::to_bits),
+                        want.point
+                    );
                     assert_eq!(
                         hit.distance.to_bits(),
                         want.distance_bits,
@@ -13299,6 +13308,19 @@ mod tests {
                         ray.name
                     );
                 } else {
+                    // The welded compound's round trip through a child puts the
+                    // hit a ULP or two off, and the point with it: the recording's
+                    // sibling hit on the untouched east child's top face reads
+                    // `41CFFFFF` where the scene reads `41D00000`, one ULP at 26.
+                    for (actual, recorded) in hit.point.iter().zip(want.point) {
+                        assert!(
+                            (*actual - f32::from_bits(recorded)).abs() <= RESIZE_WELDED_POINT,
+                            "{}: point {:X?} against {:X?}",
+                            ray.name,
+                            hit.point.map(f32::to_bits),
+                            want.point
+                        );
+                    }
                     let got = hit.distance.to_bits();
                     assert!(
                         got.abs_diff(want.distance_bits) <= RESIZE_WELDED_ULPS,
@@ -13892,6 +13914,147 @@ mod tests {
         assert!(
             events.contains(&"land start"),
             "the watch logged no land start: {events:?}"
+        );
+    }
+
+    /// Q137: the compound root is the part that changes. `Rebuild`
+    /// (`JoltPrim.cs` 962–984) sends a compound root to `RecookLinkedShape`
+    /// (494–509) exactly as it sends a welded child, so the root's own shape is
+    /// re-cooked, its old handle released and the root marked, and
+    /// `RebuildCompoundNow` (2070–2142) replaces its body at the top of the next
+    /// simulate with one compound of the root and every part it holds. The
+    /// recording's third case places a hollow root with two plain children and
+    /// changes the *root's* `Size` and then its `Shape`. The children are never
+    /// edited, and the east one answers a ray of its own at all four phases,
+    /// which is what says the rebuild carries both and not only the part that
+    /// changed; the root's own cells are what the middle and notch rays read,
+    /// the middle closing and the notch opening when its `Shape` becomes the cut
+    /// box.
+    #[test]
+    fn a_recooking_the_compound_root_keeps_every_child() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("linkroot");
+        assert_eq!(
+            placed.len(),
+            3,
+            "the linkroot case places a root and two children"
+        );
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            3
+        );
+        // As in the link case the `placed` phase is not comparable: the harness
+        // reads it before its first simulate, while the children still have
+        // bodies of their own, and the scene welds inside the sync.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "resting", filter, false);
+        for which in ["root", "west", "east"] {
+            compare_resize_pose(&fixture, "linkroot", which);
+        }
+        let root = fixture
+            .find("linkroot", "resting", "root")
+            .expect("a read")
+            .handle;
+
+        // The root's own size change: `RecookLinkedShape` on the root's shape and
+        // a rebuild of the compound it holds, which replaces the root's body.
+        let resized = fixture.part("linkroot", "resize").expect("the resize input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let shrunk_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "shrunk", filter, false);
+        let shrunk = fixture
+            .find("linkroot", "shrunk", "root")
+            .expect("a read")
+            .handle;
+        assert_ne!(shrunk, root, "the root's size change did not rebuild the compound");
+        // No contact assertion here, and the recording's watch log is empty for
+        // the same reason: this linkset is weightless and rests exactly on the
+        // terrain, and the root's resize lifts its bottom off it, so nothing was
+        // reported touching in the four beats and a check that the old body's
+        // contacts are gone would pass on an empty set and prove nothing. The
+        // removal is the witness, as it is the link case's: the handle below is
+        // replaced, which is `RecookLinkedShape` marking the root and
+        // `RebuildCompoundNow` replacing its body.
+
+        // The root's own shape change, which replaces its cells: the recording's
+        // middle ray closes on the cut box and its notch ray misses down the wedge
+        // it removes, and `compare_resize_rays` compares both spans above.
+        let reshaped = fixture.part("linkroot", "reshape").expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let notched_body =
+            compare_resize_rays(&physics, &fixture, "linkroot", "notched", filter, false);
+        let notched = fixture
+            .find("linkroot", "notched", "root")
+            .expect("a read")
+            .handle;
+        assert_ne!(
+            notched, shrunk,
+            "the root's shape change did not rebuild the compound again"
+        );
+        // One compound body answers every ray at a phase, and each change
+        // replaces it.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("shrunk", &shrunk_body),
+            ("notched", &notched_body),
+        ] {
+            assert_eq!(body.len(), 1, "linkroot {phase}: {body:?}");
+        }
+        assert_ne!(
+            resting_body[0], shrunk_body[0],
+            "the compound was not rebuilt"
+        );
+        assert_ne!(
+            shrunk_body[0], notched_body[0],
+            "the root's shape change did not rebuild the compound again"
+        );
+
+        // Both children are still in the compound the root's rebuilds make, and
+        // the east one — the part that is never edited — is named as its struck
+        // child on the one body that answers. No hit names a part the linkset
+        // does not hold.
+        let east = fixture.part("linkroot", "east").expect("the east child").local;
+        let west = fixture.part("linkroot", "west").expect("the west child").local;
+        let own = fixture.part("linkroot", "root").expect("the root").local;
+        let mut named: Vec<u32> = fixture
+            .rays("linkroot", "notched")
+            .iter()
+            .flat_map(|ray| ray.hits.iter())
+            .map(|hit| hit.child_user_data)
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        let mut want = vec![own, west, east];
+        want.sort_unstable();
+        assert_eq!(
+            named, want,
+            "the compound the root's rebuilds make does not carry every part"
         );
     }
 }

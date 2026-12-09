@@ -283,21 +283,24 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with(prefix))
             .count()
     };
-    // Two cases at four phases each. The lone case places one part and reads it
-    // at all four; the link case places a root and a child, reads both at the
-    // three phases after its weld, and writes its two changes, so three `part`
-    // lines for one case and four for the other, twelve `state` and `cook`
-    // lines, eight `touch` lines, and four rays at every phase of both.
-    assert_eq!(count("part "), 7);
-    assert_eq!(count("state "), 12);
-    assert_eq!(count("cook "), 12);
-    assert_eq!(count("touch "), 8);
-    assert_eq!(count("ray "), 32);
-    assert_eq!(count("span "), 32);
-    // Thirty-six hits over the thirty-two rays, and the two watches' nine
+    // Three cases at four phases each. The lone case places one part and reads
+    // it at all four; the link case places a root and a child and reads both;
+    // the linkroot case places a hollow root and two plain children, reads all
+    // three, and writes its two changes to the root — so five `part` lines for
+    // it and three or four for the others, twenty-four `state` and `cook` lines,
+    // twelve `touch` lines, and four rays at every phase of all three.
+    assert_eq!(count("part "), 12);
+    assert_eq!(count("state "), 24);
+    assert_eq!(count("cook "), 24);
+    assert_eq!(count("touch "), 12);
+    assert_eq!(count("ray "), 48);
+    assert_eq!(count("span "), 48);
+    // Fifty-six hits over the forty-eight rays, and the two watches' nine
     // collision updates: the lone part's land starts at the first step and ends
-    // at the second, the linkset's compound collides from the second.
-    assert_eq!(count("hit "), 36);
+    // at the second, the link case's compound collides from the second, and the
+    // linkroot case's weightless linkset reports nothing touching in the four
+    // beats, so its watch log is empty and its removal is the handles.
+    assert_eq!(count("hit "), 56);
     assert_eq!(count("watch "), 9);
     assert!(
         resize_cells
@@ -356,6 +359,56 @@ fn drop_recording_keeps_the_pinned_structure() {
         .map(|phase| handle(&format!("state link {phase} root ")))
         .collect();
     assert_eq!(roots.len(), 3, "the compound was not rebuilt: {roots:?}");
+    // The third case changes the compound root itself, so its body is replaced at
+    // every phase — once by the weld and once by each of its two changes — and
+    // its own cells are what the rays read: the hollow middle stays open through
+    // the size change and closes when its shape becomes the cut box, and the wedge
+    // `ProfileBegin` 9375 removes is over its cells in the first three phases and
+    // gone in the last.
+    let three_roots: std::collections::BTreeSet<String> =
+        ["placed", "resting", "shrunk", "notched"]
+            .iter()
+            .map(|phase| handle(&format!("state linkroot {phase} root ")))
+            .collect();
+    assert_eq!(
+        three_roots.len(),
+        4,
+        "the compound root's body was kept across a re-cook: {three_roots:?}"
+    );
+    for (phase, middle, notch) in [
+        ("placed", "0", "1"),
+        ("resting", "0", "1"),
+        ("shrunk", "0", "1"),
+        ("notched", "1", "0"),
+    ] {
+        assert!(
+            resize_cells.contains(&format!("span linkroot {phase} middle 3 {middle}\n")),
+            "the root's own middle did not read {middle} at {phase}"
+        );
+        assert!(
+            resize_cells.contains(&format!("span linkroot {phase} notch 3 {notch}\n")),
+            "the root's own notch did not read {notch} at {phase}"
+        );
+    }
+    // The east child is never edited, and it moves from a body of its own into
+    // its root's compound at the first weld and stays there: the root as the
+    // struck body's user data and the child as its struck child from `resting` on.
+    for (phase, user, struck) in [
+        ("placed", "7606", "0"),
+        ("resting", "7604", "7606"),
+        ("shrunk", "7604", "7606"),
+        ("notched", "7604", "7606"),
+    ] {
+        let words: Vec<String> = resize_cells
+            .lines()
+            .find(|line| line.starts_with(&format!("hit linkroot {phase} sibling ")))
+            .unwrap_or_else(|| panic!("no sibling hit at {phase}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(words[5], user, "the sibling ray's body at {phase}");
+        assert_eq!(words[6], struck, "the sibling ray's struck child at {phase}");
+    }
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");

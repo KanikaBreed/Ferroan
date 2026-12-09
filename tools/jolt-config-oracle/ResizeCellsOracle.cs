@@ -18,7 +18,7 @@
 // what the old geometry was touching is no longer reported: the collision watch
 // is the witness for "old collisions disappear".
 //
-// Two cases, each its own harness run at the rate-0 heartbeat (one step per
+// Three cases, each its own harness run at the rate-0 heartbeat (one step per
 // heartbeat, `Harness.cs` 1861) on flat terrain:
 //   lone - a hollow box (ProfileHollow 25000), physical with buoyancy 1 so it
 //          holds its place, resting on the terrain. Its Size goes from
@@ -27,6 +27,15 @@
 //   link - the same hollow box welded as a child of a plain box root, both
 //          resting on the terrain. The child's Size changes, so the root's
 //          compound is rebuilt and the root's body is replaced.
+//   linkroot - a plain box root with the same hollow box welded as each of two
+//          children, all three resting on the terrain. The *root's* Size and
+//          then its Shape change: `Rebuild` (962-984) sends a compound root to
+//          `RecookLinkedShape` (494-509) exactly as it sends a welded child, so
+//          the root's own shape is re-cooked and the root is marked, and
+//          `RebuildCompoundNow` (2070-2142) replaces the root's body with one
+//          compound of the root and *every* part it holds. The second child is
+//          never edited and is the witness that the rebuild carries it: a ray
+//          down its wall names it as its struck child at all four phases.
 // Every observation is read back from the actor and the backend, never computed
 // here: the body handle, the motion type from the backend's own body record, the
 // InWorldz size hold, `_shapeKind`, `HullCount`, `_massVolume`, `_massFactor`,
@@ -43,7 +52,10 @@
 // part's centre height, one down the middle, one down 0.4 m east of the middle
 // and one down the notch `ProfileBegin` 9375 removes. The terrain stays out of
 // that filter, so a ray down an open hole misses instead of answering on the
-// ground. Two reads must match. It writes
+// ground. `linkroot` casts its four around the root instead, because the root is
+// the part that changes there: a shorter side ray across the root and its west
+// child, the middle and the notch of the root's own cells, and one down the east
+// child's wall, the part that is never edited. Two reads must match. It writes
 // fixtures/jolt-record/resize-cells.txt. The pinned checkout is not modified.
 
 using System.Globalization;
@@ -68,6 +80,11 @@ static partial class RecordOracle
     const uint ResizeCellsLoneLocal = 7601u;
     const uint ResizeCellsLinkedHollowLocal = 7602u;
     const uint ResizeCellsRootLocal = 7603u;
+    // The third case's linkset: the root whose own Size and Shape change, and
+    // the two children it holds, of which the east one is never edited.
+    const uint ResizeCellsThreeRootLocal = 7604u;
+    const uint ResizeCellsThreeWestLocal = 7605u;
+    const uint ResizeCellsThreeEastLocal = 7606u;
 
     static string ResizeCellsText()
     {
@@ -107,27 +124,55 @@ static partial class RecordOracle
         text.Append(CaptureResizeCellsCase("lone"));
         text.Append('\n');
         text.Append(CaptureResizeCellsCase("link"));
+        text.Append('\n');
+        text.Append(CaptureResizeCellsCase("linkroot"));
         return text.ToString().Replace("\r\n", "\n");
     }
 
     /// <summary>One case: the parts it places, the changes it makes and every
-    /// observation it reads back. The two cases differ only in the link.</summary>
+    /// observation it reads back. The three cases differ in the link and in which
+    /// part changes: `lone` changes the part it holds, `link` changes a welded
+    /// child, and `linkroot` changes the compound root itself.</summary>
     static string CaptureResizeCellsCase(string name)
     {
-        bool linked = name == "link";
-        uint hollowLocal = linked ? ResizeCellsLinkedHollowLocal : ResizeCellsLoneLocal;
-        Vector3 at = linked
-            ? new Vector3(98.5f, 160.5f, Course.Ground + 0.5f)
-            : new Vector3(64.5f, 160.5f, Course.Ground + 0.5f);
+        bool linked = name == "link" || name == "linkroot";
+        // The third case edits the root of a three-part linkset. `Rebuild`
+        // (962-984) sends a compound root to `RecookLinkedShape` (494-509)
+        // exactly as it sends a welded child, so the root's own shape is
+        // re-cooked and the root is marked, and `RebuildCompoundNow`
+        // (2070-2142) replaces its body with one compound of the root and
+        // every part it holds. The edited part is `hollow` in all three cases;
+        // in this one it is the root, and the two children are plain boxes that
+        // are never edited.
+        bool rootEdited = name == "linkroot";
+        uint hollowLocal = name switch
+        {
+            "lone" => ResizeCellsLoneLocal,
+            "link" => ResizeCellsLinkedHollowLocal,
+            _ => ResizeCellsThreeRootLocal,
+        };
+        uint rootLocal = ResizeCellsRootLocal;
+        Vector3 at = name switch
+        {
+            "lone" => new Vector3(64.5f, 160.5f, Course.Ground + 0.5f),
+            "link" => new Vector3(98.5f, 160.5f, Course.Ground + 0.5f),
+            _ => new Vector3(128.5f, 160.5f, Course.Ground + 0.5f),
+        };
+        Vector3 rootAt = new Vector3(96.5f, 160.5f, Course.Ground + 0.5f);
+        Vector3 westAt = new Vector3(130.5f, 160.5f, Course.Ground + 0.5f);
+        Vector3 eastAt = new Vector3(132.5f, 160.5f, Course.Ground + 0.5f);
         var lines = new List<string>();
         // The shape the part is placed with and the size it is changed to: the
         // `resize` line reads the shape back after the size change and the
         // `reshape` line after the shape change, so both are kept here.
         PrimitiveBaseShape hollowShape = PrimitiveBaseShape.CreateBox();
         hollowShape.ProfileHollow = 25000;
-        var rays = ResizeCellsRays(at);
+        PrimitiveBaseShape plainShape = PrimitiveBaseShape.CreateBox();
+        var rays = rootEdited ? ResizeCellsThreeRays(at, eastAt) : ResizeCellsRays(at);
         PhysicsActor hollow = null;
         PhysicsActor root = null;
+        PhysicsActor west = null;
+        PhysicsActor east = null;
         PhysicsActor watched = null;
         IPhysicsBackend backend = null;
         var watch = new CollisionWatch(name);
@@ -222,9 +267,22 @@ static partial class RecordOracle
 
         void Phase(string phase)
         {
-            State(phase, hollow, "hollow", !linked);
-            if (root != null)
+            if (rootEdited)
+            {
+                // The edited part is the compound root, so it carries the motion,
+                // and both children are welded and have no body of their own.
+                // Their lines are the witness that the compound the root's
+                // rebuilds make carries every part it holds.
                 State(phase, root, "root", true);
+                State(phase, west, "west", false);
+                State(phase, east, "east", false);
+            }
+            else
+            {
+                State(phase, hollow, "hollow", !linked);
+                if (root != null)
+                    State(phase, root, "root", true);
+            }
             Touch(phase);
             Cast(phase);
         }
@@ -241,9 +299,23 @@ static partial class RecordOracle
                 backend = (IPhysicsBackend)Member(run.PhysicsScene, "_backend");
                 var one = new Vector3(1f);
                 Quaternion rotation = Quaternion.Identity;
-                if (linked)
+                if (rootEdited)
                 {
-                    root = run.AddPart(PrimitiveBaseShape.CreateBox(), one, new Vector3(96.5f, 160.5f, Course.Ground + 0.5f), rotation, true, ResizeCellsRootLocal);
+                    // The root is the hollow part this case edits, and the two
+                    // children are plain boxes that are never touched. The root
+                    // is added first, because the weld needs it to exist.
+                    hollow = run.AddPart(hollowShape, one, at, rotation, true, hollowLocal);
+                    hollow.Buoyancy = 1f;
+                    root = hollow;
+                    west = run.AddPart(plainShape, one, westAt, rotation, true, ResizeCellsThreeWestLocal, root);
+                    west.Buoyancy = 1f;
+                    east = run.AddPart(plainShape, one, eastAt, rotation, true, ResizeCellsThreeEastLocal, root);
+                    east.Buoyancy = 1f;
+                    watched = root;
+                }
+                else if (linked)
+                {
+                    root = run.AddPart(plainShape, one, rootAt, rotation, true, rootLocal);
                     root.Buoyancy = 1f;
                     hollow = run.AddPart(hollowShape, one, at, rotation, true, hollowLocal, root);
                     hollow.Buoyancy = 1f;
@@ -259,15 +331,23 @@ static partial class RecordOracle
                 watch.Attach(watched, run);
                 run.Actor = hollow;
                 run.ActorSize = one;
-                // The root's line first: it is the part the harness added first,
-                // and the order the fixture carries is the order a replay places
-                // them in, which the weld needs the root to exist already.
-                if (root != null)
+                // The lines are in the order the harness added the parts: the
+                // root first, because the weld needs the root to exist already,
+                // and a replay places them in the order the fixture carries.
+                if (rootEdited)
                 {
-                    lines.Add(
-                        PartLine(name, "root", ResizeCellsRootLocal, PrimitiveBaseShape.CreateBox(), root));
+                    lines.Add(PartLine(name, "root", hollowLocal, hollowShape, hollow));
+                    lines.Add(PartLine(name, "west", ResizeCellsThreeWestLocal, plainShape, west));
+                    lines.Add(PartLine(name, "east", ResizeCellsThreeEastLocal, plainShape, east));
                 }
-                lines.Add(PartLine(name, "hollow", hollowLocal, hollowShape, hollow));
+                else
+                {
+                    if (root != null)
+                    {
+                        lines.Add(PartLine(name, "root", rootLocal, plainShape, root));
+                    }
+                    lines.Add(PartLine(name, "hollow", hollowLocal, hollowShape, hollow));
+                }
                 Phase("placed");
             },
             Input = run =>
@@ -351,6 +431,36 @@ static partial class RecordOracle
             ("notch", new Vector3(at.X - 0.1f, at.Y - 0.35f, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
         };
 
+    /// <summary>The four rays the three-part case casts, all around the root,
+    /// which is the part that changes. The side ray is shorter than the other
+    /// cases' because its span is three hits: the hollow root answers two of them
+    /// and the west child one, and the east child is beyond it. `middle` runs
+    /// down the root's open hollow middle and `notch` down the wedge
+    /// `ProfileBegin` 9375 removes from its cells, so together they say the root's
+    /// own shape was replaced and not a child's. `sibling` runs down the east
+    /// child's wall, a part that is never edited, and is the witness that the
+    /// compound the root's rebuilds make carries it.</summary>
+    static List<(string RayName, Vector3 Origin, Vector3 Direction, float Length)> ResizeCellsThreeRays(
+        Vector3 root, Vector3 east)
+        => new()
+        {
+            ("side", new Vector3(root.X - 4f, root.Y, root.Z), new Vector3(1f, 0f, 0f), 7f),
+            ("middle", new Vector3(root.X, root.Y, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+            ("notch", new Vector3(root.X - 0.1f, root.Y - 0.35f, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+            ("sibling", new Vector3(east.X + 0.4f, east.Y, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+        };
+
+    /// <summary>The three words a `size` triple carries, as the recording wrote
+    /// them. `Token` takes one word and a size is three.</summary>
+    static string SizeTriple(string line)
+    {
+        int at = line.IndexOf(" size ", StringComparison.Ordinal);
+        int end = line.IndexOf(" pos ", StringComparison.Ordinal);
+        if (at < 0 || end < 0 || end <= at)
+            throw new InvalidOperationException("size missing");
+        return line[(at + " size ".Length)..end];
+    }
+
     /// <summary>The recording must carry what the row closes on, or the run
     /// fails instead of writing a degenerate fixture.</summary>
     static void RequireResizeCells(string name, List<string> lines)
@@ -363,6 +473,100 @@ static partial class RecordOracle
                     return line;
             }
             throw new InvalidOperationException(name + ": missing a line for " + prefix);
+        }
+        string[] Phases = { "placed", "resting", "shrunk", "notched" };
+        if (three(name))
+        {
+            // The compound root is the part that changes. `Rebuild` (962-984)
+            // sends it to `RecookLinkedShape` (494-509) exactly as it sends a
+            // welded child, so its own shape is re-cooked, its old handle
+            // released and the root marked, and `RebuildCompoundNow`
+            // (2070-2142) replaces its body at the top of the next simulate with
+            // one compound of the root and every part it holds. Four phases and
+            // two changes give four different root handles: the unwelded body
+            // before the first simulate and then one per rebuild.
+            string previous = null;
+            foreach (string phase in Phases)
+            {
+                string handle = Token(Line("state " + name + " " + phase + " root "), "handle");
+                if (previous != null && handle == previous)
+                    throw new InvalidOperationException(name + ": the compound was not rebuilt at " + phase);
+                previous = handle;
+            }
+            // The root's own shape is the one that changed: its size reads back
+            // halved in Z from `shrunk` on, its weight follows the size while its
+            // hull count does not, and the cut box replaces the cells.
+            foreach (string phase in new[] { "shrunk", "notched" })
+            {
+                if (SizeTriple(Line("state " + name + " " + phase + " root ")) != "3F800000 3F800000 3F000000")
+                    throw new InvalidOperationException(name + ": the root's size did not take at " + phase);
+            }
+            string rootCookPlaced = Line("cook " + name + " placed root ");
+            string rootCookShrunk = Line("cook " + name + " shrunk root ");
+            string rootCookNotched = Line("cook " + name + " notched root ");
+            if (ResizeCellsVolume(Token(rootCookShrunk, "volume")) >= ResizeCellsVolume(Token(rootCookPlaced, "volume")))
+                throw new InvalidOperationException(name + ": a smaller root did not weigh less");
+            if (Token(rootCookPlaced, "hulls") != Token(rootCookShrunk, "hulls"))
+                throw new InvalidOperationException(
+                    name + ": the root's size change moved its hull count\n  " + rootCookPlaced
+                    + "\n  " + rootCookShrunk);
+            if (Token(rootCookPlaced, "hulls") == Token(rootCookNotched, "hulls")
+                || ResizeCellsKind(rootCookPlaced) == ResizeCellsKind(rootCookNotched))
+                throw new InvalidOperationException(
+                    name + ": the root's own shape was not re-cooked\n  " + rootCookPlaced
+                    + "\n  " + rootCookNotched);
+            // The two children are never edited and stay where they were, with
+            // the size they were placed with: a rebuild of the root's compound
+            // carries them and does not touch them.
+            foreach (string which in new[] { "west", "east" })
+            {
+                foreach (string phase in Phases)
+                {
+                    string line = Line("state " + name + " " + phase + " " + which + " ");
+                    if (SizeTriple(line) != "3F800000 3F800000 3F800000")
+                        throw new InvalidOperationException(name + ": " + which + " changed size at " + phase);
+                }
+            }
+            // The east child is the witness that the rebuilt compound carries it.
+            // Before the first simulate it is a body of its own and no hit names
+            // a struck child; from `resting` every hit on the compound names the
+            // root as its body and the east child as its struck child.
+            foreach (string phase in Phases)
+            {
+                string span = Line("span " + name + " " + phase + " sibling ");
+                if (Token(span, "3") != "1")
+                    throw new InvalidOperationException(
+                        name + ": the untouched east child left the compound at " + phase + "\n  " + span);
+                string[] hit = Line("hit " + name + " " + phase + " sibling ").Split(' ');
+                string struck = phase == "placed" ? "0" : ResizeCellsThreeEastLocal.ToString(CultureInfo.InvariantCulture);
+                if (hit[6] != struck)
+                    throw new InvalidOperationException(
+                        name + ": the sibling ray named " + hit[6] + " instead of " + struck + " at " + phase);
+            }
+            // The root's own cells: its open hollow middle stays open through the
+            // size change and closes when the shape becomes the cut box, and the
+            // wedge `ProfileBegin` 9375 removes is over it in the other three
+            // phases and gone in the last. Both are the root's, not a child's.
+            foreach (string phase in new[] { "placed", "resting", "shrunk" })
+            {
+                if (Token(Line("span " + name + " " + phase + " middle "), "3") != "0")
+                    throw new InvalidOperationException(name + ": the root's hollow middle closed at " + phase);
+                if (Token(Line("span " + name + " " + phase + " notch "), "3") != "1")
+                    throw new InvalidOperationException(name + ": the root's notch missed before the cut at " + phase);
+            }
+            if (Token(Line("span " + name + " notched middle "), "3") != "1")
+                throw new InvalidOperationException(name + ": the cut box's middle stayed open");
+            if (Token(Line("span " + name + " notched notch "), "3") != "0")
+                throw new InvalidOperationException(name + ": the root's shape change did not cut its own cells");
+            // No touch requirement here, and the watch log is empty: the linkset
+            // is weightless (buoyancy 1) and rests exactly on the terrain, and
+            // the root's resize lifts its bottom off it, so nothing is reported
+            // touching in the four beats. The removal is this case's witness
+            // instead, as it is the link case's: four different root handles, one
+            // per phase, which is `RecookLinkedShape` marking the root and
+            // `RebuildCompoundNow` replacing its body and taking the old body's
+            // manifolds with it.
+            return;
         }
         // `Rebuild` keeps the body of a part that is neither a welded child nor
         // a compound root, so every phase of the lone case reads one handle. A
@@ -441,7 +645,11 @@ static partial class RecordOracle
             throw new InvalidOperationException(name + ": the shape change did not rebuild the compound again");
     }
 
-    static bool linked(string name) => name == "link";
+    static bool linked(string name) => name is "link" or "linkroot";
+
+    /// <summary>The third case, in which the compound root is the part that
+    /// changes and the two children are not.</summary>
+    static bool three(string name) => name == "linkroot";
 
     /// <summary>The `_shapeKind` tail of a `cook` line. The label runs to the
     /// end of the line and holds a space ("hulls(prim x4)"), so it is not a
