@@ -158,10 +158,13 @@ fn recording() -> (String, String, String, Vec<Section>) {
 fn the_variables_recording_is_what_the_row_names() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
     let variables = include_str!("../../../fixtures/script-oracle/variables.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     let document = include_str!("../../../fixtures/script-oracle/variables.xml");
@@ -170,7 +173,7 @@ fn the_variables_recording_is_what_the_row_names() {
 
     assert_eq!(
         sha256(&format!(
-            "{defaults}{flood}{reset}{permissions}{int}{int_kill}{variables}"
+            "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{variables}"
         )),
         digest.trim(),
         "the digest does not cover the recordings"
