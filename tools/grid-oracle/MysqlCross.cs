@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Cross-reads one MySQL regions table with the Rust provider: the pinned
 // plugin writes and the Rust provider reads and checks, then the reverse.
@@ -204,7 +204,7 @@ static class MysqlCross
                 Check(rustRange.Count == 2, "GetRange sees both Rust rows");
                 Check(store.GetOnlineRegions(UUID.Zero).Count == 2, "a Rust row answers a flag list");
                 // Written with no position at all. RunCommand reads locX with
-                // Convert.ToInt32, and DBNull.ToInt32 throws (TB262).
+                // Convert.ToInt32, and DBNull.ToInt32 throws (TB263).
                 string bare = null;
                 try
                 {

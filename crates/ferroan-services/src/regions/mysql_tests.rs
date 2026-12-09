@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The MySQL regions cross-read, and the two checks that need no C#: the
 //! column list against the shipped schema, and the lookup bound.

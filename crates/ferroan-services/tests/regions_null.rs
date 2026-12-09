@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replays the pinned Null regions provider's recorded sequence.
 //!
@@ -133,7 +133,7 @@ async fn replay(
             // 297 reads `r.Data["flags"]` with no guard, so one row without the
             // cell throws KeyNotFoundException for the whole list. Ferroan reads
             // the cell as the column default, zero, and returns the rows that
-            // match. The difference is recorded in docs/found/Q29a.md and TB259.
+            // match. The difference is recorded in docs/found/Q29a.md and TB260.
             assert!(
                 pinned.get("error").and_then(Value::as_str) == Some("KeyNotFoundException"),
                 "the pin threw for a row with no flags cell"

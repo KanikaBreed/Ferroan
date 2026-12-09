@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Records the Pin10 Null regions provider: every IRegionData operation the
 // regions store serves, over three instances, in the order the Rust test

@@ -31,7 +31,7 @@
 //   Source/OpenSim.Data.MySQL/Resources/GridStore.migrations (GridStore 10 and 11)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `IRegionData` on the MySQL `GridStore` version 11 `regions` table.
 //!
@@ -190,7 +190,7 @@ fn text(row: &MySqlRow, column: &str) -> Result<Option<String>, RegionStoreError
 
 /// `Convert.ToInt32` of a NULL cell throws `InvalidCastException`, because
 /// `DBNull.ToInt32` does, so the pinned reader refuses a whole lookup that
-/// returns a row with no position (`MySQLRegionData.cs` 237–240, TB262). Ferroan
+/// returns a row with no position (`MySQLRegionData.cs` 237–240, TB263). Ferroan
 /// refuses it the same way rather than invent a zero.
 fn number(row: &MySqlRow, column: &str) -> Result<i32, RegionStoreError> {
     text(row, column)?
