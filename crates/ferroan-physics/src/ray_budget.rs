@@ -489,7 +489,7 @@ impl RayBudgets {
 pub(crate) mod test_clock {
     use super::RayClock;
 
-    /// `StepClock.TimestampFrequency` (`RayCastAndPushLimitTests.cs` 465): the
+    /// `StepClock.TimestampFrequency` (`RayCastAndPushLimitTests.cs` 466): the
     /// clock counts microseconds, so a tick is one millionth of a second.
     pub(crate) const FREQUENCY: i64 = 1_000_000;
 

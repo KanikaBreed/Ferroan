@@ -1,7 +1,7 @@
 format 1
 scenario ray-budgets
 baseline det-886e0886-linux-x64
-source JoltScene.cs 2243-2337 2411-2413 2415-2478 JoltPhysicsBackend.RayCasts.cs 60-155 172-380 RayCastTimeExceededException.cs 18-29
+source JoltScene.cs 2241-2337 2411-2413 2415-2453 2461-2481 JoltPhysicsBackend.RayCasts.cs 44-171 173-385 RayCastTimeExceededException.cs 18-29
 clock step 250 frequency 1000000
 clip margin 8 min_z -128 max_z 10000
 terrain 41C80000

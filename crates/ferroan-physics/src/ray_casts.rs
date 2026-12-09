@@ -1214,7 +1214,7 @@ mod tests {
 
     /// A cast that ran was charged the clock time from its first reading to its
     /// last, and the recording's own invariant is that every reading but the last
-    /// moved the clock inside it (`RayCastAndPushLimitTests.cs` 512-533). A cast
+    /// moved the clock inside it (`RayCastAndPushLimitTests.cs` 510–524). A cast
     /// that did not run, or that was refused, moved it not at all.
     #[test]
     fn the_recorded_charges_are_the_readings_the_clock_made() {

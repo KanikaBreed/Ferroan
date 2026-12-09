@@ -841,6 +841,13 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&budgets, "format "), "1");
     assert_eq!(value(&budgets, "scenario "), "ray-budgets");
     assert_eq!(value(&budgets, "baseline "), "det-886e0886-linux-x64");
+    // The provenance line, pinned as every other scenario's is: the pin's entry
+    // points, the clip and the collector the budget spends.
+    assert_eq!(
+        value(&budgets, "source "),
+        "JoltScene.cs 2241-2337 2411-2413 2415-2453 2461-2481 \
+         JoltPhysicsBackend.RayCasts.cs 44-171 173-385 RayCastTimeExceededException.cs 18-29"
+    );
     // The clock the recording drives, and the clip its cases pin: the step is what
     // a reading costs, the frequency what a tick is worth, and the margin and the
     // two heights are JoltScene.cs 2411-2413.

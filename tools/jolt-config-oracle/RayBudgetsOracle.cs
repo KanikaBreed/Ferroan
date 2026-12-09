@@ -7,17 +7,17 @@
 // Every cast goes through the pinned module, never through a stand-in: the
 // four-argument JoltScene.RaycastWorld (JoltScene.cs 2274-2281), the
 // five-argument one (2283-2284), CastAll (2415-2452) and RaycastActor
-// (2293-2337), over JoltPhysicsBackend.RayCasts.cs 172-380. PhysicsBackendSettings.RayCastClock
+// (2293-2337), over JoltPhysicsBackend.RayCasts.cs 173-385. PhysicsBackendSettings.RayCastClock
 // (IPhysicsBackend.cs 1154) is the seam, so the clock the budgets read and
 // charge on is the recording's own StepClock (RayCastAndPushLimitTests.cs
-// 459-470): it counts microseconds and moves on by Step every time it is read,
+// 459-469): it counts microseconds and moves on by Step every time it is read,
 // so what a cast costs is how often the cast path reads it, the same on every
 // machine and under any load.
 //
 // What is recorded per cast: the status the module answered (the four-argument
 // entry throws RayCastTimeExceededException, whose status and message are
 // recorded too; the five-argument entry discards it, so its status is read off
-// the counters the way RayCastAndPushLimitTests.cs 285-287 does), every
+// the counters the way RayCastAndPushLimitTests.cs 316-325 does), every
 // ContactResult as float bits, the ticks the cast charged its budget and the
 // ticks the clock moved across it, and the whole counter set after it - so a
 // cast that never reached the backend is distinguishable from one that was
@@ -26,7 +26,7 @@
 // Three runs. "default" holds both budgets at the parser's ceiling of 1000 ms,
 // which no cast in it comes near, and records the geometry: a hit, a miss, a
 // cast that starts inside a prim, the backface flag on an actor ray, the clip to
-// the region widened by RayClipMargin (JoltScene.cs 2411-2413, 2463-2478) and
+// the region widened by RayClipMargin (JoltScene.cs 2411-2413, 2461-2481) and
 // the same-body coincident hit ClosestHits collapses (RayCasts.cs 118-124).
 // "script-spent" and "simulator-spent" hold one budget at the parser's floor of
 // 0.1 ms and the other at the ceiling, which is how the two are drawn separately
@@ -53,7 +53,7 @@ static partial class RecordOracle
     /// (PhysicsBackendSettings.RayCastClock). It counts microseconds and moves on
     /// by <see cref="Step"/> every time it is read, so what a cast costs is how
     /// often the cast path reads it: the same on every machine and under any load
-    /// (<c>RayCastAndPushLimitTests.cs</c> 459-470, quoted).</summary>
+    /// (<c>RayCastAndPushLimitTests.cs</c> 459-469, quoted).</summary>
     sealed class StepClock : TimeProvider
     {
         private long _now;
@@ -81,7 +81,7 @@ static partial class RecordOracle
     const float RayEmptyMs = 0.1f;
 
     /// <summary>Every type a cast may ask for, as the pinned tests ask
-    /// (<c>RayCastAndPushLimitTests.cs</c> 33-34).</summary>
+    /// (<c>RayCastAndPushLimitTests.cs</c> 34-35).</summary>
     const RayFilterFlags RayAllTypes =
         RayFilterFlags.land | RayFilterFlags.agent | RayFilterFlags.physical | RayFilterFlags.nonphysical | RayFilterFlags.BackFaceCull;
 
@@ -178,7 +178,7 @@ static partial class RecordOracle
         RayCase("inside-filtered", RayEntry.Filtered, new Vector3(96.5f, 64.5f, 28f), Vector3.UnitX, 20f, 4, RayAllTypes),
         RayCase("outside-filtered", RayEntry.Filtered, new Vector3(88.5f, 64.5f, 28f), Vector3.UnitX, 25f, 4, RayAllTypes),
         // The backface flag, on an actor ray. Back faces count unless the caller
-        // asks to cull them (JoltScene.cs 2317-2318), so a ray that starts inside
+        // asks to cull them (JoltScene.cs 2321-2323), so a ray that starts inside
         // the slab hits the face it leaves by with the flag clear and nothing with
         // it set; from outside, both hit the near face.
         RayCase("actor-outside", RayEntry.Actor, new Vector3(50.5f, 64.5f, 40f), Vector3.UnitX, 30f, 4,
@@ -279,7 +279,7 @@ static partial class RecordOracle
         var text = new StringBuilder("format 1\n");
         text.Append("scenario ray-budgets\n");
         text.Append("baseline ").Append(Baseline).Append('\n');
-        text.Append("source JoltScene.cs 2243-2337 2411-2413 2415-2478 JoltPhysicsBackend.RayCasts.cs 60-155 172-380 RayCastTimeExceededException.cs 18-29\n");
+        text.Append("source JoltScene.cs 2241-2337 2411-2413 2415-2453 2461-2481 JoltPhysicsBackend.RayCasts.cs 44-171 173-385 RayCastTimeExceededException.cs 18-29\n");
         text.Append("clock step ").Append(RayStep.ToString(CultureInfo.InvariantCulture))
             .Append(" frequency ").Append(new StepClock().TimestampFrequency.ToString(CultureInfo.InvariantCulture)).Append('\n');
         text.Append("clip margin 8 min_z -128 max_z 10000\n");
@@ -409,7 +409,7 @@ static partial class RecordOracle
                 ? (thrown is null ? "ok" : StatusName(thrown.Value))
                 : RayStatusOf(before, after, chargedTo);
 
-        // The pinned invariants (RayCastAndPushLimitTests.cs 512-533): a cast that
+        // The pinned invariants (RayCastAndPushLimitTests.cs 510-524): a cast that
         // did not run, or that was refused, does not even read the clock and is not
         // charged, and every reading but the last moved the clock inside a cast
         // that ran.
