@@ -654,7 +654,7 @@ mod tests {
         let captured = AgentAlertMessage::decode(&packet.body).unwrap();
         assert_eq!(
             captured.agent_data.agent_id,
-            uuid::Uuid::from_u128(0x0011_2233_4455_6677_8899_aabb_ccddeeff)
+            uuid::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap()
         );
         assert!(captured.alert_data.modal, "the capture's sample is modal");
         assert_eq!(captured.alert_data.message, vec![0x11, 0x22, 0x33]);
