@@ -910,7 +910,10 @@ impl DayCycle {
         // The C# `Name` is a plain field: its null — like an empty string —
         // records as the empty string, which the Pin10 fixture shows for the
         // default cycle.
-        cycle.insert("name".to_owned(), Llsd::String(self.name.clone().unwrap_or_default()));
+        cycle.insert(
+            "name".to_owned(),
+            Llsd::String(self.name.clone().unwrap_or_default()),
+        );
         let mut tracks = Vec::with_capacity(5);
         tracks.push(track_array(&self.water_track));
         tracks.push(track_array(&self.sky_track0));

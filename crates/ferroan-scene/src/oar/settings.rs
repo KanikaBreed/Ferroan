@@ -123,7 +123,7 @@ use crate::environment::{StoreOnRegionOutcome, store_on_region};
 use crate::estate::EstateError;
 use crate::estate_store::{StoredEstate, write_estate};
 use crate::settings::{
-    RegionSettings, SpawnPoint, clamp_csharp, store_region_settings, DEFAULT_TEXTURES,
+    DEFAULT_TEXTURES, RegionSettings, SpawnPoint, clamp_csharp, store_region_settings,
 };
 use crate::viewer_environment::{ViewerEnvironment, parse_uuid_ignoring_tail};
 
@@ -234,9 +234,15 @@ pub async fn load_oar_settings(
     source: OarSource,
     state: &mut OarSettings,
 ) -> OarSettingsLoad {
-    let report = load_oar_with(root, scenes, bytes, source, |_, _, _, relative, use_entry| {
-        use_entry && !state.merge && relative.starts_with("settings/")
-    });
+    let report = load_oar_with(
+        root,
+        scenes,
+        bytes,
+        source,
+        |_, _, _, relative, use_entry| {
+            use_entry && !state.merge && relative.starts_with("settings/")
+        },
+    );
     let mut outcomes = Vec::new();
     let mut report = report;
     if report.error.is_some() {
@@ -275,7 +281,9 @@ pub async fn load_oar_settings(
     if abort.is_none() {
         let mut scenes: Vec<Uuid> = Vec::new();
         for entry in &report.entries {
-            if let Some(scene) = entry.scene_id && !scenes.contains(&scene) {
+            if let Some(scene) = entry.scene_id
+                && !scenes.contains(&scene)
+            {
                 scenes.push(scene);
             }
         }
@@ -344,8 +352,13 @@ async fn process_member(
         }
     };
     // `mEnv.StoreOnRegion(regionEnv)` then `mEnv.WindlightRefresh(0)`.
-    let environment =
-        store_on_region(pool, scene, parsed.environment.as_mut(), live.environment_version).await;
+    let environment = store_on_region(
+        pool,
+        scene,
+        parsed.environment.as_mut(),
+        live.environment_version,
+    )
+    .await;
     live.environment_version = environment.version;
     outcome.environment = Some(environment);
     outcome.environment_refresh = true;
@@ -423,10 +436,16 @@ fn copy_into(
     live.disable_physics = parsed.disable_physics;
     live.disable_scripts = parsed.disable_scripts;
     for index in 0..4 {
-        live.terrain_start_heights[index] =
-            clamp_csharp(parsed.terrain_start_heights[index], MIN_TERRAIN, MAX_TERRAIN);
-        live.terrain_height_ranges[index] =
-            clamp_csharp(parsed.terrain_height_ranges[index], MIN_TERRAIN, MAX_TERRAIN);
+        live.terrain_start_heights[index] = clamp_csharp(
+            parsed.terrain_start_heights[index],
+            MIN_TERRAIN,
+            MAX_TERRAIN,
+        );
+        live.terrain_height_ranges[index] = clamp_csharp(
+            parsed.terrain_height_ranges[index],
+            MIN_TERRAIN,
+            MAX_TERRAIN,
+        );
         live.terrain_textures[index] = if parsed.terrain_textures[index].is_nil() {
             Uuid::from_u128(DEFAULT_TEXTURES[index])
         } else {
@@ -650,7 +669,9 @@ impl Cursor {
                     settings.block_show_in_search = cursor.content_bool(element)?
                 }
                 "BlockTerraform" => settings.block_terraform = cursor.content_bool(element)?,
-                "DisableCollisions" => settings.disable_collisions = cursor.content_bool(element)?,
+                "DisableCollisions" => {
+                    settings.disable_collisions = cursor.content_bool(element)?
+                }
                 "DisablePhysics" => settings.disable_physics = cursor.content_bool(element)?,
                 "DisableScripts" => settings.disable_scripts = cursor.content_bool(element)?,
                 "MaturityRating" => settings.maturity = cursor.content_int(element)?,
@@ -1525,10 +1546,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_and_a_late_declaration_fail() {
-        assert_eq!(
-            no_estate(b"").unwrap_err(),
-            "Root element is missing."
-        );
+        assert_eq!(no_estate(b"").unwrap_err(), "Root element is missing.");
         let late = b"<?xml version=\"1.0\"?>\n<?xml version=\"1.0\"?>\n<RegionSettings/>".to_vec();
         assert!(no_estate(&late).is_err());
         let junk = b"junk\n<?xml version=\"1.0\"?>\n<RegionSettings/>".to_vec();
@@ -1601,12 +1619,7 @@ mod tests {
 
     #[test]
     fn a_missing_required_section_fails() {
-        let body = member(&format!(
-            "{}{}{}",
-            general(""),
-            terrain(""),
-            ""
-        ));
+        let body = member(&format!("{}{}{}", general(""), terrain(""), ""));
         let error = no_estate(&body).unwrap_err();
         assert!(error.contains("GroundTextures"), "{error}");
     }
@@ -1700,9 +1713,18 @@ mod tests {
         let parsed = no_estate(&body).unwrap();
         let points = &parsed.settings.spawn_points;
         assert_eq!(points.len(), 3);
-        assert_eq!((points[0].yaw, points[0].pitch, points[0].distance), (128.0, 0.0, 10.0));
-        assert_eq!((points[1].yaw, points[1].pitch, points[1].distance), (-1.5, 2.0, 300.0));
-        assert_eq!((points[2].yaw, points[2].pitch, points[2].distance), (4.0, 5.0, 6.0));
+        assert_eq!(
+            (points[0].yaw, points[0].pitch, points[0].distance),
+            (128.0, 0.0, 10.0)
+        );
+        assert_eq!(
+            (points[1].yaw, points[1].pitch, points[1].distance),
+            (-1.5, 2.0, 300.0)
+        );
+        assert_eq!(
+            (points[2].yaw, points[2].pitch, points[2].distance),
+            (4.0, 5.0, 6.0)
+        );
         for bad in ["128,0", "", "a,b,c", "1,2,3,4", "1,2"] {
             let body = member(&format!(
                 "{}{}{}  <Telehub>\n    <SpawnPoint>{bad}</SpawnPoint>\n  </Telehub>\n",
@@ -1724,7 +1746,10 @@ mod tests {
             ""
         ));
         let parsed = no_estate(&body).unwrap();
-        assert_eq!(parsed.settings.terrain_textures[0], Uuid::from_u128(DEFAULT_TEXTURES[0]));
+        assert_eq!(
+            parsed.settings.terrain_textures[0],
+            Uuid::from_u128(DEFAULT_TEXTURES[0])
+        );
         assert!(parsed.settings.terrain_pbr[0].is_nil());
         // An absent texture stays zero in the parsed object; the copy
         // substitutes it.
@@ -1856,14 +1881,21 @@ mod tests {
         assert_eq!(live.loaded_creation_id, "abc");
         assert!(live.cache_id.is_some_and(|id| id != old_cache));
         // A zero classic texture took the shipped default; PBR did not.
-        assert_eq!(live.terrain_textures[0], Uuid::from_u128(DEFAULT_TEXTURES[0]));
+        assert_eq!(
+            live.terrain_textures[0],
+            Uuid::from_u128(DEFAULT_TEXTURES[0])
+        );
         assert!(live.terrain_pbr[0].is_nil());
     }
 
     #[test]
     fn bool_parse_accepts_only_the_two_words() {
         for good in ["true", "TRUE", " true ", "False", "fAlSe"] {
-            assert_eq!(parse_bool(good), Some(good.trim().eq_ignore_ascii_case("true")), "{good:?}");
+            assert_eq!(
+                parse_bool(good),
+                Some(good.trim().eq_ignore_ascii_case("true")),
+                "{good:?}"
+            );
         }
         for bad in ["1", "0", "", "yes", "tru", "true false", "t\0rue"] {
             assert_eq!(parse_bool(bad), None, "{bad:?}");
@@ -1876,8 +1908,22 @@ mod tests {
             assert!(parse_int(good).is_some(), "{good:?}");
         }
         for bad in [
-            "1,000", "5.0", "1e2", "0x10", "", "--1", "++1", "1-2", "2147483648",
-            "-2147483649", "99999999999999999999", "1 2", "5.", ".5", "Infinity", "∞",
+            "1,000",
+            "5.0",
+            "1e2",
+            "0x10",
+            "",
+            "--1",
+            "++1",
+            "1-2",
+            "2147483648",
+            "-2147483649",
+            "99999999999999999999",
+            "1 2",
+            "5.",
+            ".5",
+            "Infinity",
+            "∞",
         ] {
             assert_eq!(parse_int(bad), None, "{bad:?}");
         }
@@ -1927,9 +1973,36 @@ mod tests {
             assert!(parse_real(text).is_some_and(|v| v.is_nan()), "{text:?}");
         }
         for bad in [
-            "Infinity", "-Infinity", ",000", "1.000,5", "1,000.5,5", "0x10", "1_000", "1 2",
-            "", "--1", "++1", "1-2", "1.5.5", "5..5", "e5", ".e5", "1e", "1e+", "1.5e", "1e5.5",
-            "١٢٣", ".", "e", "+", "-", "1..", "∞5", "5∞", "NaN5", "1e5e5",
+            "Infinity",
+            "-Infinity",
+            ",000",
+            "1.000,5",
+            "1,000.5,5",
+            "0x10",
+            "1_000",
+            "1 2",
+            "",
+            "--1",
+            "++1",
+            "1-2",
+            "1.5.5",
+            "5..5",
+            "e5",
+            ".e5",
+            "1e",
+            "1e+",
+            "1.5e",
+            "1e5.5",
+            "١٢٣",
+            ".",
+            "e",
+            "+",
+            "-",
+            "1..",
+            "∞5",
+            "5∞",
+            "NaN5",
+            "1e5e5",
         ] {
             assert_eq!(parse_real(bad), None, "{bad:?} parsed");
         }
@@ -1989,7 +2062,7 @@ mod tests {
     use crate::environment::{load_region_environment, store_region_environment};
     use crate::estate_store::{link_region, load_estate};
     use crate::settings::read_stored_settings;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// The estate tables the region-store fixture does not carry: the same
     /// schema as the estate_store tests, minus the migrations, which the
@@ -2179,28 +2252,67 @@ mod tests {
         map.insert("regionUuid".into(), json!(settings.region_id.to_string()));
         map.insert("agentLimit".into(), json!(settings.agent_limit));
         map.insert("allowDamage".into(), json!(settings.allow_damage));
-        map.insert("allowLandJoinDivide".into(), json!(settings.allow_land_join_divide));
+        map.insert(
+            "allowLandJoinDivide".into(),
+            json!(settings.allow_land_join_divide),
+        );
         map.insert("allowLandResell".into(), json!(settings.allow_land_resell));
         map.insert("blockFly".into(), json!(settings.block_fly));
-        map.insert("blockLandShowInSearch".into(), json!(settings.block_show_in_search));
+        map.insert(
+            "blockLandShowInSearch".into(),
+            json!(settings.block_show_in_search),
+        );
         map.insert("blockTerraform".into(), json!(settings.block_terraform));
-        map.insert("disableCollisions".into(), json!(settings.disable_collisions));
+        map.insert(
+            "disableCollisions".into(),
+            json!(settings.disable_collisions),
+        );
         map.insert("disablePhysics".into(), json!(settings.disable_physics));
         map.insert("disableScripts".into(), json!(settings.disable_scripts));
         map.insert("maturity".into(), json!(settings.maturity));
         map.insert("restrictPushing".into(), json!(settings.restrict_pushing));
         map.insert("objectBonus".into(), json!(settings.object_bonus));
-        map.insert("elevation1Sw".into(), json!(settings.terrain_start_heights[0]));
-        map.insert("elevation1Nw".into(), json!(settings.terrain_start_heights[1]));
-        map.insert("elevation1Se".into(), json!(settings.terrain_start_heights[2]));
-        map.insert("elevation1Ne".into(), json!(settings.terrain_start_heights[3]));
-        map.insert("elevation2Sw".into(), json!(settings.terrain_height_ranges[0]));
-        map.insert("elevation2Nw".into(), json!(settings.terrain_height_ranges[1]));
-        map.insert("elevation2Se".into(), json!(settings.terrain_height_ranges[2]));
-        map.insert("elevation2Ne".into(), json!(settings.terrain_height_ranges[3]));
+        map.insert(
+            "elevation1Sw".into(),
+            json!(settings.terrain_start_heights[0]),
+        );
+        map.insert(
+            "elevation1Nw".into(),
+            json!(settings.terrain_start_heights[1]),
+        );
+        map.insert(
+            "elevation1Se".into(),
+            json!(settings.terrain_start_heights[2]),
+        );
+        map.insert(
+            "elevation1Ne".into(),
+            json!(settings.terrain_start_heights[3]),
+        );
+        map.insert(
+            "elevation2Sw".into(),
+            json!(settings.terrain_height_ranges[0]),
+        );
+        map.insert(
+            "elevation2Nw".into(),
+            json!(settings.terrain_height_ranges[1]),
+        );
+        map.insert(
+            "elevation2Se".into(),
+            json!(settings.terrain_height_ranges[2]),
+        );
+        map.insert(
+            "elevation2Ne".into(),
+            json!(settings.terrain_height_ranges[3]),
+        );
         map.insert("waterHeight".into(), json!(settings.water_height));
-        map.insert("terrainRaiseLimit".into(), json!(settings.terrain_raise_limit));
-        map.insert("terrainLowerLimit".into(), json!(settings.terrain_lower_limit));
+        map.insert(
+            "terrainRaiseLimit".into(),
+            json!(settings.terrain_raise_limit),
+        );
+        map.insert(
+            "terrainLowerLimit".into(),
+            json!(settings.terrain_lower_limit),
+        );
         map.insert("useEstateSun".into(), json!(settings.use_estate_sun));
         map.insert("sandbox".into(), json!(settings.sandbox));
         map.insert("fixedSun".into(), json!(settings.fixed_sun));
@@ -2209,18 +2321,51 @@ mod tests {
             "telehubObject".into(),
             json!(settings.telehub_object.to_string()),
         );
-        map.insert("terrainTexture1".into(), json!(settings.terrain_textures[0].to_string()));
-        map.insert("terrainTexture2".into(), json!(settings.terrain_textures[1].to_string()));
-        map.insert("terrainTexture3".into(), json!(settings.terrain_textures[2].to_string()));
-        map.insert("terrainTexture4".into(), json!(settings.terrain_textures[3].to_string()));
-        map.insert("terrainPbr1".into(), json!(settings.terrain_pbr[0].to_string()));
-        map.insert("terrainPbr2".into(), json!(settings.terrain_pbr[1].to_string()));
-        map.insert("terrainPbr3".into(), json!(settings.terrain_pbr[2].to_string()));
-        map.insert("terrainPbr4".into(), json!(settings.terrain_pbr[3].to_string()));
+        map.insert(
+            "terrainTexture1".into(),
+            json!(settings.terrain_textures[0].to_string()),
+        );
+        map.insert(
+            "terrainTexture2".into(),
+            json!(settings.terrain_textures[1].to_string()),
+        );
+        map.insert(
+            "terrainTexture3".into(),
+            json!(settings.terrain_textures[2].to_string()),
+        );
+        map.insert(
+            "terrainTexture4".into(),
+            json!(settings.terrain_textures[3].to_string()),
+        );
+        map.insert(
+            "terrainPbr1".into(),
+            json!(settings.terrain_pbr[0].to_string()),
+        );
+        map.insert(
+            "terrainPbr2".into(),
+            json!(settings.terrain_pbr[1].to_string()),
+        );
+        map.insert(
+            "terrainPbr3".into(),
+            json!(settings.terrain_pbr[2].to_string()),
+        );
+        map.insert(
+            "terrainPbr4".into(),
+            json!(settings.terrain_pbr[3].to_string()),
+        );
         map.insert("covenant".into(), json!(settings.covenant.to_string()));
-        map.insert("covenantChangedDateTime".into(), json!(settings.covenant_datetime));
-        map.insert("terrainImageId".into(), json!(settings.map_tile_id.to_string()));
-        map.insert("parcelImageId".into(), json!(settings.parcel_tile_id.to_string()));
+        map.insert(
+            "covenantChangedDateTime".into(),
+            json!(settings.covenant_datetime),
+        );
+        map.insert(
+            "terrainImageId".into(),
+            json!(settings.map_tile_id.to_string()),
+        );
+        map.insert(
+            "parcelImageId".into(),
+            json!(settings.parcel_tile_id.to_string()),
+        );
         map.insert("godBlockSearch".into(), json!(settings.god_block_search));
         map.insert("casino".into(), json!(settings.casino));
         map.insert(
@@ -2233,17 +2378,19 @@ mod tests {
         );
         map.insert(
             "spawnPoints".into(),
-            json!(settings
-                .spawn_points
-                .iter()
-                .map(|point| {
-                    json!({
-                        "yaw": f64::from(point.yaw),
-                        "pitch": f64::from(point.pitch),
-                        "distance": f64::from(point.distance),
+            json!(
+                settings
+                    .spawn_points
+                    .iter()
+                    .map(|point| {
+                        json!({
+                            "yaw": f64::from(point.yaw),
+                            "pitch": f64::from(point.pitch),
+                            "distance": f64::from(point.distance),
+                        })
                     })
-                })
-                .collect::<Vec<_>>()),
+                    .collect::<Vec<_>>()
+            ),
         );
         Value::Object(map)
     }
@@ -2294,8 +2441,9 @@ mod tests {
             (Value::Object(one), Value::Object(other)) => {
                 assert_eq!(one.len(), other.len(), "{path}: key count differs");
                 for (key, value) in one {
-                    let expected_value =
-                        other.get(key).unwrap_or_else(|| panic!("{path}: missing key {key}"));
+                    let expected_value = other
+                        .get(key)
+                        .unwrap_or_else(|| panic!("{path}: missing key {key}"));
                     assert_same(value, expected_value, &format!("{path}.{key}"));
                 }
             }
@@ -2324,8 +2472,7 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let seed = &case["seed"];
             let post = &case["post"];
-            let region =
-                Uuid::parse_str(seed["settings"]["regionUuid"].as_str().unwrap()).unwrap();
+            let region = Uuid::parse_str(seed["settings"]["regionUuid"].as_str().unwrap()).unwrap();
             let at = |what: &str| format!("{name}: {what}");
 
             let (_dir, pool) = settings_store().await;
@@ -2376,8 +2523,7 @@ mod tests {
                 loc_x: 0,
                 loc_y: 0,
             };
-            let mut bytes =
-                tar_member("archive.xml", case["control"].as_str().unwrap().as_bytes());
+            let mut bytes = tar_member("archive.xml", case["control"].as_str().unwrap().as_bytes());
             for member in case["members"].as_array().unwrap() {
                 let body: Vec<u8> = match member["text"].as_str() {
                     Some(text) => text.as_bytes().to_vec(),
@@ -2392,9 +2538,15 @@ mod tests {
             }
             bytes.extend(vec![0u8; 1024]);
 
-            let load =
-                load_oar_settings(&pool, &root, &[root], &bytes, OarSource::TarNoSeek, &mut state)
-                    .await;
+            let load = load_oar_settings(
+                &pool,
+                &root,
+                &[root],
+                &bytes,
+                OarSource::TarNoSeek,
+                &mut state,
+            )
+            .await;
 
             // Nothing escaped the C# walk, and the walk's own outcome matches.
             assert!(
@@ -2432,7 +2584,11 @@ mod tests {
             // The tail ran for every scene any member resolved to, and the
             // object clear only on a non-merge load. The telehub reset the
             // tail's LoadObjects performs shows up in the memory dump below.
-            let contexts = load.report.entries.iter().any(|entry| entry.scene_id.is_some());
+            let contexts = load
+                .report
+                .entries
+                .iter()
+                .any(|entry| entry.scene_id.is_some());
             assert_eq!(
                 contexts,
                 post["tailLogged"].as_bool().unwrap(),
@@ -2447,11 +2603,16 @@ mod tests {
             );
 
             // One handshake per viewer per applied member.
-            let applied = load.outcomes.iter().filter(|outcome| outcome.applied).count();
+            let applied = load
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.applied)
+                .count();
             let handshakes = post["handshakes"].as_array().unwrap();
             assert_eq!(handshakes.len(), 2, "{}: viewers", at("handshake"));
             assert_eq!(
-                handshakes[0], handshakes[1],
+                handshakes[0],
+                handshakes[1],
                 "{}: viewers disagree",
                 at("handshake")
             );
@@ -2567,13 +2728,17 @@ mod tests {
                 let memory = state.scenes[&region].estate.as_ref().unwrap();
                 assert_eq!(
                     memory.allow_direct_teleport,
-                    post["memoryEstate"]["allowDirectTeleport"].as_bool().unwrap(),
+                    post["memoryEstate"]["allowDirectTeleport"]
+                        .as_bool()
+                        .unwrap(),
                     "{}: memory teleport",
                     at("estate")
                 );
                 assert_eq!(
                     memory.allow_environment_override,
-                    post["memoryEstate"]["allowEnvironmentOverride"].as_bool().unwrap(),
+                    post["memoryEstate"]["allowEnvironmentOverride"]
+                        .as_bool()
+                        .unwrap(),
                     "{}: memory override",
                     at("estate")
                 );
@@ -2587,7 +2752,11 @@ mod tests {
                     }
                 }
             } else {
-                assert!(estate_row.is_none(), "{}: unexpected estate row", at("estate"));
+                assert!(
+                    estate_row.is_none(),
+                    "{}: unexpected estate row",
+                    at("estate")
+                );
             }
 
             pool.close().await;
