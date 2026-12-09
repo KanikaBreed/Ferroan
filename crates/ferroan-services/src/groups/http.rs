@@ -27,11 +27,16 @@
 //
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/Remote/GroupsServiceRobustConnector.cs
-//     141-189 (ProcessRequest), 196-251 (Dispatch), 297-328 (GETGROUP),
-//     389-444 (GETMEMBERSHIP), 446-479 (GETGROUPMEMBERS), 533-559 (GETBANS),
-//     580-611 (GETGROUPROLES), 613-644 (GETROLEMEMBERS), 676-708
-//     (GETAGENTROLES), 861-900 (GETNOTICES), 902-926 (FINDGROUPS),
+//     151-166 and 180-189 (ProcessRequest), 196-251 (Dispatch),
+//     297-328 (GETGROUP), 389-444 (GETMEMBERSHIP), 446-479 (GETGROUPMEMBERS),
+//     533-559 (GETBANS), 580-611 (GETGROUPROLES), 613-644 (GETROLEMEMBERS),
+//     676-708 (GETAGENTROLES), 861-900 (GETNOTICES), 902-926 (FINDGROUPS),
 //     931-943 (NullResult, FailureResult)
+//   Two parts of ProcessRequest 141-189 are not ported, and
+//     docs/found/Q33d.md records both: the SecretKey gate at 143-149, which no
+//     P1.10 row names and which Q33f's key-conditional notifier sits beside,
+//     and the change-notifier branch at 168-179, whose nine methods are all
+//     writes (P1.10e) and whose notifier is Q33f's.
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Source/OpenSim.Server.Base/ServerUtils.cs 293-353 (ParseQueryString)
 //   and 417-458 (BuildXmlResponse) are a reference, not a ported source:
@@ -64,11 +69,13 @@ pub const REQUEST_BYTES: usize = 1024 * 1024;
 /// bound `LIKE` parameter with no cap.
 pub const QUERY_BYTES: usize = 8192;
 
-/// The content type of every reply, including the 403 below.
+/// The content type of every reply this file sends.
 /// `GroupsServicePostHandler` does not override `ContentType`, so the server's
 /// default stands: `BaseRequestHandler.cs` 36-39 answers `application/xml`, and
-/// `BaseHttpServer.cs` 729 sets it on the response before `Handle` runs, which
-/// is why the handler's own 403 at 143-149 keeps it.
+/// `BaseHttpServer.cs` 729 sets it on the response before `Handle` runs. The
+/// pin's own 403 for a missing `[Groups] SecretKey` (143-149) keeps it for the
+/// same reason; there is no 403 here, because that gate is not implemented and
+/// `docs/found/Q33d.md` records the divergence.
 const CONTENT_TYPE: &str = "application/xml";
 
 #[derive(Clone)]
