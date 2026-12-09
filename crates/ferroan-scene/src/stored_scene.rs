@@ -3787,6 +3787,39 @@ mod backup_tests {
         assert!(prims[0].physical && prims[0].phantom);
     }
 
+    /// P3.61 (Q181): the stored part's shape type becomes the two flags the
+    /// worker's complexity count reads: `PRIM_PHYSICS_SHAPE_NONE` is
+    /// `shape_none` — the part counts nothing toward the object's complexity
+    /// (`JoltPrim.ComplexityCount`, `JoltPrim.cs` 269–277; the recorded
+    /// NONE part keeps its flags and its group stays physical) — and
+    /// `PhysShapeType.convex` is `convex`, with neither for a plain part.
+    /// This is the one production path from storage to a `ScenePrim`; the
+    /// worker's own cases build the prim by hand and would not see an
+    /// inverted comparison or a wrong constant here. A NONE part stored as
+    /// the root keeps a body under the default shape; a NONE child gets no
+    /// body at all, which is P3.51's and not asserted here.
+    #[test]
+    fn the_stored_parts_shape_type_becomes_the_workers_convex_and_shape_none_flags() {
+        let mut plain = box_part(1, [1.0; 3]);
+        plain.flags = super::PHYSICS;
+        let mut convex = box_part(2, [1.0; 3]);
+        convex.physics_shape_type = super::PHYS_SHAPE_CONVEX;
+        let scene = admit(vec![plain, convex]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 2);
+        assert!(prims.iter().all(|prim| prim.physical));
+        assert!(!prims[0].convex && !prims[0].shape_none);
+        assert!(prims[1].convex && !prims[1].shape_none);
+        let mut none = box_part(3, [1.0; 3]);
+        none.flags = super::PHYSICS;
+        none.physics_shape_type = super::PHYS_SHAPE_NONE;
+        let scene = admit(vec![none]);
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert_eq!(prims.len(), 1);
+        assert!(prims[0].physical && prims[0].shape_none && !prims[0].convex);
+    }
+
     /// A deleted group is marked for the frame's next physics sync, and then
     /// makes no bodies.
     #[test]
