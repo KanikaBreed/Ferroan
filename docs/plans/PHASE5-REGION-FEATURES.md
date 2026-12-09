@@ -1,6 +1,6 @@
 # Phase 5 plan, part 2: region features
 
-Planning note for the manager. This file is the map. It does not add rows to [TASKS.md](../../TASKS.md) or [WORK_QUEUE.md](../../WORK_QUEUE.md). The ids below are proposals. Queue ids are allocated when the rows are accepted.
+Planning note for the manager. This file is the map. It does not add rows to [TASKS.md](../../TASKS.md) or [WORK_QUEUE.md](../../WORK_QUEUE.md). The ids below are proposals. Queue ids are allocated when the rows are accepted. P5.80 to P5.82 are the exception so far: accepted on 9 December 2026 (Q435), they have rows in both files — the Phase 5 section of [TASKS.md](../../TASKS.md) and queue ids Q569, Q570 and Q572.
 
 **Gate** ([PLAN.md](../PLAN.md)): OAR and IAR round trips match the C# server, and the feature checklist reaches parity. [PLAN.md](../PLAN.md) measures effort in person-months, at 3,000 to 6,000 lines of C# per person-month. The whole of Phase 5 is 24 to 47 person-months. This file is the region-features half of that sentence: NPCs and bots, linkset data, Experiences, map tiles, dynamic textures, saving an archive, IAR, media, sound, remote admin, and monitoring. Land, parcels, estates, groups in the region, inventory transfer and the money module are the land, estates and groups plan. This file cites that plan's row ids, including its lettered splits. It does not estimate that half.
 

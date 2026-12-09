@@ -739,14 +739,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q565 | P4.G27.9: Readouts | READY after Q232, Q256, Q432, Q418, Q465, Q496 and Q457 |
 | Q566 | P4.G27.10: Wind and ground edits | BLOCKED (waits on P5.18k, not queued); then READY after Q232, Q256, Q432, Q418 and Q463 |
 | Q567 | P4.G27.11: Local time | READY after Q232, Q256, Q432 and Q418 |
-| Q568 | P4.36: XML-RPC remote-data module | READY |
-| Q569 | P5.80: Environment module | READY |
+| Q568 | P4.36: XML-RPC remote-data module | READY after Q333 |
+| Q569 | P5.80: Environment module | READY after Q226 |
 | Q570 | P5.81: Wind module | READY |
 | Q571 | P2.13: Attachments module | READY |
 | Q572 | P5.82: Avatar health and damage | READY after Q432 |
-| Q573 | P3.86: Inertia overrides | READY |
+| Q573 | P3.86: Inertia overrides | READY after Q118 |
 | Q574 | P3.87: Avatar speed overrides | READY after Q145 |
-| Q575 | P3.88: Float on water | READY |
+| Q575 | P3.88: Float on water | READY after Q114 and Q118 |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
 
