@@ -163,36 +163,25 @@ pub fn apply_texture_entries(
 }
 
 /// `SetSize` (AvatarAppearance.cs 488). Each axis is clamped to 0.1..=32 by
-/// the two comparisons the pinned code uses, so a NaN stays NaN; the height is
-/// the Z of the clamped size and `AvatarHeight` is that height.
+/// the two comparisons the pinned code uses, so a NaN stays NaN (neither
+/// comparison is true, and `f32::clamp` returns a NaN argument unchanged); the
+/// height is the Z of the clamped size and `AvatarHeight` is that height.
 pub fn apply_size(size: [f32; 3]) -> ([f32; 3], f32) {
-    let clamp = |axis: f32| {
-        if axis > 32.0 {
-            32.0
-        } else if axis < 0.1 {
-            0.1
-        } else {
-            axis
-        }
-    };
-    let clamped = size.map(clamp);
+    let clamped = size.map(|axis| axis.clamp(0.1, 32.0));
     (clamped, clamped[2])
 }
 
-/// A job the frame hands the region's save worker. `Save` carries the look's
-/// current visual parameters and height at the moment the save is due (C#
-/// resolves the presence when the timer fires); `Remove` drops the stored
-/// record once a flushed save has been queued ahead of it.
+/// A job the frame hands the region's save worker: `SaveAppearance` for one
+/// agent. The worker re-reads the stored row (`getavatar`), replaces its visual
+/// parameters and height with these — the look's values when the save is due,
+/// as C# resolves the presence when the timer fires — and writes it back
+/// through `setavatar`. The frame keeps no stored record, so a departure needs
+/// no cleanup job: the row outlives the presence and the worker reads it then.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AppearanceJob {
-    /// `SaveAppearance`: store the row through `setavatar`.
-    Save {
-        agent: Uuid,
-        visual_params: Vec<u8>,
-        height: f32,
-    },
-    /// The presence is removed (`Request::Remove`); drop the stored record.
-    Remove { agent: Uuid },
+pub struct AppearanceSave {
+    pub agent: Uuid,
+    pub visual_params: Vec<u8>,
+    pub height: f32,
 }
 
 #[cfg(test)]

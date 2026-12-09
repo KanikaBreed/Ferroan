@@ -413,6 +413,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
+            | SceneCall::SetAppearance(_)
             | SceneCall::HandshakeReply(_)
             | SceneCall::InitialLand
             | SceneCall::ParcelRequest(_)

@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod alias;
+pub mod appearance_save;
 pub mod avatar;
 pub mod caps_policy;
 pub mod child_drive;

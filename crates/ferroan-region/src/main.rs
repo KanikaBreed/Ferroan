@@ -335,6 +335,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut appearance_save = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -393,6 +394,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the take queue was already taken");
+            }
+        }
+        // The appearance save worker (Q52). The frame's appearance timer fills
+        // the channel; an empty avatar service URI writes no row, as the login
+        // `getavatar` is skipped then too.
+        if !config.avatar_server_uri.is_empty() {
+            match frame.appearance_inbox() {
+                Some(inbox) => {
+                    appearance_save = Some(ferroan_region::appearance_save::spawn(
+                        inbox,
+                        config.avatar_server_uri.clone(),
+                    ));
+                }
+                None => {
+                    tracing::warn!(
+                        "ferroan-region: the appearance save queue was already taken"
+                    );
+                }
             }
         }
         let caps_out = caps.clone();
@@ -517,6 +536,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = appearance_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -598,6 +621,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // The copy worker goes with it: a copy in flight is abandoned the way the
     // pin's worker thread dies with the process.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The appearance save worker goes with it: a row write in flight is
+    // abandoned the same way.
+    if let Some(task) = appearance_save.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1323,6 +1352,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
+        SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(

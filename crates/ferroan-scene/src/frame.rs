@@ -72,8 +72,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_CHILD_NOTICES,
+    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -87,6 +88,9 @@ use uuid::Uuid;
 
 use crate::animation::{Anim, AnimationTransfer};
 use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
+use crate::set_appearance::{
+    AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
+};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -162,6 +166,21 @@ pub const FRAME_TIME: f32 = 0.0909;
 /// Waiting scene posts. C# `packetInbox` is unbounded. Height queries do not
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
+
+/// `AvatarFactoryModule.m_sendtime`: seconds before `QueueAppearanceSend`'s
+/// broadcast fires. The shipped default; `[Appearance] DelayBeforeAppearanceSend`
+/// overrides it in C# and is not read here.
+pub const APPEARANCE_SEND_DELAY: Duration = Duration::from_secs(2);
+/// `AvatarFactoryModule.m_savetime`: seconds before `QueueAppearanceSave`'s
+/// row write fires. The shipped default; `[Appearance] DelayBeforeAppearanceSave`
+/// overrides it in C# and is not read here.
+pub const APPEARANCE_SAVE_DELAY: Duration = Duration::from_secs(5);
+/// Appearance save jobs the frame has made due and the region's save worker has
+/// not taken (`region.appearance-saves`). One job is one agent's deferred row
+/// write. C#'s save queue is a `ConcurrentDictionary` of one entry per agent run
+/// on an unbounded pool; Ferroan bounds the hand-off so a stalled save worker
+/// cannot grow it without limit, and a job past this is refused and reported.
+pub const APPEARANCE_SAVE_JOBS: usize = 64;
 
 /// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
 const OBJECT_SAY_BYTES: usize = 1024;
@@ -627,6 +646,14 @@ fn take_channel() -> (
     tokio::sync::mpsc::channel(TAKE_JOBS)
 }
 
+fn appearance_channel() -> (
+    tokio::sync::mpsc::Sender<AppearanceSave>,
+    tokio::sync::mpsc::Receiver<AppearanceSave>,
+) {
+    // The guard for the one save worker, sized by [`APPEARANCE_SAVE_JOBS`].
+    tokio::sync::mpsc::channel(APPEARANCE_SAVE_JOBS)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -947,6 +974,13 @@ enum Inbound {
         agent: Uuid,
         always_run: bool,
     },
+    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
+    /// the viewer asks for. Applied to the look, then the deferred broadcast and
+    /// row write are queued.
+    Appearance {
+        agent: Uuid,
+        input: SetAppearanceInput,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -1158,8 +1192,25 @@ struct Scene {
     /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
     /// takes the job.
     take_waiting: Arc<AtomicUsize>,
+    /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
+    /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
+    /// or row write. An entry leaves when both its instants have fired.
+    appearance: HashMap<Uuid, AppearanceTiming>,
+    /// Appearance save jobs bound for the region's save worker. `None` until the
+    /// region installs it, so a bare scene queues the broadcast and drops the row.
+    save_tx: Option<tokio::sync::mpsc::Sender<AppearanceSave>>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
+}
+
+/// One agent's deferred appearance broadcast and row write
+/// (`m_sendqueue` / `m_savequeue`). An instant of `None` has fired or was never
+/// queued; `QueueAppearanceSend` overwrites `send`, `QueueAppearanceSave` sets
+/// `save` only when something changed.
+#[derive(Clone, Copy, Debug)]
+struct AppearanceTiming {
+    send: Option<Instant>,
+    save: Option<Instant>,
 }
 
 /// Default-script rezzes the frame has accepted and not yet handed to the
@@ -1292,6 +1343,9 @@ pub struct TerrainFrame {
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    /// Appearance save jobs the frame has made due and the region's save worker
+    /// has not taken. Handed out once by [`Self::appearance_inbox`].
+    appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1442,6 +1496,7 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (save_tx, save_rx) = appearance_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let scene = Scene {
             presences: HashMap::new(),
@@ -1485,6 +1540,8 @@ impl TerrainFrame {
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
+            appearance: HashMap::new(),
+            save_tx: Some(save_tx.clone()),
             script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -1520,6 +1577,7 @@ impl TerrainFrame {
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
+            appearance_rx: Mutex::new(Some(save_rx)),
             take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
@@ -1549,6 +1607,15 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
+    }
+
+    /// The region's save worker takes this once and drains the deferred
+    /// `AgentSetAppearance` row writes. `None` when it was already taken.
+    pub fn appearance_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<AppearanceSave>> {
+        self.appearance_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
@@ -2071,6 +2138,16 @@ impl TerrainFrame {
         self.push(Inbound::AlwaysRun { agent, always_run })
     }
 
+    /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
+    /// viewer is left alone, as C# logs and skips. One inbound slot, no answer.
+    pub fn set_appearance(
+        &self,
+        agent: Uuid,
+        input: SetAppearanceInput,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::Appearance { agent, input })
+    }
+
     /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
     /// `SimStats` region block. A fresh frame reports 0 and 0.
     pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
@@ -2547,6 +2624,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 avatar.body.set_always_run(always_run);
             }
         }
+        Inbound::Appearance { agent, input } => scene.set_appearance(agent, input),
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -2680,6 +2758,10 @@ fn answer(
             let root = presences
                 .get(&agent)
                 .is_some_and(|avatar| !avatar.body.is_child());
+            // `FlushAppearanceSaveOnClose` (`OnRemovePresence`, raised at
+            // `Scene.cs` 3866 while the presence is still in the graph): a
+            // pending row write is made now, before the viewer and look go.
+            scene.flush_appearance_save(agent);
             if let Some(viewer) = scene.viewers.remove(&agent) {
                 scene.board.remove(viewer.local_id);
                 // `RemoveClient` kills a root on every client.
@@ -2687,6 +2769,7 @@ fn answer(
                     scene.kill_everywhere(viewer.local_id);
                 }
             }
+            scene.appearance.remove(&agent);
             let presences = &mut scene.presences;
             let leaving = presences.remove(&agent).map(|avatar| Leaving {
                 position: avatar.pose.position,
@@ -4171,6 +4254,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     update_presences(scene);
     heartbeat_end(&mut scene.presences);
     scene.send_animation_packs();
+    // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
+    // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
+    // in for it, so each fires at the first tick past its deadline.
+    scene.appearance_due();
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
@@ -4483,6 +4570,180 @@ impl Scene {
     fn send(&self, to: &Uuid, packet: AvatarPacket) {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
+        }
+    }
+
+    /// `AvatarFactoryModule.SetAppearance` (the inner overload, 221) under the
+    /// set-appearance lock, then the outer overload's (201) `SetSize`. The look
+    /// is replaced as a whole, so an `Arc` another viewer already holds keeps
+    /// the old bytes. A visual-parameter or texture change queues the deferred
+    /// row write; the broadcast is always queued (`QueueAppearanceSend` runs
+    /// whatever changed). A child queues the save nowhere
+    /// (`QueueAppearanceSave`'s guard) and broadcasts nothing at fire time.
+    fn set_appearance(&mut self, agent: Uuid, input: SetAppearanceInput) {
+        let Some(viewer) = self.viewers.get_mut(&agent) else {
+            // `Client_OnSetAppearance`: no presence, log and skip.
+            tracing::warn!("set_appearance: no viewer for {agent}");
+            return;
+        };
+        let current = Arc::clone(&viewer.link.look);
+        let (visual_params, mut changed) =
+            apply_visual_params(&current.visual_params, &input.visual_params);
+        let mut texture = current.texture.clone();
+        // `HandlerAgentSetAppearance` builds the texture entry only past one byte.
+        if input.texture_entry.len() > 1 {
+            match apply_texture_entries(&current.texture, &input.texture_entry) {
+                Ok(applied) => {
+                    texture = applied.texture;
+                    changed |= applied.changed;
+                }
+                Err(error) => {
+                    // A bounded refusal (`texture.bytes`, `texture.faces`) or a
+                    // short entry. C# throws out of the handler and logs it.
+                    tracing::warn!("set_appearance: texture entry refused for {agent}: {error}");
+                }
+            }
+        }
+        // The outer `SetAppearance` calls `SetSize` after the inner one; the
+        // deferred save reads the height when it fires, so only the look needs
+        // it now. The physics body resize (`ScenePresence.SetSize`) is not here.
+        let (_size, height) = apply_size(input.size);
+        viewer.link.look = Arc::new(AvatarLook {
+            first_name: current.first_name.clone(),
+            last_name: current.last_name.clone(),
+            title: current.title.clone(),
+            visual_params,
+            texture,
+            height,
+            hover: current.hover,
+        });
+        let now = Instant::now();
+        let child = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child());
+        let timing = self
+            .appearance
+            .entry(agent)
+            .or_insert(AppearanceTiming {
+                send: None,
+                save: None,
+            });
+        timing.send = Some(now + APPEARANCE_SEND_DELAY);
+        if changed && !child {
+            timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+        }
+    }
+
+    /// The update timer's appearance half (`HandleAppearanceUpdateTimer`, 830):
+    /// fire every due broadcast, then every due row write. An entry leaves when
+    /// both its instants have fired. The frame ticks faster than C#'s 500 ms
+    /// timer, so each fires at the first tick past its deadline.
+    fn appearance_due(&mut self) {
+        let now = Instant::now();
+        let mut send = Vec::new();
+        let mut save = Vec::new();
+        for (agent, timing) in &mut self.appearance {
+            if timing.send.is_some_and(|due| due <= now) {
+                timing.send = None;
+                send.push(*agent);
+            }
+            if timing.save.is_some_and(|due| due <= now) {
+                timing.save = None;
+                save.push(*agent);
+            }
+        }
+        self.appearance
+            .retain(|_, timing| timing.send.is_some() || timing.save.is_some());
+        for agent in send {
+            self.broadcast_appearance(agent);
+        }
+        for agent in save {
+            self.queue_save(agent);
+        }
+    }
+
+    /// `SendAppearanceToAllOtherAgents` (4529) for one avatar: its appearance,
+    /// carrying the baked texture entry, to every other open viewer that can
+    /// see it. A child broadcasts nothing. The count is the other open viewers,
+    /// as C#'s `AddAgentUpdates` counts every other presence it offers to.
+    fn broadcast_appearance(&mut self, agent: Uuid) {
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child())
+        {
+            return;
+        }
+        let Some(full) = self.full_of(agent) else {
+            return;
+        };
+        let look = full.look;
+        let others: Vec<Uuid> = self
+            .viewer_order()
+            .into_iter()
+            .map(|(other, _)| other)
+            .filter(|other| *other != agent && self.is_open(other))
+            .collect();
+        let count = others.len();
+        for other in &others {
+            if self.hides_from(agent, *other) {
+                continue;
+            }
+            self.send(
+                other,
+                AvatarPacket::Appearance {
+                    agent,
+                    look: Arc::clone(&look),
+                },
+            );
+        }
+        self.count_agent_updates(count);
+    }
+
+    /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
+    /// parameters and height. The region's worker re-reads the stored row and
+    /// writes it back through `setavatar`. A full queue refuses the job and
+    /// reports (`region.appearance-saves`); the look keeps the change, so a
+    /// later edit queues it again.
+    fn queue_save(&self, agent: Uuid) {
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        let Some(tx) = &self.save_tx else {
+            return;
+        };
+        let look = Arc::clone(&viewer.link.look);
+        let job = AppearanceSave {
+            agent,
+            visual_params: look.visual_params.clone(),
+            height: look.height,
+        };
+        match tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_APPEARANCE_SAVES,
+                    Kind::Hard,
+                    APPEARANCE_SAVE_JOBS as u64,
+                    (APPEARANCE_SAVE_JOBS + 1) as u64,
+                    "appearance-saves",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
+    /// `FlushAppearanceSaveOnClose` (132), raised by `Request::Remove` while the
+    /// presence is still here: a pending row write is made now instead of at
+    /// its deadline. Nothing pending writes nothing.
+    fn flush_appearance_save(&mut self, agent: Uuid) {
+        let pending = self
+            .appearance
+            .get_mut(&agent)
+            .is_some_and(|timing| timing.save.take().is_some());
+        if pending {
+            self.queue_save(agent);
         }
     }
 
@@ -6280,6 +6541,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            appearance: HashMap::new(),
+            save_tx: None,
             script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -8284,6 +8547,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            appearance: HashMap::new(),
+            save_tx: None,
             script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
