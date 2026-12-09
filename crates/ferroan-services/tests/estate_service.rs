@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replay the Pin10 `GET` and `POST /estates` observations from
 //! `fixtures/estate-service` (written by `cargo xtask estate service-generate`
