@@ -146,6 +146,22 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Rows one `Friends` read may return. C#'s plugins return every row the query
+/// finds; Ferroan refuses past this, because the reply copies every row.
+pub const FRIENDS_ROWS: &str = "friends.rows";
+
+/// Total column text one `Friends` read may keep.
+pub const FRIENDS_ROW_BYTES: &str = "friends.row-bytes";
+
+/// Rows one `MuteList` read may return, which is also the number of entries one
+/// mute-list reply may carry.
+pub const MUTELIST_ROWS: &str = "mutelist.rows";
+
+/// Total column text one `MuteList` read may keep, and so the bytes one mute
+/// list reply may carry before it is base64-encoded.
+pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
+
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
@@ -174,6 +190,8 @@ pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
+/// Entries one material-setter batch may carry: the scene's box slots.
+pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
 pub const PARCEL_TEXT: &str = "parcel.text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
@@ -246,6 +264,7 @@ pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
+pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
@@ -257,6 +276,8 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
+pub const SCRIPT_JSON_DEPTH: &str = "script.json-depth";
+pub const SCRIPT_JSON_BYTES: &str = "script.json-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";

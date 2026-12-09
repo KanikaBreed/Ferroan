@@ -111,18 +111,24 @@ mod tests {
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let list_edit = include_str!("../../../fixtures/script-oracle/list-edit.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The digest covers the whole recording set — default, flood,
         // strings, overflow, reset, permissions, int, int-kill,
-        // parsestring2list, mindelay, timers and list-edit, joined in
-        // that order — and the run is of this script.
+        // parsestring2list, mindelay, timers, vec, the three json
+        // recordings and list-edit, joined in that order — and the
+        // run is of this script.
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{list_edit}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{list_edit}"
                 )
                 .as_bytes()
             ),
@@ -347,21 +353,25 @@ mod tests {
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let list_edit = include_str!("../../../fixtures/script-oracle/list-edit.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The recording is the file the digest covers, and its script line is
         // this source: the run is matched against Q264's recording, not a copy.
-        // The digest joins the twelve recordings in the set's order (Q341's
+        // The digest joins the sixteen recordings in the set's order (Q341's
         // strings and overflow, Q263's reset, Q336's int and int-kill, Q362's
-        // parsestring2list, Q262's mindelay, Q258's timers and Q355's
-        // list-edit recordings
-        // joined as they landed).
+        // parsestring2list, Q262's mindelay, Q258's timers, Q337's vec, Q360's
+        // json and Q355's list-edit recordings joined as they landed).
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{list_edit}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{list_edit}"
                 )
                 .as_bytes()
             ),
