@@ -4206,7 +4206,6 @@ fn run(
     }
 }
 
-/// The one rez answer, whichever of the frame or the script thread sends it.
 /// The scene inputs one inventory rez reads, on the frame thread.
 struct FrameRez<'a> {
     scene: &'a Scene,
@@ -4241,6 +4240,7 @@ impl inventory_rez::RezScene for FrameRez<'_> {
     }
 }
 
+/// The one rez answer, whichever of the frame or the script thread sends it.
 fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
     slot.lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -13065,6 +13065,74 @@ mod tests {
         wait_frames(&frame, 2);
         assert!(frame.objects.runtime_ids().is_empty());
         assert!(agent_alerts().is_empty(), "a refusal sends no alert");
+    }
+
+    /// Q73: the rez queue is the Ferroan bound (`region.inventory-rez-jobs`):
+    /// sixteen requests ride, the seventeenth refuses at the queue and
+    /// reports the bound before the item is read, and the sixteen that rode
+    /// are exactly the first sixteen in order. A closed queue — the worker's
+    /// receiver gone — is not this bound: the request drops with its own log
+    /// line and no report. C# has no queue at all; the packet handler runs
+    /// the rez to completion on its own thread.
+    #[test]
+    fn the_inventory_rez_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_rez::RezObjectRequest;
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let request = |item: u128| RezObjectRequest {
+            agent: Uuid::from_u128(1),
+            item_id: Uuid::from_u128(item),
+            group: Uuid::nil(),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+        };
+        let before = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        for item in 1..=INVENTORY_REZ_JOBS as u128 {
+            frame.rez_object(request(item)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame
+            .rez_object(request(INVENTORY_REZ_JOBS as u128 + 1))
+            .unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        for item in 1..=INVENTORY_REZ_JOBS as u128 {
+            let queued = inbox.try_recv().expect("the request is queued");
+            assert_eq!(queued.item_id, Uuid::from_u128(item));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the request drops
+        // with its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse");
+        frame.rez_object(request(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.inventory-rez-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
     }
 
     /// Q114: the region's terrain and water inputs reach the worker.
