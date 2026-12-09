@@ -30,6 +30,7 @@
 //   Source/OpenSim.Data.SQLite/SQLiteFramework.cs
 //   Source/OpenSim.Data.MySQL/MySQLXInventoryData.cs
 //   Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs
+//   Source/OpenSim.Data.MySQL/MySQLFramework.cs (`ExecuteNonQuery`)
 //   Source/OpenSim.Data/DBGuids.cs (`FromDB`)
 //   Source/OpenSim.Framework/Util.cs (`TruncateUtf16`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -72,21 +73,39 @@
 //! types convert it, and `STRICT_TRANS_TABLES` refuses text that is not a
 //! number where an integer column is, as the pin's own write meets it.
 //!
-//! The two backends differ in four answers, each branch below naming its pin
+//! The two backends differ in three answers, each branch below naming its pin
 //! lines. Active gestures test `flags & 1` on MySQL
 //! (`MySQLXInventoryData.cs` 197) and `flags = 1` on SQLite
 //! (`SQLiteXInventoryData.cs` 210), so an item whose `flags` is 3 or more and
 //! odd is active on MySQL and not on SQLite. Asset permissions are the SQL
 //! `bit_or` of the pin's MySQL statement (218) and a row-by-row OR on SQLite
-//! (225-237). A uuid cell that is not uuid text reads as the zero UUID on
-//! SQLite and fails the read on MySQL, whose converter takes the field from
-//! `DBGuid.FromDB` (TB263). An empty field list answers an empty result on
+//! (225-237). An empty field list answers an empty result on
 //! MySQL, whose `Get` and `Delete` return before building a statement
 //! (`MySQLGenericTableHandler.cs` 162, 353), and is a refused statement on
 //! SQLite. Both backends' `DeleteItems(string, string)` reach the field-list
 //! override and add one to each affected folder's version once; the commented
 //! out call in the one-field override would have counted the first folder
 //! twice (`MySQLXInventoryData.cs` 142-143).
+//!
+//! A uuid cell that is not uuid text reads as the zero UUID on both. SQLite's
+//! converter seeds the zero UUID and parses into it; MySQL's `DBGuid.FromDB`
+//! returns the `out` parameter of the same `UUID.TryParse`, which the pin's
+//! package assigns the zero UUID on failure — probed twice: the cached
+//! `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns it, and the pin's own MySQL
+//! plugin answers the zero UUID for a `not-a-uuid` cell instead of failing the
+//! read. TB263 recorded a read failure for the same converter on the mute
+//! list; the inventory probes do not reproduce it here, and this store follows
+//! the probes. A NULL uuid cell reads as the zero UUID on both as well:
+//! SQLite's converter parses a NULL into its seed, and MySQL's converter skips
+//! the cell before the field keeps its struct default, which is the zero UUID.
+//!
+//! One answer differs on a database error rather than on a row. The pin's
+//! MySQL writes run through `ExecuteNonQuery`, which catches every statement
+//! error and answers 0 (`MySQLFramework.cs` 89-107, the same swallow as
+//! `IncrementFolderVersion`), so a `REPLACE`, a `DELETE` or a move whose
+//! statement the server refuses answers false there. This store propagates
+//! the database error, because a write that cannot be recorded is a failure
+//! the caller must see, and the two agree on every statement that runs.
 
 use std::collections::HashSet;
 
@@ -99,7 +118,6 @@ use uuid::Uuid;
 use ferroan_db::{Backend, Pool};
 
 use super::model::{FOLDER_COLUMNS, Folder, ITEM_COLUMNS, Item};
-use crate::dotnet::parse_uuid;
 use crate::groups::omv_uuid;
 
 /// Field-list entries per read or delete (`inventory.fields`).
@@ -372,24 +390,12 @@ impl InventoryStore {
         match self.backend() {
             Backend::Sqlite => {
                 let pool = self.sqlite()?;
-                let sql = select(
-                    Backend::Sqlite,
-                    ITEMS,
-                    ITEM_COLUMNS,
-                    ITEM_MEASURED,
-                    &terms,
-                );
+                let sql = select(Backend::Sqlite, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
                 read_rows(pool, &sql, vals, decode_item).await
             }
             Backend::Mysql => {
                 let pool = self.mysql()?;
-                let sql = select(
-                    Backend::Mysql,
-                    ITEMS,
-                    ITEM_COLUMNS,
-                    ITEM_MEASURED,
-                    &terms,
-                );
+                let sql = select(Backend::Mysql, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
                 read_rows_mysql(pool, &sql, vals, decode_item_mysql).await
             }
             Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
@@ -509,14 +515,12 @@ impl InventoryStore {
         let found = match self.backend() {
             Backend::Sqlite => {
                 let pool = self.sqlite()?;
-                let statement =
-                    select(Backend::Sqlite, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
+                let statement = select(Backend::Sqlite, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
                 read_rows(pool, &statement, vals, decode_item).await?
             }
             Backend::Mysql => {
                 let pool = self.mysql()?;
-                let statement =
-                    select(Backend::Mysql, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
+                let statement = select(Backend::Mysql, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
                 read_rows_mysql(pool, &statement, vals, decode_item_mysql).await?
             }
             Backend::Postgres => return Err(StoreError::Backend("sqlite or mysql")),
@@ -566,7 +570,9 @@ impl InventoryStore {
     /// names no folder is stored as text and its version increment matches
     /// nothing; on MySQL the table's collation matches the lookup without
     /// case, and `STRICT_TRANS_TABLES` refuses a `new_parent` the `char(36)`
-    /// column cannot hold, as the pin's own write meets it.
+    /// column cannot hold: this answers the database error, and the pin's own
+    /// write meets the same refusal and answers false, its `ExecuteNonQuery`
+    /// swallowing the statement (`MySQLFramework.cs` 89-107; probed).
     pub async fn move_item(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let old = match self.backend() {
             Backend::Sqlite => {
@@ -709,12 +715,13 @@ impl InventoryStore {
     /// No matching row answers 0, and one row answers its own permissions.
     /// The two plugins compute the OR differently and observably: MySQL's runs
     /// the SQL `bit_or` of the column, grouped by `assetID`, and reads the one
-    /// group's value (`MySQLXInventoryData.cs` 218-234), so a group whose
-    /// every cell is NULL is a NULL the pin's `Convert.ToInt32` throws on, and
-    /// a value past int32 is its `OverflowException`; SQLite's selects the
-    /// column row by row and ORs in the plugin (`SQLiteXInventoryData.cs`
-    /// 225-237), where a NULL cell is the same throw. This store refuses both
-    /// as a row error, because the pin's read fails on them.
+    /// group's value (`MySQLXInventoryData.cs` 218-234), so a value past int32
+    /// is the pin's `OverflowException` and this refuses it as a row error; a
+    /// group whose every cell is NULL is not a throw — MySQL 8.4's `bit_or`
+    /// answers 0 for such a group rather than NULL (probed over the pin's own
+    /// statement) — and this answers 0 with it. SQLite's selects the column
+    /// row by row and ORs in the plugin (`SQLiteXInventoryData.cs` 225-237),
+    /// where a NULL cell is the same throw.
     pub async fn get_asset_permissions(
         &self,
         principal_id: Uuid,
@@ -800,12 +807,19 @@ impl InventoryStore {
     ///
     /// The pin reads `ExecuteNonQuery(cmd) == 0` as false
     /// (`MySQLXInventoryData.cs` 181-182, `SQLiteXInventoryData.cs` 196-197),
-    /// and this answers the rows the driver reports the same way. What those
-    /// rows are for a move that changes nothing differs by engine: MySQL
-    /// counts the rows an `UPDATE` changed, so a move to the folder the row is
-    /// already in reports nothing and answers false, where SQLite counts the
-    /// row the statement wrote and answers true. `inventory_mysql_plugins_cross_read`
-    /// compares the two answers on one move each way.
+    /// and this answers the rows the driver reports the same way. A move that
+    /// changes nothing reports the matched row on every engine here: SQLite's
+    /// `UPDATE` counts the row it wrote, and on MySQL both drivers report
+    /// matched rows rather than changed ones — sqlx asks for `CLIENT_FOUND_ROWS`
+    /// and the pin's `MySqlConnector` answers the same, probed: a no-op move
+    /// says true through the pin's own plugin. So a move to the folder the row
+    /// is already in answers true and adds one to that folder's version twice,
+    /// on both sides. A statement the server refuses — a `new_parent` the
+    /// `char(36)` column cannot hold under `STRICT_TRANS_TABLES`, probed —
+    /// answers false through the pin, whose `ExecuteNonQuery` swallows the
+    /// error (`MySQLFramework.cs` 89-107), and a database error here.
+    /// `inventory_mysql_plugins_cross_read` compares the two answers on one
+    /// move each way.
     async fn apply_move(
         &self,
         table: &'static str,
@@ -1095,22 +1109,23 @@ where
 }
 
 /// A UUID column of the MySQL tables, read the way its converter reads it:
-/// `DBGuid.FromDB(reader[name])` (`MySQLGenericTableHandler.cs` 240-242). A
-/// NULL cell never reaches `FromDB` — the converter skips it — and the field
-/// keeps the struct default, which is the zero UUID (probed: `default(UUID)`
-/// equals `UUID.Zero` in UtopiaSkye.OpenMetaverse.Types 1.2.9), so a NULL
-/// cell reads as nil here. Text that is not UUID text is TB263: the repo
-/// recorded that the same converter's answer for one fails the whole read
-/// (`fixtures/mutelist/service-mysql.json`), and this port refuses such a row
-/// rather than answer an id the pin's field does not hold. [`parse_uuid`] is
-/// the recorded rule of that `UUID.TryParse`: dashed or compact hex with
-/// ASCII space padding only; a braced, `urn:uuid:` or tab-padded cell does
-/// not parse. The cell's bytes are counted by the row bound before this runs.
+/// `DBGuid.FromDB(reader[name])` (`MySQLGenericTableHandler.cs` 240-242),
+/// which returns the `out` parameter of `UUID.TryParse` — the zero UUID for a
+/// cell that is not uuid text. Probed twice: the cached
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assigns the zero UUID on failure,
+/// and the pin's own MySQL plugin answers the zero UUID for a `not-a-uuid`
+/// cell rather than failing the read. A NULL cell never reaches `FromDB` —
+/// the converter skips it — and the field keeps the struct default, which is
+/// the zero UUID (probed). [`omv_uuid`] is the recorded rule of that
+/// `UUID.TryParse`: dashed or compact hex with ASCII space padding only. The
+/// braced, `urn:uuid:` and tab-padded spellings the SQLite cross-read seeds
+/// cannot be seeded here at all: they are 37 to 47 characters and the fixture
+/// schema's `varchar(36)` and `char(36)` columns refuse them under
+/// `STRICT_TRANS_TABLES`. The cell's bytes are counted by the row bound
+/// before this runs.
 fn cell_uuid_mysql(row: &MySqlRow, column: &str) -> Result<Uuid, StoreError> {
     match row.try_get::<Option<String>, _>(column) {
-        Ok(Some(text)) => parse_uuid(&text).ok_or_else(|| {
-            StoreError::Row(format!("{column} is not uuid text, where the pin's field is null (TB263)"))
-        }),
+        Ok(Some(text)) => Ok(omv_uuid(&text)),
         Ok(None) => Ok(Uuid::nil()),
         Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
     }
@@ -1119,22 +1134,20 @@ fn cell_uuid_mysql(row: &MySqlRow, column: &str) -> Result<Uuid, StoreError> {
 /// The `bit_or` aggregate of `GetAssetPermissions` on MySQL, read as the
 /// pin's `Convert.ToInt32(reader[...])` reads it
 /// (`MySQLXInventoryData.cs` 226-233): no group answers 0 before this runs,
-/// a NULL group is the throw on `DBNull`, and a value past int32 is the
-/// `OverflowException`. The server answers the aggregate at one of the two
-/// integer widths; both decode to the same answer.
+/// a group of NULL cells is not a throw — MySQL 8.4's `bit_or` answers 0 for
+/// it rather than NULL (probed over the pin's own statement), so the aggregate
+/// never comes back NULL — and a value past int32 is the pin's
+/// `OverflowException`, which this refuses as a row error. The server answers
+/// the aggregate at one of the two integer widths; both decode to the same
+/// answer.
 fn cell_bit_or(row: &MySqlRow, column: &str) -> Result<i32, StoreError> {
     let outside = || StoreError::Row(format!("{column} is outside an int32"));
-    let null = || {
-        StoreError::Row(format!(
-            "{column} is null, where the pin's Convert.ToInt32 throws"
-        ))
-    };
     match row.try_get::<Option<i64>, _>(column) {
         Ok(Some(value)) => i32::try_from(value).map_err(|_| outside()),
-        Ok(None) => Err(null()),
+        Ok(None) => Ok(0),
         Err(first) => match row.try_get::<Option<u64>, _>(column) {
             Ok(Some(value)) => i32::try_from(value).map_err(|_| outside()),
-            Ok(None) => Err(null()),
+            Ok(None) => Ok(0),
             Err(_) => Err(StoreError::Row(format!("{column}: {first}"))),
         },
     }
@@ -1159,13 +1172,11 @@ fn decode_item_mysql(row: &MySqlRow) -> Result<Item, StoreError> {
         inventory_name: cell_text!(row, "inventoryName")?,
         inventory_description: cell_text!(row, "inventoryDescription")?,
         inventory_next_permissions: cell_int_mysql::<u32>(row, "inventoryNextPermissions")?,
-        inventory_current_permissions:
-            cell_int_mysql::<u32>(row, "inventoryCurrentPermissions")?,
+        inventory_current_permissions: cell_int_mysql::<u32>(row, "inventoryCurrentPermissions")?,
         inv_type: cell_int_mysql::<i32>(row, "invType")?,
         creator_id: cell_text!(row, "creatorID")?,
         inventory_base_permissions: cell_int_mysql::<u32>(row, "inventoryBasePermissions")?,
-        inventory_everyone_permissions:
-            cell_int_mysql::<u32>(row, "inventoryEveryOnePermissions")?,
+        inventory_everyone_permissions: cell_int_mysql::<u32>(row, "inventoryEveryOnePermissions")?,
         sale_price: cell_int_mysql::<i32>(row, "salePrice")?,
         sale_type: cell_int_mysql::<i8>(row, "saleType")?,
         creation_date: cell_int_mysql::<i32>(row, "creationDate")?,
