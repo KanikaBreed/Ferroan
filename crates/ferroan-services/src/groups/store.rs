@@ -45,8 +45,14 @@
 //! column answers the `Int32` value it wraps to and `Powers`, the
 //! `bigint(20)` column, the saturating `Int64`. Writes are `REPLACE` of the
 //! declared fields and the `Data` keys that are present, so an omitted
-//! column returns to its default. `Data` keys outside the table's columns
-//! are refused before the statement; the plugin lets SQLite refuse them.
+//! column returns to its default. A `Data` key outside the table's
+//! `data_columns` — the schema columns minus the declared fields, so keys
+//! naming a declared column such as `GroupID` included — is refused with
+//! `StoreError::Column` before the statement. The plugin refuses only the
+//! keys that are not columns of the table at all, where its statement
+//! fails in SQLite; for a declared-column key it has no refusal — its
+//! `Store` lists the column twice, the `Data` value wins the binding and a
+//! row keyed by the `Data` value is stored (`docs/found/Q33a.md`).
 //!
 //! Row and result order is whatever the engine answers: no method carries
 //! an `ORDER BY`, as in the plugin. The batch lookups deduplicate their ids
@@ -781,9 +787,12 @@ impl GroupsStore {
 
     /// `Store`: `REPLACE` of the declared fields and the `Data` keys that
     /// are present, returning whether the statement changed a row
-    /// (`SQLiteGenericTableHandler.cs` 248-285). A `Data` key outside the
-    /// table's columns is refused here; the plugin's statement fails in
-    /// SQLite instead.
+    /// (`SQLiteGenericTableHandler.cs` 248-285). A `Data` key outside
+    /// `data_columns` is refused here with `StoreError::Column` — that
+    /// includes keys naming a declared column, where the plugin has no
+    /// refusal and stores a row keyed by the `Data` value
+    /// (`docs/found/Q33a.md`); a key that is not a column of the table at
+    /// all also fails in SQLite for the plugin's statement.
     async fn replace(
         &self,
         spec: &Table,
