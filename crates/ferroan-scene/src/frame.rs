@@ -15410,6 +15410,87 @@ mod tests {
         assert!(alert_texts(&stranger_feed).is_empty());
     }
 
+    /// The packet's group folds through the membership cache as the client's
+    /// `IsGroupMember` does (`LLClientView.cs` 9732): a group the duplicating
+    /// agent belongs to reaches the copy's re-own, and one it does not belong
+    /// to folds to the zero uuid (Q71).
+    #[test]
+    fn a_duplicate_folds_the_packet_group_through_the_membership_cache() {
+        use crate::client_flags::OBJECT_MANIPULATE;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let stranger = Uuid::from_u128(96);
+        let member_group = Uuid::from_u128(0xA1);
+        let foreign_group = Uuid::from_u128(0xB2);
+        let mut copyable = link_part(51, owner, [120.0, 128.0, 30.0]);
+        // The everyone mask gives the stranger copy and transfer.
+        copyable.everyone_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![copyable],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&stranger_feed);
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(member_group, OBJECT_MANIPULATE);
+        frame.set_delete_rights(stranger, rights).unwrap();
+
+        // The member group reaches the copy; the foreign group folds away.
+        frame
+            .object_duplicate(stranger, member_group, [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        frame
+            .object_duplicate(
+                stranger,
+                foreign_group,
+                [-3.0, 0.0, 0.0],
+                0,
+                vec![source_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 2);
+        let kept = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [123.0, 128.0, 30.0])
+            })
+            .expect("the member-group copy");
+        let folded = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [117.0, 128.0, 30.0])
+            })
+            .expect("the foreign-group copy");
+        assert_eq!(
+            frame.objects.view(kept).expect("part").part.group_id,
+            member_group
+        );
+        assert_eq!(
+            frame.objects.view(folded).expect("part").part.group_id,
+            Uuid::nil()
+        );
+    }
+
     /// A duplicate of a linked pair copies the whole linkset: the copy is a
     /// distinct runtime linkset at the offset, the source linkset untouched
     /// part for part.
