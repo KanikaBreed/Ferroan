@@ -1377,8 +1377,14 @@ mod tests {
 
     #[test]
     fn an_unknown_paired_element_in_terrain_truncates_the_optional_sections() {
+        // The `<data>` document parses to a real environment:
+        // `canonical_member_parses_every_field` reads `day_length` 14400 out of
+        // the same text. That is what makes the `is_none()` below an assertion
+        // about the truncation rather than about the payload -- an unparseable
+        // body such as `abc` answers null whether or not the walk ever reaches
+        // the element, so it cannot fail for the quirk this test names.
         let body = member(&format!(
-            "{}{}  <Terrain>\n{}\n    <Foo>x</Foo>\n  </Terrain>\n  <Environment>\n    <data>abc</data>\n  </Environment>\n",
+            "{}{}  <Terrain>\n{}\n    <Foo>x</Foo>\n  </Terrain>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
             general(&scalar("AllowDamage", "true")),
             ground(""),
             scalar("WaterHeight", "30"),
@@ -1386,7 +1392,10 @@ mod tests {
         let parsed = no_estate(&body).unwrap();
         assert!(parsed.settings.allow_damage);
         assert_eq!(parsed.settings.water_height, 30.0);
-        assert!(parsed.environment.is_none());
+        assert!(
+            parsed.environment.is_none(),
+            "the truncation let the walk reach <data>"
+        );
     }
 
     #[test]
@@ -1415,15 +1424,26 @@ mod tests {
 
     #[test]
     fn an_unknown_element_in_environment_skips_the_data_after_it() {
+        // `section_loop` stops at the first end element it meets, so the
+        // unknown `<Foo>` pair ends the section at `</Foo>` and the `<data>`
+        // below is never read. The document parses --
+        // `canonical_member_parses_every_field` reads `day_length` 14400 out of
+        // the same text -- and that is what makes `is_none()` an assertion
+        // about the early stop rather than about the payload: an unparseable
+        // body such as `abc` answers null either way, so it cannot fail for the
+        // quirk this test names.
         let body = member(&format!(
-            "{}{}{}  <Environment>\n    <Foo>x</Foo>\n    <data>abc</data>\n  </Environment>\n",
+            "{}{}{}  <Environment>\n    <Foo>x</Foo>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
             general(&scalar("AllowDamage", "true")),
             ground(""),
             terrain("")
         ));
         let parsed = no_estate(&body).unwrap();
         assert!(parsed.settings.allow_damage);
-        assert!(parsed.environment.is_none());
+        assert!(
+            parsed.environment.is_none(),
+            "the section loop ran past </Foo> and read <data>"
+        );
     }
 
     #[test]
