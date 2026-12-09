@@ -210,8 +210,7 @@ impl InventoryClient {
         principal: Uuid,
         type_code: i32,
     ) -> Result<Option<InvFolder>, InventoryError> {
-        let body =
-            format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
+        let body = format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
         let reply = self.post_raw(&body).await?;
         if !check_return(&reply) {
             return Ok(None);
@@ -379,7 +378,9 @@ fn build_item(data: &FieldMap) -> InvItem {
         inv_type: int_field(data, "InvType").unwrap_or(0),
         folder: uuid_field(data, "Folder").unwrap_or(Uuid::nil()),
         creator_id: text_field(data, "CreatorId").unwrap_or_default().to_owned(),
-        creator_data: text_field(data, "CreatorData").unwrap_or_default().to_owned(),
+        creator_data: text_field(data, "CreatorData")
+            .unwrap_or_default()
+            .to_owned(),
         next_permissions: uint_field(data, "NextPermissions"),
         current_permissions: uint_field(data, "CurrentPermissions"),
         base_permissions: uint_field(data, "BasePermissions"),

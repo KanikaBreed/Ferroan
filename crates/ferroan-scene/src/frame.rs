@@ -5857,13 +5857,7 @@ impl Scene {
     /// agent on the packet. Unlike the delete check this also answers for a
     /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
     /// as its own root, and the stored group through its parts.
-    fn can_take(
-        &self,
-        agent: Uuid,
-        local_id: u32,
-        rights: &DeleteRights,
-        take_copy: bool,
-    ) -> bool {
+    fn can_take(&self, agent: Uuid, local_id: u32, rights: &DeleteRights, take_copy: bool) -> bool {
         let action = if take_copy {
             ObjectAction::TakeCopy
         } else {
@@ -11094,7 +11088,12 @@ mod tests {
         child.link_num = 2;
         let groups = vec![
             grouped(vec![part(0x41, owner, "Own Box", 0)]),
-            grouped(vec![part(0x42, stranger, "Copy Box", PERM_COPY | PERM_TRANSFER)]),
+            grouped(vec![part(
+                0x42,
+                stranger,
+                "Copy Box",
+                PERM_COPY | PERM_TRANSFER,
+            )]),
             grouped(vec![part(0x43, stranger, "Locked Box", 0)]),
             grouped(vec![part(0x44, stranger, "Another Box", 0)]),
             grouped(vec![part(0x21, owner, "Link Root", 0), child]),
@@ -11143,9 +11142,7 @@ mod tests {
             }
             immediate += batch
                 .iter()
-                .filter(
-                    |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&root)),
-                )
+                .filter(|packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&root)))
                 .count();
         }
         feed.begin_update_pass();
@@ -11225,7 +11222,9 @@ mod tests {
 
         // A missing part sends nothing (TB183), and a child part is skipped
         // before the adjust (2913): no full update reaches any viewer.
-        frame.derez_take(owner, true, Uuid::nil(), vec![9999]).unwrap();
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![9999])
+            .unwrap();
         let child = local(0x22);
         frame
             .derez_take(owner, false, Uuid::nil(), vec![child])
@@ -11245,8 +11244,8 @@ mod tests {
     /// mask without a kill.
     #[test]
     fn an_admitted_take_copy_journals_the_snapshot_and_keeps_the_prim() {
-        use crate::xml::blank_part;
         use crate::ObjectGroup;
+        use crate::xml::blank_part;
         use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_FOLDED_MASK, PERM_MOVE};
 
         let owner = Uuid::from_u128(1);
@@ -11311,8 +11310,8 @@ mod tests {
     /// drops the queued updates the way the immediate kill does here.
     #[test]
     fn an_admitted_take_kills_and_removes_and_journals() {
-        use crate::xml::blank_part;
         use crate::ObjectGroup;
+        use crate::xml::blank_part;
         use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
 
         let owner = Uuid::from_u128(1);
@@ -11433,8 +11432,10 @@ mod tests {
 
         let _limits = crate::parcels::limits_lock();
         let owner = Uuid::from_u128(70);
-        let parcels =
-            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29));
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
         let frame = TerrainFrame::with_object_settings(
             None,
             Some(parcels),
@@ -11450,9 +11451,7 @@ mod tests {
         login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
         let mut inbox = frame.take_inbox().unwrap();
         drain_feed(&feed);
-        frame
-            .object_add(owner, rez::tests_request(0.5, 0))
-            .unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
         let local_id = frame.objects.runtime_ids()[0];
         drain_feed(&feed);

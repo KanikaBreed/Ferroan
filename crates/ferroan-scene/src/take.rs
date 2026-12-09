@@ -284,11 +284,7 @@ pub fn current_and_folded_next_permissions(parts: &[ObjectPart]) -> u32 {
     let Some((root, _)) = parts.split_first() else {
         return 0;
     };
-    let mut perms = PERM_MODIFY
-        | PERM_COPY
-        | PERM_MOVE
-        | PERM_TRANSFER
-        | PERM_FOLDED_MASK;
+    let mut perms = PERM_MODIFY | PERM_COPY | PERM_MOVE | PERM_TRANSFER | PERM_FOLDED_MASK;
     let mut owner_mask = root.owner_mask;
     for part in parts {
         owner_mask &= part.base_mask;
@@ -322,17 +318,9 @@ pub fn copy_next_owner_mask(part: &mut ObjectPart) {
 /// members' parts, root first; `root` is `objlist[0]`'s root part after
 /// [`copy_next_owner_mask`]; `propagate` is the C# condition
 /// `remoteClient.AgentId != so.RootPart.OwnerID && PropagatePermissions()`.
-pub fn add_permissions(
-    groups: &[&[ObjectPart]],
-    root: &ObjectPart,
-    propagate: bool,
-) -> ItemPerms {
-    let mut effective = PERM_COPY
-        | PERM_TRANSFER
-        | PERM_MODIFY
-        | PERM_MOVE
-        | PERM_EXPORT
-        | PERM_FOLDED_MASK;
+pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: bool) -> ItemPerms {
+    let mut effective =
+        PERM_COPY | PERM_TRANSFER | PERM_MODIFY | PERM_MOVE | PERM_EXPORT | PERM_FOLDED_MASK;
     for parts in groups {
         effective &= current_and_folded_next_permissions(parts);
     }
@@ -580,13 +568,21 @@ mod tests {
         let notes = [item(7, PERM_MODIFY, 0)];
         assert_eq!(
             mask_effective_permissions(&notes),
-            0x7fff_ffff & !(PERM_COPY | PERM_TRANSFER | PERM_EXPORT | PERM_FOLDED_COPY
-                | PERM_FOLDED_TRANSFER | PERM_FOLDED_EXPORT)
+            0x7fff_ffff
+                & !(PERM_COPY
+                    | PERM_TRANSFER
+                    | PERM_EXPORT
+                    | PERM_FOLDED_COPY
+                    | PERM_FOLDED_TRANSFER
+                    | PERM_FOLDED_EXPORT)
         );
         // Modify does not propagate outwards: a note holding only Modify
         // still lets Modify through.
         let modify = [item(7, PERM_MODIFY, PERM_MODIFY)];
-        assert_eq!(mask_effective_permissions(&modify) & PERM_MODIFY, PERM_MODIFY);
+        assert_eq!(
+            mask_effective_permissions(&modify) & PERM_MODIFY,
+            PERM_MODIFY
+        );
     }
 
     #[test]
@@ -665,7 +661,10 @@ mod tests {
         // A take-copy ignores the destination.
         assert_eq!(folder_for(true, dest, false), FolderSpec::Objects);
         assert_eq!(folder_for(false, dest, true), FolderSpec::Explicit(dest));
-        assert_eq!(folder_for(false, Uuid::nil(), true), FolderSpec::LostAndFound);
+        assert_eq!(
+            folder_for(false, Uuid::nil(), true),
+            FolderSpec::LostAndFound
+        );
         assert_eq!(folder_for(false, Uuid::nil(), false), FolderSpec::Objects);
     }
 
@@ -703,7 +702,8 @@ mod tests {
         // (`objects.rs` 928, `xml_read.rs` 726); the item's creator is the
         // bare uuid and, with no CreatorData text of its own, the empty string.
         let mut combined = part(0, 0);
-        combined.creator_id = "00000000-0000-4000-8000-000000000001;https://host/agent/;Name".into();
+        combined.creator_id =
+            "00000000-0000-4000-8000-000000000001;https://host/agent/;Name".into();
         let split = take_root(&[&[combined.clone()]]).unwrap();
         assert_eq!(split.creator_id, "00000000-0000-4000-8000-000000000001");
         assert!(split.creator_data.is_empty());
@@ -724,8 +724,8 @@ mod tests {
     // belong to the region task; tools/take-oracle/README.md records them for
     // the wire tests and for P2.8d2.
 
-    use serde::Deserialize;
     use crate::{from_original_xml, to_coalesced_xml, to_original_xml};
+    use serde::Deserialize;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -862,8 +862,8 @@ mod tests {
             // the comparison below is between two serializations of one prim.
             let mut groups: Vec<ObjectGroup> = Vec::new();
             for source in &case.expected.source_xml {
-                let mut group =
-                    from_original_xml(source).unwrap_or_else(|| panic!("{name}: the source xml parses"));
+                let mut group = from_original_xml(source)
+                    .unwrap_or_else(|| panic!("{name}: the source xml parses"));
                 // The take path serializes store-loaded parts, which carry no
                 // inventory serial (`objects.rs` 1024) and take the writer's
                 // items-then-1 default. The reader bumps the parsed serial for
@@ -876,7 +876,11 @@ mod tests {
                 assert_same_xml(name, "source", &to_original_xml(&group), source);
                 groups.push(group);
             }
-            assert_eq!(groups.len(), case.input.group_count as usize, "{name}: group count");
+            assert_eq!(
+                groups.len(),
+                case.input.group_count as usize,
+                "{name}: group count"
+            );
             // The frame narrows every admitted root before the job rides.
             let mut masks = Vec::new();
             for group in &mut groups {
@@ -887,9 +891,16 @@ mod tests {
                 copy_next_owner_mask(root);
                 masks.push(root.next_owner_mask);
             }
-            assert_eq!(masks, case.expected.next_owner_masks, "{name}: narrowed masks");
+            assert_eq!(
+                masks, case.expected.next_owner_masks,
+                "{name}: narrowed masks"
+            );
             for from in &case.expected.from_folder_ids {
-                assert_eq!(fixture_uuid(from), Uuid::nil(), "{name}: FromFolderID stays zero");
+                assert_eq!(
+                    fixture_uuid(from),
+                    Uuid::nil(),
+                    "{name}: FromFolderID stays zero"
+                );
             }
             // Ferroan's FromFolderID is always zero until P2.8e, so the plan
             // sees the destination C# did.
@@ -915,9 +926,21 @@ mod tests {
                 assert_eq!(case.expected.copied_count, 2, "{name}: the recording split");
                 continue;
             }
-            assert_eq!(bundles.len(), case.expected.copied_count, "{name}: bundle count");
-            assert_eq!(bundles.len(), case.expected.assets.len(), "{name}: asset count");
-            assert_eq!(bundles.len(), case.expected.items.len(), "{name}: item count");
+            assert_eq!(
+                bundles.len(),
+                case.expected.copied_count,
+                "{name}: bundle count"
+            );
+            assert_eq!(
+                bundles.len(),
+                case.expected.assets.len(),
+                "{name}: asset count"
+            );
+            assert_eq!(
+                bundles.len(),
+                case.expected.items.len(),
+                "{name}: item count"
+            );
             // C# answers every item with UpdateCreateInventoryItem, isowner
             // holding for every take; Ferroan's reply stays out until P2.8d2.
             assert_eq!(
@@ -956,7 +979,10 @@ mod tests {
                 assert_eq!(fixture_uuid(&item.owner), taker, "{name}: item owner");
                 assert!(item.added, "{name}: the item was added");
                 assert_eq!(item.inv_type, 6, "{name}: InventoryType.Object");
-                assert_eq!(item.asset_type, ASSET_TYPE_OBJECT, "{name}: item asset type");
+                assert_eq!(
+                    item.asset_type, ASSET_TYPE_OBJECT,
+                    "{name}: item asset type"
+                );
                 assert_eq!(asset.asset_type, ASSET_TYPE_OBJECT, "{name}: asset type");
                 assert_eq!(
                     fixture_uuid(&asset.creator_id),
@@ -969,27 +995,45 @@ mod tests {
                 );
                 assert!(item.creation_date_unix, "{name}: unix creation date");
                 assert_eq!(item.name, bundle.root.name, "{name}: item name");
-                assert_eq!(item.description, bundle.root.description, "{name}: description");
+                assert_eq!(
+                    item.description, bundle.root.description,
+                    "{name}: description"
+                );
                 assert_eq!(asset.name, bundle.root.name, "{name}: asset name");
                 assert_eq!(
                     asset.description, bundle.root.description,
                     "{name}: asset description"
                 );
                 assert_eq!(item.sale_type, bundle.root.sale_type, "{name}: sale type");
-                assert_eq!(item.sale_price, bundle.root.sale_price, "{name}: sale price");
+                assert_eq!(
+                    item.sale_price, bundle.root.sale_price,
+                    "{name}: sale price"
+                );
                 assert_eq!(item.creator_id, bundle.root.creator_id, "{name}: creator");
-                assert_eq!(item.creator_data, bundle.root.creator_data, "{name}: creator data");
-                assert_eq!(item.base_permissions, bundle.perms.base, "{name}: base perms");
+                assert_eq!(
+                    item.creator_data, bundle.root.creator_data,
+                    "{name}: creator data"
+                );
+                assert_eq!(
+                    item.base_permissions, bundle.perms.base,
+                    "{name}: base perms"
+                );
                 assert_eq!(
                     item.current_permissions, bundle.perms.current,
                     "{name}: current perms"
                 );
-                assert_eq!(item.next_permissions, bundle.perms.next, "{name}: next perms");
+                assert_eq!(
+                    item.next_permissions, bundle.perms.next,
+                    "{name}: next perms"
+                );
                 assert_eq!(
                     item.every_one_permissions, bundle.perms.everyone,
                     "{name}: everyone perms"
                 );
-                assert_eq!(item.group_permissions, bundle.perms.group, "{name}: group perms");
+                assert_eq!(
+                    item.group_permissions, bundle.perms.group,
+                    "{name}: group perms"
+                );
                 assert_eq!(item.flags, bundle.flags, "{name}: flags");
                 let xml = if bundle.groups.len() > 1 {
                     to_coalesced_xml(&bundle.groups)
@@ -1000,9 +1044,10 @@ mod tests {
                 // The recording carries the NUL `Utils.StringToBytes`
                 // terminates the stored asset data with; the region task
                 // appends that byte, so compare the text before it.
-                let stored = asset.xml.strip_suffix('\0').unwrap_or_else(|| {
-                    panic!("{name}: the asset xml is NUL-terminated")
-                });
+                let stored = asset
+                    .xml
+                    .strip_suffix('\0')
+                    .unwrap_or_else(|| panic!("{name}: the asset xml is NUL-terminated"));
                 assert_same_xml(name, "asset", &xml, stored);
             }
         }
