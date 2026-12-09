@@ -560,13 +560,27 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
 
 /// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
 /// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
-/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+/// MySQL, no PostgreSQL, no HTTP and no live harness; MySQL is
+/// [`inventory_cross_mysql`] and PostgreSQL is P1.5c.
 pub fn inventory_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &INVENTORY_CROSS,
         "inventory_plugins_cross_read",
         "FERROAN_INVENTORY_CROSS",
         false,
+    )
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `MySQLXInventoryData` reads them, then the reverse, on the shared MySQL
+/// server the other cross-reads use. No PostgreSQL, no HTTP and no live
+/// harness; PostgreSQL is P1.5c.
+pub fn inventory_cross_mysql() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_mysql_plugins_cross_read",
+        "FERROAN_INVENTORY_MYSQL_CROSS",
+        true,
     )
 }
 
