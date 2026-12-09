@@ -368,20 +368,24 @@ mod tests {
     /// The CRC over all-zero ids is the call site's constants alone: four
     /// full masks, flags 1, the two type bytes, the date and the price, every
     /// addition wrapping as C# `uint` addition does.
+    ///
+    /// The expected value is the literal the pinned module recorded, not a sum
+    /// this module recomputes from its own constants. A recomputed one moves
+    /// together with `FULL_MASK_PERMISSIONS`, `CRC_CREATION_DATE` and
+    /// `CRC_SALE_PRICE`, so a constant mis-transcribed from
+    /// `LLClientView.cs` 2909–2915 could not fail here; the recorded 1109 can.
     #[test]
     fn inventory_crc_of_zero_ids_is_the_call_sites_constants() {
         let zero = Uuid::nil();
         let crc = inventory_crc(6, 6, zero, zero, zero, zero, zero, zero);
-        let mut expected = 0u32;
-        for _ in 0..4 {
-            expected = expected.wrapping_add(FULL_MASK_PERMISSIONS);
-        }
-        expected = expected
-            .wrapping_add(1)
-            .wrapping_add(6)
-            .wrapping_add(6)
-            .wrapping_add(CRC_CREATION_DATE)
-            .wrapping_add(CRC_SALE_PRICE);
-        assert_eq!(crc, expected);
+        // `fixtures/take/cases.json`'s `crc.zeroIds`, written by the pinned
+        // `Helpers.InventoryCRC`: 4 × 0x7fff_ffff + 1 + 6 + 6 + 1000 + 100,
+        // every addition wrapping at 2^32.
+        assert_eq!(crc, 1109, "the recorded sum over all-zero ids");
+        // The constants the recorded sum is made of, named so a pin move that
+        // changes one is a visible edit rather than an unexplained mismatch.
+        assert_eq!(FULL_MASK_PERMISSIONS, 0x7fff_ffff);
+        assert_eq!(CRC_CREATION_DATE, 1000);
+        assert_eq!(CRC_SALE_PRICE, 100);
     }
 }
