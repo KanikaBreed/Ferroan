@@ -81,8 +81,12 @@ impl MuteListHttp {
         config: &Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, MuteListError> {
+        // The pin's own words, which differ from the friends connector's:
+        // `MuteListServerConnector.cs` 52 against `FriendServerConnector.cs` 53.
         let module = nonempty(config, SECTION, "LocalServiceModule").ok_or(
-            MuteListError::Config("LocalServiceModule not present in MuteListService config file"),
+            MuteListError::Config(
+                "LocalServiceModule not present in MuteListService config file MuteListService section",
+            ),
         )?;
         if module != "MuteListService" && !module.ends_with(":MuteListService") {
             return Err(MuteListError::Config(

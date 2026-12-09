@@ -98,7 +98,9 @@ pub fn universal_user_identifier(raw: &str) -> Option<Uuid> {
 /// `Convert.ToInt32(string)`: the current culture's number rules, which for
 /// the en-US and invariant cultures the oracle records are leading and
 /// trailing whitespace, an optional sign, and digits. Group separators are
-/// not accepted; the oracle records that too.
+/// not accepted: .NET 10 answers `FormatException` for `"1,024"` under both
+/// cultures, and the friends fixture seeds a grouped `Flags` and records the
+/// Failure that answers.
 ///
 /// `Err(ConvertError::Format)` is .NET's `FormatException` and
 /// `Err(ConvertError::Overflow)` its `OverflowException`. `FriendsService`

@@ -232,17 +232,19 @@ fn from_key_value_pairs(request: &FieldMap) -> (String, String, i32) {
         None => String::new(),
     };
     let mut flags = 0;
-    if let Some(field) = request.get("MyFlags") {
-        if let Some(text) = field_text(field) {
-            flags = crate::dotnet::parse_i32(&text).unwrap_or(0);
-        }
+    if let Some(field) = request.get("MyFlags")
+        && let Some(text) = field_text(field)
+    {
+        flags = crate::dotnet::parse_i32(&text).unwrap_or(0);
     }
     (principal, friend, flags)
 }
 
-/// A dictionary value as C#'s `.ToString()` gives it. `ParseQueryString` yields
-/// text and lists only; a repeated key arrives as a list, whose `ToString` is
-/// the list's type name, and C# parses that as a uuid or an int and fails.
+/// A dictionary value as C#'s `.ToString()` gives it. `ServerUtils.ParseQueryString`
+/// (`OpenSim.Server.Base/ServerUtils.cs` 293) yields text and lists only: a plain
+/// repeated key keeps its first value, and a `name[]` key builds a `List<string>`
+/// whose `ToString` is the list's type name, which C# then parses as a uuid or an
+/// int and fails on. The friends fixture records all three.
 fn field_text(field: &Field) -> Option<String> {
     match field {
         Field::Str(text) => Some(text.clone()),
