@@ -46,9 +46,9 @@ pub const DEFAULT_BUDGET_MS: f64 = 30.0;
 pub const CLOCK_FREQUENCY: i64 = 1_000;
 
 /// `JoltScene.RayClipMargin`, `RayClipMinZ` and `RayClipMaxZ` (2409–2413).
-const RAY_CLIP_MARGIN: f32 = 8.0;
-const RAY_CLIP_MIN_Z: f32 = -128.0;
-const RAY_CLIP_MAX_Z: f32 = 10_000.0;
+pub(crate) const RAY_CLIP_MARGIN: f32 = 8.0;
+pub(crate) const RAY_CLIP_MIN_Z: f32 = -128.0;
+pub(crate) const RAY_CLIP_MAX_Z: f32 = 10_000.0;
 
 /// One viewer camera request: `RaycastWorld(position, direction, length, callback)`.
 #[derive(Clone, Copy, Debug, PartialEq)]

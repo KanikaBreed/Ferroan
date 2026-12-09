@@ -456,3 +456,756 @@ pub fn raycast_actor(
         .collect();
     cast
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ray_budget::{
+        RayBudgetReport, RayCastStatus,
+        test_clock::{FREQUENCY as CLOCK_FREQUENCY, StepClock},
+    };
+    use std::sync::Arc;
+
+    /// The P3.17b recording (`fixtures/jolt-record/ray-budgets.txt`): three runs
+    /// of the pinned module on the harness with a clock the recording drives, and
+    /// for every cast its status, its hits, the ticks it charged and moved, and
+    /// the whole counter set after it.
+    const RECORDING: &str = include_str!("../../../fixtures/jolt-record/ray-budgets.txt");
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Entry {
+        Script,
+        Filtered,
+        Actor,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    struct Hit {
+        id: u32,
+        position: [f32; 3],
+        normal: [f32; 3],
+        depth: f32,
+    }
+
+    /// `FillRayCastStats`' ray fields (`JoltPhysicsBackend.RayCasts.cs` 368–377)
+    /// as the recording writes them: the ticks and the milliseconds both.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Counters {
+        raycasts: i64,
+        refused: i64,
+        cut_short: i64,
+        ticks: i64,
+        max_heartbeat_ticks: i64,
+        script: [i64; 4],
+        simulator: [i64; 4],
+        ms_total_bits: u64,
+        max_ms_bits: u64,
+    }
+
+    struct Shape {
+        local: u32,
+        size: [f32; 3],
+        position: [f32; 3],
+        physical: bool,
+    }
+
+    struct Cast {
+        name: String,
+        entry: Entry,
+        local: u32,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        flags: u32,
+        status: String,
+        message: Option<String>,
+        hits: Vec<Hit>,
+        charged: i64,
+        moved: i64,
+        counters: Counters,
+    }
+
+    struct Run {
+        name: String,
+        script_ms: f32,
+        simulator_ms: f32,
+        shapes: Vec<Shape>,
+        casts: Vec<Cast>,
+        end: Option<Counters>,
+    }
+
+    struct Header {
+        scenario: String,
+        baseline: String,
+        step: i64,
+        frequency: i64,
+        clip_margin: f32,
+        clip_min_z: f32,
+        clip_max_z: f32,
+        terrain: f32,
+    }
+
+    fn bits(value: f32) -> u32 {
+        value.to_bits()
+    }
+
+    fn hex(text: &str) -> f32 {
+        f32::from_bits(u32::from_str_radix(text, 16).expect("float bits"))
+    }
+
+    fn words(line: &str) -> Vec<&str> {
+        line.split(' ').collect()
+    }
+
+    /// A key as the recording writes it, without the space that follows it.
+    fn key(name: &str) -> &str {
+        name.strip_suffix(' ').unwrap_or(name)
+    }
+
+    /// The word after `name` on a line. The call sites name a key as the recording
+    /// writes it, with the space that follows, so the trailing space is dropped
+    /// here: `words` has already split the line.
+    fn field<'a>(fields: &[&'a str], name: &str) -> &'a str {
+        let name = key(name);
+        let at = fields
+            .iter()
+            .position(|word| *word == name)
+            .unwrap_or_else(|| panic!("{name} on {fields:?}"));
+        fields[at + 1]
+    }
+
+    /// The three float bits after `name`.
+    fn triple(fields: &[&str], name: &str) -> [f32; 3] {
+        let name = key(name);
+        let at = fields
+            .iter()
+            .position(|word| *word == name)
+            .unwrap_or_else(|| panic!("{name} on {fields:?}"));
+        std::array::from_fn(|index| hex(fields[at + 1 + index]))
+    }
+
+    /// One budget's four counters: casts, refused, cut short and the ticks total.
+    fn budget_counter(fields: &[&str], name: &str) -> [i64; 4] {
+        let name = key(name);
+        let at = fields
+            .iter()
+            .position(|word| *word == name)
+            .unwrap_or_else(|| panic!("{name} on {fields:?}"));
+        std::array::from_fn(|index| fields[at + 1 + index].parse().expect("counter"))
+    }
+
+    fn counters(line: &str) -> Counters {
+        let fields = words(line);
+        Counters {
+            raycasts: field(&fields, "raycasts ").parse().expect("raycasts"),
+            refused: field(&fields, "refused ").parse().expect("refused"),
+            cut_short: field(&fields, "cutshort ").parse().expect("cutshort"),
+            ticks: field(&fields, "ticks ").parse().expect("ticks"),
+            max_heartbeat_ticks: field(&fields, "max_heartbeat_ticks ")
+                .parse()
+                .expect("max_heartbeat_ticks"),
+            script: budget_counter(&fields, "script "),
+            simulator: budget_counter(&fields, "simulator "),
+            ms_total_bits: u64::from_str_radix(field(&fields, "ms_total "), 16).expect("bits"),
+            max_ms_bits: u64::from_str_radix(field(&fields, "max_ms "), 16).expect("bits"),
+        }
+    }
+
+    /// The recording, parsed: its header and its runs, each with its shapes, its
+    /// casts and the counters after its last one.
+    fn recording() -> (Header, Vec<Run>) {
+        let mut header = Header {
+            scenario: String::new(),
+            baseline: String::new(),
+            step: -1,
+            frequency: -1,
+            clip_margin: 0.0,
+            clip_min_z: 0.0,
+            clip_max_z: 0.0,
+            terrain: 0.0,
+        };
+        let mut runs: Vec<Run> = Vec::new();
+        for line in RECORDING.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let fields = words(line);
+            match fields[0] {
+                "format" => assert_eq!(fields[1], "1", "format"),
+                "scenario" => header.scenario = fields[1].to_owned(),
+                "baseline" => header.baseline = fields[1].to_owned(),
+                "clock" => {
+                    header.step = field(&fields, "step ").parse().expect("step");
+                    header.frequency = field(&fields, "frequency ").parse().expect("frequency");
+                }
+                "clip" => {
+                    header.clip_margin = field(&fields, "margin ").parse().expect("margin");
+                    header.clip_min_z = field(&fields, "min_z ").parse().expect("min_z");
+                    header.clip_max_z = field(&fields, "max_z ").parse().expect("max_z");
+                }
+                "terrain" => header.terrain = hex(fields[1]),
+                // The C# the recording ran; the structure test pins what it names.
+                "source" => {}
+                "run" => runs.push(Run {
+                    name: fields[1].to_owned(),
+                    script_ms: hex(field(&fields, "script_ms ")),
+                    simulator_ms: hex(field(&fields, "simulator_ms ")),
+                    shapes: Vec::new(),
+                    casts: Vec::new(),
+                    end: None,
+                }),
+                "shape" => {
+                    let run = runs.last_mut().expect("a run");
+                    run.shapes.push(Shape {
+                        local: fields[1].parse().expect("local"),
+                        size: triple(&fields, "size "),
+                        position: triple(&fields, "pos "),
+                        physical: field(&fields, "physical ") == "1",
+                    });
+                }
+                "cast" => {
+                    let entry = match field(&fields, "entry ") {
+                        "script" => Entry::Script,
+                        "filtered" => Entry::Filtered,
+                        "actor" => Entry::Actor,
+                        other => panic!("entry {other}"),
+                    };
+                    let message = fields
+                        .iter()
+                        .position(|word| *word == key("message "))
+                        .map(|at| fields[at + 1..].join(" ").trim_matches('"').to_owned());
+                    runs.last_mut().expect("a run").casts.push(Cast {
+                        name: fields[1].to_owned(),
+                        entry,
+                        local: if entry == Entry::Actor {
+                            field(&fields, "local ").parse().expect("local")
+                        } else {
+                            0
+                        },
+                        origin: triple(&fields, "origin "),
+                        direction: triple(&fields, "dir "),
+                        length: hex(field(&fields, "len ")),
+                        count: field(&fields, "count ").parse().expect("count"),
+                        flags: u32::from_str_radix(field(&fields, "flags "), 16).expect("flags"),
+                        status: field(&fields, "status ").to_owned(),
+                        message,
+                        hits: Vec::new(),
+                        charged: field(&fields, "charged ").parse().expect("charged"),
+                        moved: field(&fields, "moved ").parse().expect("moved"),
+                        counters: Counters {
+                            raycasts: 0,
+                            refused: 0,
+                            cut_short: 0,
+                            ticks: 0,
+                            max_heartbeat_ticks: 0,
+                            script: [0; 4],
+                            simulator: [0; 4],
+                            ms_total_bits: 0,
+                            max_ms_bits: 0,
+                        },
+                    });
+                }
+                "hit" => {
+                    let run = runs.last_mut().expect("a run");
+                    let stored = run.casts.last_mut().expect("a hit names its cast");
+                    assert_eq!(stored.name, fields[1], "the hit names its cast");
+                    stored.hits.push(Hit {
+                        id: field(&fields, "id ").parse().expect("id"),
+                        position: triple(&fields, "pos "),
+                        normal: triple(&fields, "normal "),
+                        depth: hex(field(&fields, "depth ")),
+                    });
+                }
+                "counters" => {
+                    let parsed = counters(line);
+                    let run = runs.last_mut().expect("a run");
+                    if fields[2] == "end" {
+                        run.end = Some(parsed);
+                    } else {
+                        run.casts.last_mut().expect("a cast").counters = parsed;
+                    }
+                }
+                other => panic!("unparsed line {other}"),
+            }
+        }
+        assert!(runs.len() >= 3, "the recording's runs");
+        (header, runs)
+    }
+
+    fn run<'a>(runs: &'a [Run], name: &str) -> &'a Run {
+        runs.iter()
+            .find(|run| run.name == name)
+            .unwrap_or_else(|| panic!("the {name} run"))
+    }
+
+    fn cast<'a>(runs: &'a [Run], name: &str, which: &str) -> &'a Cast {
+        run(runs, name)
+            .casts
+            .iter()
+            .find(|cast| cast.name == which)
+            .unwrap_or_else(|| panic!("the {which} cast"))
+    }
+
+    /// The cast before `which` in the same run: the counters a cast that reaches
+    /// no budget leaves are the ones the cast before it left.
+    fn before<'a>(runs: &'a [Run], which: &str) -> &'a Cast {
+        let run = runs
+            .iter()
+            .find_map(|run| {
+                let at = run.casts.iter().position(|cast| cast.name == which)?;
+                Some(&run.casts[at - 1])
+            })
+            .unwrap_or_else(|| panic!("a cast before {which}"));
+        run
+    }
+
+    fn ids(cast: &Cast) -> Vec<u32> {
+        cast.hits.iter().map(|hit| hit.id).collect()
+    }
+
+    fn status_name(status: RayCastStatus) -> &'static str {
+        match status {
+            RayCastStatus::Ok => "ok",
+            RayCastStatus::Refused => "refused",
+            RayCastStatus::CutShort => "cutshort",
+        }
+    }
+
+    /// The run's scene: the recording's terrain and shapes, the two budgets it
+    /// names, and the clock it names, with one heartbeat before the casts as the
+    /// harness runs one step before its heartbeat-1 input (`BeginRayCastBudget` is
+    /// the first thing `Simulate` does, `JoltScene.cs` 2794).
+    fn scene(header: &Header, run: &Run) -> crate::Physics {
+        let config = ferroan_config::Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastBudgetMs = {:.9}\nRayCastSimulatorBudgetMs = {:.9}\n",
+            run.script_ms, run.simulator_ms
+        ))
+        .expect("config");
+        let physics = crate::Physics::start_with_clock(
+            &config,
+            1.0 / 11.0,
+            Arc::new(StepClock::new(header.step)),
+        )
+        .expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![header.terrain; cells])
+            .expect("terrain");
+        // Placed the way the frame places a restored part, through the sync the
+        // production path uses: `RaycastActor` casts at a part, so the part has to
+        // be in the scene's part table and not only in its body table. Every part
+        // the recording rez's is static, because a physical one would move between
+        // the step and the casts and the replay steps once.
+        let mut placed = Vec::new();
+        for shape in &run.shapes {
+            assert!(!shape.physical, "{} is a dynamic part", shape.local);
+            placed.push(crate::ScenePrim {
+                local: shape.local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [
+                        shape.size[0] * 0.5,
+                        shape.size[1] * 0.5,
+                        shape.size[2] * 0.5,
+                    ],
+                }),
+                position: shape.position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: shape.local,
+                friction: 18.0,
+                restitution: 0.5,
+            });
+        }
+        if !placed.is_empty() {
+            physics.sync_scene_prims(Vec::new(), placed).expect("prims");
+        }
+        physics.heartbeat(1.0 / 11.0).expect("first heartbeat");
+        physics
+    }
+
+    fn cast_one(
+        physics: &crate::Physics,
+        cast: &Cast,
+    ) -> (RayCastStatus, Vec<Hit>, i64, Option<String>) {
+        let shaped = |hits: &[crate::ray_casts::WorldHit]| {
+            hits.iter()
+                .map(|hit| Hit {
+                    id: hit.id,
+                    position: hit.position,
+                    normal: hit.normal,
+                    depth: hit.depth,
+                })
+                .collect()
+        };
+        match cast.entry {
+            Entry::Script => {
+                let answer = physics
+                    .raycast_world_script(cast.origin, cast.direction, cast.length, cast.count)
+                    .expect("answered on the thread");
+                let message = answer
+                    .exceeded
+                    .as_ref()
+                    .map(|exceeded| exceeded.message().to_owned());
+                if answer.exceeded.is_some() {
+                    assert!(
+                        answer.cast.hits.is_empty(),
+                        "{}: a thrown cast answers no hits",
+                        cast.name
+                    );
+                }
+                (
+                    answer.cast.status,
+                    shaped(&answer.cast.hits),
+                    answer.cast.spent,
+                    message,
+                )
+            }
+            Entry::Filtered => {
+                let answer = physics
+                    .raycast_world_filtered(
+                        cast.origin,
+                        cast.direction,
+                        cast.length,
+                        cast.count,
+                        cast.flags,
+                    )
+                    .expect("answered on the thread");
+                (answer.status, shaped(&answer.hits), answer.spent, None)
+            }
+            Entry::Actor => {
+                let answer = physics
+                    .raycast_actor(
+                        cast.local,
+                        cast.origin,
+                        cast.direction,
+                        cast.length,
+                        cast.count,
+                        cast.flags,
+                    )
+                    .expect("answered on the thread");
+                (answer.status, shaped(&answer.hits), answer.spent, None)
+            }
+        }
+    }
+
+    fn assert_counters(want: &Counters, report: &RayBudgetReport, what: &str) {
+        let stats = &report.stats;
+        let checks = [
+            ("raycasts", want.raycasts, stats.casts),
+            ("refused", want.refused, stats.refused),
+            ("cutshort", want.cut_short, stats.cut_short),
+            ("ticks", want.ticks, stats.ticks_total),
+            (
+                "max_heartbeat_ticks",
+                want.max_heartbeat_ticks,
+                stats.ticks_max_heartbeat,
+            ),
+            ("script casts", want.script[0], stats.script.casts),
+            ("script refused", want.script[1], stats.script.refused),
+            ("script cutshort", want.script[2], stats.script.cut_short),
+            ("script ticks", want.script[3], stats.script.ticks_total),
+            ("simulator casts", want.simulator[0], stats.simulator.casts),
+            (
+                "simulator refused",
+                want.simulator[1],
+                stats.simulator.refused,
+            ),
+            (
+                "simulator cutshort",
+                want.simulator[2],
+                stats.simulator.cut_short,
+            ),
+            (
+                "simulator ticks",
+                want.simulator[3],
+                stats.simulator.ticks_total,
+            ),
+        ];
+        for (name, want_value, got_value) in checks {
+            assert_eq!(want_value, got_value, "{what}: {name}");
+        }
+        assert_eq!(
+            want.ms_total_bits,
+            report.ms_total_all().to_bits(),
+            "{what}: ms_total"
+        );
+        assert_eq!(
+            want.max_ms_bits,
+            report.ms_max_heartbeat().to_bits(),
+            "{what}: max_ms"
+        );
+    }
+
+    /// Every cast of every run, through the queue the region uses, against the
+    /// recording's own numbers: the status, the hits bit for bit, the ticks the
+    /// cast charged, and the whole counter set after it.
+    #[test]
+    fn the_budgets_admit_refuse_and_charge_exactly_as_the_recording_says() {
+        let (header, runs) = recording();
+        assert_eq!(header.scenario, "ray-budgets");
+        assert_eq!(header.baseline, "det-886e0886-linux-x64");
+        // The recording's clock is the one the replay drives, at the step it names.
+        assert_eq!(header.frequency, CLOCK_FREQUENCY, "the recording's clock");
+        assert!(header.step > 0);
+        // The clip the recording's clip cases pin, against the port's constants.
+        assert_eq!(
+            bits(header.clip_margin),
+            bits(crate::camera_ray::RAY_CLIP_MARGIN)
+        );
+        assert_eq!(
+            bits(header.clip_min_z),
+            bits(crate::camera_ray::RAY_CLIP_MIN_Z)
+        );
+        assert_eq!(
+            bits(header.clip_max_z),
+            bits(crate::camera_ray::RAY_CLIP_MAX_Z)
+        );
+
+        for run in &runs {
+            let physics = scene(&header, run);
+            let quiet = Counters {
+                raycasts: 0,
+                refused: 0,
+                cut_short: 0,
+                ticks: 0,
+                max_heartbeat_ticks: 0,
+                script: [0; 4],
+                simulator: [0; 4],
+                ms_total_bits: 0,
+                max_ms_bits: 0,
+            };
+            assert_counters(
+                &quiet,
+                &physics.ray_budget_report().expect("report"),
+                &format!("{} start", run.name),
+            );
+            for recorded in &run.casts {
+                let (status, hits, spent, message) = cast_one(&physics, recorded);
+                if recorded.status == "nocast" {
+                    // The module answered before the backend — a clip that leaves no
+                    // part of the ray in the region, a kind the caller did not ask
+                    // for — so the port answers Ok having read no clock and charged
+                    // nothing, and the counters after it are the ones before it.
+                    assert_eq!(spent, 0, "{}: a cast that ran was charged", recorded.name);
+                    assert_eq!(RayCastStatus::Ok, status, "{}: status", recorded.name);
+                } else {
+                    assert_eq!(
+                        recorded.status,
+                        status_name(status),
+                        "{}: status",
+                        recorded.name
+                    );
+                }
+                assert_eq!(
+                    recorded.message.as_deref(),
+                    message.as_deref(),
+                    "{}: message",
+                    recorded.name
+                );
+                assert_eq!(
+                    recorded.hits.len(),
+                    hits.len(),
+                    "{}: hit count",
+                    recorded.name
+                );
+                for (want, got) in recorded.hits.iter().zip(&hits) {
+                    assert_eq!(want.id, got.id, "{}: consumer id", recorded.name);
+                    for axis in 0..3 {
+                        assert_eq!(
+                            bits(want.position[axis]),
+                            bits(got.position[axis]),
+                            "{}: pos",
+                            recorded.name
+                        );
+                        assert_eq!(
+                            bits(want.normal[axis]),
+                            bits(got.normal[axis]),
+                            "{}: normal",
+                            recorded.name
+                        );
+                    }
+                    assert_eq!(
+                        bits(want.depth),
+                        bits(got.depth),
+                        "{}: depth",
+                        recorded.name
+                    );
+                }
+                assert_eq!(recorded.charged, spent, "{}: charged ticks", recorded.name);
+                assert_counters(
+                    &recorded.counters,
+                    &physics.ray_budget_report().expect("report"),
+                    &recorded.name,
+                );
+            }
+            let end = run.end.expect("the run's counters");
+            assert_counters(
+                &end,
+                &physics.ray_budget_report().expect("report"),
+                &format!("{} end", run.name),
+            );
+        }
+    }
+
+    /// What the recording carries, case by case: the row's eight behaviours, and
+    /// the two budgets drawn apart. A cast that answers nothing for the wrong
+    /// reason would pass the comparison above, so the cases that must differ do.
+    #[test]
+    fn the_recording_carries_every_behaviour_the_row_names() {
+        let (header, runs) = recording();
+        // A hit and a miss, on the script's entry.
+        assert_eq!(ids(cast(&runs, "default", "hit")), vec![7601, 7602]);
+        assert!(cast(&runs, "default", "miss").hits.is_empty());
+        // The same two on the simulator's entry, charged to the other budget.
+        assert_eq!(
+            ids(cast(&runs, "default", "filtered")),
+            vec![7601, 7602],
+            "the filtered entry answers the same hits"
+        );
+        // Start inside: the prim the ray starts in is not hit, and what lies beyond
+        // it is, on both entries; the control from outside finds both.
+        assert_eq!(
+            ids(cast(&runs, "default", "inside-script")),
+            vec![7604],
+            "a cast that starts inside a prim does not hit it"
+        );
+        assert_eq!(ids(cast(&runs, "default", "inside-filtered")), vec![7604]);
+        assert_eq!(
+            ids(cast(&runs, "default", "outside-filtered")),
+            vec![7603, 7604],
+            "the control from outside hits the prim"
+        );
+        // The backface flag, on an actor ray: back faces count unless the caller
+        // asks to cull them, so a ray that starts inside the part hits the face it
+        // leaves by with the flag clear and nothing with it set.
+        let backfaces = cast(&runs, "default", "actor-inside-backfaces");
+        assert_eq!(ids(backfaces), vec![7601], "the face it leaves by");
+        assert!(
+            cast(&runs, "default", "actor-inside-cull").hits.is_empty(),
+            "culled, the same ray finds nothing"
+        );
+        assert_eq!(
+            ids(cast(&runs, "default", "actor-outside")),
+            vec![7601],
+            "from outside, the near face"
+        );
+        // A kind the cast does not ask for answers nothing and casts nothing.
+        let kind = cast(&runs, "default", "actor-kind");
+        assert!(kind.hits.is_empty());
+        assert_eq!(
+            kind.counters,
+            before(&runs, "actor-kind").counters,
+            "no cast ran"
+        );
+        // Clipping: a box past the region's 256 m edge but inside the 8 m margin is
+        // struck, one past the margin is not, and a ray that starts outside the
+        // widened box and points away from it is not cast at all.
+        assert_eq!(ids(cast(&runs, "default", "clip-in")), vec![7605]);
+        assert!(cast(&runs, "default", "clip-out").hits.is_empty());
+        let away = cast(&runs, "default", "clip-away");
+        assert!(away.hits.is_empty());
+        assert_eq!(
+            away.counters,
+            before(&runs, "clip-away").counters,
+            "a clipped-away cast reaches no budget"
+        );
+        // The same body at the same point collapses to one hit; two bodies at one
+        // point answer two, at one point.
+        let boxes = cast(&runs, "default", "coincident-boxes");
+        assert_eq!(boxes.hits.len(), 2, "two bodies, two hits");
+        assert_eq!(boxes.hits[0].position, boxes.hits[1].position);
+        assert_eq!(boxes.hits[0].depth, boxes.hits[1].depth);
+        assert_ne!(boxes.hits[0].id, boxes.hits[1].id);
+        // The same body at the same point, on the ground: a ray straight down
+        // through a heightfield vertex answers the one hit ClosestHits keeps, and
+        // is charged one reading more per triangle it met than the control at a
+        // cell centre, which meets one. Both go down a column no box stands in.
+        let vertex = cast(&runs, "default", "coincident-terrain");
+        let centre = cast(&runs, "default", "terrain-centre");
+        assert_eq!(ids(vertex), vec![0], "the terrain's consumer id is 0");
+        assert_eq!(ids(centre), vec![0]);
+        assert_eq!(
+            centre.charged,
+            2 * header.step,
+            "the cast's reading and the one hit's"
+        );
+        assert!(
+            vertex.charged > centre.charged,
+            "the triangles it collapses each read the clock"
+        );
+
+        // An empty script budget: the entry throws, cut short first and then
+        // refused, and the simulator's budget still answers in the same heartbeat.
+        let script = cast(&runs, "script-spent", "script-first");
+        assert_eq!(script.status, "cutshort");
+        assert!(script.hits.is_empty());
+        assert_eq!(
+            script.message.as_deref(),
+            Some(
+                "ray cast cut short: it ran past the region's ray cast time or the hits one cast may test"
+            )
+        );
+        for name in ["script-second", "script-third"] {
+            let refused = cast(&runs, "script-spent", name);
+            assert_eq!(refused.status, "refused", "{name}");
+            assert_eq!(refused.charged, 0, "{name} is not charged");
+            assert_eq!(refused.moved, 0, "{name} does not read the clock");
+            assert_eq!(
+                refused.message.as_deref(),
+                Some("ray cast refused: the region has spent its ray cast time for this frame")
+            );
+        }
+        assert!(
+            !cast(&runs, "script-spent", "filtered-first")
+                .hits
+                .is_empty(),
+            "the script's budget spent, the simulator's still hits"
+        );
+        assert_eq!(cast(&runs, "script-spent", "filtered-second").status, "ok");
+
+        // The mirror: an empty simulator budget answers no hits and no exception.
+        let sim_first = cast(&runs, "simulator-spent", "filtered-first");
+        assert_eq!(sim_first.status, "cutshort");
+        assert!(sim_first.hits.is_empty());
+        assert_eq!(sim_first.message, None, "the entry cannot be told");
+        assert_eq!(
+            cast(&runs, "simulator-spent", "filtered-second").status,
+            "refused"
+        );
+        assert!(
+            !cast(&runs, "simulator-spent", "script-first")
+                .hits
+                .is_empty(),
+            "the simulator's budget spent, the script's still hits"
+        );
+        assert_eq!(cast(&runs, "simulator-spent", "script-second").status, "ok");
+    }
+
+    /// A cast that ran was charged the clock time from its first reading to its
+    /// last, and the recording's own invariant is that every reading but the last
+    /// moved the clock inside it (`RayCastAndPushLimitTests.cs` 512-533). A cast
+    /// that did not run, or that was refused, moved it not at all.
+    #[test]
+    fn the_recorded_charges_are_the_readings_the_clock_made() {
+        let (header, runs) = recording();
+        for run in &runs {
+            for recorded in &run.casts {
+                if recorded.status == "nocast" || recorded.status == "refused" {
+                    assert_eq!(recorded.moved, 0, "{}: moved", recorded.name);
+                    assert_eq!(recorded.charged, 0, "{}: charged", recorded.name);
+                } else {
+                    assert_eq!(
+                        recorded.charged + header.step,
+                        recorded.moved,
+                        "{}: the last reading is the charge's own",
+                        recorded.name
+                    );
+                }
+            }
+        }
+    }
+}

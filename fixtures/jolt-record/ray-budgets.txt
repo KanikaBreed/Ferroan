@@ -1,0 +1,129 @@
+format 1
+scenario ray-budgets
+baseline det-886e0886-linux-x64
+source JoltScene.cs 2243-2337 2411-2413 2415-2478 JoltPhysicsBackend.RayCasts.cs 60-155 172-380 RayCastTimeExceededException.cs 18-29
+clock step 250 frequency 1000000
+clip margin 8 min_z -128 max_z 10000
+terrain 41C80000
+run default script_ms 447A0000 simulator_ms 447A0000
+shape 7601 size 40800000 40800000 3F800000 pos 42810000 42810000 42200000 physical 0
+shape 7602 size 3F800000 3F800000 3F800000 pos 42990000 42810000 42200000 physical 0
+shape 7603 size 40800000 40800000 40800000 pos 42C10000 42810000 41E00000 physical 0
+shape 7604 size 3F800000 3F800000 3F800000 pos 42D90000 42810000 41E00000 physical 0
+shape 7607 size 3F800000 3F800000 3F800000 pos 43008000 43488000 42200000 physical 0
+shape 7608 size 3F800000 3F800000 3F800000 pos 43008000 43488000 42200000 physical 0
+shape 7605 size 40000000 40000000 40000000 pos 43830000 42810000 42200000 physical 0
+shape 7606 size 40000000 40000000 40000000 pos 43860000 43668000 42200000 physical 0
+cast hit entry script origin 424A0000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 0000 status ok hits 2 charged 750 moved 1000
+hit hit id 7601 pos 427A0000 42810000 42200000 normal BF800000 00000000 00000000 depth 41400001
+hit hit id 7602 pos 42980000 42810000 42200000 normal BF800000 00000000 00000000 depth 41CC0000
+counters hit raycasts 1 refused 0 cutshort 0 ticks 750 max_heartbeat_ticks 750 script 1 0 0 750 simulator 0 0 0 0 ms_total 3FE8000000000000 max_ms 3FE8000000000000
+
+cast miss entry script origin 424A0000 43668000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 0000 status ok hits 0 charged 250 moved 500
+counters miss raycasts 2 refused 0 cutshort 0 ticks 1000 max_heartbeat_ticks 1000 script 2 0 0 1000 simulator 0 0 0 0 ms_total 3FF0000000000000 max_ms 3FF0000000000000
+
+cast filtered entry filtered origin 424A0000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 401E status ok hits 2 charged 750 moved 1000
+hit filtered id 7601 pos 427A0000 42810000 42200000 normal BF800000 00000000 00000000 depth 41400001
+hit filtered id 7602 pos 42980000 42810000 42200000 normal BF800000 00000000 00000000 depth 41CC0000
+counters filtered raycasts 3 refused 0 cutshort 0 ticks 1750 max_heartbeat_ticks 1750 script 2 0 0 1000 simulator 1 0 0 750 ms_total 3FFC000000000000 max_ms 3FFC000000000000
+
+cast inside-script entry script origin 42C10000 42810000 41E00000 dir 3F800000 00000000 00000000 len 41A00000 count 4 flags 0000 status ok hits 1 charged 500 moved 750
+hit inside-script id 7604 pos 42D80000 42810000 41E00000 normal BF800000 00000000 00000000 depth 41380000
+counters inside-script raycasts 4 refused 0 cutshort 0 ticks 2250 max_heartbeat_ticks 2250 script 3 0 0 1500 simulator 1 0 0 750 ms_total 4002000000000000 max_ms 4002000000000000
+
+cast inside-filtered entry filtered origin 42C10000 42810000 41E00000 dir 3F800000 00000000 00000000 len 41A00000 count 4 flags 401E status ok hits 1 charged 500 moved 750
+hit inside-filtered id 7604 pos 42D80000 42810000 41E00000 normal BF800000 00000000 00000000 depth 41380000
+counters inside-filtered raycasts 5 refused 0 cutshort 0 ticks 2750 max_heartbeat_ticks 2750 script 3 0 0 1500 simulator 2 0 0 1250 ms_total 4006000000000000 max_ms 4006000000000000
+
+cast outside-filtered entry filtered origin 42B10000 42810000 41E00000 dir 3F800000 00000000 00000000 len 41C80000 count 4 flags 401E status ok hits 2 charged 750 moved 1000
+hit outside-filtered id 7603 pos 42BD0000 42810000 41E00000 normal BF800000 00000000 00000000 depth 40C00000
+hit outside-filtered id 7604 pos 42D80000 42810000 41E00000 normal BF800000 00000000 00000000 depth 419C0000
+counters outside-filtered raycasts 6 refused 0 cutshort 0 ticks 3500 max_heartbeat_ticks 3500 script 3 0 0 1500 simulator 3 0 0 2000 ms_total 400C000000000000 max_ms 400C000000000000
+
+cast actor-outside entry actor local 7601 origin 424A0000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 4008 status ok hits 1 charged 750 moved 1000
+hit actor-outside id 7601 pos 427A0000 42810000 42200000 normal BF800000 00000000 00000000 depth 41400001
+counters actor-outside raycasts 7 refused 0 cutshort 0 ticks 4250 max_heartbeat_ticks 4250 script 3 0 0 1500 simulator 4 0 0 2750 ms_total 4011000000000000 max_ms 4011000000000000
+
+cast actor-inside-cull entry actor local 7601 origin 42810000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 4008 status ok hits 0 charged 500 moved 750
+counters actor-inside-cull raycasts 8 refused 0 cutshort 0 ticks 4750 max_heartbeat_ticks 4750 script 3 0 0 1500 simulator 5 0 0 3250 ms_total 4013000000000000 max_ms 4013000000000000
+
+cast actor-inside-backfaces entry actor local 7601 origin 42810000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 0008 status ok hits 1 charged 1000 moved 1250
+hit actor-inside-backfaces id 7601 pos 42850000 42810000 42200000 normal 3F800000 00000000 00000000 depth 40000000
+counters actor-inside-backfaces raycasts 9 refused 0 cutshort 0 ticks 5750 max_heartbeat_ticks 5750 script 3 0 0 1500 simulator 6 0 0 4250 ms_total 4017000000000000 max_ms 4017000000000000
+
+cast actor-kind entry actor local 7601 origin 424A0000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 4010 status nocast hits 0 charged 0 moved 0
+counters actor-kind raycasts 9 refused 0 cutshort 0 ticks 5750 max_heartbeat_ticks 5750 script 3 0 0 1500 simulator 6 0 0 4250 ms_total 4017000000000000 max_ms 4017000000000000
+
+cast clip-in entry script origin 43480000 42810000 42200000 dir 3F800000 00000000 00000000 len 43FA0000 count 4 flags 0000 status ok hits 1 charged 500 moved 750
+hit clip-in id 7605 pos 43828000 42810000 42200000 normal BF800000 00000000 00000000 depth 42740000
+counters clip-in raycasts 10 refused 0 cutshort 0 ticks 6250 max_heartbeat_ticks 6250 script 4 0 0 2000 simulator 6 0 0 4250 ms_total 4019000000000000 max_ms 4019000000000000
+
+cast clip-out entry script origin 43480000 43668000 42200000 dir 3F800000 00000000 00000000 len 43FA0000 count 4 flags 0000 status ok hits 0 charged 250 moved 500
+counters clip-out raycasts 11 refused 0 cutshort 0 ticks 6500 max_heartbeat_ticks 6500 script 5 0 0 2250 simulator 6 0 0 4250 ms_total 401A000000000000 max_ms 401A000000000000
+
+cast clip-away entry script origin 43960000 42810000 42200000 dir 3F800000 00000000 00000000 len 41200000 count 4 flags 0000 status nocast hits 0 charged 0 moved 0
+counters clip-away raycasts 11 refused 0 cutshort 0 ticks 6500 max_heartbeat_ticks 6500 script 5 0 0 2250 simulator 6 0 0 4250 ms_total 401A000000000000 max_ms 401A000000000000
+
+cast coincident-boxes entry script origin 42C90000 43488000 42200000 dir 3F800000 00000000 00000000 len 42700000 count 4 flags 0000 status ok hits 2 charged 750 moved 1000
+hit coincident-boxes id 7608 pos 43000000 43488000 42200000 normal BF800000 00000000 00000000 depth 41DC0000
+hit coincident-boxes id 7607 pos 43000000 43488000 42200000 normal BF800000 00000000 00000000 depth 41DC0000
+counters coincident-boxes raycasts 12 refused 0 cutshort 0 ticks 7250 max_heartbeat_ticks 7250 script 6 0 0 3000 simulator 6 0 0 4250 ms_total 401D000000000000 max_ms 401D000000000000
+
+cast coincident-terrain entry script origin 42800000 43000000 42700000 dir 00000000 00000000 BF800000 len 42700000 count 4 flags 0000 status ok hits 1 charged 750 moved 1000
+hit coincident-terrain id 0 pos 42800000 43000000 41C80004 normal 00000000 33800001 3F800000 depth 420BFFFE
+counters coincident-terrain raycasts 13 refused 0 cutshort 0 ticks 8000 max_heartbeat_ticks 8000 script 7 0 0 3750 simulator 6 0 0 4250 ms_total 4020000000000000 max_ms 4020000000000000
+
+cast terrain-centre entry script origin 42810000 43008000 42700000 dir 00000000 00000000 BF800000 len 42700000 count 4 flags 0000 status ok hits 1 charged 500 moved 750
+hit terrain-centre id 0 pos 42810000 43008000 41C80004 normal 00000000 33800001 3F800000 depth 420BFFFE
+counters terrain-centre raycasts 14 refused 0 cutshort 0 ticks 8500 max_heartbeat_ticks 8500 script 8 0 0 4250 simulator 6 0 0 4250 ms_total 4021000000000000 max_ms 4021000000000000
+
+counters default end raycasts 14 refused 0 cutshort 0 ticks 8500 max_heartbeat_ticks 8500 script 8 0 0 4250 simulator 6 0 0 4250 ms_total 4021000000000000 max_ms 4021000000000000
+run script-spent script_ms 3DCCCCCD simulator_ms 447A0000
+shape 7621 size 3F000000 3F000000 3F000000 pos 41A00000 43000000 41D00000 physical 0
+shape 7622 size 3F000000 3F000000 3F000000 pos 41A80000 43000000 41D00000 physical 0
+shape 7623 size 3F000000 3F000000 3F000000 pos 41B00000 43000000 41D00000 physical 0
+cast script-first entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status cutshort hits 0 charged 500 moved 750 message "ray cast cut short: it ran past the region's ray cast time or the hits one cast may test"
+counters script-first raycasts 1 refused 0 cutshort 1 ticks 500 max_heartbeat_ticks 500 script 1 0 1 500 simulator 0 0 0 0 ms_total 3FE0000000000000 max_ms 3FE0000000000000
+
+cast script-second entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status refused hits 0 charged 0 moved 0 message "ray cast refused: the region has spent its ray cast time for this frame"
+counters script-second raycasts 2 refused 1 cutshort 1 ticks 500 max_heartbeat_ticks 500 script 2 1 1 500 simulator 0 0 0 0 ms_total 3FE0000000000000 max_ms 3FE0000000000000
+
+cast script-third entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status refused hits 0 charged 0 moved 0 message "ray cast refused: the region has spent its ray cast time for this frame"
+counters script-third raycasts 3 refused 2 cutshort 1 ticks 500 max_heartbeat_ticks 500 script 3 2 1 500 simulator 0 0 0 0 ms_total 3FE0000000000000 max_ms 3FE0000000000000
+
+cast filtered-first entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status ok hits 3 charged 1000 moved 1250
+hit filtered-first id 7621 pos 419E0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 411C0000
+hit filtered-first id 7622 pos 41A60000 43000000 41D00000 normal BF800000 00000000 00000000 depth 412C0000
+hit filtered-first id 7623 pos 41AE0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 413C0000
+counters filtered-first raycasts 4 refused 2 cutshort 1 ticks 1500 max_heartbeat_ticks 1500 script 3 2 1 500 simulator 1 0 0 1000 ms_total 3FF8000000000000 max_ms 3FF8000000000000
+
+cast filtered-second entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status ok hits 3 charged 1000 moved 1250
+hit filtered-second id 7621 pos 419E0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 411C0000
+hit filtered-second id 7622 pos 41A60000 43000000 41D00000 normal BF800000 00000000 00000000 depth 412C0000
+hit filtered-second id 7623 pos 41AE0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 413C0000
+counters filtered-second raycasts 5 refused 2 cutshort 1 ticks 2500 max_heartbeat_ticks 2500 script 3 2 1 500 simulator 2 0 0 2000 ms_total 4004000000000000 max_ms 4004000000000000
+
+counters script-spent end raycasts 5 refused 2 cutshort 1 ticks 2500 max_heartbeat_ticks 2500 script 3 2 1 500 simulator 2 0 0 2000 ms_total 4004000000000000 max_ms 4004000000000000
+run simulator-spent script_ms 447A0000 simulator_ms 3DCCCCCD
+shape 7621 size 3F000000 3F000000 3F000000 pos 41A00000 43000000 41D00000 physical 0
+shape 7622 size 3F000000 3F000000 3F000000 pos 41A80000 43000000 41D00000 physical 0
+shape 7623 size 3F000000 3F000000 3F000000 pos 41B00000 43000000 41D00000 physical 0
+cast filtered-first entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status cutshort hits 0 charged 500 moved 750
+counters filtered-first raycasts 1 refused 0 cutshort 1 ticks 500 max_heartbeat_ticks 500 script 0 0 0 0 simulator 1 0 1 500 ms_total 3FE0000000000000 max_ms 3FE0000000000000
+
+cast filtered-second entry filtered origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 401E status refused hits 0 charged 0 moved 0
+counters filtered-second raycasts 2 refused 1 cutshort 1 ticks 500 max_heartbeat_ticks 500 script 0 0 0 0 simulator 2 1 1 500 ms_total 3FE0000000000000 max_ms 3FE0000000000000
+
+cast script-first entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status ok hits 3 charged 1000 moved 1250
+hit script-first id 7621 pos 419E0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 411C0000
+hit script-first id 7622 pos 41A60000 43000000 41D00000 normal BF800000 00000000 00000000 depth 412C0000
+hit script-first id 7623 pos 41AE0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 413C0000
+counters script-first raycasts 3 refused 1 cutshort 1 ticks 1500 max_heartbeat_ticks 1500 script 1 0 0 1000 simulator 2 1 1 500 ms_total 3FF8000000000000 max_ms 3FF8000000000000
+
+cast script-second entry script origin 41200000 43000000 41D00000 dir 3F800000 00000000 00000000 len 43960000 count 16 flags 0000 status ok hits 3 charged 1000 moved 1250
+hit script-second id 7621 pos 419E0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 411C0000
+hit script-second id 7622 pos 41A60000 43000000 41D00000 normal BF800000 00000000 00000000 depth 412C0000
+hit script-second id 7623 pos 41AE0000 43000000 41D00000 normal BF800000 00000000 00000000 depth 413C0000
+counters script-second raycasts 4 refused 1 cutshort 1 ticks 2500 max_heartbeat_ticks 2500 script 2 0 0 2000 simulator 2 1 1 500 ms_total 4004000000000000 max_ms 4004000000000000
+
+counters simulator-spent end raycasts 4 refused 1 cutshort 1 ticks 2500 max_heartbeat_ticks 2500 script 2 0 0 2000 simulator 2 1 1 500 ms_total 4004000000000000 max_ms 4004000000000000

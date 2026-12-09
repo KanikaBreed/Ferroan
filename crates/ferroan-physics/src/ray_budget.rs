@@ -482,20 +482,27 @@ impl RayBudgets {
     }
 }
 
+/// A clock a test drives, shared by the tests in this module and by the replay
+/// of the P3.17b recording, which names its step and its frequency in the
+/// fixture.
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) mod test_clock {
+    use super::RayClock;
+
+    /// `StepClock.TimestampFrequency` (`RayCastAndPushLimitTests.cs` 465): the
+    /// clock counts microseconds, so a tick is one millionth of a second.
+    pub(crate) const FREQUENCY: i64 = 1_000_000;
 
     /// The pin's own test clock (`RayCastAndPushLimitTests.cs` 462–469): it
     /// counts microseconds and moves on by `step` every time it is read, so what
     /// a cast costs is how often the cast path reads it.
-    pub(super) struct StepClock {
+    pub(crate) struct StepClock {
         now: std::sync::atomic::AtomicI64,
         step: std::sync::atomic::AtomicI64,
     }
 
     impl StepClock {
-        pub(super) fn new(step: i64) -> Self {
+        pub(crate) fn new(step: i64) -> Self {
             Self {
                 now: std::sync::atomic::AtomicI64::new(0),
                 step: std::sync::atomic::AtomicI64::new(step),
@@ -503,7 +510,7 @@ mod tests {
         }
 
         /// `StepClock.Now`: the readings taken so far, without moving on.
-        pub(super) fn readings(&self) -> i64 {
+        pub(crate) fn readings(&self) -> i64 {
             self.now.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
@@ -519,9 +526,15 @@ mod tests {
         }
 
         fn frequency(&self) -> i64 {
-            1_000_000
+            FREQUENCY
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_clock::StepClock;
+    use super::*;
 
     fn config(script_ms: f32, simulator_ms: f32) -> RayBudgetConfig {
         RayBudgetConfig {
