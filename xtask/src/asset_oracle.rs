@@ -716,25 +716,38 @@ fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCo
     Ok((dll, revision))
 }
 
-/// The verdict of a cross-read child. `cargo test <filter>` exits 0 when the
-/// filter matches nothing, and a cross-read test skips when its environment
-/// variable is missing, so the exit status alone would let a renamed module or
-/// test print SUCCESS without comparing one row against the pinned plugin. The
-/// verdict is the harness having reported exactly the one test as passed.
+/// Why a cross-read child's output is not a verdict, or `None` when the harness
+/// reported exactly the one test as passed.
+///
+/// `cargo test <filter>` exits 0 when the filter matches nothing, and a
+/// cross-read test skips when its environment variable is missing, so the exit
+/// status alone would let a renamed module or test print SUCCESS without
+/// comparing one row against the pinned plugin. The second case is the one that
+/// matters: a child that ran, found nothing to run, and still exited 0.
+fn cross_read_verdict_reason(succeeded: bool, text: &str) -> Option<&'static str> {
+    if !succeeded {
+        return Some("the cross-read child failed");
+    }
+    if !text.contains("test result: ok. 1 passed") {
+        return Some("the cross-read did not run; the harness did not report one passed test");
+    }
+    None
+}
+
+/// The verdict of a cross-read child: it prints the child's output and then
+/// answers from [`cross_read_verdict_reason`].
 fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
     let errors = String::from_utf8_lossy(&output.stderr);
     eprint!("{errors}");
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     print!("{text}");
-    if !output.status.success() {
-        eprintln!("{label}: cross-read exited with {}", output.status);
-        return ExitCode::FAILURE;
+    match cross_read_verdict_reason(output.status.success(), &text) {
+        None => ExitCode::SUCCESS,
+        Some(reason) => {
+            eprintln!("{label}: {reason} (status {})", output.status);
+            ExitCode::FAILURE
+        }
     }
-    if !text.contains("test result: ok. 1 passed") {
-        eprintln!("{label}: the cross-read did not run; the harness reported no passed test");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
 }
 
 fn run_plugin_cross(
@@ -1080,6 +1093,39 @@ mod tests {
         assert_eq!(
             pinned_revision(markdown).unwrap(),
             "713857f10b8e91a639a967d4354a4682b080793c"
+        );
+    }
+
+    /// Every cross-read task takes its verdict from `cross_read_verdict`, which
+    /// decides here. A child that exits 0 having run nothing is not a verdict,
+    /// and neither is one that failed, so both branches have a case. Dropping
+    /// the exit-status branch, or the count check, or widening the count check
+    /// to "at least one passed", fails this; a manually renamed filter is no
+    /// longer the only thing that proves the guard.
+    #[test]
+    fn the_cross_read_verdict_needs_the_one_test_reported_passed() {
+        const DID_NOT_RUN: &str =
+            "the cross-read did not run; the harness did not report one passed test";
+        const RAN: &str =
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 197 filtered out";
+        const RAN_NONE: &str =
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out";
+        const RAN_TWO: &str =
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 196 filtered out";
+        const FAILED: &str = "test result: FAILED. 0 passed; 1 failed; 197 filtered out";
+
+        assert_eq!(cross_read_verdict_reason(true, RAN), None);
+        assert_eq!(cross_read_verdict_reason(true, RAN_NONE), Some(DID_NOT_RUN));
+        assert_eq!(
+            cross_read_verdict_reason(true, RAN_TWO),
+            Some(DID_NOT_RUN),
+            "two tests matched, so the filter is not the one this task means"
+        );
+        assert_eq!(cross_read_verdict_reason(true, FAILED), Some(DID_NOT_RUN));
+        assert_eq!(cross_read_verdict_reason(true, ""), Some(DID_NOT_RUN));
+        assert_eq!(
+            cross_read_verdict_reason(false, RAN),
+            Some("the cross-read child failed")
         );
     }
 }
