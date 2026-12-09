@@ -407,7 +407,10 @@ fn drop_recording_keeps_the_pinned_structure() {
             .map(str::to_owned)
             .collect();
         assert_eq!(words[5], user, "the sibling ray's body at {phase}");
-        assert_eq!(words[6], struck, "the sibling ray's struck child at {phase}");
+        assert_eq!(
+            words[6], struck,
+            "the sibling ray's struck child at {phase}"
+        );
     }
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {

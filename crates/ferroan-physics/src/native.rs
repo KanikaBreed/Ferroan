@@ -13731,7 +13731,9 @@ mod tests {
                 .map(|hit| (hit.child_user_data, hit.distance))
                 .collect::<Vec<_>>()
         );
-        let first = after.first().expect("the rebuilt compound answered nothing");
+        let first = after
+            .first()
+            .expect("the rebuilt compound answered nothing");
         assert!(
             after.iter().all(|hit| hit.body == first.body),
             "the rebuilt compound is not one body: {:?}",
@@ -13837,6 +13839,17 @@ mod tests {
         let shrunk = fixture.find("link", "shrunk", "root").expect("a read");
         assert_ne!(shrunk.handle, root, "the compound was not rebuilt");
         let gone = physics.scene_contacts().expect("contacts");
+        // Both sides of the disappearance, as the lone case carries them. The
+        // recording reads this linkset touching from `shrunk` on — a body Jolt
+        // has just created does not collide until the step after it — so the
+        // scene must name the body that is there now; without that, the
+        // negative assertion below would pass on an empty set and prove nothing
+        // about the old body's manifolds.
+        assert!(
+            gone.iter()
+                .any(|report| report.a == shrunk.handle || report.b == shrunk.handle),
+            "the scene reported no contact for the rebuilt compound, so the old body's absence proves nothing: {gone:?}"
+        );
         assert!(
             !gone
                 .iter()
@@ -13974,7 +13987,9 @@ mod tests {
 
         // The root's own size change: `RecookLinkedShape` on the root's shape and
         // a rebuild of the compound it holds, which replaces the root's body.
-        let resized = fixture.part("linkroot", "resize").expect("the resize input");
+        let resized = fixture
+            .part("linkroot", "resize")
+            .expect("the resize input");
         assert_eq!(
             physics.recook_scene_prims(vec![resized]).expect("recook"),
             1,
@@ -13987,7 +14002,10 @@ mod tests {
             .find("linkroot", "shrunk", "root")
             .expect("a read")
             .handle;
-        assert_ne!(shrunk, root, "the root's size change did not rebuild the compound");
+        assert_ne!(
+            shrunk, root,
+            "the root's size change did not rebuild the compound"
+        );
         // No contact assertion here, and the recording's watch log is empty for
         // the same reason: this linkset is weightless and rests exactly on the
         // terrain, and the root's resize lifts its bottom off it, so nothing was
@@ -14000,7 +14018,9 @@ mod tests {
         // The root's own shape change, which replaces its cells: the recording's
         // middle ray closes on the cut box and its notch ray misses down the wedge
         // it removes, and `compare_resize_rays` compares both spans above.
-        let reshaped = fixture.part("linkroot", "reshape").expect("the reshape input");
+        let reshaped = fixture
+            .part("linkroot", "reshape")
+            .expect("the reshape input");
         assert_eq!(
             physics.recook_scene_prims(vec![reshaped]).expect("recook"),
             1,
@@ -14039,8 +14059,14 @@ mod tests {
         // the east one — the part that is never edited — is named as its struck
         // child on the one body that answers. No hit names a part the linkset
         // does not hold.
-        let east = fixture.part("linkroot", "east").expect("the east child").local;
-        let west = fixture.part("linkroot", "west").expect("the west child").local;
+        let east = fixture
+            .part("linkroot", "east")
+            .expect("the east child")
+            .local;
+        let west = fixture
+            .part("linkroot", "west")
+            .expect("the west child")
+            .local;
         let own = fixture.part("linkroot", "root").expect("the root").local;
         let mut named: Vec<u32> = fixture
             .rays("linkroot", "notched")
