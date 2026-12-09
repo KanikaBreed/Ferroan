@@ -32,7 +32,7 @@
 // what the pin ships, and `tools/friends-oracle` records their answers for the
 // cases the friends and mute-list handlers reach.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The .NET text rules the Robust service handlers reach, in one place.
 //!

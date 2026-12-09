@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One suite of the friends and mute-list observations. The arguments name the
 // suite, the backend mode, the action, the pin, the loopback port and the
