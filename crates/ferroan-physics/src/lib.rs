@@ -101,6 +101,7 @@ mod jolt_config;
 #[cfg(test)]
 mod keyframed;
 mod live_flags;
+mod materials;
 mod mesh;
 mod mesh_cache;
 #[allow(unsafe_code)]

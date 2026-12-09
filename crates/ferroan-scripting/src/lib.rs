@@ -117,6 +117,7 @@ mod number;
 mod object;
 mod ossl_gate;
 mod permissions;
+mod routing;
 mod slots;
 mod snapshot;
 mod stats;
@@ -147,6 +148,11 @@ pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_head
 pub use ossl_gate::{
     CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+};
+pub use routing::{
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
+    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
+    refuse_yengine_only_if, resolve_engine, yengine_only,
 };
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
