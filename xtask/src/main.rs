@@ -95,6 +95,11 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
+//! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -191,6 +196,7 @@ mod signal;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
+mod yengine_globals;
 mod yengine_tokens;
 mod yengine_values;
 
@@ -272,6 +278,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -533,6 +540,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["yengine-globals", "generate"] => yengine_globals::generate(),
+        ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
