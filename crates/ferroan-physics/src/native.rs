@@ -2340,8 +2340,7 @@ impl RegionScene {
         };
         // `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262). A profile
         // part is never a mesh asset.
-        let (cook, cook_kind) =
-            profile_cook(prim.physical, prim.convex, self.settings.two_sided_meshes);
+        let cook = profile_cook(prim.physical, prim.convex, self.settings.two_sided_meshes);
         let gravity_z = self.settings.gravity_z;
         let (friction, restitution) = prim.material();
         let _guard = system_lock();
@@ -2379,7 +2378,7 @@ impl RegionScene {
                         return Err(NativeError::Cook);
                     };
                     match ellipsoid::cook_profile(&profile, cook) {
-                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cook_kind),
+                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cooked.3),
                         None => (
                             cook_analytic(AnalyticKind::Box, size)?.0,
                             None,
@@ -2600,11 +2599,16 @@ impl RegionScene {
     ///
     /// `dynamics` is the caller's read of the part's material; `None` lets
     /// those fallbacks choose. A welded root is not applied: its body is the
-    /// compound, whose rebuild is P3.12b. A part that is not placed, or whose
-    /// flag did not change, is not applied either. Pin9 leaves a prim whose
-    /// new body could not be created bodyless; the scene drops the entry
-    /// instead, as the weld sync does for a failed compound rebuild, and the
-    /// next sync re-places it.
+    /// compound, whose rebuild is P3.12b. Neither is a root or a child whose
+    /// weld the next drain has not run yet — Pin9 has no pending-weld guard
+    /// either (`RecreateBody` 1196–1221 recreates a marked root's body and
+    /// `DrainDirtyLinksets` 2768–2784 then welds whatever is marked), and this
+    /// row refuses because the toggle would write the `weld` the rebuild reads
+    /// and take the part out of a compound it cannot rebuild. A part that is
+    /// not placed, or whose flag did not change, is not applied either. Pin9
+    /// leaves a prim whose new body could not be created bodyless; the scene
+    /// drops the entry instead, as the weld sync does for a failed compound
+    /// rebuild, and the next sync re-places it.
     pub(crate) fn set_prim_physical(
         &mut self,
         local: u32,
@@ -2621,6 +2625,20 @@ impl RegionScene {
                 return Ok(untouched());
             };
             if !held.children.is_empty() {
+                return Ok(untouched());
+            }
+            // A weld the drain has not run yet is the same compound one beat
+            // earlier, for this part as a root or as a child. The toggle below
+            // writes `held.weld`, which is what [`Self::rebuild`] reads to
+            // decide whether there is a compound to rebuild, so a toggle in
+            // this window would take the queued weld's part out of it for
+            // good: the root's rebuild returns early and the sync never marks
+            // it again, now that its `weld` is gone.
+            if self
+                .dirty_links
+                .iter()
+                .any(|entry| entry.root == local || entry.weld.contains(&local))
+            {
                 return Ok(untouched());
             }
             if held.prim.physical == physical {
@@ -2650,8 +2668,7 @@ impl RegionScene {
         };
         let (kind, size, _rotation, axis_correction) = cook_inputs(&stored_prim);
         let gravity_z = self.settings.gravity_z;
-        let (cook, cook_kind) =
-            profile_cook(physical, stored_prim.convex, self.settings.two_sided_meshes);
+        let cook = profile_cook(physical, stored_prim.convex, self.settings.two_sided_meshes);
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the old body and the old shape are each destroyed once —
@@ -2682,7 +2699,7 @@ impl RegionScene {
                         return Err(NativeError::Cook);
                     };
                     match ellipsoid::cook_profile(&profile, cook) {
-                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cook_kind),
+                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cooked.3),
                         None => (
                             cook_analytic(AnalyticKind::Box, size)?.0,
                             None,
@@ -4429,24 +4446,19 @@ unsafe fn cook_heightfield(
 /// `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262) for a profile
 /// part: a physical PRIM part is cooked as the cells of its shape
 /// (`CookPrimCells`), a physical CONVEX part as the one hull, and any other
-/// part as its triangle mesh. Returns the backend cook and the side's own
-/// kind. A profile part is never a mesh asset, so the hull-list path does
-/// not apply here.
-fn profile_cook(
-    physical: bool,
-    convex: bool,
-    two_sided: bool,
-) -> (ellipsoid::ProfileCook, PrimCookKind) {
+/// part as its triangle mesh. Returns the cook asked for; the kind the
+/// part's entry stores is what the cook made, which a cells cook that found
+/// no usable candidate reports as its one hull (`ellipsoid::cook_profile`).
+/// A profile part is never a mesh asset, so the hull-list path does not
+/// apply here.
+fn profile_cook(physical: bool, convex: bool, two_sided: bool) -> ellipsoid::ProfileCook {
     let shape_type = if convex { "convex" } else { "prim" };
     if crate::cook_select::use_hull_list(physical, shape_type) {
-        (ellipsoid::ProfileCook::Cells, PrimCookKind::Cells)
+        ellipsoid::ProfileCook::Cells
     } else if crate::cook_select::cook_as_hull(physical, shape_type, false, false) {
-        (ellipsoid::ProfileCook::Hull, PrimCookKind::Hull)
+        ellipsoid::ProfileCook::Hull
     } else {
-        (
-            ellipsoid::ProfileCook::Mesh { two_sided },
-            PrimCookKind::Mesh,
-        )
+        ellipsoid::ProfileCook::Mesh { two_sided }
     }
 }
 
@@ -12423,6 +12435,36 @@ mod tests {
                 .expect("state")
                 .is_some()
         );
+        // In that window neither end of the queued weld is toggled: the root's
+        // body is about to become the compound and the child's is about to join
+        // it, and a toggle here would write the `weld` the rebuild reads.
+        let pending_root = physics
+            .scene_prim_body_state(8101)
+            .expect("state")
+            .expect("the root is placed");
+        for local in [8101, 8102] {
+            let refused = physics
+                .set_scene_prim_physical(local, false, None)
+                .expect("toggle");
+            assert!(
+                !refused.applied,
+                "{local}: a queued weld is not toggled before the drain"
+            );
+            assert!(refused.state.is_none(), "{local}: nothing reports");
+            assert!(refused.carried.is_none(), "{local}: nothing carries");
+        }
+        assert_eq!(
+            physics.scene_prim_body_state(8101).expect("state"),
+            Some(pending_root),
+            "the refusal leaves the root's body alone"
+        );
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_some(),
+            "the refusal leaves the child placed"
+        );
         physics.heartbeat(f64::from(dt)).expect("heartbeat");
         // The drain has welded it: the child has left the table for the root's
         // compound, so its id places nothing and recreates nothing.
@@ -12668,5 +12710,171 @@ mod tests {
             (f32::from_bits(recorded) * 2.0).to_bits(),
             "the part's own density after an off toggle, which an entry that dropped it would answer at the default"
         );
+    }
+
+    /// A cells cook that won one cell answers the hull it fell back to, and
+    /// the entry says hull. `CookPrimCells` (`JoltScene.cs` 1898–1904) rejects
+    /// a one-cell set and keeps `hull(mesher)`, which weighs no mass volume,
+    /// so the kind the part stores is what the cook made and not what it asked
+    /// for. `hull-cells.txt`'s `box` case is that part at the pin: an uncut
+    /// square-profile box, 2×3×4 m, whose build won one cell of eight points
+    /// (`build winner … pieces 1 spans 1 cells 1`, `hull 0 points 8`,
+    /// `failed 0`). The toggle runs it both ways round — a physical box is
+    /// asked for its cells and answers the hull, a non-physical one is its
+    /// triangle mesh, and the second on-toggle is the hull again.
+    #[test]
+    fn the_toggle_reports_the_hull_a_one_cell_cook_falls_back_to() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/hull-cells.txt");
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        let mut inside = false;
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == "box";
+                continue;
+            }
+            if inside {
+                rows.push(line.split_whitespace().map(str::to_string).collect());
+            }
+        }
+        assert!(!rows.is_empty(), "the recording has no box case");
+        let row_of = |key: &str| -> Vec<String> {
+            rows.iter()
+                .find(|row| row.first().is_some_and(|word| word == key))
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} is missing from the box case"))
+        };
+        let value = |key: &str| -> String {
+            row_of(key)
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} has no value"))
+        };
+        // The facts this test rests on, read off the recording rather than
+        // assumed: the build succeeded and its winner is one cell, so the cells
+        // cook is refused and the hull is what the part becomes.
+        assert_eq!(value("failed"), "0", "the build succeeded");
+        assert_eq!(value("cells"), "1", "the box case won one cell");
+        let winner = rows
+            .iter()
+            .find(|row| {
+                row.first().is_some_and(|word| *word == "build")
+                    && row.get(1).is_some_and(|word| *word == "winner")
+            })
+            .unwrap_or_else(|| panic!("the box case records no winner"));
+        assert_eq!(
+            winner.last().map(String::as_str),
+            Some("1"),
+            "the winner's cell count is its last word: {winner:?}"
+        );
+        let words = row_of("size");
+        assert_eq!(words.len(), 4, "the recorded size is three words");
+        let size: [f32; 3] = words[1..]
+            .iter()
+            .map(|word| f32::from_bits(u32::from_str_radix(word, 16).expect("size bits")))
+            .collect::<Vec<f32>>()
+            .try_into()
+            .expect("three size words");
+        assert!(
+            size.iter().all(|side| *side > 0.0) && size.iter().all(|side| side.is_finite()),
+            "the recorded size {size:?} is a part the mesher can cook"
+        );
+        let number = |key: &str| -> u8 { value(key).parse().expect(key) };
+        let profile = ProfilePrim {
+            profile_begin: value("profile_begin").parse().expect("profile_begin"),
+            profile_end: value("profile_end").parse().expect("profile_end"),
+            path_begin: value("path_begin").parse().expect("path_begin"),
+            path_end: value("path_end").parse().expect("path_end"),
+            profile_curve: number("profile_curve"),
+            path_curve: number("path_curve"),
+            profile_hollow: value("hollow").parse().expect("hollow"),
+            path_scale_x: number("path_scale_x"),
+            path_scale_y: number("path_scale_y"),
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        };
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics =
+            crate::Physics::start_unbudgeted(&config, 1.0 / HEARTBEAT_HZ as f32).expect("thread");
+        let part = |physical: bool| crate::ScenePrim {
+            local: 8201,
+            shape: crate::ScenePrimShape::Profile(profile),
+            position: [128.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical,
+            convex: false,
+            dynamics: physical.then_some(PrimDynamics {
+                density: BODY_DEFAULT_DENSITY,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 8201,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![part(true)])
+                .expect("sync"),
+            1
+        );
+        let placed = physics
+            .scene_prim_body_state(8201)
+            .expect("state")
+            .expect("the box is placed");
+        assert_eq!(
+            placed.kind,
+            PrimCookKind::Hull,
+            "one cell is refused, so the part is the hull the cells cook fell back to"
+        );
+        assert_eq!(placed.hulls, 1, "the hull is one shape");
+        assert_eq!(
+            placed.mass_volume_bits, 0,
+            "a fallback weighs no mass volume, as `CookPrimCells` 1903–1904 leaves it"
+        );
+        assert_eq!(placed.motion, 2, "a physical part is dynamic");
+        assert_eq!(placed.layer, LAYER_DYNAMIC, "on the dynamic layer");
+        let off = physics
+            .set_scene_prim_physical(8201, false, None)
+            .expect("toggle");
+        assert!(off.applied, "the toggle is applied");
+        let off = off.state.expect("the new body reports");
+        assert_eq!(
+            off.kind,
+            PrimCookKind::Mesh,
+            "a non-physical part is its mesh"
+        );
+        assert_eq!(off.motion, 0, "static");
+        assert_eq!(off.layer, LAYER_STATIC, "on the static layer");
+        assert_eq!(
+            off.mass_volume_bits, 0,
+            "a mesh cook weighs no mass volume either"
+        );
+        let on = physics
+            .set_scene_prim_physical(8201, true, None)
+            .expect("toggle");
+        assert!(on.applied, "and back on");
+        let on = on.state.expect("the new body reports");
+        assert_eq!(
+            on.kind,
+            PrimCookKind::Hull,
+            "the second on-toggle re-cooks the same one-cell part to the same hull"
+        );
+        assert_eq!(on.hulls, 1, "still one shape");
+        assert_eq!(on.mass_volume_bits, 0, "still no mass volume");
+        assert_eq!(on.motion, 2, "dynamic");
     }
 }

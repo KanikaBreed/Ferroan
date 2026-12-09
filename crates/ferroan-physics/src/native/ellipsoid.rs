@@ -126,11 +126,14 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// not its `float` cast: every use in Pin9 casts where it casts. The third
 /// value is `HullCount` (`JoltPrim.cs` 266): the winning candidate's cell
 /// count for a cells cook, else 1, as `CookPrimShape`'s one-shape paths leave
-/// it.
+/// it. The fourth is the kind the winning cook made, not the kind asked
+/// for: `CookPrimShape`'s cells arm falls back to `hull(mesher)` when the
+/// split gives no usable candidate (`JoltScene.cs` 1262–1290), and that
+/// fallback's part is a hull.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
-) -> Option<(*mut JPH_Shape, Option<f64>, u32)> {
+) -> Option<(*mut JPH_Shape, Option<f64>, u32, super::PrimCookKind)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -152,10 +155,9 @@ pub(super) fn cook_profile(
         return None;
     }
     let shape = match cook {
-        ProfileCook::Mesh { two_sided } => {
-            mesh(&points, &faces, two_sided).map(|shape| (shape, None, 1))
-        }
-        ProfileCook::Hull => hull(&points).map(|shape| (shape, None, 1)),
+        ProfileCook::Mesh { two_sided } => mesh(&points, &faces, two_sided)
+            .map(|shape| (shape, None, 1, super::PrimCookKind::Mesh)),
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, None, 1, super::PrimCookKind::Hull)),
         ProfileCook::Cells => {
             // `CookPrimCellsShared`: the cells of the unit shape, scaled to
             // the size. `ScaleReusable` holds once every side is at least
@@ -167,11 +169,18 @@ pub(super) fn cook_profile(
                 (rings.clone(), [1.0; 3])
             };
             physical(&unit, volume(&unit), signed_volume(&unit), scale)
-                .map(|(shape, cost)| (shape, cost.mass_volume, cost.count))
-                .or_else(|| hull(&points).map(|shape| (shape, None, 1)))
+                .map(|(shape, cost)| {
+                    (
+                        shape,
+                        cost.mass_volume,
+                        cost.count,
+                        super::PrimCookKind::Cells,
+                    )
+                })
+                .or_else(|| hull(&points).map(|shape| (shape, None, 1, super::PrimCookKind::Hull)))
         }
     };
-    shape.map(|(shape, mass_volume, hulls)| (shape.into_raw(), mass_volume, hulls))
+    shape.map(|(shape, mass_volume, hulls, kind)| (shape.into_raw(), mass_volume, hulls, kind))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {
@@ -1080,7 +1089,7 @@ mod tests {
                 } else {
                     ProfileCook::Cells
                 };
-                let (shape, mass, _hulls) =
+                let (shape, mass, _hulls, _kind) =
                     cook_profile(&profile, cook).expect("the scene cook gives a shape");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
