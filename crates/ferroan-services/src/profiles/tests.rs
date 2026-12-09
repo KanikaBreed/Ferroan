@@ -193,6 +193,32 @@ async fn profiles_sqlite_cross_read() {
     assert_clocks(&dump_cs, "the plugin's write");
     assert_clocks(&dump_rs, "the rust write");
 
+    // The second write, which is the only thing that tells `INSERT OR REPLACE`
+    // from `INSERT`. The script above writes each key into tables the fixture
+    // leaves empty, so a store that used a plain `INSERT` would answer the same
+    // twelve and land the same rows. `classifieds` and `userpicks` both carry a
+    // primary key, so the second write of the same key is a constraint failure
+    // for `INSERT` — the pin's catch answers false over the driver's message
+    // (`SQLiteUserProfilesData.cs` 122-217) — while `REPLACE` overwrites and
+    // answers true. `usernotes` has no unique key, so its second write adds a
+    // row on both sides and `GetAvatarNotes`' `SingleRow` still reads the first.
+    let written_cs_again = probe(&oracle, &ado_cs, "store", &Script::body());
+    let store = open(&w_rs).await;
+    let written_rs_again = Script::apply(&store).await;
+    store.close().await;
+    assert_same_answers(
+        &written_cs_again,
+        &written_rs_again,
+        "the write script, a second time",
+    );
+    let dump_cs_again = probe(&oracle, &ado_cs, "dump", &Value::Null);
+    let dump_rs_again = probe(&oracle, &ado_rs, "dump", &Value::Null);
+    assert_same_dump(
+        &dump_cs_again,
+        &dump_rs_again,
+        "the write script, a second time",
+    );
+
     // Direction one: the plugin writes and reads, then the Rust store reads the
     // same file. The first plugin read takes the miss path and inserts the
     // profile row, so the Rust read is compared with the plugin's second.
