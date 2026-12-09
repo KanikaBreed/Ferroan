@@ -233,6 +233,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-cache generate
+       cargo xtask viewer-cache verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -248,6 +250,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask estate service-generate|service-verify
+       cargo xtask experience service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -465,6 +469,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/compressed-split"),
             "verify",
         ),
+        ["viewer-cache", "generate"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "generate",
+        ),
+        ["viewer-cache", "verify"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
@@ -499,6 +515,10 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["estate", "service-generate"] => asset_oracle::estate_service(true),
+        ["estate", "service-verify"] => asset_oracle::estate_service(false),
+        ["experience", "service-generate"] => asset_oracle::experience_service(true),
+        ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(

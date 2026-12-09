@@ -80,7 +80,7 @@ fn hex_value(ch: char) -> Option<u32> {
 
 /// `HttpUtility.UrlDecode` on a string: `+` is a space, `%HH` is a UTF-8 byte,
 /// `%uXXXX` is a UTF-16 code unit. Invalid `%` sequences stay as text.
-fn url_decode(value: &str) -> String {
+pub fn url_decode(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut bytes: Vec<u8> = Vec::new();
     let mut out = String::new();
