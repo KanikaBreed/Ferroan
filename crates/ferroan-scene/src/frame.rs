@@ -64,6 +64,7 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -5675,7 +5676,13 @@ impl Scene {
     /// on their rows (D147, scripts).
     fn delink_objects(&self, agent: Uuid, local_ids: &[u32]) {
         let mut inputs: Vec<link::DelinkInput> = Vec::new();
-        let mut seen: Vec<u32> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+        // The id list is the packet's blocks — every id costs wire bytes, so
+        // the list is packet-bounded, and the pin carries no list bound of
+        // its own. Each distinct group root resolves once and shares its
+        // parts across the ids that named it, so one packet naming a whole
+        // linkset clones the group once and pays O(1) per id (Q71).
+        let mut groups: HashMap<u32, Rc<[ObjectPart]>> = HashMap::new();
         for &local_id in local_ids {
             if seen.contains(&local_id) {
                 continue;
@@ -5689,10 +5696,18 @@ impl Scene {
             let Some(root) = self.objects.root_local(local_id) else {
                 continue;
             };
-            let Some(group) = self.live_group_parts(root) else {
-                continue;
+            let group = match groups.get(&root) {
+                Some(group) => Rc::clone(group),
+                None => {
+                    let Some(parts) = self.live_group_parts(root) else {
+                        continue;
+                    };
+                    let group: Rc<[ObjectPart]> = Rc::from(parts);
+                    groups.insert(root, Rc::clone(&group));
+                    group
+                }
             };
-            seen.push(local_id);
+            seen.insert(local_id);
             inputs.push(link::DelinkInput {
                 part: view.part.as_ref().clone(),
                 group,
@@ -14861,6 +14876,10 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 3);
         assert_eq!(frame.objects.runtime_ids().len(), 2);
+        // The copies count once each beside the admitted group: the tally
+        // scans the runtime side and reads the admitted side through the
+        // local-id map, so a runtime-only prim is never a shadow (Q71).
+        assert_eq!(frame.objects.live_prim_count(), 4);
         assert_eq!(
             crate::parcels::limit_hits("region.objects", "refuse"),
             refused_again

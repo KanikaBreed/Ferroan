@@ -76,6 +76,7 @@
 //! docs/found/Q71.md.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ferroan_diag::{Kind, REGION_LINKSET_PRIMS, refuse};
 use uuid::Uuid;
@@ -135,11 +136,13 @@ pub struct LinkPlan {
 }
 
 /// One requested part with the live state of its group, root first, as the
-/// frame resolved it.
+/// frame resolved it. The group is shared by every requested id of one root:
+/// the frame clones each distinct group once and hands the same parts to all
+/// of its ids (Q71).
 #[derive(Clone, Debug)]
 pub struct DelinkInput {
     pub part: ObjectPart,
-    pub group: Vec<ObjectPart>,
+    pub group: Rc<[ObjectPart]>,
 }
 
 /// What duplicating one source group leaves behind: the copy's parts, root
@@ -590,7 +593,9 @@ pub fn plan_delink(inputs: &[DelinkInput], capacity: u32, clients: bool) -> Vec<
             continue;
         };
         if !working.iter().any(|(root, _)| *root == root_id) {
-            working.push((root_id, input.group.clone()));
+            // The working copy mutates, so it takes its own parts; the
+            // shared input group stays untouched (Q71).
+            working.push((root_id, input.group.to_vec()));
         }
     }
     let mut affected: Vec<u32> = Vec::new();
@@ -1271,7 +1276,7 @@ mod tests {
         child.creation_date = 222;
         let inputs = vec![DelinkInput {
             part: child.clone(),
-            group: vec![root, child],
+            group: Rc::from(vec![root, child]),
         }];
         let plans = plan_delink(&inputs, 0, true);
         // The delinked child becomes its own group.
@@ -1307,7 +1312,7 @@ mod tests {
     fn delink_renumbering_closes_the_gap() {
         let inputs = vec![DelinkInput {
             part: part(3, owner()),
-            group: group(&[1, 2, 3, 4], owner()),
+            group: Rc::from(group(&[1, 2, 3, 4], owner())),
         }];
         let plans = plan_delink(&inputs, 0, true);
         let solo = plans
@@ -1328,7 +1333,7 @@ mod tests {
     fn delink_of_a_solo_does_nothing() {
         let inputs = vec![DelinkInput {
             part: part(1, owner()),
-            group: group(&[1], owner()),
+            group: Rc::from(group(&[1], owner())),
         }];
         let plans = plan_delink(&inputs, 0, true);
         assert!(plans.is_empty());
@@ -1338,20 +1343,20 @@ mod tests {
     fn an_empty_remainder_breaks_the_root_loop() {
         // Root and both children requested: the children delink first, then the
         // root's remainder is empty and the C# `break` quirk leaves the loop.
-        let shared = group(&[1, 2, 3], owner());
+        let shared: Rc<[ObjectPart]> = Rc::from(group(&[1, 2, 3], owner()));
         let plans = plan_delink(
             &[
                 DelinkInput {
                     part: shared[1].clone(),
-                    group: shared.clone(),
+                    group: Rc::clone(&shared),
                 },
                 DelinkInput {
                     part: shared[2].clone(),
-                    group: shared.clone(),
+                    group: Rc::clone(&shared),
                 },
                 DelinkInput {
                     part: shared[0].clone(),
-                    group: shared,
+                    group: Rc::clone(&shared),
                 },
             ],
             0,
@@ -1377,7 +1382,7 @@ mod tests {
         let plans = plan_delink(
             &[DelinkInput {
                 part: shared[0].clone(),
-                group: shared,
+                group: Rc::from(shared),
             }],
             0,
             true,
@@ -1410,7 +1415,7 @@ mod tests {
         let plans = plan_delink(
             &[DelinkInput {
                 part: full[1].clone(),
-                group: full,
+                group: Rc::from(full),
             }],
             0,
             true,

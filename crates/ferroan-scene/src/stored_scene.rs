@@ -1852,14 +1852,14 @@ impl StoredScene {
             .clone();
         let runtime = self.runtime();
         // A shadowed admitted part is counted once, through the runtime set
-        // that holds its live state (Q71).
-        let shadowed = self
+        // that holds its live state (Q71). The scan runs over the runtime
+        // set and answers the admitted side through `by_local_id`, so its
+        // cost follows the runtime prims rather than the stored region; the
+        // two formulas intersect the same ids, hidden ones excluded.
+        let shadowed = runtime
             .parts
-            .iter()
-            .filter(|entry| {
-                !hidden.contains(&entry.snapshot.local_id)
-                    && runtime.parts.contains_key(&entry.snapshot.local_id)
-            })
+            .keys()
+            .filter(|id| self.by_local_id.contains_key(id) && !hidden.contains(id))
             .count();
         let live = (self.parts.len() as u64)
             .saturating_sub(hidden.len() as u64)
