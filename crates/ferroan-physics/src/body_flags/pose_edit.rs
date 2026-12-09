@@ -177,8 +177,20 @@ fn divide(a: [f32; 3], s: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] / s)
 }
 
+/// `SVector3.Lerp` at `JoltPrim.Kinematic.cs` 293. `SVector3` is
+/// `System.Numerics.Vector3`, and the runtime the oracle runs on does not
+/// interpolate it as `a + t * (b - a)`: it rounds `b * t` and adds `a * (1 - t)`
+/// to that product in a single rounding, which `mul_add` is. A probe of 200,000
+/// triples against that runtime found the single-rounding form equal to the
+/// BCL's `Lerp` on every one and the twice rounded form unequal on 72,239, and
+/// the recording is the committed evidence: on `physical beat 13` of
+/// `fixtures/jolt-record/keyframed.txt` the body's position is the same f32
+/// under both forms, while the velocity the pin records for the move is 2,880
+/// ULPs from the twice rounded one's in x (`3F4696C0` against `3F46A200`) and
+/// 360 in z (`3F02A370` against `3F02A4D8`).
 fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+    let rest = 1.0 - t;
+    std::array::from_fn(|i| a[i].mul_add(rest, b[i] * t))
 }
 
 fn length(a: [f32; 3]) -> f32 {
