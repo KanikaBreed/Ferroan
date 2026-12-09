@@ -47,6 +47,13 @@
 //! that adds a column needs it added here, and `require_stores` reports the
 //! version change first. C# fills the field map in `Dictionary` order and
 //! Ferroan in sorted order, which no statement or reply reads.
+//!
+//! The two id cells read the way `DBGuid.FromDB` reads them
+//! (`MySQLRegionData.cs` 233–234, `DBGuids.cs` 42–65): `uuid` is
+//! `varchar(36)`, so the connector hands the reader a string, and a NULL or
+//! unparseable cell is the nil UUID and never refuses the lookup; `ScopeID`
+//! is `char(36)`, which the connector reads as a `Guid` and throws on when
+//! malformed, so a bad cell there refuses the row as the pin's does.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
@@ -58,6 +65,7 @@ use super::{
     MAX_RESULTS, MAX_ROW_BYTES, MAXIMUM_REGION_SIZE, RegionData, RegionFlag, RegionFuture,
     RegionStore, RegionStoreError, check, contains, overlaps,
 };
+use crate::agentprefs::model::parse_uuid;
 use ferroan_diag::{REGIONS_RESULTS, REGIONS_ROW_BYTES};
 
 /// The `regions` table of the `GridStore` version 11 migration, in schema
@@ -198,15 +206,41 @@ fn number(row: &MySqlRow, column: &str) -> Result<i32, RegionStoreError> {
         .ok_or(RegionStoreError::Row)
 }
 
+/// The `ScopeID` cell. `char(36)` makes MySqlConnector read the cell as a
+/// `Guid` and throw `FormatException` on a malformed one (measured against
+/// MySqlConnector 2.6.2: "Could not parse CHAR(36) value as Guid"), so
+/// `DBGuid.FromDB` never sees a bad string there and the pin refuses the
+/// whole lookup; Ferroan refuses it the same way. The `uuid` cell is
+/// `varchar(36)` and reads through [`db_guid`] instead.
 fn identifier(row: &MySqlRow, column: &str) -> Result<Uuid, RegionStoreError> {
     text(row, column)?
         .and_then(|value| Uuid::parse_str(value.trim_matches(' ')).ok())
         .ok_or(RegionStoreError::Row)
 }
 
+/// `DBGuid.FromDB` on the `uuid` cell (`MySQLRegionData.cs` 233,
+/// `DBGuids.cs` 42–65). The column is `varchar(36)`, so the connector hands
+/// the reader a string, and `FromDB` answers the nil UUID for a NULL cell
+/// (44–45) and for a string `UUID.TryParse` rejects (49–53). OpenMetaverse
+/// 1.2.9 `UUID.TryParse` accepts a hyphenated 36-character id or 32 hex
+/// characters in either case, padded with ASCII spaces only; braces, a
+/// `urn:uuid:` prefix and any other text fail, and [`parse_uuid`] is that
+/// parser. The shipped schema makes `uuid` a `NOT NULL` primary key, so the
+/// NULL branch is fidelity to `FromDB`, not a row this table can hold. A bad
+/// id never refuses the lookup: the row stays in every list with the nil
+/// UUID, as `cargo xtask grid cross mysql` checks on both sides.
+fn db_guid(row: &MySqlRow, column: &str) -> Result<Uuid, RegionStoreError> {
+    Ok(text(row, column)?
+        .as_deref()
+        .and_then(parse_uuid)
+        .unwrap_or_default())
+}
+
 /// `MySQLRegionData.RunCommand` (217–272). A NULL cell reads as null in the
 /// field map and `regionName.ToString()` on a NULL cell reads as the empty
 /// string (236), but a NULL among the four numeric cells throws (237–240).
+/// The two id cells read through `DBGuid.FromDB` (233–234): [`db_guid`] for
+/// the `varchar(36)` `uuid`, [`identifier`] for the `char(36)` `ScopeID`.
 fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
     let mut data = BTreeMap::new();
     for name in COLUMNS {
@@ -216,7 +250,7 @@ fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
         data.insert(name.to_owned(), text(row, name)?);
     }
     let region = Arc::new(RegionData::new(
-        identifier(row, "uuid")?,
+        db_guid(row, "uuid")?,
         identifier(row, "ScopeID")?,
         text(row, "regionName")?.unwrap_or_default(),
         number(row, "locX")?,
