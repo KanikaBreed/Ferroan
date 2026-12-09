@@ -161,3 +161,32 @@ fn a_filled_cache_arrival_probes_and_an_empty_cache_arrival_sends_a_full_update(
     assert_eq!(other_feed.handshake_flags(), 0x5);
     assert_eq!(owner_feed.handshake_flags(), 0x5);
 }
+
+#[test]
+fn the_handshake_reply_stores_nothing_while_the_object_cache_is_off() {
+    // `HandlerRegionHandshakeReply` (LLClientView.cs 9316–9319): the field
+    // takes `RegionInfo.Flags` only while `m_supportViewerCache` is on and is
+    // set to 0 when it is off. A feed no reply has touched holds the `0x7`
+    // default, so the 0 after the reply says the reply reached it and stored
+    // nothing — which is also what makes `sendProbes` false at 5947 for a
+    // region that runs without the cache.
+    let mut scene = object_scene(
+        vec![cube(1, [128.0, 128.0, 25.0])],
+        culling::settings(true, false, 5000.0, 32.0),
+    );
+    let owner = Uuid::from_u128(0xaa);
+    let feed = open_stored_viewer(&mut scene, owner);
+    assert_eq!(
+        feed.handshake_flags(),
+        0x7,
+        "a feed no reply has touched holds the default"
+    );
+    apply(
+        Inbound::HandshakeReply {
+            agent: owner,
+            flags: 0x5,
+        },
+        &mut scene,
+    );
+    assert_eq!(feed.handshake_flags(), 0);
+}
