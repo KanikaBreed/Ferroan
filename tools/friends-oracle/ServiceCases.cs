@@ -650,7 +650,12 @@ static class ServiceCases
         string table = friends ? "Friends" : "MuteList";
         string column = friends ? "PrincipalID" : "AgentID";
         string quoted = backend == "postgres" ? "\"" + column + "\"" : "`" + column + "`";
-        string[] ids = new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore, Junk };
+        // The junk principal is a friends id: the mute-list suite keys its rows
+        // on AgentID, never stores one, and its committed fixture clears the
+        // seven ids this suite owns.
+        string[] ids = friends
+            ? new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore, Junk }
+            : new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore };
         foreach (string id in ids)
         {
             string statement = $"delete from {table} where {quoted} = '{Escape(id)}'";
