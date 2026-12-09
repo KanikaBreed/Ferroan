@@ -1,0 +1,377 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
+//     (GetObjectDestination, CrossPrimGroupIntoNewRegion)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs (CrossAsyncCore)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The crossing worker (P2.10b): one task per crossing the frame hands on,
+//! as `StartCrossing` runs each on its own thread. It asks the grid for the
+//! region beyond the border, posts `CreateObject` there, and tells the frame
+//! whether the object was taken. No region, a lookup that fails, a refusal and
+//! a failed post all keep the source.
+
+use std::sync::Arc;
+
+use ferroan_scene::{CrossInbox, CrossJob, TerrainFrame, to_xml2_in_region};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::config::RegionConfig;
+use crate::grid::{GridClient, LocatedRegion};
+use crate::simulation_client::{ObjectPost, RegionEnd, SimulationClient};
+
+/// `enterDistance` in `GetObjectDestination`.
+const ENTER_DISTANCE: f32 = 0.2;
+/// `Constants.RegionSize`, for a neighbour that reports a zero size.
+const REGION_SIZE: f32 = 256.0;
+
+/// What one crossing needs from the region.
+#[derive(Clone)]
+pub struct CrossContext {
+    pub client: SimulationClient,
+    pub grid: GridClient,
+    pub scope: Uuid,
+    /// `RegionInfo.WorldLocX` and `WorldLocY`, in metres.
+    pub world: [u32; 2],
+    /// `RegionInfo.RegionHandle`, written into each part's XML.
+    pub region_handle: u64,
+}
+
+impl CrossContext {
+    pub fn new(config: &RegionConfig, client: SimulationClient) -> Self {
+        Self {
+            client,
+            grid: GridClient::new(config),
+            scope: config.scope_id,
+            world: [
+                config.location[0].wrapping_mul(256),
+                config.location[1].wrapping_mul(256),
+            ],
+            region_handle: config.handle(),
+        }
+    }
+}
+
+/// Run every crossing the frame hands on until the frame stops.
+pub fn spawn(inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) -> JoinHandle<()> {
+    tokio::spawn(run(inbox, frame, context))
+}
+
+async fn run(mut inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) {
+    while let Some(job) = inbox.recv().await {
+        let frame = Arc::clone(&frame);
+        let context = context.clone();
+        // The frame admits at most `CROSS_JOBS` crossings in transit, so
+        // these tasks are bounded by it.
+        tokio::spawn(async move {
+            let crossed = cross(&context, &job).await;
+            if frame.finish_crossing(job.root, crossed).is_err() {
+                tracing::debug!("object crossing: the frame stopped before the answer");
+            }
+        });
+    }
+}
+
+/// `GetObjectDestination`, then `CrossPrimGroupIntoNewRegion`'s
+/// `CreateObject` (`EntityTransferModule.cs` 2978–2984 at Pin9).
+pub async fn cross(context: &CrossContext, job: &CrossJob) -> bool {
+    let (x, y) = destination_point(job.target, context.world);
+    let found = match context.grid.region_by_position(context.scope, x, y).await {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            tracing::debug!("object crossing: no region beyond the border; the object stays");
+            return false;
+        }
+        Err(error) => {
+            tracing::debug!("object crossing: the grid lookup failed: {error}");
+            return false;
+        }
+    };
+    let new_position = entry_position(job.target, context.world, &found);
+    let destination = RegionEnd {
+        server_uri: found.server_uri,
+        region_id: found.region_id,
+        name: found.name,
+        loc_x: found.loc_x,
+        loc_y: found.loc_y,
+    };
+    let post = ObjectPost {
+        xml2: to_xml2_in_region(&job.group, context.region_handle),
+        extra: job.group.extra_to_xml_string(),
+        modified: job.modified,
+        new_position,
+        state: String::new(),
+    };
+    let crossed = context
+        .client
+        .create_object(&destination, job.root_id, &post)
+        .await;
+    if !crossed {
+        tracing::info!(
+            "object crossing: {} refused or did not take {}; it stays",
+            destination.name,
+            job.root_id
+        );
+    }
+    crossed
+}
+
+/// The grid point `GetObjectDestination` asks for: one metre past the
+/// border on each axis, from the truncated target. .NET 9 and later saturate
+/// the float to int cast and read NaN as 0, as Rust's cast does; the sums
+/// wrap as C#'s unchecked ints do.
+fn destination_point(target: [f32; 3], world: [u32; 2]) -> (i32, i32) {
+    let axis = |value: f32, world: u32| {
+        let mut point = (value as i32).wrapping_add(world as i32);
+        point = if value >= 0.0 {
+            point.wrapping_add(1)
+        } else {
+            point.wrapping_sub(1)
+        };
+        point
+    };
+    (axis(target[0], world[0]), axis(target[1], world[1]))
+}
+
+/// `newpos` in `GetObjectDestination`: the target moved into the
+/// neighbour's coordinates, kept 0.2 m inside its border. Z is unchanged.
+fn entry_position(target: [f32; 3], world: [u32; 2], found: &LocatedRegion) -> [f32; 3] {
+    let size = |size: u32| {
+        if size == 0 { REGION_SIZE } else { size as f32 }
+    };
+    let shift = |loc: u32, world: u32| (loc as i32).wrapping_sub(world as i32) as f32;
+    let x = target[0] - shift(found.loc_x, world[0]);
+    let y = target[1] - shift(found.loc_y, world[1]);
+    [
+        utils_clamp(x, ENTER_DISTANCE, size(found.size_x) - ENTER_DISTANCE),
+        utils_clamp(y, ENTER_DISTANCE, size(found.size_y) - ENTER_DISTANCE),
+        target[2],
+    ]
+}
+
+/// `Utils.Clamp(float, float, float)` (`Util.cs` 644–652 at Pin10): the two
+/// comparisons in C# order, so NaN — which compares false against both — is
+/// returned unchanged, as it is in C#.
+fn utils_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value > max {
+        max
+    } else if value < min {
+        min
+    } else {
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    fn neighbour(loc_x: u32, loc_y: u32) -> LocatedRegion {
+        LocatedRegion {
+            region_id: Uuid::parse_str("c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33").unwrap(),
+            name: "Ferroan Neighbour".to_string(),
+            loc_x,
+            loc_y,
+            size_x: 256,
+            size_y: 256,
+            server_uri: "http://127.0.0.1:9000/".to_string(),
+            endpoint: "127.0.0.1:9000".parse().unwrap(),
+        }
+    }
+
+    const HOME: [u32; 2] = [256_000, 256_000];
+
+    #[test]
+    fn the_pin8_crossings_ask_for_the_neighbour_and_enter_at_its_edge() {
+        // Eastbound: home edit to (264, 128, 40), entry (8, 128, 40).
+        assert_eq!(
+            destination_point([264.0, 128.0, 40.0], HOME),
+            (256_265, 256_129)
+        );
+        assert_eq!(
+            entry_position([264.0, 128.0, 40.0], HOME, &neighbour(256_256, 256_000)),
+            [8.0, 128.0, 40.0]
+        );
+        // Westbound, from the neighbour: (-8, 128, 40) enters home at 248.
+        let east = [256_256, 256_000];
+        assert_eq!(
+            destination_point([-8.0, 128.0, 40.0], east),
+            (256_247, 256_129)
+        );
+        assert_eq!(
+            entry_position([-8.0, 128.0, 40.0], east, &neighbour(256_000, 256_000)),
+            [248.0, 128.0, 40.0]
+        );
+    }
+
+    #[test]
+    fn the_entry_is_kept_inside_the_neighbour_and_a_zero_size_is_256() {
+        let mut found = neighbour(256_256, 256_000);
+        assert_eq!(
+            entry_position([256.0, 300.0, 5.0], HOME, &found),
+            [0.2, 255.8, 5.0]
+        );
+        found.size_x = 0;
+        found.size_y = 512;
+        assert_eq!(
+            entry_position([1000.0, 300.0, 5.0], HOME, &found),
+            [255.8, 300.0, 5.0]
+        );
+        // A truncated negative fraction still steps one metre west.
+        assert_eq!(
+            destination_point([-0.5, 0.5, 0.0], HOME),
+            (255_999, 256_001)
+        );
+        // A huge or NaN coordinate saturates or reads 0, and the sum wraps.
+        assert_eq!(
+            destination_point([f32::MAX, f32::NAN, 0.0], HOME).0,
+            i32::MAX.wrapping_add(256_000).wrapping_add(1)
+        );
+        assert_eq!(
+            destination_point([f32::MAX, f32::NAN, 0.0], HOME).1,
+            255_999
+        );
+        // C#'s `Utils.Clamp` compares NaN false against both bounds and so
+        // returns it unchanged; a NaN target would stay NaN here too. (A NaN
+        // position never starts a crossing: `PositionIsInCurrentRegion` reads
+        // it as inside.)
+        let nan_entry = entry_position(
+            [f32::NAN, f32::NAN, 40.0],
+            HOME,
+            &neighbour(256_256, 256_000),
+        );
+        assert!(nan_entry[0].is_nan() && nan_entry[1].is_nan());
+    }
+
+    /// One mock grid and object handler. `answer` is the object reply.
+    async fn mock(
+        status: axum::http::StatusCode,
+        answer: &'static str,
+        found: bool,
+    ) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let server_uri = format!("{base}/");
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            recorded
+                .lock()
+                .unwrap()
+                .push((uri.path().to_string(), body.clone()));
+            let server_uri = server_uri.clone();
+            async move {
+                if uri.path() == "/grid" {
+                    let mut reply = ferroan_http::FieldMap::new();
+                    if found {
+                        let mut region = ferroan_http::FieldMap::new();
+                        for (key, value) in [
+                            ("uuid", "c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33".to_string()),
+                            ("locX", "256256".to_string()),
+                            ("locY", "256000".to_string()),
+                            ("sizeX", "256".to_string()),
+                            ("sizeY", "256".to_string()),
+                            ("regionName", "Ferroan Neighbour".to_string()),
+                            ("serverIP", "127.0.0.1".to_string()),
+                            ("serverPort", "9000".to_string()),
+                            ("serverURI", server_uri),
+                        ] {
+                            region.insert(key.to_owned(), ferroan_http::Field::Str(value));
+                        }
+                        reply.insert("result".to_owned(), ferroan_http::Field::Map(region));
+                    } else {
+                        reply.insert(
+                            "result".to_owned(),
+                            ferroan_http::Field::Str("null".to_owned()),
+                        );
+                    }
+                    let xml = ferroan_http::build_xml_response(&reply).unwrap();
+                    return (axum::http::StatusCode::OK, xml);
+                }
+                (status, answer.to_string())
+            }
+        });
+        tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (base, seen)
+    }
+
+    fn context(base: &str) -> CrossContext {
+        CrossContext {
+            client: SimulationClient::new().unwrap(),
+            grid: GridClient::from_base(base),
+            scope: Uuid::nil(),
+            world: HOME,
+            region_handle: 1_099_511_628_032_000,
+        }
+    }
+
+    fn job() -> CrossJob {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let fields: serde_json::Value = serde_json::from_str(body).unwrap();
+        let group = ferroan_scene::from_xml2(fields["sog"].as_str().unwrap()).unwrap();
+        CrossJob {
+            root: group.parts[0].local_id,
+            root_id: group.parts[0].uuid,
+            target: [264.0, 128.0, 40.0],
+            group,
+            modified: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_taken_object_posts_the_pin8_body_and_reports_crossed() {
+        let (base, seen) = mock(axum::http::StatusCode::OK, "True", true).await;
+        assert!(cross(&context(&base), &job()).await);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].0, "/grid");
+        assert!(seen[0].1.contains("X=256265"), "{}", seen[0].1);
+        assert!(seen[0].1.contains("Y=256129"), "{}", seen[0].1);
+        assert_eq!(seen[1].0, format!("/object/{}/", job().root_id));
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        assert_eq!(seen[1].1, request.split_once("\r\n\r\n").unwrap().1);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_a_bad_request_or_no_region_keeps_the_object() {
+        for (status, answer, found, posts) in [
+            (axum::http::StatusCode::OK, "False", true, 2),
+            (axum::http::StatusCode::BAD_REQUEST, "", true, 2),
+            (axum::http::StatusCode::OK, "True", false, 1),
+        ] {
+            let (base, seen) = mock(status, answer, found).await;
+            assert!(!cross(&context(&base), &job()).await, "{status} {answer}");
+            assert_eq!(seen.lock().unwrap().len(), posts);
+        }
+    }
+}

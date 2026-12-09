@@ -45,11 +45,11 @@
 
 //! Outbound simulation connector.
 //!
-//! Asks a neighbour `QueryAccess`, posts `CreateAgent`, puts `AgentData`, and
-//! deletes with `CloseAgent`. JSON omits default scalars the way the neighbour
-//! parser expects, and a compressed create that does not complete is posted
-//! again uncompressed. This module does not send viewer packets or change
-//! presence.
+//! Asks a neighbour `QueryAccess`, posts `CreateAgent`, puts `AgentData`,
+//! deletes with `CloseAgent`, and posts a crossing object with `CreateObject`.
+//! JSON omits default scalars the way the neighbour parser expects, and a
+//! compressed create that does not complete is posted again uncompressed. This
+//! module does not send viewer packets or change presence.
 
 mod child;
 pub use child::{AgentPosition, ChildIdentity, child_circuit};
@@ -57,7 +57,7 @@ pub use child::{AgentPosition, ChildIdentity, child_circuit};
 use std::io::Write;
 use std::time::Duration;
 
-use ferroan_diag::{self, HTTP_POST_BODY, HTTP_RESPONSE_BODY, Kind};
+use ferroan_diag::{self, HTTP_POST_BODY, HTTP_RESPONSE_BODY, Kind, REGION_CROSS_POST_BYTES};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use reqwest::Method;
@@ -71,6 +71,10 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(200);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `PostObjectMessage(uri, args, 40000)`.
+const OBJECT_TIMEOUT: Duration = Duration::from_secs(40);
+/// `region.cross-post-bytes`: the `object.xml-bytes` ceiling. C# posts any size.
+pub const MAX_OBJECT_POST: usize = 50_000_000;
 const LEGACY_WEARABLES: i32 = 15;
 const PV7_WEARABLES: usize = 16;
 const PV7_BAKES: usize = 6;
@@ -410,6 +414,22 @@ struct Outbound {
     timeout: Duration,
 }
 
+/// One `CreateObject` body (`SimulationServiceConnector.cs` 499–533 at Pin10).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPost {
+    /// `sog.ToXml2()`.
+    pub xml2: String,
+    /// `sog.ExtraToXmlString()`.
+    pub extra: String,
+    /// `sog.HasGroupChanged`.
+    pub modified: bool,
+    /// The entry position in the destination's coordinates.
+    pub new_position: [f32; 3],
+    /// `sog.GetStateSnapshot()`. Empty sends no `state` (D39 passes a state
+    /// through; nothing in Ferroan has one yet).
+    pub state: String,
+}
+
 /// Posts simulation JSON to one neighbour.
 #[derive(Clone, Debug)]
 pub struct SimulationClient {
@@ -571,6 +591,50 @@ impl SimulationClient {
             })
             .await?;
         Ok(http_success(&plain))
+    }
+
+    /// `CreateObject`: one uncompressed JSON POST to `object/{id}/`, with
+    /// `Connection: close`. `PostToService` makes the answer: a non-2xx
+    /// status, a dropped connection or a timeout is a failure, and a 2xx body
+    /// is a success unless it is `false` in any case (`WebUtil.cs`
+    /// `CanonicalizeResults`). A body over [`MAX_OBJECT_POST`] is not sent,
+    /// and a reply over the response limit is a failure: both keep the source.
+    pub async fn create_object(
+        &self,
+        destination: &RegionEnd,
+        object_id: Uuid,
+        post: &ObjectPost,
+    ) -> bool {
+        let body = pack_object(destination, post);
+        if body.len() > MAX_OBJECT_POST {
+            ferroan_diag::refuse(
+                REGION_CROSS_POST_BYTES,
+                Kind::Hard,
+                MAX_OBJECT_POST as u64,
+                body.len() as u64,
+                "object crossing",
+            );
+            return false;
+        }
+        let url = format!(
+            "{}/object/{}/",
+            trim_uri(&destination.server_uri),
+            object_id
+        );
+        let attempt = self
+            .execute(Outbound {
+                method: Method::POST,
+                url,
+                body: Some(body),
+                compress: false,
+                keepalive: false,
+                timeout: OBJECT_TIMEOUT,
+            })
+            .await;
+        match attempt {
+            Ok(Attempt::Responded(text)) => object_reply_success(&text),
+            Ok(Attempt::Failed(_) | Attempt::TimedOut) | Err(_) => false,
+        }
     }
 
     /// `CloseAgent`. A non-2xx status or a dropped connection is an error
@@ -1296,6 +1360,112 @@ fn pack_attachment(item: &Attachment) -> Osd {
     ])
 }
 
+/// `CanonicalizeResults`: only `false`, compared without case, is a refusal.
+/// `StreamReader` drops a UTF-8 byte-order mark first.
+fn object_reply_success(text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    !text.eq_ignore_ascii_case("false")
+}
+
+/// The `CreateObject` map in its insertion order, written by
+/// `OSDParser.SerializeJsonToBytes`: default scalars are left out and strings
+/// are escaped by `appendJsonString`. No sample age is sent: the receiving
+/// region then reads it as the message an older region sends
+/// (`SimulationServiceConnector.cs` 539–563 at Pin10).
+fn pack_object(destination: &RegionEnd, post: &ObjectPost) -> Vec<u8> {
+    let new_position = format!(
+        "<{}, {}, {}>",
+        dotnet_single(post.new_position[0]),
+        dotnet_single(post.new_position[1]),
+        dotnet_single(post.new_position[2])
+    );
+    let mut map = JsonMap::with_capacity(post.xml2.len() + post.state.len() + 512);
+    map.string("sog", &post.xml2);
+    map.string("extra", &post.extra);
+    if post.modified {
+        map.raw("modified", "true");
+    }
+    map.string("new_position", &new_position);
+    map.string("state", &post.state);
+    map.string("destination_x", &destination.loc_x.to_string());
+    map.string("destination_y", &destination.loc_y.to_string());
+    map.string("destination_name", &destination.name);
+    map.string("destination_uuid", &destination.region_id.to_string());
+    map.finish()
+}
+
+/// `SerializeJsonMapNoDefaults` for the string and boolean members a
+/// `CreateObject` map holds: an empty string is left out.
+struct JsonMap {
+    out: Vec<u8>,
+    count: usize,
+}
+
+impl JsonMap {
+    fn with_capacity(capacity: usize) -> Self {
+        let mut out = Vec::with_capacity(capacity);
+        out.push(b'{');
+        Self { out, count: 0 }
+    }
+
+    fn key(&mut self, name: &str) {
+        if self.count > 0 {
+            self.out.push(b',');
+        }
+        self.count += 1;
+        csharp_json_string(&mut self.out, name);
+        self.out.push(b':');
+    }
+
+    fn string(&mut self, name: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        self.key(name);
+        csharp_json_string(&mut self.out, value);
+    }
+
+    fn raw(&mut self, name: &str, value: &str) {
+        self.key(name);
+        self.out.extend_from_slice(value.as_bytes());
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.out.push(b'}');
+        self.out
+    }
+}
+
+/// `OSDJson.appendJsonString`: quote and backslash escaped, the five
+/// control escapes, printable ASCII as is, and every other UTF-16 unit as an
+/// upper-case `\uXXXX`.
+fn csharp_json_string(out: &mut Vec<u8>, text: &str) {
+    out.push(b'"');
+    for unit in text.encode_utf16() {
+        match unit {
+            0x0a => out.extend_from_slice(b"\\n"),
+            0x0d => out.extend_from_slice(b"\\r"),
+            0x09 => out.extend_from_slice(b"\\t"),
+            0x22 => out.extend_from_slice(b"\\\""),
+            0x5c => out.extend_from_slice(b"\\\\"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            32..=126 => out.extend_from_slice(&unit.to_le_bytes()[..1]),
+            _ => out.extend_from_slice(format!("\\u{unit:04X}").as_bytes()),
+        }
+    }
+    out.push(b'"');
+}
+
+/// `float.ToString(CultureInfo.InvariantCulture)` on .NET Core 3.0 and later,
+/// which keeps the sign of negative zero.
+fn dotnet_single(value: f32) -> String {
+    if value == 0.0 && value.is_sign_negative() {
+        return "-0".to_owned();
+    }
+    crate::instant_message::format_single(value)
+}
+
 fn object(entries: Vec<(&'static str, Osd)>) -> Value {
     let map = Osd::Map(
         entries
@@ -1535,6 +1705,77 @@ mod tests {
     const NEIGHBOUR_CAP: &[u8] =
         include_bytes!("../../../fixtures/neighbour-teleport/proxy-neighbour.cap");
     const LANDING: &str = "<128, 128, 30>";
+
+    /// The eastbound object POST a Pin8 C# region sent in the riderless
+    /// crossing capture (`fixtures/object-cross`), headers removed.
+    fn eastbound_body() -> &'static str {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        request.split_once("\r\n\r\n").unwrap().1
+    }
+
+    fn capture_neighbour() -> RegionEnd {
+        RegionEnd {
+            server_uri: "http://127.0.0.1:9000/".to_string(),
+            region_id: Uuid::parse_str("c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33").unwrap(),
+            name: "Ferroan Neighbour".to_string(),
+            loc_x: 256_256,
+            loc_y: 256_000,
+        }
+    }
+
+    #[test]
+    fn the_object_post_is_the_pin8_eastbound_body_byte_for_byte() {
+        let body = eastbound_body();
+        let fields: Value = serde_json::from_str(body).unwrap();
+        let xml = fields["sog"].as_str().unwrap();
+        // The group goes through Ferroan's reader and XML2 writer, then the
+        // body is packed the way `CreateObject` packs it.
+        let group = ferroan_scene::from_xml2(xml).expect("captured XML2 reads");
+        // Home is at tiles (1000, 1000): `Util.RegionGridLocToHandle`.
+        let home = (256_000u64 << 32) | 256_000;
+        assert_eq!(home, 1_099_511_628_032_000);
+        let post = ObjectPost {
+            xml2: ferroan_scene::to_xml2_in_region(&group, home),
+            extra: group.extra_to_xml_string(),
+            modified: true,
+            new_position: [8.0, 128.0, 40.0],
+            state: String::new(),
+        };
+        let packed = pack_object(&capture_neighbour(), &post);
+        assert_eq!(String::from_utf8(packed).unwrap(), body);
+    }
+
+    #[test]
+    fn an_unmodified_object_and_an_empty_name_leave_their_keys_out() {
+        let mut destination = capture_neighbour();
+        destination.name = String::new();
+        let post = ObjectPost {
+            xml2: "<a b=\"c\">\u{e9}\u{1f600}\\\t\u{7f}</a>".to_string(),
+            extra: String::new(),
+            modified: false,
+            new_position: [-0.0, 0.25, 1.0e-5],
+            state: "s".to_string(),
+        };
+        let packed = String::from_utf8(pack_object(&destination, &post)).unwrap();
+        assert_eq!(
+            packed,
+            "{\"sog\":\"<a b=\\\"c\\\">\\u00E9\\uD83D\\uDE00\\\\\\t\\u007F</a>\",\
+             \"new_position\":\"<-0, 0.25, 1E-05>\",\"state\":\"s\",\
+             \"destination_x\":\"256256\",\"destination_y\":\"256000\",\
+             \"destination_uuid\":\"c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33\"}"
+        );
+    }
+
+    #[test]
+    fn only_false_refuses_an_object_post() {
+        for text in ["True", "true", "", "garbage", "\u{feff}True"] {
+            assert!(object_reply_success(text), "{text:?}");
+        }
+        for text in ["False", "false", "FALSE", "\u{feff}False"] {
+            assert!(!object_reply_success(text), "{text:?}");
+        }
+        assert!(object_reply_success(" False"));
+    }
 
     fn transfer_fixture() -> Value {
         serde_json::from_str(include_str!(
