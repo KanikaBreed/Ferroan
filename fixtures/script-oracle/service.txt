@@ -34,6 +34,7 @@ section deadline-first
 said T1 []
 said T2 [Second User]
 said done
+sweep returns 1
 late-handled yes
 runstate when late Syscall
 answers 2

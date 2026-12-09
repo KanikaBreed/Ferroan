@@ -732,10 +732,14 @@ mod tests {
         "worker-first|outstanding after deadline 0",
         "worker-first|deliveries after deadline 1",
         // deadline-first: the failure value when the deadline wins, the late answer dropped
-        // while the script waits on its second call, and the second call's own name.
+        // while the script waits on its second call, and the second call's own name. The sweep's
+        // own return count is recorded here as 1 - the pin posts the call's failure value into
+        // the scheduler's queue - which is what shows the counter the worker-first section's
+        // `sweep returns 0` is measured against is live rather than a field that is always empty.
         "deadline-first|said T1 []",
         "deadline-first|said T2 [Second User]",
         "deadline-first|said done",
+        "deadline-first|sweep returns 1",
         "deadline-first|late-handled yes",
         "deadline-first|runstate when late Syscall",
         "deadline-first|answers 2",

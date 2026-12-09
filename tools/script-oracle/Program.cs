@@ -1893,15 +1893,21 @@ internal static class Program
     /// </summary>
     private static string RunServiceCall(string revision, bool yengine)
     {
+        // Before anything is held: the verdict on a gate that never drained is proved to fire here,
+        // not only when a run has already gone wrong.
+        RequireDrainVerdictFires();
         bool frozen = true;
         ulong now = (ulong)Environment.TickCount64;
         InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
         try
         {
+            // Every gate the run opens is watched here, so a drain that gave up with a call still
+            // held fails the run instead of only reporting on stderr.
+            var drains = new GateDrain();
             (Section Parked, Section WorkerFirst, LaneDefaults Knobs) delivery =
-                RunParkedAndDelivery(yengine, ref now);
-            Section deadlineFirst = RunDeadlineFirst(yengine, ref now);
-            Section asyncCap = RunAsyncCap(yengine, ref now);
+                RunParkedAndDelivery(yengine, ref now, drains);
+            Section deadlineFirst = RunDeadlineFirst(yengine, ref now, drains);
+            Section asyncCap = RunAsyncCap(yengine, ref now, drains);
             Section[] sections = { delivery.Parked, delivery.WorkerFirst, deadlineFirst, asyncCap };
             string engine = sections[0].Engine;
             foreach (Section section in sections)
@@ -1917,6 +1923,11 @@ internal static class Program
             foreach (var (name, source) in ServiceScriptList())
                 Line(sb, "script " + name + " " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
             foreach (Section section in sections) sb.Append(section.Body);
+            // Each section's gates are disposed when its method returns, so by here no gated call
+            // can be running and a drain that gave up is a run failure rather than a warning on
+            // stderr: a recording written with a call still in flight would describe a scene the
+            // engine was still answering, and generate and verify would commit it.
+            drains.RequireDrained();
             return sb.ToString();
         }
         finally
@@ -1926,16 +1937,47 @@ internal static class Program
     }
 
     /// <summary>
+    /// Proves the gate drain's verdict fires, because no passing run can: a run whose calls all
+    /// drain never reaches the cap, so the only thing that would catch a mistake in the verdict -
+    /// a flag never set, a bound never read, a throw that does not happen - is this. A gate is held
+    /// the way a stuck call holds it, its drain is given no time to wait, and the run's verdict on
+    /// it is required to fail. It runs at the top of every service run, so `generate` and `verify`
+    /// both prove it before they record or compare anything.
+    /// </summary>
+    private static void RequireDrainVerdictFires()
+    {
+        var drains = new GateDrain();
+        var gate = new Gate(drains, TimeSpan.Zero);
+        gate.Enter();
+        gate.Dispose();
+        Require(gate.DrainTimedOut, "a gate held past its drain cap did not record the expiry");
+        Require(gate.DrainStuck == 1, "the gate recorded " + gate.DrainStuck + " stuck call(s), not one");
+        bool threw = false;
+        try
+        {
+            drains.RequireDrained();
+        }
+        catch (InvalidOperationException)
+        {
+            threw = true;
+        }
+
+        Require(threw, "the drain verdict did not fail the run on a gate that never drained");
+    }
+
+    /// <summary>
     /// One parked call and the single delivery when the worker and the deadline both finish. The
     /// call is held at the gate: the script parks in Syscall (SyscallShim.Defer 1125-1150), the lane
     /// holds the call with its deadline (PhloxExecutionScheduler.DeferServiceCall 1122-1129) and a
     /// service thread runs it. The gate opens before the deadline: the worker answers once and the
-    /// script resumes with the name (ProcessSyscallReturns 3033-3078). The clock then moves past the
+    /// script resumes with the name (ProcessSyscallReturns 3033-3080). The clock then moves past the
     /// call's deadline: the sweep finds the call finished and drops it without delivering again -
-    /// both finish, and the script still gets exactly one delivery (ProcessServiceDeadlines 1199-1217).
+    /// both finish, and the script still gets exactly one delivery (ProcessServiceDeadlines 1199-1216).
+    /// The zero this section records is only a measurement because the deadline-first section reads
+    /// the same counter around a sweep that does post, and records a nonzero count there.
     /// </summary>
     private static (Section Parked, Section WorkerFirst, LaneDefaults Knobs) RunParkedAndDelivery(
-        bool yengine, ref ulong now)
+        bool yengine, ref ulong now, GateDrain drains)
     {
         using var h = ServiceHarness(yengine);
         var exe = ExeScheduler(h);
@@ -1944,7 +1986,7 @@ internal static class Program
             h.Engine.ServiceCallDeferral.ToString().ToLowerInvariant(),
             exe.ServiceCallThreads, exe.ServiceCallTimeoutMs);
 
-        using var gate = new Gate();
+        using var gate = new Gate(drains);
         UserAccountHelpers.CreateUserWithInventory(h.Scene, "First", "User", ServiceFirst, "pw");
         InstallAccountGate(h, id => id == ServiceFirst ? gate : null);
 
@@ -1990,6 +2032,15 @@ internal static class Program
         // posted return away: a deadline pass that posted again leaves its return there. The window
         // that proves no second delivery then is a fixed window: a window that proves something did
         // NOT happen.
+        //
+        // A window that proves nothing on its own: `posted` is 0 here because the Require below
+        // forces it, so the recorded `sweep returns 0` would be a constant that a queue read at the
+        // wrong field, a lock that does not synchronize with the pin's enqueue, or a queue drained
+        // between the two reads would all still satisfy. The deadline-first section therefore reads
+        // this same counter around a sweep that does post - the pin answers a call past its
+        // deadline by enqueuing its failure value (PhloxExecutionScheduler.cs 1212) - and records a
+        // nonzero count there, so the zero below is measured against a counter this run has shown
+        // to be live.
         now += (ulong)exe.ServiceCallTimeoutMs;
         int returnsBefore = SyscallReturnQueueCount(exe);
         RunDeadlineSweep(exe);
@@ -2016,20 +2067,23 @@ internal static class Program
     /// <summary>
     /// The FailureValue when the deadline wins, and the late answer dropped. The first call is held
     /// past its deadline: the sweep answers the script with the function's failure value
-    /// (ProcessServiceDeadlines 1199-1217 posts the FailureValue) and the script parks in its second
-    /// call. The first answer then arrives while the script waits on the second; its sequence number
-    /// no longer matches and the lane drops it (RunServiceCall 1176-1197, ProcessSyscallReturns
-    /// 3048-3050), so the second call still gets its own name and the late answer never lands in a
-    /// later syscall.
+    /// (ProcessServiceDeadlines 1199-1216 posts the FailureValue at 1212) and the script parks in
+    /// its second call. The sweep runs on its own here and the scheduler's return queue is read
+    /// around it, so the recording carries the count of returns the deadline pass posted - a
+    /// nonzero one, which is what shows the counter the worker-first section's `sweep returns 0`
+    /// is measured against is live. The first answer then arrives while the script waits on the
+    /// second; its sequence number no longer matches and the lane drops it (RunServiceCall
+    /// 1176-1196, ProcessSyscallReturns 3048-3050), so the second call still gets its own name and
+    /// the late answer never lands in a later syscall.
     /// </summary>
-    private static Section RunDeadlineFirst(bool yengine, ref ulong now)
+    private static Section RunDeadlineFirst(bool yengine, ref ulong now, GateDrain drains)
     {
         using var h = ServiceHarness(yengine);
         var exe = ExeScheduler(h);
         RequireAuto(h);
 
-        using var firstGate = new Gate();
-        using var secondGate = new Gate();
+        using var firstGate = new Gate(drains);
+        using var secondGate = new Gate(drains);
         UserAccountHelpers.CreateUserWithInventory(h.Scene, "First", "User", ServiceFirst, "pw");
         UserAccountHelpers.CreateUserWithInventory(h.Scene, "Second", "User", ServiceSecond, "pw");
         InstallAccountGate(h, id => id == ServiceFirst ? firstGate : id == ServiceSecond ? secondGate : null);
@@ -2042,7 +2096,20 @@ internal static class Program
         // The deadline passes while the gate holds the call: the script resumes with the failure
         // value ("", the iwGetAgentData failure value at SyscallShim.cs 5846) and parks in its
         // second call.
+        //
+        // The sweep runs on its own here, as the worker-first section's does, so the return queue
+        // can be read around it before the pump's ProcessSyscallReturns takes the posted return
+        // away (PhloxExecutionScheduler.cs 1366-1367 runs the sweep and then the drain). The pin
+        // answers a call past its deadline by enqueuing that call's failure value (1212), so the
+        // count is one, and it is the count that shows the queue is where the sweep posts and that
+        // nothing drains it between the two reads: without it the worker-first `sweep returns 0`
+        // would be a zero this run never demonstrated the counter could be other than.
         now += (ulong)exe.ServiceCallTimeoutMs;
+        int returnsBefore = SyscallReturnQueueCount(exe);
+        RunDeadlineSweep(exe);
+        int deadlinePosted = SyscallReturnQueueCount(exe) - returnsBefore;
+        Require(deadlinePosted == 1,
+            "the deadline pass posted " + deadlinePosted + " return(s) for the expired call, not its one failure value");
         if (!h.PumpUntil(() => CountSaid(h, "T1 []") == 1 && secondGate.Entered > 0, Cap))
             throw new InvalidOperationException("the deadline never answered the call: " + h.Diagnose(item));
         Require(h.RunStateOf(item) == "Syscall",
@@ -2071,6 +2138,11 @@ internal static class Program
         var sb = new StringBuilder();
         Line(sb, "section deadline-first");
         foreach (string s in ScriptLines(h)) Line(sb, "said " + s);
+        // The same observation the worker-first section records as 0: the returns the deadline pass
+        // posted into the scheduler's queue, read around a sweep run on its own. Here it is 1 - the
+        // pin's failure value - so the two sections together show the counter can be nonzero and
+        // that this one is the queue the sweep posts into.
+        Line(sb, "sweep returns " + deadlinePosted);
         Line(sb, "late-handled yes");
         Line(sb, "runstate when late " + runstateWhenLate);
         Line(sb, "answers " + ScriptLines(h).Count(s => s.StartsWith("T")));
@@ -2086,13 +2158,13 @@ internal static class Program
     /// speed. The gate then opens: every queued call runs, every script answers with its own user's
     /// name, and the workers drain.
     /// </summary>
-    private static Section RunAsyncCap(bool yengine, ref ulong now)
+    private static Section RunAsyncCap(bool yengine, ref ulong now, GateDrain drains)
     {
         using var h = ServiceHarness(yengine);
         var exe = ExeScheduler(h);
         RequireAuto(h);
 
-        using var gate = new Gate();
+        using var gate = new Gate(drains);
         InstallAccountGate(h, id => Array.IndexOf(ServiceLane, id) >= 0 ? gate : null);
         var items = new UUID[ServiceLane.Length];
         for (int i = 0; i < ServiceLane.Length; i++)
@@ -2766,8 +2838,11 @@ internal sealed class EventTap
 /// A service call the run holds open: the stub blocks on it until the run opens it, so a call is
 /// outstanding for exactly as long as the run says and no assertion rests on how long a wait happened
 /// to last. The wait is capped (<see cref="SafetyCapSeconds"/>) so a scheduler that ran the call
-/// somewhere the run cannot see fails the run instead of hanging it. The seam follows the pin's own
-/// tests (Tests/InWorldz.Phlox.Tests/ServiceCallDeferralTests.cs, ServiceGate, MPL-2.0, not copied).
+/// somewhere the run cannot see fails the run instead of hanging it. A gate built with a
+/// <see cref="GateDrain"/> hands that drain the outcome of its own bounded teardown drain, so a cap
+/// that expires fails the run rather than passing with a call in flight. The seam follows the pin's
+/// own tests (Tests/InWorldz.Phlox.Tests/ServiceCallDeferralTests.cs, ServiceGate, MPL-2.0, not
+/// copied).
 /// </summary>
 internal sealed class Gate : IDisposable
 {
@@ -2776,6 +2851,34 @@ internal sealed class Gate : IDisposable
     private int m_entered;
     private int m_inside;
     private int m_busy;
+
+    /// <summary>
+    /// True when <see cref="Dispose"/>'s bounded drain gave up with a call still held, and how many
+    /// were held when it did. Dispose does not throw on it - Dispose runs while a failing run is
+    /// still unwinding and a throw there would replace that failure's message - so the run asks the
+    /// drain that watches it, and the drain fails the run.
+    /// </summary>
+    public bool DrainTimedOut { get; private set; }
+
+    /// <summary>The calls still held when the drain gave up; 0 when it did not.</summary>
+    public int DrainStuck { get; private set; }
+
+    private readonly TimeSpan m_drainCap;
+
+    /// <summary>A gate the named run's drain watches, so a timed-out drain fails that run.</summary>
+    public Gate(GateDrain drain) : this(drain, TimeSpan.FromSeconds(SafetyCapSeconds))
+    {
+    }
+
+    /// <summary>The same gate with its drain's bound lowered. Only
+    /// <c>RequireDrainVerdictFires</c> uses it: the cap-expiry path otherwise runs only when
+    /// something has already gone wrong, so a mistake in it - a flag never set, a verdict that
+    /// does not throw - would pass every run silently.</summary>
+    internal Gate(GateDrain drain, TimeSpan drainCap)
+    {
+        m_drainCap = drainCap;
+        drain.Add(this);
+    }
 
     /// <summary>How many calls have reached the gate.</summary>
     public int Entered => Volatile.Read(ref m_entered);
@@ -2815,26 +2918,61 @@ internal sealed class Gate : IDisposable
     /// Opens the gate and lets every call the proxy holds finish before the run's harness is
     /// torn down: a run that fails between the gate and its end would otherwise dispose the
     /// scene while a lane thread is waiting at the gate or still running a gated call. The
-    /// wait is bounded by the same safety cap as Pass()'s; a cap that expires is reported on
-    /// stderr rather than thrown, because Dispose runs while the run's own failure is still
-    /// unwinding and a throw here would replace that failure's message.
+    /// wait is bounded by the same safety cap as Pass()'s. A cap that expires is reported on
+    /// stderr and recorded on this gate rather than thrown, because Dispose runs while the
+    /// run's own failure is still unwinding and a throw here would replace that failure's
+    /// message; the run's <see cref="GateDrain"/> turns the record into a failure once every
+    /// section has been disposed, so a recording is never written with a call still in flight.
     /// </summary>
     public void Dispose()
     {
         m_open.Set();
         var waited = TimeSpan.Zero;
         var step = TimeSpan.FromMilliseconds(10);
-        while (Busy > 0 && waited < TimeSpan.FromSeconds(SafetyCapSeconds))
+        while (Busy > 0 && waited < m_drainCap)
         {
             Thread.Sleep(step);
             waited += step;
         }
         if (Busy > 0)
         {
+            DrainTimedOut = true;
+            DrainStuck = Busy;
             Console.Error.WriteLine(
-                "script oracle: the gate's drain waited its " + SafetyCapSeconds +
+                "script oracle: the gate's drain waited its " + m_drainCap.TotalSeconds +
                 " s safety cap; " + Busy + " gated call(s) may still be running when the harness goes down.");
         }
+    }
+}
+
+/// <summary>
+/// The gates one service run opened, and the run's verdict on them. A gate whose teardown drain
+/// gave up with a call still held records that on itself; the run asks here after every section
+/// has been assembled and disposed - by then no gated call can be running - and fails, so a run
+/// whose calls did not drain never writes its recording. The verdict lives here rather than in
+/// <see cref="Gate.Dispose"/> because Dispose runs while a failing run is still unwinding, and a
+/// throw there would replace that failure's message with this one.
+/// </summary>
+internal sealed class GateDrain
+{
+    private readonly List<Gate> m_gates = new();
+
+    /// <summary>Watches one gate's teardown drain.</summary>
+    public void Add(Gate gate) => m_gates.Add(gate);
+
+    /// <summary>
+    /// Fails the run when any gate's drain gave up with a call still held. The message carries the
+    /// headcount, so a failure says how much of the run was in flight and not only that some was.
+    /// </summary>
+    public void RequireDrained()
+    {
+        List<Gate> stuck = m_gates.Where(gate => gate.DrainTimedOut).ToList();
+        if (stuck.Count == 0) return;
+        throw new InvalidOperationException(
+            "script oracle service run: " + stuck.Count + " of " + m_gates.Count
+            + " gate(s) still held " + stuck.Sum(gate => gate.DrainStuck)
+            + " call(s) after their bounded drain; the recording is not written, because a gated"
+            + " call may still have been running against the scene");
     }
 }
 
