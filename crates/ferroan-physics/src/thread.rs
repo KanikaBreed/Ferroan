@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The physics thread and its request queue.
 //!
@@ -791,6 +791,56 @@ impl Physics {
         })
     }
 
+    /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`
+    /// cache holds, its own mass and the mass its body's record holds, and its
+    /// centre of mass (`JoltPrim.cs` 1046–1075, 1228–1237, 1453–1502). None
+    /// for a local the scene does not hold.
+    pub fn scene_prim_state(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::ScenePrimState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_state(local)))
+    }
+
+    /// The two live counts `Run.Capacity` reports
+    /// (`JoltPhysicsBackend.cs` 4995–4996): the system's body count and the
+    /// shape handle table's live count.
+    pub fn scene_counts(&self) -> Result<crate::SceneCounts, NativeError> {
+        self.with_scene(|scene| Ok(scene.scene_counts()))
+    }
+
+    /// `link` on a part (`JoltPrim.cs` 1993–1996 and 2028–2042): the child
+    /// records its root and the root is marked dirty, so the weld waits for the
+    /// next heartbeat and the child keeps the body, pose and velocity it has
+    /// until then. False for a part the scene does not hold, a root that is
+    /// gone, a part that is not dynamic, and one already welded.
+    pub fn link_scene_prim(&self, child: u32, root: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.link_prim(child, root)))
+    }
+
+    /// `delink` on a welded part (`JoltPrim.cs` 2001–2020): it takes its own
+    /// body where its root has carried it, at the root's velocity plus the
+    /// cross of the root's spin and its offset from the root, and with the
+    /// root's spin. The root's compound is released at the next heartbeat. A
+    /// part whose `link` the drain has not run yet cancels the pending link
+    /// instead and keeps the body it has (2003–2016). False for a part that is
+    /// not welded and not pending, and for one the body table will not admit.
+    pub fn delink_scene_prim(&self, local: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.delink_prim(local)))
+    }
+
+    /// `RotationalVelocity` on a part (`JoltPrim.cs` 1594–1605): a script's
+    /// spin reaches the body the engine steps. A spin that is not a number is
+    /// refused and leaves the last one. False for a local the scene does not
+    /// hold.
+    pub fn set_scene_prim_angular(
+        &self,
+        local: u32,
+        angular: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1321,6 +1371,13 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             mut reply,
         } => {
             let held = reply.take_held();
+            // `DrainDirtyLinksets` runs before `DrainCameraRays` and the step
+            // (`JoltScene.cs` 2802–2803): a link or a delink recorded since the
+            // last heartbeat welds or releases here, so a ray this heartbeat
+            // casts meets the compound or the parts the recording has them in.
+            if let Some(scene) = engine.scene.as_mut() {
+                scene.drain_dirty_links();
+            }
             // `DrainCameraRays` runs before the pending activation and the
             // step (`JoltScene.cs` 2803 and 3110), so each ray is cast against
             // the region scene as the last heartbeat left it.

@@ -39,7 +39,7 @@
 // It was rewritten for the MIT relicense (Q407) from those C# sources and the
 // C# oracle fixtures under fixtures/oracle. It contains no Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Prim shape fields from an `ObjectAdd` or `ObjectShape` object block.
 //!

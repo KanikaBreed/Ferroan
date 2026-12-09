@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // In-process Harness.Run for the pinned `drop` scenario, on the deterministic linux-x64 joltc
 // the pin records (origin Rebuilt, joltc 886e0886, Jolt e77f1755).
@@ -36,6 +36,13 @@
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes linkset.txt: a two-part linkset through the deferred weld,
+// its unequal densities and turned child, the mass-weighted centre, the
+// spinning-child delink and the shape counts (LinksetOracle.cs).
+// It also writes linkset-cyl.txt: the same walk over two uncut cylinders, the
+// one analytic shape the pin cooks with a non-identity axis correction, so the
+// rotation and centre of mass a part's correction turns are compared
+// (LinksetCylOracle.cs).
 // It also writes prim-cells.txt: the hole two physical default-type prims
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
@@ -189,6 +196,8 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("linkset").Append('\n');
+        manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -267,6 +276,12 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string linkset = LinksetText();
+        RejectMachinePaths(linkset, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
+        string linksetCyl = LinksetCylText();
+        RejectMachinePaths(linksetCyl, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cyl.txt"), linksetCyl);
         string primCells = PrimCellsText();
         RejectMachinePaths(primCells, reference);
         File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);

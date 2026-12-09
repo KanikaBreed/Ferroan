@@ -25,7 +25,7 @@
 //
 
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // External process/API integration for D17, written for Ferroan. Ferrobot is
 // neither a dependency nor a source of copied code. Its pinned README and

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Every login under `xtask/src` goes through `login_when_settled`.
 //! Scenario logins call the harness hook first; the bot's own `login` stays

@@ -1,6 +1,6 @@
 # ferroan-robust
 
-The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
+The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it. `EstateDataRobustConnector` (`GET` and `POST /estates`, SQLite, MySQL or PostgreSQL) and `ExperienceServiceConnector` (`POST /experience`, MySQL only) are served only when `[ServiceList]` or `[Startup] ServiceConnectors` names them, or, with neither list, when `[EstateService]` or `[ExperienceService]` is present. The shipped grid ini has both sections and comments both connectors out, so neither is served there.
 
 ## Overview
 

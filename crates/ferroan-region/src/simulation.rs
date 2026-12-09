@@ -72,7 +72,7 @@
 // Scene.CheckLandPositionAccess admits a god or an estate manager before the
 // root-agent count. Those extra roots share region.root-bypass.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The simulation service calls made by C# Robust during a local grid login.
 //! The source hop's release DELETE is implemented. A child `CreateAgent` that
@@ -92,7 +92,6 @@ use std::{
 };
 
 use crate::config::RegionConfig;
-use crate::control_plane::ControlPlaneAccess;
 use crate::grid::PresenceClient;
 use crate::simulation_client::{
     Appearance, ChildIdentity, RegionEnd, agent_animations, appearance_from_json,
@@ -112,6 +111,7 @@ use ferroan_client::{
     ROOT_WAIT, ReturnPose, ReturnSlot,
 };
 use ferroan_diag::{self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, ROOT_AGENTS, ROOT_BYPASS};
+use ferroan_http::control_plane::ControlPlaneAccess;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};

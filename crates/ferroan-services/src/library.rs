@@ -27,7 +27,7 @@
 //   Source/OpenSim.Services.InventoryService/LibraryService.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The in-process inventory library. Tranquillity reads Nini XML here; it is
 //! not an HTTP Robust service. A missing file keeps the root folder.

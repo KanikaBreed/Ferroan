@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // New Ferroan code. It calls the pinned YEngine compiler, SendArrays and
 // RecvArrays. The C# source is not copied.
