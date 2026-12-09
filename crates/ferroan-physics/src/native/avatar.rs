@@ -69,13 +69,19 @@
 //!     `MathF.Exp(-dt / 0.1)` ground branch — have no pin-side evidence
 //!     here, and a writerless fade would ship unreachable and unverified;
 //!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
-//!     `Push` or `PendingPush`, so `pushed` is always false and
-//!     `ApplyPushes` returns the velocity it was given. It still runs in
-//!     full: its `-0.0`-to-`+0.0` component adds are part of the recorded
-//!     bits, and its allowance refill runs every recorded step exactly as
-//!     the pin's does (4040) — though no recorded bit observes it, because
-//!     the pin's own bound is the cap (4047) and the allowance's consumers
-//!     (`AddCharacterImpulse` 3981-3984 and 3435) are the push row's.
+//!     `Push` or `PendingPush` in the scenario recordings, so `pushed` is
+//!     always false and `ApplyPushes` returns the velocity it was given
+//!     there. Its own arithmetic is not left unverified: the fourth
+//!     recording, `avatar-pushes.txt`, drives the pinned backend directly
+//!     and `apply_pushes_matches_the_recording` closes every vector's
+//!     returned velocity and written fields bit for bit, under three caps
+//!     (5, 0 and NaN). In the scenario recordings `ApplyPushes` still runs
+//!     in full: its `-0.0`-to-`+0.0` component adds are part of the
+//!     recorded bits, and its allowance refill runs every recorded step
+//!     exactly as the pin's does (4040) — though no recorded bit observes
+//!     the refill, because the pin's own bound is the cap (4047) and the
+//!     allowance's consumers (`AddCharacterImpulse` 3981-3984 and 3435)
+//!     are the push row's.
 //!
 //! `SetCharacterWantsContactEvents` waits for the contact row with the
 //! listener it gates.
@@ -800,7 +806,10 @@ fn apply_pushes(
         let b = 2.0 * dot(before, add);
         let c = length_sq(before) - limit * limit;
         let t = if a > 0.0 {
-            (-b + at_least(0.0, (b * b) - (4.0 * a * c))).sqrt() / (2.0 * a)
+            // C# (4052): `(-b + MathF.Sqrt(MathF.Max(0f, b * b - 4f * a * c))) / (2f * a)` —
+            // the square root takes the clamped discriminant only, not the
+            // whole numerator.
+            (-b + at_least(0.0, (b * b) - (4.0 * a * c)).sqrt()) / (2.0 * a)
         } else {
             0.0
         };
@@ -969,4 +978,234 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// `Quaternion.LengthSquared`.
 fn dot4(q: [f32; 4]) -> f32 {
     ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One run of the pushes recording: the cap and the recovery the backend
+    /// ran under, and its vectors.
+    struct PushRun {
+        cap: f32,
+        recovery: f32,
+        vectors: Vec<(String, PushVector)>,
+    }
+
+    /// One vector: the record's four inputs, the velocity and step length
+    /// given to `ApplyPushes`, and everything the pin's call returned or
+    /// wrote back.
+    struct PushVector {
+        flying: bool,
+        push: [f32; 3],
+        pending: [f32; 3],
+        allowance: f32,
+        vel: [f32; 3],
+        out_vel: [f32; 3],
+        out_push: [f32; 3],
+        out_pending: [f32; 3],
+        out_allowance: f32,
+    }
+
+    impl Default for PushVector {
+        fn default() -> Self {
+            Self {
+                flying: false,
+                push: [0.0; 3],
+                pending: [0.0; 3],
+                allowance: 0.0,
+                vel: [0.0; 3],
+                out_vel: [0.0; 3],
+                out_push: [0.0; 3],
+                out_pending: [0.0; 3],
+                out_allowance: 0.0,
+            }
+        }
+    }
+
+    fn hex_one(rest: &[&str], what: &str) -> f32 {
+        assert_eq!(rest.len(), 1, "{what}: one hex float expected");
+        f32::from_bits(u32::from_str_radix(rest[0], 16).expect("hex bits"))
+    }
+
+    fn hex_vec(rest: &[&str], what: &str) -> [f32; 3] {
+        assert_eq!(rest.len(), 3, "{what}: three hex floats expected");
+        [
+            hex_one(&rest[..1], what),
+            hex_one(&rest[1..2], what),
+            hex_one(&rest[2..3], what),
+        ]
+    }
+
+    /// The fixture's step length and runs. The header's provenance and
+    /// descriptor lines are the recorder's; a key this test does not know is
+    /// a failure, not a skip.
+    fn parse_pushes(text: &str) -> (f32, Vec<PushRun>) {
+        let mut dt = f32::NAN;
+        let mut runs: Vec<PushRun> = Vec::new();
+        let mut name = String::new();
+        let mut cap = f32::NAN;
+        let mut recovery = f32::NAN;
+        let mut vectors: Vec<(String, PushVector)> = Vec::new();
+        let mut current: Option<(String, PushVector)> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "dt" => dt = hex_one(&rest, "dt"),
+                "run" => {
+                    if let Some(pair) = current.take() {
+                        vectors.push(pair);
+                    }
+                    if !name.is_empty() {
+                        runs.push(PushRun {
+                            cap,
+                            recovery,
+                            vectors: std::mem::take(&mut vectors),
+                        });
+                    }
+                    name = rest.first().expect("run name").to_string();
+                    cap = f32::NAN;
+                    recovery = f32::NAN;
+                }
+                "push_max_speed" => cap = hex_one(&rest, "push_max_speed"),
+                "push_recovery" => recovery = hex_one(&rest, "push_recovery"),
+                "vector" => {
+                    if let Some(pair) = current.take() {
+                        vectors.push(pair);
+                    }
+                    current = Some((
+                        rest.first().expect("vector name").to_string(),
+                        PushVector::default(),
+                    ));
+                }
+                "format"
+                | "channel"
+                | "scenario"
+                | "baseline"
+                | "source"
+                | "source_record"
+                | "source_settings"
+                | "native_file"
+                | "native_size"
+                | "native_sha256"
+                | "native_rid"
+                | "native_origin"
+                | "desc_position"
+                | "desc_orientation"
+                | "desc_half_height"
+                | "desc_radius"
+                | "desc_mass"
+                | "desc_friction"
+                | "desc_max_slope"
+                | "desc_step_height"
+                | "desc_push_strength"
+                | "desc_jump_speed"
+                | "desc_wants_contact_events"
+                | "desc_user_data" => {}
+                _ => {
+                    let (_, vector) = current.as_mut().expect("vector field outside a vector");
+                    match key {
+                        "flying" => vector.flying = rest[0] == "1",
+                        "push" => vector.push = hex_vec(&rest, "push"),
+                        "pending" => vector.pending = hex_vec(&rest, "pending"),
+                        "allowance" => vector.allowance = hex_one(&rest, "allowance"),
+                        "vel" => vector.vel = hex_vec(&rest, "vel"),
+                        "out_vel" => vector.out_vel = hex_vec(&rest, "out_vel"),
+                        "out_push" => vector.out_push = hex_vec(&rest, "out_push"),
+                        "out_pending" => vector.out_pending = hex_vec(&rest, "out_pending"),
+                        "out_allowance" => vector.out_allowance = hex_one(&rest, "out_allowance"),
+                        other => panic!("unexpected line {other}"),
+                    }
+                }
+            }
+        }
+        if let Some(pair) = current.take() {
+            vectors.push(pair);
+        }
+        if !name.is_empty() {
+            runs.push(PushRun {
+                cap,
+                recovery,
+                vectors,
+            });
+        }
+        (dt, runs)
+    }
+
+    /// FIX 1's proof, and the only pin-side evidence `ApplyPushes` has: the
+    /// three scenario recordings never send a push, so the quadratic, the cap,
+    /// the flying branch, the slow-only clamp and the allowance refill close
+    /// here against `avatar-pushes.txt` — the pinned backend's own
+    /// `ApplyPushes` (4031-4062), driven directly on the deterministic
+    /// linux-x64 joltc, under three caps: 5, 0 and NaN, the last two taking
+    /// the early return (4034-4039) that a port writing `cap <= 0f` would
+    /// miss. Every vector compares the returned velocity and the record's
+    /// three written fields, bit for bit; the vectors that separate the two
+    /// roots of the quadratic (the aligned hit, the opposed hit, the
+    /// above-cap slow-only clamp and the small cross term) fail the pre-fix
+    /// formula, which squares the whole numerator.
+    #[test]
+    fn apply_pushes_matches_the_recording() {
+        let text = include_str!("../../../../fixtures/jolt-record/avatar-pushes.txt");
+        let (dt, runs) = parse_pushes(text);
+        assert!(dt > 0.0, "the recording's step length");
+        assert_eq!(runs.len(), 3, "the cap, zero and NaN runs");
+        let vectors: usize = runs.iter().map(|run| run.vectors.len()).sum();
+        assert_eq!(vectors, 10, "eight cap vectors and two early returns");
+        for run in &runs {
+            assert!(run.recovery > 0.0, "the run's recovery");
+            for (name, v) in &run.vectors {
+                // The entry's pointers are never touched: `apply_pushes` is
+                // the record's four fields and arithmetic, and the recording
+                // proves every bit of it.
+                let mut entry = CharacterEntry {
+                    handle: 0,
+                    character: std::ptr::null_mut(),
+                    wrapper: std::ptr::null_mut(),
+                    inner: std::ptr::null_mut(),
+                    marker: 0,
+                    marker_handle: 0,
+                    desired: [0.0; 3],
+                    jump_requested: false,
+                    flying: v.flying,
+                    push: v.push,
+                    pending_push: v.pending,
+                    push_allowance: v.allowance,
+                    step_velocity: [0.0; 3],
+                    moved_velocity: [0.0; 3],
+                    placed: false,
+                    jump_speed: 0.0,
+                    mass: 0.0,
+                    step_height: 0.0,
+                    loose_at_side: false,
+                    buoyancy: 0.0,
+                    user_data: 0,
+                };
+                let out = apply_pushes(&mut entry, v.vel, run.cap, run.recovery, dt);
+                let where_ = format!("{name} (run cap {:08X})", run.cap.to_bits());
+                assert_eq!(
+                    out.map(f32::to_bits),
+                    v.out_vel.map(f32::to_bits),
+                    "the returned velocity, {where_}"
+                );
+                assert_eq!(
+                    entry.push.map(f32::to_bits),
+                    v.out_push.map(f32::to_bits),
+                    "the carried push, {where_}"
+                );
+                assert_eq!(
+                    entry.pending_push.map(f32::to_bits),
+                    v.out_pending.map(f32::to_bits),
+                    "the pending push, {where_}"
+                );
+                assert_eq!(
+                    entry.push_allowance.to_bits(),
+                    v.out_allowance.to_bits(),
+                    "the allowance, {where_}"
+                );
+            }
+        }
+    }
 }

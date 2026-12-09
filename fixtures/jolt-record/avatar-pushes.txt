@@ -1,0 +1,134 @@
+format 1
+channel backend
+scenario avatar-pushes
+baseline det-886e0886-linux-x64
+source JoltPhysicsBackend.cs 4031-4062
+source_record JoltPhysicsBackend.cs 5553-5559
+source_settings IPhysicsBackend.cs 1159-1170
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+dt 3F000000
+desc_position 43000000 43000000 41F00000
+desc_orientation 00000000 00000000 00000000 3F800000
+desc_half_height 3EE66666
+desc_radius 3E99999A
+desc_mass 42A00000
+desc_friction 3F000000
+desc_max_slope 3F5F66F3
+desc_step_height 3EE66666
+desc_push_strength 3F800000
+desc_jump_speed 40800000
+desc_wants_contact_events 0
+desc_user_data 4242
+run cap
+  push_max_speed 40A00000
+  push_recovery 40000000
+  vector cap-hit
+    flying 0
+    push 40400000 00000000 00000000
+    pending 40800000 00000000 00000000
+    allowance 3F800000
+    vel 00000000 00000000 00000000
+    out_vel 40A00000 00000000 00000000
+    out_push 40A00000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40000000
+  vector cap-hit-opposed
+    flying 0
+    push C0400000 00000000 00000000
+    pending 41100000 00000000 00000000
+    allowance 40A00000
+    vel 00000000 00000000 00000000
+    out_vel 40A00000 00000000 00000000
+    out_push 40A00000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40A00000
+  vector above-cap-slow-only
+    flying 0
+    push 41200000 00000000 00000000
+    pending 3F800000 00000000 00000000
+    allowance 40A00000
+    vel 00000000 00000000 00000000
+    out_vel 41200000 00000000 00000000
+    out_push 41200000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40A00000
+  vector flying
+    flying 1
+    push 40400000 00000000 00000000
+    pending 40800000 00000000 00000000
+    allowance 3F800000
+    vel 3F800000 40000000 C0400000
+    out_vel 40C00000 40000000 C0400000
+    out_push 40A00000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40000000
+  vector ground-vertical
+    flying 0
+    push 00000000 00000000 00000000
+    pending 40C00000 00000000 00000000
+    allowance 40A00000
+    vel 00000000 00000000 C0000000
+    out_vel 4092A476 00000000 C0000000
+    out_push 4092A476 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40A00000
+  vector within-limit
+    flying 0
+    push 3F800000 00000000 00000000
+    pending 3F800000 00000000 00000000
+    allowance 3E800000
+    vel 00000000 00000000 00000000
+    out_vel 40000000 00000000 00000000
+    out_push 40000000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 3FA00000
+  vector allowance-cap
+    flying 0
+    push 00000000 00000000 00000000
+    pending 00000000 00000000 00000000
+    allowance 40980000
+    vel 00000000 00000000 00000000
+    out_vel 00000000 00000000 00000000
+    out_push 00000000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40A00000
+  vector slow-cross
+    flying 0
+    push 3F800000 00000000 00000000
+    pending 3DCCCCCD 40C00000 00000000
+    allowance 40A00000
+    vel 00000000 00000000 00000000
+    out_vel 3F8A6A0A 409C369A 00000000
+    out_push 3F8A6A0A 409C369A 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 40A00000
+run zero
+  push_max_speed 00000000
+  push_recovery 40000000
+  vector early-return
+    flying 0
+    push 40400000 00000000 00000000
+    pending 40800000 00000000 00000000
+    allowance 3F800000
+    vel 3F800000 40000000 40400000
+    out_vel 3F800000 40000000 40400000
+    out_push 00000000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 3F800000
+run nan
+  push_max_speed FFC00000
+  push_recovery 40000000
+  vector early-return
+    flying 0
+    push 40400000 00000000 00000000
+    pending 40800000 00000000 00000000
+    allowance 3F800000
+    vel 3F800000 40000000 40400000
+    out_vel 3F800000 40000000 40400000
+    out_push 00000000 00000000 00000000
+    out_pending 00000000 00000000 00000000
+    out_allowance 3F800000

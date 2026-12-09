@@ -42,7 +42,14 @@
 // The contact reporting, the sensor sweep and the strike paths inside
 // StepCharacter are not part of these recordings: the scenarios have no
 // dynamic body, no sensor and no fast body, so those branches cannot move a
-// bit here. They belong to the contact, sensor and push rows.
+// bit here. They belong to the contact, sensor and push rows — but the
+// pushes' own arithmetic has its recording: avatar-pushes.txt, the fourth
+// channel, drives the pinned backend directly (no scenario, no stepping)
+// and records what `ApplyPushes` (4031-4062) returns and writes for vectors
+// chosen so the quadratic's root, the cap, the flying branch, the slow-only
+// clamp and the allowance refill are each observable, under three caps (5, 0
+// and NaN — the last two taking the early return `!(cap > 0f)`, 4034). The
+// Rust unit test compares every recorded bit.
 // Two reads must match. The pinned checkout is not modified.
 
 using System.Globalization;
@@ -86,6 +93,183 @@ static partial class RecordOracle
         if (!string.Equals(first, second, StringComparison.Ordinal))
             throw new InvalidOperationException("avatar-stand-up-inside recording differed between two reads");
         return first;
+    }
+
+    static string AvatarPushesText()
+    {
+        string first = CaptureAvatarPushes();
+        string second = CaptureAvatarPushes();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-pushes recording differed between two reads");
+        return first;
+    }
+
+    // The push knobs the probe runs under, set explicitly and written into the
+    // header from the same values, so every header line describes the run that
+    // produced it (the push-box rule). The pin's defaults are 100 m/s and 5
+    // m/s per second (IPhysicsBackend.cs 1162-1170); the probe runs small so
+    // the cap and the quadratic branch are observable, and the zero and NaN
+    // runs cover the early return the guard itself takes.
+    const float PushProbeCap = 5f;
+    const float PushProbeRecovery = 2f;
+    const float PushProbeDt = 0.5f;
+
+    static string CaptureAvatarPushes()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-pushes\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 4031-4062\n");
+        text.Append("source_record JoltPhysicsBackend.cs 5553-5559\n");
+        text.Append("source_settings IPhysicsBackend.cs 1159-1170\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        text.Append("dt ").Append(F(PushProbeDt)).Append('\n');
+        // The descriptor every run creates its character from: the pin's own
+        // defaults with the position and the user data set here, recorded in
+        // full so the run is described by its own header. `ApplyPushes` reads
+        // none of it — the record's four push fields and the two settings are
+        // all it touches — but the character has to exist for the record to.
+        CharacterDesc desc = CharacterDesc.Default;
+        desc.Position = new Num.Vector3(128f, 128f, 30f);
+        desc.UserData = 4242u;
+        AppendPushDesc(text, desc);
+        AppendPushRun(text, "cap", desc, PushProbeCap, true);
+        AppendPushRun(text, "zero", desc, 0f, false);
+        AppendPushRun(text, "nan", desc, float.NaN, false);
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    static void AppendPushDesc(StringBuilder text, CharacterDesc desc)
+    {
+        text.Append("desc_position ")
+            .Append(F(desc.Position.X)).Append(' ').Append(F(desc.Position.Y)).Append(' ').Append(F(desc.Position.Z)).Append('\n');
+        text.Append("desc_orientation ")
+            .Append(F(desc.Orientation.X)).Append(' ').Append(F(desc.Orientation.Y)).Append(' ')
+            .Append(F(desc.Orientation.Z)).Append(' ').Append(F(desc.Orientation.W)).Append('\n');
+        text.Append("desc_half_height ").Append(F(desc.CapsuleHalfHeight)).Append('\n');
+        text.Append("desc_radius ").Append(F(desc.CapsuleRadius)).Append('\n');
+        text.Append("desc_mass ").Append(F(desc.Mass)).Append('\n');
+        text.Append("desc_friction ").Append(F(desc.Friction)).Append('\n');
+        text.Append("desc_max_slope ").Append(F(desc.MaxSlopeAngle)).Append('\n');
+        text.Append("desc_step_height ").Append(F(desc.StepHeight)).Append('\n');
+        text.Append("desc_push_strength ").Append(F(desc.PushStrength)).Append('\n');
+        text.Append("desc_jump_speed ").Append(F(desc.JumpSpeed)).Append('\n');
+        text.Append("desc_wants_contact_events ").Append(AvatarCapture.Bit(desc.WantsContactEvents)).Append('\n');
+        text.Append("desc_user_data ").Append(desc.UserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    static void AppendPushRun(StringBuilder text, string name, CharacterDesc desc, float cap, bool full)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        settings.AvatarPushMaxSpeed = cap;
+        settings.AvatarPushRecovery = PushProbeRecovery;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException(name + " cap character was refused");
+            object table = Member(backend, "_characters");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+                ?? throw new InvalidOperationException("character TryGet is missing");
+            object[] args = { id.Value, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException(name + " cap character record is missing");
+            object rec = args[1];
+            MethodInfo apply = typeof(JoltPhysicsBackend)
+                    .GetMethod("ApplyPushes", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("ApplyPushes is missing");
+            text.Append("run ").Append(name).Append('\n');
+            text.Append("  push_max_speed ").Append(F(cap)).Append('\n');
+            text.Append("  push_recovery ").Append(F(PushProbeRecovery)).Append('\n');
+            if (full)
+            {
+                // The quadratic's root, separated: the pin takes the square
+                // root of the clamped discriminant only (4052), so the aligned
+                // and the opposed pushes land the after-speed exactly on the
+                // cap; a root that squares the whole numerator lands past it
+                // (clamped to t = 1) instead.
+                AppendPushVector(text, "cap-hit", false, new Num.Vector3(3f, 0f, 0f), new Num.Vector3(4f, 0f, 0f), 1f, Num.Vector3.Zero, rec, apply, backend);
+                AppendPushVector(text, "cap-hit-opposed", false, new Num.Vector3(-3f, 0f, 0f), new Num.Vector3(9f, 0f, 0f), 5f, Num.Vector3.Zero, rec, apply, backend);
+                // Already faster than the cap: a push slows it (t clamps to 0)
+                // and never speeds it up (4036-4037).
+                AppendPushVector(text, "above-cap-slow-only", false, new Num.Vector3(10f, 0f, 0f), new Num.Vector3(1f, 0f, 0f), 5f, Num.Vector3.Zero, rec, apply, backend);
+                // Flying: `before` is the carried push on all three axes, and
+                // the return adds it to the full velocity (4054-4058).
+                AppendPushVector(text, "flying", true, new Num.Vector3(3f, 0f, 0f), new Num.Vector3(4f, 0f, 0f), 1f, new Num.Vector3(1f, 2f, -3f), rec, apply, backend);
+                // Walking: `before` takes the vertical velocity (4042), and the
+                // return keeps the after-vector's Z, the controller's own (4060).
+                AppendPushVector(text, "ground-vertical", false, Num.Vector3.Zero, new Num.Vector3(6f, 0f, 0f), 5f, new Num.Vector3(0f, 0f, -2f), rec, apply, backend);
+                // Under the cap: no quadratic, and the allowance refills by the
+                // recovery times the step (4040).
+                AppendPushVector(text, "within-limit", false, new Num.Vector3(1f, 0f, 0f), new Num.Vector3(1f, 0f, 0f), 0.25f, Num.Vector3.Zero, rec, apply, backend);
+                // The refill stops at the cap (4040).
+                AppendPushVector(text, "allowance-cap", false, Num.Vector3.Zero, Num.Vector3.Zero, 4.75f, Num.Vector3.Zero, rec, apply, backend);
+                // A small positive cross term: the two roots differ inside the
+                // clamp, so the branch's bits separate without a cap hit.
+                AppendPushVector(text, "slow-cross", false, new Num.Vector3(1f, 0f, 0f), new Num.Vector3(0.1f, 6f, 0f), 5f, Num.Vector3.Zero, rec, apply, backend);
+            }
+            else
+            {
+                // The early return (4034-4039): the pushes are cleared, the
+                // allowance is not refilled and the velocity passes through.
+                AppendPushVector(text, "early-return", false, new Num.Vector3(3f, 0f, 0f), new Num.Vector3(4f, 0f, 0f), 1f, new Num.Vector3(1f, 2f, 3f), rec, apply, backend);
+            }
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    static void AppendPushVector(
+        StringBuilder text,
+        string name,
+        bool flying,
+        Num.Vector3 push,
+        Num.Vector3 pending,
+        float allowance,
+        Num.Vector3 vel,
+        object rec,
+        MethodInfo apply,
+        JoltPhysicsBackend backend)
+    {
+        // The four record fields the call reads and writes (5553-5559), set
+        // before the call so every vector stands alone.
+        SetPushField(rec, "Flying", flying);
+        SetPushField(rec, "Push", push);
+        SetPushField(rec, "PendingPush", pending);
+        SetPushField(rec, "PushAllowance", allowance);
+        Num.Vector3 outVel = (Num.Vector3)apply.Invoke(backend, new object[] { rec, vel, PushProbeDt });
+        Num.Vector3 outPush = (Num.Vector3)Member(rec, "Push");
+        Num.Vector3 outPending = (Num.Vector3)Member(rec, "PendingPush");
+        float outAllowance = (float)Member(rec, "PushAllowance");
+        text.Append("  vector ").Append(name).Append('\n');
+        text.Append("    flying ").Append(AvatarCapture.Bit(flying)).Append('\n');
+        text.Append("    push ").Append(F(push.X)).Append(' ').Append(F(push.Y)).Append(' ').Append(F(push.Z)).Append('\n');
+        text.Append("    pending ").Append(F(pending.X)).Append(' ').Append(F(pending.Y)).Append(' ').Append(F(pending.Z)).Append('\n');
+        text.Append("    allowance ").Append(F(allowance)).Append('\n');
+        text.Append("    vel ").Append(F(vel.X)).Append(' ').Append(F(vel.Y)).Append(' ').Append(F(vel.Z)).Append('\n');
+        text.Append("    out_vel ").Append(F(outVel.X)).Append(' ').Append(F(outVel.Y)).Append(' ').Append(F(outVel.Z)).Append('\n');
+        text.Append("    out_push ").Append(F(outPush.X)).Append(' ').Append(F(outPush.Y)).Append(' ').Append(F(outPush.Z)).Append('\n');
+        text.Append("    out_pending ").Append(F(outPending.X)).Append(' ').Append(F(outPending.Y)).Append(' ').Append(F(outPending.Z)).Append('\n');
+        text.Append("    out_allowance ").Append(F(outAllowance)).Append('\n');
+    }
+
+    static void SetPushField(object record, string name, object value)
+    {
+        FieldInfo field = record.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)
+            ?? throw new InvalidOperationException(name + " is missing");
+        field.SetValue(record, value);
     }
 
     static string CaptureAvatar(string scenarioName)

@@ -28,6 +28,11 @@
 // physics rate 0, the character's per-heartbeat state, the query marker's
 // synced pose and the terrain the avatar stands on. The stand-up-inside
 // avatar arrives mid-run and its recording carries the heartbeats before it.
+// It also writes avatar-pushes.txt (Q394): not a scenario — the pinned
+// backend driven directly, recording what `ApplyPushes` (4031-4062) returns
+// and writes for vectors chosen so the quadratic's root, the cap, the flying
+// branch, the slow-only clamp and the allowance refill are each observable,
+// under three caps (5, 0 and NaN).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -176,6 +181,7 @@ static partial class RecordOracle
         manifest.Append("avatar-stand").Append('\n');
         manifest.Append("avatar-walk").Append('\n');
         manifest.Append("avatar-stand-up-inside").Append('\n');
+        manifest.Append("avatar-pushes").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -250,6 +256,9 @@ static partial class RecordOracle
         string avatarStandUpInside = AvatarStandUpInsideText();
         RejectMachinePaths(avatarStandUpInside, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-stand-up-inside.txt"), avatarStandUpInside);
+        string avatarPushes = AvatarPushesText();
+        RejectMachinePaths(avatarPushes, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-pushes.txt"), avatarPushes);
     }
 
 
