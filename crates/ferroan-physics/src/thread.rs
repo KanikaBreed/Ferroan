@@ -1040,7 +1040,8 @@ impl Physics {
                 let _ = tx.send(engine.scene.is_some());
             })))
             .map_err(NativeError::Refused)?;
-        rx.recv().map_err(|_| NativeError::Refused(Refusal::Stopped))
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.

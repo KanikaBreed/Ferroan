@@ -677,11 +677,7 @@ impl HeldPrim {
 /// The `ComplexityCount` rule, shared with a welded child, whose entry keeps
 /// the pair after the part leaves `prims`.
 fn complexity_count(hull_count: u32, shape_none: bool) -> u32 {
-    if shape_none {
-        0
-    } else {
-        hull_count
-    }
+    if shape_none { 0 } else { hull_count }
 }
 
 /// The `JoltPrim` fields a live setter stores and re-reads: the actor's
@@ -12360,8 +12356,22 @@ mod tests {
             let placed = scene.sync_prims(
                 &[],
                 &[
-                    complexity_part(1000, 126.0, 1000, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, Some(wood())),
-                    complexity_part(1001, 130.0, 1000, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, Some(wood())),
+                    complexity_part(
+                        1000,
+                        126.0,
+                        1000,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        1001,
+                        130.0,
+                        1000,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
                 ],
             );
             assert_eq!(placed, 2);
@@ -12445,10 +12455,12 @@ mod tests {
                 detail: "(4 of 3 convex hulls)".to_owned(),
             }]
         );
-        assert!(physics
-            .scene_complexity_refusals()
-            .expect("drain")
-            .is_empty());
+        assert!(
+            physics
+                .scene_complexity_refusals()
+                .expect("drain")
+                .is_empty()
+        );
     }
 
     /// P3.61 (Q181), the link trigger: `LinkChild` records the membership,
@@ -12544,8 +12556,22 @@ mod tests {
             let placed = scene.sync_prims(
                 &[],
                 &[
-                    complexity_part(1300, 126.0, 1300, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, Some(wood())),
-                    complexity_part(1301, 130.0, 1300, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, Some(wood())),
+                    complexity_part(
+                        1300,
+                        126.0,
+                        1300,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        1301,
+                        130.0,
+                        1300,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
                 ],
             );
             assert_eq!(placed, 2);
@@ -12582,7 +12608,14 @@ mod tests {
             let placed = scene.sync_prims(
                 &[],
                 &[
-                    complexity_part(1320, 126.0, 1320, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, Some(wood())),
+                    complexity_part(
+                        1320,
+                        126.0,
+                        1320,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
                     complexity_part(1321, 130.0, 1320, analytic_box(), true, Some(wood())),
                 ],
             );
@@ -12590,7 +12623,14 @@ mod tests {
             assert!(scene.drain_complexity_refusals().is_empty());
             let placed = scene.sync_prims(
                 &[],
-                &[complexity_part(1321, 130.0, 1320, analytic_box(), false, Some(wood()))],
+                &[complexity_part(
+                    1321,
+                    130.0,
+                    1320,
+                    analytic_box(),
+                    false,
+                    Some(wood()),
+                )],
             );
             assert_eq!(placed, 1);
             assert_eq!(
@@ -12637,14 +12677,18 @@ mod tests {
             let refusals = scene.drain_complexity_refusals();
             assert_eq!(refusals.len(), COMPLEXITY_REFUSAL_CAP);
             assert_eq!(refusals[0].root, 2000);
-            assert_eq!(refusals[COMPLEXITY_REFUSAL_CAP - 1].root, 2000 + COMPLEXITY_REFUSAL_CAP as u32 - 1);
+            assert_eq!(
+                refusals[COMPLEXITY_REFUSAL_CAP - 1].root,
+                2000 + COMPLEXITY_REFUSAL_CAP as u32 - 1
+            );
             assert_eq!(complexity_drops(), before + 1);
             Ok(())
         });
     }
 
     fn complexity_drops() -> u64 {
-        let needle = "ferroan_limit_hits_total{limit=\"physics.complexity-refusals\",action=\"drop\"} ";
+        let needle =
+            "ferroan_limit_hits_total{limit=\"physics.complexity-refusals\",action=\"drop\"} ";
         ferroan_diag::metrics()
             .lines()
             .find_map(|line| line.strip_prefix(needle)?.parse().ok())

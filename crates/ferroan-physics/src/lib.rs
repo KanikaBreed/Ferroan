@@ -193,7 +193,7 @@ pub use mesh_cache::{
     same_asset, wants_mesh_asset,
 };
 pub use native::{
-    AnalyticKind, CompoundChild, ComplexityRefusal, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT,
+    AnalyticKind, ComplexityRefusal, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT,
     JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState,
     SceneContactPhase, SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState,
     SceneRayHit, ShapeId, ShapeStore,

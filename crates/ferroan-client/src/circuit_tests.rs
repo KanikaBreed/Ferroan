@@ -3852,7 +3852,10 @@ async fn an_agent_alert_leaves_the_task_outbox_reliable_behind_what_is_there() {
     );
     let packet = parse_packet(&sent[1]).unwrap();
     assert_eq!(packet.id, ferroan_protocol::msgs::AgentAlertMessage::ID);
-    assert!(packet.reliable(), "the arm does not clear the reliable flag");
+    assert!(
+        packet.reliable(),
+        "the arm does not clear the reliable flag"
+    );
     assert_eq!(
         packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
         0,

@@ -616,7 +616,10 @@ mod tests {
             "You died and have been teleported to your home location",
         ] {
             let alert = agent_alert(agent, special, false);
-            assert_eq!(ferroan_protocol::field_str(&alert.alert_data.message), special);
+            assert_eq!(
+                ferroan_protocol::field_str(&alert.alert_data.message),
+                special
+            );
         }
         // A modal message takes no slash.
         let alert = agent_alert(agent, text, true);
@@ -641,6 +644,9 @@ mod tests {
         let bytes = &alert.alert_data.message;
         assert_eq!(bytes.len(), 256);
         assert_eq!(bytes.last(), Some(&0));
-        assert_eq!(ferroan_protocol::field_str(bytes), format!("/{}", "a".repeat(254)));
+        assert_eq!(
+            ferroan_protocol::field_str(bytes),
+            format!("/{}", "a".repeat(254))
+        );
     }
 }
