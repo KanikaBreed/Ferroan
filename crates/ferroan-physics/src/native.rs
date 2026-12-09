@@ -7012,10 +7012,7 @@ mod tests {
             int("sleep_index") as usize,
             "the sleep heartbeat"
         );
-        assert_eq!(
-            awake, sleep_beat,
-            "every beat before the sleep was awake"
-        );
+        assert_eq!(awake, sleep_beat, "every beat before the sleep was awake");
         assert_eq!(
             ((sleep_beat + 1) as f64 * (1.0 / 11.0)).to_bits(),
             u64::from_str_radix(fixture_word(recording, "sleep_t"), 16).expect("sleep_t"),
@@ -7040,7 +7037,11 @@ mod tests {
         );
         let (end_state, end_active) = last.expect("the last sample");
         assert!(!end_active, "the hull was awake at the end of the run");
-        assert_eq!(bits3(&end_state).0, fixture_bits(recording, "end_pos"), "the end pose");
+        assert_eq!(
+            bits3(&end_state).0,
+            fixture_bits(recording, "end_pos"),
+            "the end pose"
+        );
     }
 
     /// The hilltest rays (`JoltTestCommands.cs` 161-220) on the region scene.
