@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Structure of `fixtures/jolt-record`, the in-process harness `drop`
 //! and the analytic-shape mass and ray recording.
@@ -214,7 +214,42 @@ fn drop_recording_keeps_the_pinned_structure() {
         assert!(!hull_cells.contains(banned), "{banned}");
     }
     assert_eq!(value(&hull_cells, "format "), "1");
-    assert_eq!(value(&hull_cells, "cases "), "6");
+    assert_eq!(value(&hull_cells, "cases "), "8");
+    assert!(hull_cells.contains("case circle-square-hollow\n"));
+    assert!(hull_cells.contains("case torus-hollow\n"));
+    assert!(hull_cells.contains("build pairs_cooked "));
+    assert!(hull_cells.contains("build winner sector "));
+    assert!(manifest.lines().any(|line| line == "prim-cells"));
+    let prim_cells = std::fs::read_to_string(root.join("prim-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!prim_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&prim_cells, "format "), "1");
+    assert_eq!(value(&prim_cells, "scenario "), "prim-cells");
+    assert_eq!(value(&prim_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&prim_cells, "terrain "), "41C80000");
+    // Static | Dynamic: the terrain stays out of the filter, so a ray down an
+    // open hole misses instead of answering on the ground.
+    assert_eq!(value(&prim_cells, "filter "), "6");
+    let count = |prefix: &str| {
+        prim_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Four prims, four mass lines, and thirty rays each answered by one span:
+    // twenty-eight hits and the two the open holes leave.
+    assert_eq!(count("shape "), 4);
+    assert_eq!(count("mass "), 4);
+    assert_eq!(count("ray "), 30);
+    assert_eq!(count("span "), 30);
+    assert_eq!(count("hit "), 28);
+    assert!(
+        prim_cells
+            .lines()
+            .filter(|line| line.starts_with("span "))
+            .all(|line| line == "span 3 1" || line == "span 3 0")
+    );
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");

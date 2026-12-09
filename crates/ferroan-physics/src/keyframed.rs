@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replays `fixtures/jolt-record/keyframed.txt`, the P3.49 channel: a series of
 //! plain position sets moves a fixed support as a kinematic body over the time

@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Ferroan contributors
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
@@ -243,6 +243,89 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
+
+/*
+ * ── The permission-grant session (P4.12) ─────────────────────────────────
+ *
+ * One LSL script's grant flow, the engine's half of the pin's. The open
+ * compiles one LSL source, installs the grant functions beside the say,
+ * region-clock and memory bindings, runs state_entry, and keeps the script.
+ * The answer applies the host's answer to the pending question as the pin's
+ * answer path applies it - the grant is the answer masked to what was asked,
+ * the granter is noted - and runs run_time_permissions with the granted
+ * mask. The readout writes the run's observations as lines and drains the
+ * cut entries and the drop counters, so each cut and each drop is reported
+ * once:
+ *
+ *   event <NAME> <ran|dropped>
+ *   said <channel> <lowercase hex of the kept text>
+ *   question <task id> <mask asked>
+ *   controls <controls> <accept> <pass_on>
+ *   granter <key>
+ *   mask <n>
+ *   queue <n>
+ *   cut <original byte length>
+ *   dropped-says <n>
+ *   dropped-events <n>
+ *
+ * The event and said lines come in the pin's groups: the events the run
+ * dispatched, then the says in order. The question, controls and granter
+ * lines appear once the run has them, and the question line stays after the
+ * answer. The cut lines follow the queue line, one per say the log cut at
+ * the pin's chat bound, each carrying the say's original byte length; they
+ * report on script.chat-bytes and drain with the readout.
+ * FERROAN_PERMS_KEY_BYTES bounds one host-supplied key string;
+ * FERROAN_PERMS_SAYS and FERROAN_PERMS_EVENTS bound the logs
+ * (script.perms-says, script.perms-events). FERROAN_PERMS_SLICES bounds the
+ * slices one state_entry or one run_time_permissions dispatch takes
+ * (script.perms-slices): when the budget runs out the call fails with its
+ * reason, and a non-null slices_hit pointer receives 1. Returns 0, 1 on
+ * failure with the reason in err, or 2 when the log does not fit (*out_len
+ * is the full length). The session is opened, answered, read and closed on
+ * the thread that opened it; an answer or a read from another thread is
+ * refused.
+ */
+#define FERROAN_PERMS_KEY_BYTES 64
+#define FERROAN_PERMS_SAYS 64
+#define FERROAN_PERMS_EVENTS 64
+#define FERROAN_PERMS_SLICES 8
+
+typedef struct FerroanPerms FerroanPerms;
+
+/*
+ * Compiles one LSL source and runs its state_entry, keeping the script for
+ * the answer. task_id is the prim UUID the pin's question carries and
+ * owner_id the prim's owner key llGetOwner returns; both are host-supplied,
+ * non-empty and at most FERROAN_PERMS_KEY_BYTES. sim_fps and
+ * time_dilation are what GetRegionFPS and GetRegionTimeDilation return
+ * inside the run. Null on failure. The source is not read when len is above
+ * FERROAN_EXECUTOR_CHUNK_BYTES. slices_hit, when not null, receives 1 when
+ * the state_entry drive used its FERROAN_PERMS_SLICES budget without
+ * finishing (script.perms-slices).
+ */
+FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size_t len, const char *task_id,
+                                          size_t task_len, const char *owner_id, size_t owner_len,
+                                          float sim_fps, float time_dilation, char *err, size_t err_cap,
+                                          uint8_t *slices_hit);
+
+/*
+ * The host's answer to the pending question: the granter key the answering
+ * client carries, non-empty and at most FERROAN_PERMS_KEY_BYTES, and the mask
+ * the viewer allowed. Fails when no question is pending, as the pin's answer
+ * path drops an answer for a question no longer waiting. slices_hit, when
+ * not null, receives 1 when the run_time_permissions dispatch used its
+ * FERROAN_PERMS_SLICES budget without finishing (script.perms-slices); the
+ * session is then sealed, as nothing may dispatch on an unfinished handler.
+ */
+int ferroan_executor_perms_answer(FerroanPerms *session, const char *granter, size_t granter_len,
+                                  int32_t answer, char *err, size_t err_cap, uint8_t *slices_hit);
+
+/* Writes the run's observations. See the block above for the lines. */
+int ferroan_executor_perms_readout(FerroanPerms *session, uint8_t *out, size_t out_cap, size_t *out_len,
+                                   char *err, size_t err_cap);
+
+/* Frees the session. A null pointer does nothing. */
+void ferroan_executor_perms_close(FerroanPerms *session);
 
 /*
  * Runs one conformance script (P4.28a1) on the Executor host: the source is

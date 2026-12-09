@@ -1,11 +1,11 @@
-// Copyright (c) 2026 the Aurora Viewer contributors
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
-// The handshake order follows Aurora Viewer
+// The handshake order references Aurora Viewer
 //   crates/aurora-net/src/session.rs
 //   crates/aurora-net/src/session/object_cache.rs
 //   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
+// as a reference only, by the maintainer's ruling in D162.
 // UseCircuitCode, then CompleteAgentMovement after its ack, with
 // AgentThrottle and AgentHeightWidth. RegionHandshakeReply uses the
 // viewer's flags for a viewer that has no object cache.

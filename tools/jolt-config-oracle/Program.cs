@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls the pinned Jolt module's config reader and writes one result per ini.
 // JoltConfig.FromConfig, EffectivePhysicsStepRate, EffectivePresets and

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Checks fixtures/walk/basicphysics-steps.json against BasicScene.Simulate.
 // Number tokens are parsed as float. The file is not rewritten.

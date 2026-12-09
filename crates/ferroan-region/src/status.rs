@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Region status forms from Tranquillity Pin6 `1d7abb8337a477842fe1d7dd84beffe389ee52ac`.
 //!

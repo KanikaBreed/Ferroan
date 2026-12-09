@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Seated linkset crossing on two Pin9 regions. The published fixture keeps
 //! the object POST, the rider's access check and agent transfer, the

@@ -34,7 +34,7 @@
 //     (ASSETS_PATH, ASSET_EXTENSION_SEPARATOR, EXTENSION_TO_ASSET_TYPE)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Asset uploads from an OAR (`loadNeededAssets`).
 //!
