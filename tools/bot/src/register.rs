@@ -87,6 +87,8 @@ pub enum Bot {
     RezRay,
     EditTransform,
     EditLinkset,
+    /// A non-owner refused a move and a take-copy, then the owner allowed both.
+    PermDeny,
     Stored(Stored),
     /// Cached probes, then one `RequestMultipleObjects` for those local ids.
     Probes,
@@ -95,6 +97,8 @@ pub enum Bot {
     /// Wearables, the cached-texture query and the two-stage bake upload.
     Bakes,
     ChildView,
+    /// The child-view observation, then a teleport over the open child and back.
+    ChildTeleport,
     ParcelTiming,
     ParcelProperties,
     ParcelOverlay,
@@ -132,6 +136,9 @@ pub enum Compare {
     RezRay,
     EditTransform,
     EditLinkset,
+    /// Both runs check the refusals and the owner's control. A Ferroan run
+    /// compares both circuits with the C# capture in `fixtures/perm-deny/`.
+    PermDeny,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -424,6 +431,16 @@ const HELP_PRIM_PROBES: &str = concat!(
 const HELP_CHILD_VIEW: &str = concat!(
     "       cargo xtask live run child-view grid --physics basicphysics\n",
     "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
+);
+
+const HELP_PERM_DENY: &str = concat!(
+    "       cargo xtask live run perm-deny grid --region ferroan\n",
+    "       cargo xtask live run perm-deny grid --physics basicphysics\n",
+);
+
+const HELP_CHILD_TELEPORT: &str = concat!(
+    "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+    "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
 );
 
 const HELP_CHILD_MIRROR: &str =
@@ -797,6 +814,14 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .help(111, HELP_EDIT_TRANSFORM),
     row(
+        "perm-deny",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(34),
+        Bot::PermDeny,
+        Compare::PermDeny,
+    )
+    .help(110, HELP_PERM_DENY),
+    row(
         "edit-linkset",
         Flags::Pin8OrFerroan,
         Ferroan::Allow(31),
@@ -861,6 +886,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .neighbour(Store::Prim)
     .help(85, HELP_CHILD_MIRROR),
+    row(
+        "child-teleport",
+        Flags::ChildView,
+        Ferroan::Allow(33),
+        Bot::ChildTeleport,
+        Compare::Finish,
+    )
+    .neighbour(Store::Prim)
+    .help(86, HELP_CHILD_TELEPORT),
     row(
         "store-handoff",
         Flags::Pin8,
@@ -1146,7 +1180,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset and bakes scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset, bakes, child-teleport and perm-deny scenarios"
         );
     }
 }

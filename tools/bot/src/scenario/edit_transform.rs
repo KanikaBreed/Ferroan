@@ -16,11 +16,11 @@ use crate::session::Session;
 use crate::world::{self, SeenObject};
 
 const STEP: Duration = Duration::from_millis(100);
-const PLACE: Vec3 = Vec3::new(128.0, 130.0, 22.0);
-const SCALE: Vec3 = Vec3::new(0.5, 0.5, 0.5);
+pub(super) const PLACE: Vec3 = Vec3::new(128.0, 130.0, 22.0);
+pub(super) const SCALE: Vec3 = Vec3::new(0.5, 0.5, 0.5);
 /// `AddNewPrim` adds half of its hard-coded 0.5 m scale to `RayEnd.Z`.
-const PLACED: [f32; 3] = [128.0, 130.0, 22.25];
-const MOVED: [f32; 3] = [140.0, 130.0, 22.25];
+pub(super) const PLACED: [f32; 3] = [128.0, 130.0, 22.25];
+pub(super) const MOVED: [f32; 3] = [140.0, 130.0, 22.25];
 const SCALED: [f32; 3] = [1.5, 0.5, 2.0];
 
 pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
@@ -99,7 +99,7 @@ async fn send_transform(
         .map_err(|error| error.to_string())
 }
 
-async fn stand(session: &mut Session) -> Result<(), String> {
+pub(super) async fn stand(session: &mut Session) -> Result<(), String> {
     let update = world::agent_update(
         session.agent(),
         Vec3::new(128.0, 128.0, 24.0),
@@ -112,7 +112,7 @@ async fn stand(session: &mut Session) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-async fn collect_known(owner: &mut Session, other: &mut Session) -> Result<BTreeSet<Uuid>, String> {
+pub(super) async fn collect_known(owner: &mut Session, other: &mut Session) -> Result<BTreeSet<Uuid>, String> {
     let mut known = BTreeSet::new();
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut quiet = Instant::now();
@@ -140,7 +140,7 @@ fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> usize {
     added
 }
 
-async fn wait_box(
+pub(super) async fn wait_box(
     owner: &mut Session,
     other: &mut Session,
     known: &BTreeSet<Uuid>,
@@ -176,7 +176,7 @@ fn consider(session: &mut Session, known: &BTreeSet<Uuid>, slot: &mut Option<See
     }
 }
 
-async fn wait_terse(
+pub(super) async fn wait_terse(
     owner: &mut Session,
     other: &mut Session,
     local_id: u32,
@@ -198,7 +198,7 @@ async fn wait_terse(
     ))
 }
 
-fn terse_at(session: &mut Session, local_id: u32, position: [f32; 3]) -> bool {
+pub(super) fn terse_at(session: &mut Session, local_id: u32, position: [f32; 3]) -> bool {
     let mut found = false;
     while let Some(packet) = session.poll_inbox() {
         for (id, avatar, place) in world::terse_in(&packet) {
@@ -242,7 +242,7 @@ fn full_at(session: &mut Session, full_id: Uuid, ready: &impl Fn(&SeenObject) ->
     found
 }
 
-async fn drain(owner: &mut Session, other: &mut Session, span: Duration) -> Result<(), String> {
+pub(super) async fn drain(owner: &mut Session, other: &mut Session, span: Duration) -> Result<(), String> {
     let deadline = Instant::now() + span;
     while Instant::now() < deadline {
         drive(owner, other).await?;
@@ -252,12 +252,12 @@ async fn drain(owner: &mut Session, other: &mut Session, span: Duration) -> Resu
     Ok(())
 }
 
-async fn drive(owner: &mut Session, other: &mut Session) -> Result<(), String> {
+pub(super) async fn drive(owner: &mut Session, other: &mut Session) -> Result<(), String> {
     owner.drive(STEP).await.map_err(|error| error.to_string())?;
     other.drive(STEP).await.map_err(|error| error.to_string())
 }
 
-fn near(left: [f32; 3], right: [f32; 3], epsilon: f32) -> bool {
+pub(super) fn near(left: [f32; 3], right: [f32; 3], epsilon: f32) -> bool {
     left.iter()
         .zip(right)
         .all(|(a, b)| (a - b).abs() <= epsilon)
