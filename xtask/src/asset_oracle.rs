@@ -318,7 +318,9 @@ pub fn library_compare() -> ExitCode {
         "--",
         "--nocapture",
     ]);
-    println!("$ cargo test -p ferroan-services --test library_tree library_tree_matches_the_oracle");
+    println!(
+        "$ cargo test -p ferroan-services --test library_tree library_tree_matches_the_oracle"
+    );
     match command.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) => {
@@ -351,11 +353,12 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let fixture = root.join("fixtures/library/tree.json");
-    if action[0] == "record" && let Some(parent) = fixture.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
-            eprintln!("library: could not create {}: {error}", parent.display());
-            return ExitCode::FAILURE;
-        }
+    if action[0] == "record"
+        && let Some(parent) = fixture.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("library: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
     }
     let control = control.to_string_lossy().into_owned();
     let revision = revision.clone();
