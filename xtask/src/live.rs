@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `cargo xtask live` builds and starts the pinned Tranquillity region.
 //!
@@ -2446,7 +2446,7 @@ mod tests {
     fn the_region_ini_has_the_const_keys_and_the_report_omits_the_password() {
         let standalone = |capture, public_port, private_port, asset_include, basic_physics| {
             region_server_ini(&StandaloneIni {
-                regions_dir: Path::new("/tmp/regions"),
+                regions_dir: Path::new("regions"),
                 capture_file: capture,
                 public_port,
                 private_port,
@@ -2458,14 +2458,14 @@ mod tests {
             .unwrap()
         };
         let ini = standalone(
-            Some(Path::new("/tmp/regions/capture-udp.cap")),
+            Some(Path::new("regions/capture-udp.cap")),
             9100,
             9103,
             None,
             false,
         );
         assert!(ini.contains("BaseURL = http://${Const|BaseHostname}"));
-        assert!(ini.contains("CaptureFile = \"/tmp/regions/capture-udp.cap\""));
+        assert!(ini.contains("CaptureFile = \"regions/capture-udp.cap\""));
         assert!(ini.contains("ServiceProbe = true"));
         let quiet = standalone(None, 9100, 9103, None, false);
         assert!(!quiet.contains("CaptureFile"));
@@ -2474,10 +2474,10 @@ mod tests {
             None,
             9100,
             9103,
-            Some(Path::new("/tmp/regions/AssetOverride.ini")),
+            Some(Path::new("regions/AssetOverride.ini")),
             false,
         );
-        assert!(pointed.contains("Include-Asset = \"/tmp/regions/AssetOverride.ini\""));
+        assert!(pointed.contains("Include-Asset = \"regions/AssetOverride.ini\""));
         assert!(
             pointed.find("Include-Architecture").unwrap() < pointed.find("Include-Asset").unwrap()
         );
@@ -2486,7 +2486,7 @@ mod tests {
         assert!(ini.contains("bind_ip_address = \"127.0.0.1\""));
         assert!(ini.contains(ESTATE_OWNER));
         assert!(ini.contains("DefaultEstateOwnerPassword = \"0123456789abcdef\""));
-        assert!(ini.contains("regionload_regionsdir = \"/tmp/regions\""));
+        assert!(ini.contains("regionload_regionsdir = \"regions\""));
         assert!(!ini.contains("physics ="));
         assert!(basic_physics_log_ok(
             "Adding scene \"Ferroan Test\" to non-shared module \"basicphysics\"\n",
@@ -2609,9 +2609,8 @@ mod tests {
 
     #[test]
     fn state_round_trips() {
-        let dir = std::env::temp_dir().join(format!("ferroan-live-state-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("state");
+        let dir = ferroan_testkit::TempDir::new("ferroan-live-state");
+        let path = dir.path().join("state");
         write_state(
             &path,
             &RunState {
@@ -2626,7 +2625,6 @@ mod tests {
         assert_eq!(state.pid, 42);
         assert_eq!(state.public_port, 9100);
         assert_eq!(state.private_port, 9103);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

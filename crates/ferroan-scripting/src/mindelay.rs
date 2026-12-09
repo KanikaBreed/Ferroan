@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19f minimum-event-delay recording and the match against it.
 //!
@@ -26,12 +26,18 @@
 //! wake releases them on the pin's two-step schedule - 500 releasing the held
 //! touch and the scale changed together, with the position changed held, and
 //! 1000 releasing it - and the queue ends empty. That shape is the evidence for
-//! TB256, the pin's bug that the wake's delivery does not arm the floor, so the
+//! TB258, the pin's bug that the wake's delivery does not arm the floor, so the
 //! test compares the steps as records and not as one list of names: a delivery
 //! spaced one floor apart, or released in a single step, fails here. The three
-//! queued events also replay into [`EventQueue`]: admitting them is the one
-//! class of observation the Rust path makes from this file today. That match
-//! is the recording side of the acceptance.
+//! queued events also replay into [`EventQueue`] - the one class of observation
+//! the Rust path makes from this file today - and the replay is compared with
+//! the recording and the reference, not with itself: every recorded queue line
+//! must be admitted as the recording says the engine queued it, the variant
+//! each line maps to is taken from the pin extract's overflow list
+//! (`fixtures/script-events/queue.txt`, written by `tools/event-queue-oracle`
+//! from the pin's `QueueEvent` and `OverflowsQueueLimit`), and the queue the
+//! Rust path is left with must be the depth the recording holds them at. That
+//! match is the recording side of the acceptance.
 //!
 //! The acceptance check itself - the same source run on Ferroan's bound
 //! engine, with the run compared to this file - is the pass rule of P4.10
@@ -90,20 +96,28 @@ mod tests {
     fn the_min_delay_recording_matches_the_p4_19f_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let text = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/mindelay.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
+        // The digest covers the whole recording set — default, flood,
+        // strings, overflow, reset, permissions, int, int-kill,
+        // parsestring2list, mindelay and timers, joined in that order —
+        // and the run is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}{timers}")
-                    .as_bytes()
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{text}{timers}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
@@ -230,39 +244,59 @@ mod tests {
             "the held queue is not the three stimuli in post order with their masks"
         );
 
-        // What the Rust path produces from this file: EventQueue admits the
-        // three queued events - all ordinary posts, far under the depth - in
-        // the recorded order, and is left with them.
-        let mut queue = EventQueue::new();
-        for (n, kind, mask) in &held_queue {
-            let posted = match *kind {
-                "TOUCH_START" => Posted::Ordinary,
-                "CHANGED" => {
-                    // The mask is the changed event's own argument; the scale
-                    // and position stimuli carry theirs.
-                    match *mask {
-                        Some("8") | Some("32768") => {}
-                        _ => panic!("the changed event carries mask {mask:?}"),
-                    }
-                    Posted::Ordinary
-                }
-                other => panic!("the recording queues no {other}"),
-            };
-            assert!(
-                queue.push(posted),
-                "Phlox queued {} {}, the Rust queue refused it",
-                n,
-                kind_str(posted)
-            );
-        }
-        let mut left = Vec::new();
-        while let Some(event) = queue.pop() {
-            left.push(event);
+        // What the Rust path produces from this file: the events the recording
+        // shows the engine holding, replayed into EventQueue, and the replay is
+        // compared with the recording and the reference, not with itself. Every
+        // recorded queue line is a post the engine queued - the stimuli lines
+        // say so and the window holds them - so the Rust queue must admit each
+        // one, and the queue it is left with must be the depth the recording
+        // holds them at. The variant each line maps to is not chosen here: the
+        // pin extract below decides, so a recording that queues one of the four
+        // kinds Phlox keeps past the depth maps to that kind's variant, and a
+        // kind outside the list - a touch, a changed - is an ordinary post. A
+        // Rust queue that refuses a held event, the way YEngine drops a changed
+        // inside the window, or that keeps fewer than the recording does, fails
+        // here.
+        let extract = include_str!("../../../fixtures/script-events/queue.txt");
+        let extract_digest = include_str!("../../../fixtures/script-events/queue.sha256");
+        assert_eq!(sha256(extract.as_bytes()), extract_digest.trim());
+        let mut extract_pin = None;
+        let mut overflow: Vec<&str> = Vec::new();
+        for line in extract.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin", revision] => extract_pin = Some(*revision),
+                ["overflow", kinds @ ..] => overflow = kinds.to_vec(),
+                _ => {}
+            }
         }
         assert_eq!(
-            left,
-            vec![Posted::Ordinary; 3],
-            "the Rust queue left a different queue"
+            extract_pin, pin,
+            "the queue extract is not at the recording's pin"
+        );
+        assert!(!overflow.is_empty(), "the extract names no overflow kinds");
+        let held_count = held
+            .iter()
+            .find(|(_, what, _)| *what == "queued")
+            .map(|(_, _, count)| count.parse::<usize>().expect("a held count"))
+            .expect("the recording names no window edge");
+        assert_eq!(
+            held_queue.len(),
+            held_count,
+            "the queue lines are not the events the recording holds at the window's edge"
+        );
+        let mut queue = EventQueue::new();
+        for (n, kind, _) in &held_queue {
+            let posted = posted_for(kind, &overflow);
+            assert!(
+                queue.push(posted),
+                "Phlox queued {n} {kind}, the Rust queue refused it"
+            );
+        }
+        assert_eq!(
+            queue.len(),
+            held_count,
+            "the Rust queue is not left at the depth the recording holds them at"
         );
 
         // One heap wake, armed for the held events (TrackMinDelayWake), and one
@@ -282,7 +316,7 @@ mod tests {
         // flattened list of names: the pin's schedule is two steps. At the
         // floor's expiry (500) the wake releases the held touch and the scale
         // changed together - they start at the same instant because the wake's
-        // delivery does not arm the floor, which is TB256 - and leaves the
+        // delivery does not arm the floor, which is TB258 - and leaves the
         // position changed queued; one floor later (1000) the second wake
         // releases it. Comparing the records is what makes that shape the
         // recording, so a delivery that released all three at 500, or spaced
@@ -349,14 +383,24 @@ mod tests {
         assert_eq!(runstate, Some("Waiting"), "the script did not end waiting");
     }
 
-    fn kind_str(kind: Posted) -> &'static str {
+    /// The variant the reference gives a recorded queue kind. The pin extract
+    /// (`fixtures/script-events/queue.txt`, digest-checked above, written by
+    /// `tools/event-queue-oracle` from the pin's `QueueEvent` and its
+    /// `OVERFLOWABLE_EVENTS`, and the scheduler's `OverflowsQueueLimit`) names
+    /// the four kinds Phlox keeps past the depth, and `Posted` names a variant
+    /// for each of them. A kind outside that list is an ordinary post - a
+    /// touch or a changed, which the pin queues inside the window like any
+    /// other event. The list decides; nothing here chooses a variant.
+    fn posted_for(kind: &str, overflow: &[&str]) -> Posted {
+        if !overflow.contains(&kind) {
+            return Posted::Ordinary;
+        }
         match kind {
-            Posted::Ordinary => "ordinary",
-            Posted::OnRez => "on_rez",
-            Posted::StateEntry => "state_entry",
-            Posted::StateExit => "state_exit",
-            Posted::Timer => "timer",
-            Posted::OtherAnswer => "other answer",
+            "ON_REZ" => Posted::OnRez,
+            "STATE_ENTRY" => Posted::StateEntry,
+            "STATE_EXIT" => Posted::StateExit,
+            "TIMER" => Posted::Timer,
+            other => panic!("the extract keeps {other} past the depth, no variant names it"),
         }
     }
 }

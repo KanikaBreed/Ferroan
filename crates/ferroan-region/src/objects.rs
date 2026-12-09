@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Objects loaded from the region store and kept for the life of the process.
 //!
@@ -144,16 +144,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_seeded_store_is_kept_for_its_region() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-objects-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("OpenSim.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-objects");
+        let path = dir.path().join("OpenSim.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/regionstore/objects.db");
         std::fs::copy(fixture, &path).unwrap();
@@ -183,6 +175,5 @@ mod tests {
         assert!(other.groups.is_empty());
         let missing = load_stored_objects(None, region).await.unwrap();
         assert!(missing.groups.is_empty());
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

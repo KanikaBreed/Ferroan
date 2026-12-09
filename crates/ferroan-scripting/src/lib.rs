@@ -37,7 +37,7 @@
 //     HeapTrackerObject.Size
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! YEngine token stream, source hash, object-file header, global slots and
 //! the MigrateOut value codec.
@@ -50,13 +50,15 @@
 //! `SendArrays` over the same two tables, without stack frames. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
-//! runs the default script on that thread, and [`ScriptThread::region_start`]
-//! opens one fresh region start of a loaded prim's LSL item there too and
-//! keeps that instance by item id, as the pin keeps its interpreter. The
-//! thread drives those sessions itself, as the pin's master scheduler loop
-//! does: a sleep parks the session on the thread's own sleep heap, unfinished
-//! work goes back on its own run queue, a parcel-paused session is never
-//! driven, every drive's says go to the session's [`RegionSink`] once, and
+//! runs the default script on that thread, and
+//! [`ScriptThread::run_script_says`] runs it while recording every `ll.Say`
+//! line it makes, and [`ScriptThread::region_start`] opens one fresh region
+//! start of a loaded prim's LSL item there too and keeps that instance by
+//! item id, as the pin keeps its interpreter. The thread drives those
+//! sessions itself, as the pin's master scheduler loop does: a sleep parks
+//! the session on the thread's own sleep heap, unfinished work goes back on
+//! its own run queue, a parcel-paused session is never driven, every drive's
+//! says go to the session's [`RegionSink`] once, and
 //! [`ScriptThread::region_state`] reads the last drive's record. A fired
 //! timer wake posts the session's `timer` event (P4.6),
 //! [`ScriptThread::post_listen`] posts a listen event to a held session,
@@ -69,14 +71,39 @@
 //! is not still asleep. A sleep leaves the run queue and returns when the
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
+//! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
+//! runs one conformance script on that thread through the shim's test-only
+//! host and records the script's last returned value (P4.28a1), and
+//! `set_conformance_coroutine_finally` sets the process-wide coroutine-finally
+//! flag the pinned suite's second require configuration runs under (P4.28a3).
+//! The record is private: `ConformanceRun::passes` is the verdict, the
+//! comparison the pinned suite makes, which reads the value up to its first
+//! NUL byte, and `ConformanceRun::value` hands out the whole record for a
+//! probe. The default library carries neither the command nor the native
+//! entries, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
+//! Refusals stand at the native boundary (Q255). A memory grow request past
+//! [`MEMORY_LIMIT_BYTES`] is carried through to the boundary operation:
+//! [`ScriptThread::memory_grow`] refuses it at the entry, before the source is
+//! copied, and the wrapper refuses it again before the memory call. A clock
+//! pair that holds a NaN or an infinity is refused by [`ScriptThread::run_script`]
+//! before the native call. A queue post past a cap is dropped by [`EventQueue`].
+//! The `script-fuzz` binary reads one input from stdin within the [`CHUNK_BYTES`]
+//! bound, refuses an oversize input before dispatch, drives these refusals, and
+//! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
+//! check` compiles it.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
+//! [`OsslGate`] reads the `[OSSL]` keys the way the pin's `OsslGate.cs`
+//! does: the master switch, the threat maximum, and the `Allow_` and
+//! `Creators_` lines. A denied call carries the pin's exact text; the `os*`
+//! bodies that throw it are later rows, and this row's [`NoWorld`] grants no
+//! role token.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -87,11 +114,14 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod functions;
 mod mindelay;
 mod number;
 mod object;
+mod ossl_gate;
 mod permissions;
 mod slots;
+mod snapshot;
 mod stats;
 mod thread;
 mod timers;
@@ -100,18 +130,28 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, MemoryFault,
-    MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RanEvent, RegionStart,
-    START_SAY_BYTES, START_SAYS, admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun,
+    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
+    PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RanEvent,
+    RegionStart, SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
+    admit_source_len,
 };
+#[cfg(feature = "conformance")]
+pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
 
 pub use error::Failure;
 pub use events::{
     EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
     POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedQueue, SessionPost,
 };
+pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
+pub use ossl_gate::{
+    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+};
 pub use slots::{GlobalArray, assign_global_slots};
+pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
@@ -122,10 +162,10 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES,
-    REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP,
-    Schedule, ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME,
-    TICK_FREQUENCY, ThreadError, Wake,
+    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
+    SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping, StatsError,
+    THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

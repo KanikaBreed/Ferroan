@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Database access for Tranquillity's schemas.
 //!
@@ -27,7 +27,7 @@ pub use error::DbError;
 pub use expected::{StoreVersion, expected_stores, expected_version};
 pub use limits::{MAX_POOL_CONNECTIONS, MIGRATIONS_STORE, MIGRATIONS_VERSION};
 pub use migrations::store_versions_in_dir;
-pub use pool::{Pool, open_sqlite_file};
+pub use pool::{Pool, PoolCloser, close_sqlx_pool, open_sqlite_file};
 
 /// The SQLite file a Tranquillity connection string names. Does not open it.
 pub fn sqlite_filename(connection_string: &str) -> Result<std::path::PathBuf, DbError> {

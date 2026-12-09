@@ -497,6 +497,24 @@ struct PosedPart {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// What [`StoredScene::take_copy_prepare`] computed for one admitted root:
+/// the snapshot the copy worker serializes, and the live write the frame
+/// applies only once the job is queued. C# narrows the live `RootPart` inside
+/// the copy that always runs (`InventoryAccessModule.cs` 538–545), so a job a
+/// refused take queue never delivers must narrow nothing.
+pub(crate) struct TakePrepare {
+    pub group: crate::ObjectGroup,
+    commit: Option<TakeCommit>,
+}
+
+/// The deferred live write: the narrowed root part and its full update
+/// revised at the CRC the adjust already advanced.
+struct TakeCommit {
+    root: u32,
+    part: ObjectPart,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+}
+
 enum EditBack {
     Runtime {
         part: Box<ObjectPart>,
@@ -650,6 +668,12 @@ pub(crate) struct StoredScene {
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
+    /// `DateTime.UtcNow` for `HasGroupChanged` and `IsViewerCachable`.
+    clock: viewer_cache::Clock,
+    /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
+    /// take refusal tests read it to prove a refused call copies no group.
+    #[cfg(test)]
+    take_prepared: std::sync::atomic::AtomicUsize,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -884,7 +908,23 @@ impl StoredScene {
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
+            clock: viewer_cache::Clock::default(),
+            #[cfg(test)]
+            take_prepared: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// The ticks `IsViewerCachable` compares against and `HasGroupChanged`
+    /// stamps: one clock for both sides of the five-minute eligibility.
+    pub(crate) fn now_ticks(&self) -> i64 {
+        self.clock.now()
+    }
+
+    /// Pin the cache clock so a test drives the eligibility age across the
+    /// five-minute boundary. `0` reads the real clock again.
+    #[cfg(test)]
+    pub(crate) fn pin_clock_ticks(&self, ticks: i64) {
+        self.clock.pin(ticks);
     }
 
     /// `Scene.PhysicalPrims`, from `[Startup] physical_prim` (default true).
@@ -1333,9 +1373,9 @@ impl StoredScene {
         let window = self.persist_sample();
         let mut runtime = self.runtime();
         if temporary {
-            runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+            runtime.changed.insert(local_id, self.clock.now());
         } else {
-            Self::stamp_changed(&mut runtime, local_id, window);
+            self.stamp_changed(&mut runtime, local_id, window);
         }
         runtime.parts.insert(
             local_id,
@@ -1550,6 +1590,18 @@ impl StoredScene {
             .unwrap_or(0)
     }
 
+    /// Write `timeLastChanged` and nothing else: no revision, no dirty mark.
+    /// The oracle sets `SceneObjectGroup.timeLastChanged` by reflection to stand
+    /// on either side of the five-minute eligibility, and a replay of that
+    /// record needs the same write (Q387).
+    #[cfg(test)]
+    pub(crate) fn set_changed_ticks_for_test(&self, local_id: u32, ticks: i64) {
+        let Some(root) = self.root_local(local_id) else {
+            return;
+        };
+        self.runtime().changed.insert(root, ticks);
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn group_selected(&self, root: u32) -> bool {
         let runtime = self.runtime();
@@ -1576,8 +1628,8 @@ impl StoredScene {
 
     /// `HasGroupChanged`. The first dirty timestamp stays. Every later edit
     /// refreshes the minimum and maximum from the region at that edit.
-    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
-        let now = viewer_cache::utc_ticks();
+    fn stamp_changed(&self, runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
+        let now = self.clock.now();
         runtime.changed.insert(root, now);
         let first = runtime
             .windows
@@ -1618,7 +1670,7 @@ impl StoredScene {
                     prim.part.description = description;
                 }
             }
-            Self::stamp_changed(&mut runtime, root, window);
+            self.stamp_changed(&mut runtime, root, window);
             return true;
         }
         if !stored {
@@ -1633,7 +1685,7 @@ impl StoredScene {
                 slot.1 = Some(description);
             }
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
         true
     }
 
@@ -1771,7 +1823,7 @@ impl StoredScene {
                 }
             }
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
     }
 
     /// Texture, shape, extra parameters, click action or material.
@@ -1834,7 +1886,7 @@ impl StoredScene {
         if effect.child_shape && local_id != root {
             runtime.rezzed.insert(root, viewer_cache::utc_ticks());
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
         effect
     }
 
@@ -1906,8 +1958,109 @@ impl StoredScene {
             }
         }
         let window = self.persist_sample();
-        Self::stamp_changed(&mut self.runtime(), root, window);
+        self.stamp_changed(&mut self.runtime(), root, window);
         effect
+    }
+
+    /// The `CopyBundleToInventory` preparation for one admitted group
+    /// (`InventoryAccessModule.cs` 538–545): narrow the root's next-owner mask
+    /// to Copy, Transfer, Modify and Export plus Move, and snapshot the group
+    /// for the serialization the region task runs. The narrowing stays on the
+    /// group; C# restores only the position and rotation afterwards, and for a
+    /// non-attachment group those restores change nothing.
+    ///
+    /// The C# worker mutates the live group before the frame that builds the
+    /// scheduled full update reads it, so the update carries the narrowed mask.
+    /// The root's block is revised at the CRC the adjust already advanced
+    /// (zero extra steps); the mutation itself schedules nothing, as C#'s
+    /// direct field write does not.
+    ///
+    /// The live write is deferred into [`TakePrepare`]: C# narrows inside the
+    /// copy that always runs, and a job a refused take queue never delivers
+    /// must leave the live part and its pending update alone. The frame applies
+    /// the write with [`Self::take_copy_commit`] once the job is queued. A
+    /// `None` is a missing or hidden root, or a group whose stored parts are
+    /// empty: it has no root to narrow, and the frame skips it whole as it
+    /// skips a vanished one — no copy, and for a Take no kill either.
+    pub(crate) fn take_copy_prepare(&self, root: u32) -> Option<TakePrepare> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        #[cfg(test)]
+        self.take_prepared.fetch_add(1, Ordering::AcqRel);
+        if root == 0 || self.hidden(root) {
+            return None;
+        }
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .collect();
+        // The split below guards this same list; an empty one would index past
+        // its end on a database-derived id. `admit` prepares no part for an
+        // empty group and a removal only hides, so the list is never empty
+        // today; the guard keeps the function total regardless, as
+        // `group_spans` and `rewrite_attach_state` keep theirs.
+        let (root_part, _) = parts.split_first_mut()?;
+        let before = root_part.clone();
+        crate::take::copy_next_owner_mask(root_part);
+        let mut group = self.snapshot_group(root)?;
+        if *root_part == before {
+            return Some(TakePrepare {
+                group,
+                commit: None,
+            });
+        }
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let revised = match views[0].update.as_ref() {
+            Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        // The snapshot reads the same stored list the parts above came from,
+        // so it carries the root too; the guard keeps the write total.
+        let group_root = group.parts.first_mut()?;
+        *group_root = (*root_part).clone();
+        Some(TakePrepare {
+            group,
+            commit: Some(TakeCommit {
+                root,
+                part: (*root_part).clone(),
+                update: Arc::new(revised),
+            }),
+        })
+    }
+
+    /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
+    /// take refusal tests read it to prove a refused call copies no group.
+    #[cfg(test)]
+    pub(crate) fn take_prepared(&self) -> usize {
+        self.take_prepared.load(Ordering::Acquire)
+    }
+
+    /// Applies the live write [`Self::take_copy_prepare`] deferred: the
+    /// narrowed root part and its full update revised at the CRC the adjust
+    /// already advanced. The frame calls this for each job the take queue
+    /// admitted, and only for those; a refused job narrows nothing.
+    pub(crate) fn take_copy_commit(&self, prepare: &TakePrepare) {
+        let Some(commit) = &prepare.commit else {
+            return;
+        };
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&commit.root) {
+            prim.part = commit.part.clone();
+            prim.update = Arc::clone(&commit.update);
+        } else if self.by_local_id.contains_key(&commit.root) {
+            runtime.posed.insert(
+                commit.root,
+                PosedPart {
+                    part: Arc::new(commit.part.clone()),
+                    update: Arc::clone(&commit.update),
+                },
+            );
+        }
     }
 
     fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
@@ -3233,6 +3386,27 @@ mod flag_tests {
             .as_ref()
             .expect("update")
             .wire_crc()
+    }
+
+    /// The empty-group guard of `take_copy_prepare`: a stored part whose group
+    /// holds no parts has no root to narrow, and the prepare returns `None`
+    /// instead of indexing past the end of the list the split below it guards.
+    /// `admit` prepares no part for an empty group and a removal only hides,
+    /// so the test empties the admitted group behind the part's back.
+    #[test]
+    fn take_copy_prepare_refuses_a_group_whose_parts_vanished() {
+        let (mut scene, root_id, _child_id) = owned_linkset();
+        let mut groups = (*scene.groups).clone();
+        groups[0].parts.clear();
+        scene.groups = Arc::new(groups);
+        assert!(scene.take_copy_prepare(root_id).is_none());
+        assert_eq!(
+            scene
+                .take_prepared
+                .load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "the call ran and was refused, not skipped before it"
+        );
     }
 }
 

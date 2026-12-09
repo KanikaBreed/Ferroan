@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19b timers recording and the match against it.
 //!
@@ -159,10 +159,13 @@ mod tests {
     fn the_timer_recording_matches_the_p4_19b_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let text = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
@@ -172,7 +175,9 @@ mod tests {
         // script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{min_delay}{text}")
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}"
+                )
                     .as_bytes()
             ),
             digest.trim()

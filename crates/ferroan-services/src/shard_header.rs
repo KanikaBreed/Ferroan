@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replay of the Pin8 `X-SecondLife-Shard` capture.
 
@@ -24,8 +24,8 @@ async fn shard_header_matches_the_pin_capture() {
     assert_eq!(doc["pin"].as_str(), Some(PIN));
     let cases = doc["cases"].as_array().expect("cases");
     assert!(cases.len() > 10);
-    let auth_db = copy_fixture("AuthStore.db");
-    let grid_db = copy_fixture("GridUserStore.db");
+    let (auth_dir, auth_db) = copy_fixture("AuthStore.db");
+    let (grid_dir, grid_db) = copy_fixture("GridUserStore.db");
     for case in cases {
         let status = case["status"].as_u64().expect("status");
         let handled = case["requests_handled"].as_u64().expect("handled");
@@ -51,6 +51,8 @@ async fn shard_header_matches_the_pin_capture() {
             case["id"]
         );
     }
+    grid_dir.assert_removed();
+    auth_dir.assert_removed();
 }
 
 async fn post_case(
@@ -65,13 +67,18 @@ async fn post_case(
         case,
     );
     let config = Config::parse(&ini).expect("ini");
-    let router = if service == "auth" {
-        AuthHttp::open(&config).await.expect("auth").into_router()
+    // Each case opens its own pool from the configuration. The closer taken
+    // before the router consumes the service closes it once the reply is
+    // read, so no database file is open when the guards remove the folders
+    // (docs/TESTING.md).
+    let (router, closer) = if service == "auth" {
+        let http = AuthHttp::open(&config).await.expect("auth");
+        let closer = http.closer();
+        (http.into_router(), closer)
     } else {
-        GridUserHttp::open(&config)
-            .await
-            .expect("griduser")
-            .into_router()
+        let http = GridUserHttp::open(&config).await.expect("griduser");
+        let closer = http.closer();
+        (http.into_router(), closer)
     };
     let payload = match case["body_len"].as_u64() {
         Some(length) => "x".repeat(length as usize),
@@ -100,6 +107,7 @@ async fn post_case(
     let bytes = axum::body::to_bytes(response.into_body(), MAX_QUERY_BYTES + 8)
         .await
         .unwrap();
+    closer.close().await;
     assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", case["id"]);
     (
         status.as_u16() as u64,
@@ -148,17 +156,14 @@ fn allow_line(value: &str) -> String {
     }
 }
 
-fn copy_fixture(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ferroan-shard-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
+/// The guard is the first element, so a destructuring binds it first and it
+/// drops last (docs/TESTING.md).
+fn copy_fixture(name: &str) -> (ferroan_testkit::TempDir, PathBuf) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-shard");
+    let path = dir.path().join(name);
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite")
         .join(name);
     std::fs::copy(source, &path).unwrap();
-    path
+    (dir, path)
 }

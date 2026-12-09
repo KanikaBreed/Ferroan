@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Asset HTTP routes.
 //!
@@ -112,6 +112,12 @@ impl AssetHttp {
 
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.inner.backend.pool_occupancy()
+    }
+
+    /// Handles that close every pool the service holds, after the service
+    /// has moved into its router.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        self.inner.backend.closers()
     }
 
     /// Non-empty asset bytes. A missing row, an empty body and a plugin error
@@ -440,6 +446,14 @@ impl AssetBackend {
             Self::Stock(store) => store.pool_occupancy(),
             Self::XAsset(service) => service.pool_occupancy(),
             Self::FsAsset(service) => service.pool_occupancy(),
+        }
+    }
+
+    fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        match self {
+            Self::Stock(store) => vec![store.closer()],
+            Self::XAsset(service) => service.closers(),
+            Self::FsAsset(service) => service.closers(),
         }
     }
 

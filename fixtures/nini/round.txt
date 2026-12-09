@@ -1,0 +1,1197 @@
+env runtime=.NET 10.0.14 nini=0.9.2.16 openmetaverse=1.2.0.0
+--- well-formed ---
+[OpenSim Standard Library] RootVersion = 429
+[Textures Library] foldersFile = folders.xml
+[Textures Library] itemsFile = items.xml
+--- missing-close ---
+EXCEPTION XmlException: Unexpected end of file has occurred. The following elements are not closed: Nini. Line 5, position 1.
+--- key-acute ---
+[S] RootVersion = 429
+--- utf16le-bom ---
+[OpenSim Standard Library] RootVersion = 429
+[Textures Library] foldersFile = folders.xml
+[Textures Library] itemsFile = items.xml
+--- utf16be-bom ---
+[OpenSim Standard Library] RootVersion = 429
+[Textures Library] foldersFile = folders.xml
+[Textures Library] itemsFile = items.xml
+--- utf8-bom ---
+[OpenSim Standard Library] RootVersion = 429
+[Textures Library] foldersFile = folders.xml
+[Textures Library] itemsFile = items.xml
+--- upper-case ---
+EXCEPTION ArgumentException: Did not find Nini XML root node
+--- lower-case ---
+EXCEPTION ArgumentException: Did not find Nini XML root node
+--- attr-lower ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- attr-upper ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- duplicate-keys ---
+EXCEPTION ArgumentException: Item has already been added. Key in dictionary: 'RootVersion'  Key being added: 'RootVersion'
+--- entities ---
+[S&T] foldersFile = a&b
+[S&T] q = x"y
+--- lower-section ---
+(no configs)
+--- section-extra ---
+[S] RootVersion = 429
+--- key-extra-attr ---
+[S] RootVersion = 429
+--- utf8-no-bom ---
+[OpenSim Standard Library] RootVersion = 429
+[Textures Library] foldersFile = folders.xml
+[Textures Library] itemsFile = items.xml
+--- key-acute-attr ---
+[S] RootVersion = 429
+--- foreign-root ---
+EXCEPTION ArgumentException: Did not find Nini XML root node
+--- decl-utf16-no-bom ---
+EXCEPTION XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+--- mismatched-close ---
+EXCEPTION XmlException: The 'Section' start tag on line 1 position 8 does not match the end tag of 'SectionX'. Line 1, position 64.
+--- unclosed-key ---
+EXCEPTION XmlException: The 'Key' start tag on line 1 position 26 does not match the end tag of 'Section'. Line 1, position 63.
+--- comments ---
+[S] RootVersion = 429
+--- unterminated-comment ---
+EXCEPTION XmlException: Unexpected end of file while parsing Comment has occurred. Line 1, position 81.
+--- empty ---
+EXCEPTION XmlException: Root element is missing.
+--- decl-only ---
+EXCEPTION XmlException: Root element is missing.
+--- section-no-name ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- key-no-value ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- key-no-name ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- nested-sections ---
+[Outer] (no keys)
+--- two-roots ---
+EXCEPTION XmlException: There are multiple root elements. Line 1, position 80.
+--- text-nodes ---
+[S] RootVersion = 429
+--- cdata ---
+EXCEPTION XmlException: '<', hexadecimal value 0x3C, is an invalid attribute character. Line 1, position 56.
+--- single-quotes ---
+[S] RootVersion = 429
+--- unquoted-attr ---
+EXCEPTION XmlException: 'S' is an unexpected token. The expected token is '"' or '''. Line 1, position 21.
+--- control-byte ---
+EXCEPTION XmlException: '', hexadecimal value 0x01, is an invalid character. Line 1, position 7.
+--- bare-amp ---
+EXCEPTION XmlException: '"' is an unexpected token. The expected token is ';'. Line 1, position 59.
+--- invalid-utf8 ---
+EXCEPTION XmlException: Invalid character in the given encoding. Line 1, position 7.
+--- utf16le-decl-no-bom ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 42.
+--- utf16le-odd ---
+[S] RootVersion = 429
+--- utf16le-lone-surrogate ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 79.
+--- prefixed-section ---
+(no configs)
+--- comment-double-dash ---
+EXCEPTION XmlException: An XML comment cannot contain '--', and '-' cannot be the last character. Line 1, position 32.
+--- doctype ---
+[S] RootVersion = 429
+--- doctype-subset ---
+[S] RootVersion = 429
+--- space-before-decl ---
+EXCEPTION XmlException: Unexpected XML declaration. The XML declaration must be the first node in the document, and no whitespace characters are allowed to appear before it. Line 1, position 4.
+--- bom-decl-mismatch ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 42.
+--- text-after-root ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 79.
+--- space-after-root ---
+[S] RootVersion = 429
+--- dup-attr ---
+EXCEPTION XmlException: 'Name' is a duplicate attribute name. Line 1, position 25.
+--- upper-key ---
+[S] (no keys)
+--- decl-cp1252-ascii ---
+EXCEPTION XmlException: System does not support 'windows-1252' encoding. Line 1, position 31.
+--- plain-pi ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 34.
+--- utf16le-no-bom-nodecl ---
+[S] RootVersion = 429
+--- utf16be-no-bom-nodecl ---
+[S] RootVersion = 429
+--- decl-latin1-high ---
+[Café] RootVersion = 429
+--- gt-in-attr ---
+[S] RootVersion = a>b
+--- self-closing ---
+[S] RootVersion = 429
+[T] (no keys)
+--- key-with-children ---
+[S] RootVersion = 429
+[S] itemsFile = items.xml
+--- numref-attr ---
+[S] RootVersion = 2A
+--- numref-zero ---
+[S] RootVersion = \u0000
+--- numref-surrogate ---
+[S] RootVersion = \uD800
+--- numref-huge ---
+[S] RootVersion = \uDC00\uDC00
+--- undefined-entity-attr ---
+EXCEPTION XmlException: Reference to undeclared entity 'foo'. Line 1, position 57.
+--- undefined-entity-text ---
+EXCEPTION XmlException: Reference to undeclared entity 'foo'. Line 1, position 26.
+--- predef-in-attr ---
+[S] RootVersion = <>&'"
+--- entity-in-key-name ---
+[S] a&b = 429
+--- key-at-root ---
+[S] b = 2
+--- key-after-nested ---
+[O] b = 2
+--- comment-after-root ---
+[S] RootVersion = 429
+--- pi-after-root ---
+[S] RootVersion = 429
+--- entity-outside-doctype ---
+EXCEPTION XmlException: 'ENTITY' is an unexpected token. The expected token is 'DOCTYPE'. Line 1, position 3.
+--- pi-simple ---
+[S] RootVersion = 429
+--- pi-xmlfoo ---
+[S] RootVersion = 429
+--- pi-empty ---
+EXCEPTION XmlException: Name cannot begin with the '?' character, hexadecimal value 0x3F. Line 1, position 3.
+--- pi-space ---
+EXCEPTION XmlException: Name cannot begin with the ' ' character, hexadecimal value 0x20. Line 1, position 3.
+--- bad-pseudo-cdata ---
+EXCEPTION XmlException: 'x' is an unexpected token. The expected token is 'CDATA['. Line 1, position 28.
+--- stray-close-brackets ---
+EXCEPTION XmlException: ']]>' is not allowed in character data. Line 1, position 25.
+--- bare-lt-text ---
+EXCEPTION XmlException: Name cannot begin with the ' ' character, hexadecimal value 0x20. Line 1, position 28.
+--- attr-no-value ---
+EXCEPTION XmlException: '/' is an unexpected token. The expected token is '='. Line 1, position 66.
+--- version-2 ---
+EXCEPTION XmlException: Version number '2.0' is invalid. Line 1, position 16.
+--- second-decl ---
+EXCEPTION XmlException: Unexpected XML declaration. The XML declaration must be the first node in the document, and no whitespace characters are allowed to appear before it. Line 1, position 81.
+--- name-digit ---
+EXCEPTION XmlException: Name cannot begin with the '1' character, hexadecimal value 0x31. Line 1, position 8.
+--- root-attr ---
+[S] RootVersion = 429
+--- bom-plus-decl ---
+[S] RootVersion = 429
+--- attr-ws-literal-tab ---
+[S] RootVersion = a	b
+--- attr-ws-numref-tab ---
+[S] RootVersion = a	b
+--- tab-around-equals ---
+[S] RootVersion = 429
+--- empty-attr-value ---
+[S] RootVersion = 
+--- decl-utf8-upper ---
+[S] RootVersion = 429
+--- decl-no-version ---
+EXCEPTION XmlException: Syntax for an XML declaration is invalid. Line 1, position 6.
+--- decl-version-11 ---
+EXCEPTION XmlException: Version number '1.1' is invalid. Line 1, position 16.
+--- decl-unknown-attr ---
+EXCEPTION XmlException: Syntax for an XML declaration is invalid. Line 1, position 21.
+--- decl-standalone ---
+[S] RootVersion = 429
+--- comment-before-decl ---
+EXCEPTION XmlException: Unexpected XML declaration. The XML declaration must be the first node in the document, and no whitespace characters are allowed to appear before it. Line 1, position 13.
+--- doctype-after-root ---
+EXCEPTION XmlException: DTD must be defined before the document root element. Line 1, position 79.
+--- endtag-with-attr ---
+EXCEPTION XmlException: 'foo' is an unexpected token. The expected token is '>'. Line 1, position 47.
+--- lt-in-attr ---
+EXCEPTION XmlException: '<', hexadecimal value 0x3C, is an invalid attribute character. Line 1, position 87.
+--- nul-in-text ---
+EXCEPTION XmlException: '.', hexadecimal value 0x00, is an invalid character. Line 1, position 7.
+--- standalone-maybe ---
+EXCEPTION XmlException: Syntax for an XML declaration is invalid. Line 1, position 32.
+--- undeclared-prefix ---
+EXCEPTION XmlException: 'foo' is an undeclared prefix. Line 1, position 8.
+--- text-before-root ---
+EXCEPTION XmlException: Data at the root level is invalid. Line 1, position 1.
+--- space-text-before-root ---
+[S] RootVersion = 429
+--- root-key-no-name ---
+[S] b = 2
+--- upper-xml-decl ---
+EXCEPTION XmlException: 'XML' is an invalid name for processing instructions. Line 1, position 3.
+--- doctype-no-name ---
+EXCEPTION XmlException: Name cannot begin with the '>' character, hexadecimal value 0x3E. Line 1, position 11.
+--- section-inside-foo ---
+[S] x = 1
+--- key-inside-key ---
+[S] a = 1
+[S] c = 3
+--- utf8bom-latin1-decl ---
+[S] RootVersion = 429
+--- utf16le-bom-utf8-decl ---
+EXCEPTION XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+--- latin1-content-latin1-decl ---
+[Café] RootVersion = 429
+norm literal-tab: key=006B value=0061,0009,0062
+norm numref-tab: key=006B value=0061,0009,0062
+norm literal-lf: key=006B value=0061,000A,0062
+norm numref-zero: key=006B value=0000
+norm numref-surrogate: key=006B value=D800
+norm numref-huge: key=006B value=DC00,DC00
+=== OpenMetaverse Utils ===
+BytesToString(f002) = "\u0000\u0000��" (len 4, bytes 00,00,EF,BF,BD,EF,BF,BD)
+BytesToString("a\0b") = "a\u0000b" (len 3, bytes 61,00,62)
+BytesToString("hi") = "hi" (len 2, bytes 68,69)
+BytesToString(empty) = "" (len 0, bytes )
+f002 chain: BytesToString -> StringToBytes1024 length 0 []
+a\0b chain: BytesToString -> StringToBytes1024 length 2 [61,00]
+StringToBytes("", 1024) length 0 []
+StringToBytes("hello", 1024) length 6 [104,101,108,108,111,0]
+StringToBytes(1100 x's, 1024) length 1024
+StringToBytes("\0", 1024) length 0 []
+StringToBytes(400x界, 1024) length 1024
+=== review round 6: FIX 1..4 cases ===
+--- fix1-name-times ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 73.
+--- fix1-name-times-min ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 8.
+--- fix1-name-times-attr ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 25.
+--- fix1-name-times-key ---
+EXCEPTION XmlException: The '×' character, hexadecimal value 0xD7, cannot be included in a name. Line 1, position 76.
+--- fix1-name-times-pi ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 9.
+--- fix1-name-times-doctype ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 11.
+--- fix1-name-times-endtag ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 74.
+--- fix1-name-times-close ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 8.
+--- fix1-name-times-cont ---
+EXCEPTION XmlException: The '×' character, hexadecimal value 0xD7, cannot be included in a name. Line 1, position 9.
+--- fix1-name-middot ---
+(no configs)
+--- fix1-name-pilcrow ---
+EXCEPTION XmlException: The '¶' character, hexadecimal value 0xB6, cannot be included in a name. Line 1, position 9.
+--- fix1-name-zwsp ---
+EXCEPTION XmlException: The '​' character, hexadecimal value 0x200B, cannot be included in a name. Line 1, position 9.
+--- fix1-name-accent ---
+(no configs)
+--- fix1-dup-attr-ns ---
+EXCEPTION XmlException: 'q:x' is a duplicate attribute name. Line 1, position 47.
+--- fix1-dup-attr-ns-section ---
+EXCEPTION XmlException: 'q:Name' is a duplicate attribute name. Line 1, position 59.
+--- fix1-dup-attr-ns-ignored ---
+EXCEPTION XmlException: 'q:x' is a duplicate attribute name. Line 1, position 52.
+--- fix1-dup-attr-other-uri ---
+[S] RootVersion = 429
+--- fix1-dup-attr-none-uri ---
+[S] RootVersion = 429
+--- fix1-dup-attr-redecl ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- fix1-dup-attr-xmlns ---
+[S] RootVersion = 429
+--- fix1-dup-attr-xml-vs-plain ---
+[S] RootVersion = 429
+--- fix1-two-doctype ---
+EXCEPTION XmlException: Cannot have multiple DTDs. Line 1, position 16.
+--- fix1-two-doctype-misc ---
+EXCEPTION XmlException: Cannot have multiple DTDs. Line 1, position 26.
+--- fix1-one-doctype-misc ---
+[S] RootVersion = 429
+--- fix1-decl-utf8-garbled ---
+EXCEPTION XmlException: System does not support 'u-t-f-8' encoding. Line 1, position 31.
+--- fix2-entity-literal ---
+[S] RootVersion = 429
+--- fix2-entity-charrefs ---
+[S] RootVersion = 429
+--- fix2-entity-nested ---
+[S] RootVersion = 22
+--- fix2-entity-key-name ---
+[S] RootVersion = 429
+--- fix2-entity-text ---
+[S] RootVersion = 429
+--- fix2-entity-empty ---
+[S] RootVersion = 429
+[S] e = 
+--- fix2-entity-redef ---
+[S] RootVersion = 1
+--- fix2-entity-amp ---
+[S] RootVersion = 429
+[S] e = a&b
+--- fix2-entity-lt ---
+[S] RootVersion = 429
+[S] e = a<b
+--- fix2-entity-external ---
+EXCEPTION XmlException: External entity 'e' reference cannot appear in the attribute value. Line 1, position 103.
+--- fix2-entity-param ---
+EXCEPTION XmlException: Reference to undeclared entity 'pe'. Line 1, position 95.
+--- fix2-entity-undeclared-in-subset-use ---
+EXCEPTION XmlException: Reference to undeclared entity 'w'. Line 1, position 92.
+--- fix2-entity-in-ignored ---
+[S] RootVersion = 429
+--- fix2-pi-xsl-then-doc ---
+[S] RootVersion = 429
+--- fix2-pi-xsl-then-decl ---
+EXCEPTION XmlException: Unexpected XML declaration. The XML declaration must be the first node in the document, and no whitespace characters are allowed to appear before it. Line 1, position 56.
+--- fix2-decl-then-pi-xsl ---
+[S] RootVersion = 429
+--- fix2-pi-xsl-encoding-attr ---
+[S] RootVersion = 429
+--- fix2-pi-xsl-bare ---
+[S] RootVersion = 429
+--- fix2-xmlfoo-then-doc ---
+[S] RootVersion = 429
+--- fix3-dup-section ---
+[library] RootVersion = 429
+--- fix3-dup-section-keys ---
+[library] RootVersion = 429
+--- fix3-dup-section-three ---
+[library] a = 1
+--- fix3-dup-section-dup-key ---
+EXCEPTION ArgumentException: Item has already been added. Key in dictionary: 'b'  Key being added: 'b'
+--- fix3-dup-section-missing-attr ---
+EXCEPTION NullReferenceException: Object reference not set to an instance of an object.
+--- fix3-dup-section-case ---
+[library] a = 1
+[Library] a = 2
+--- fix3-dup-section-self-closing ---
+[library] RootVersion = 429
+--- fix3-dup-section-first-broken ---
+[library] a = 1
+fix4-fifo: File.Exists = True
+=== review round 7: encoding-name sweep ===
+enc8-u_t_f_-_8: OK [S=k:v] (count 1)
+encw-u_t_f_-_8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+enc8-u_t_f_8: XmlException: System does not support 'utf8' encoding. Line 1, position 31.
+encw-u_t_f_8: XmlException: System does not support 'utf8' encoding. Line 1, position 31.
+enc8-U_T_F_-_8: OK [S=k:v] (count 1)
+encw-U_T_F_-_8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+enc8-U_t_f_-_8: OK [S=k:v] (count 1)
+encw-U_t_f_-_8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+enc8-u_n_i_c_o_d_e_-_1_-_1_-_u_t_f_-_8: OK [S=k:v] (count 1)
+encw-u_n_i_c_o_d_e_-_1_-_1_-_u_t_f_-_8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 52.
+enc8-c_s_u_t_f_8: XmlException: System does not support 'csutf8' encoding. Line 1, position 31.
+encw-c_s_u_t_f_8: XmlException: System does not support 'csutf8' encoding. Line 1, position 31.
+enc8-i_s_o_-_1_0_6_4_6_-_U_T_F_-_8: XmlException: System does not support 'iso-10646-UTF-8' encoding. Line 1, position 31.
+encw-i_s_o_-_1_0_6_4_6_-_U_T_F_-_8: XmlException: System does not support 'iso-10646-UTF-8' encoding. Line 1, position 31.
+enc8-u_-_t_-_f_-_8: XmlException: System does not support 'u-t-f-8' encoding. Line 1, position 31.
+encw-u_-_t_-_f_-_8: XmlException: System does not support 'u-t-f-8' encoding. Line 1, position 31.
+enc8-u_t_f___8: XmlException: System does not support 'utf_8' encoding. Line 1, position 31.
+encw-u_t_f___8: XmlException: System does not support 'utf_8' encoding. Line 1, position 31.
+enc8-u_t_f_x20_8: XmlException: System does not support 'utf 8' encoding. Line 1, position 31.
+encw-u_t_f_x20_8: XmlException: System does not support 'utf 8' encoding. Line 1, position 31.
+enc8-u_t_f_8_x20: XmlException: System does not support 'utf8 ' encoding. Line 1, position 31.
+encw-u_t_f_8_x20: XmlException: System does not support 'utf8 ' encoding. Line 1, position 31.
+enc8-x20_u_t_f_-_8: XmlException: System does not support ' utf-8' encoding. Line 1, position 31.
+encw-x20_u_t_f_-_8: XmlException: System does not support ' utf-8' encoding. Line 1, position 31.
+enc8-u_s_-_a_s_c_i_i: OK [S=k:v] (count 1)
+encw-u_s_-_a_s_c_i_i: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+enc8-u_s___a_s_c_i_i: XmlException: System does not support 'us_ascii' encoding. Line 1, position 31.
+encw-u_s___a_s_c_i_i: XmlException: System does not support 'us_ascii' encoding. Line 1, position 31.
+enc8-a_s_c_i_i: OK [S=k:v] (count 1)
+encw-a_s_c_i_i: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+enc8-A_N_S_I___X_3_._4_-_1_9_6_8: OK [S=k:v] (count 1)
+encw-A_N_S_I___X_3_._4_-_1_9_6_8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 49.
+enc8-a_n_s_i_x_3_4_1_9_6_8: XmlException: System does not support 'ansix341968' encoding. Line 1, position 31.
+encw-a_n_s_i_x_3_4_1_9_6_8: XmlException: System does not support 'ansix341968' encoding. Line 1, position 31.
+enc8-a_n_s_i___x_3_._4___1_9_6_8: XmlException: System does not support 'ansi_x3.4_1968' encoding. Line 1, position 31.
+encw-a_n_s_i___x_3_._4___1_9_6_8: XmlException: System does not support 'ansi_x3.4_1968' encoding. Line 1, position 31.
+enc8-a_n_s_i___x_3_._4_-_1_9_8_6: OK [S=k:v] (count 1)
+encw-a_n_s_i___x_3_._4_-_1_9_8_6: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 49.
+enc8-i_s_o_-_i_r_-_6: OK [S=k:v] (count 1)
+encw-i_s_o_-_i_r_-_6: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+enc8-i_s_o_6_4_6_-_u_s: OK [S=k:v] (count 1)
+encw-i_s_o_6_4_6_-_u_s: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 44.
+enc8-i_s_o_6_4_6_i_r_v_6: XmlException: System does not support 'iso646irv6' encoding. Line 1, position 31.
+encw-i_s_o_6_4_6_i_r_v_6: XmlException: System does not support 'iso646irv6' encoding. Line 1, position 31.
+enc8-c_s_a_s_c_i_i: OK [S=k:v] (count 1)
+encw-c_s_a_s_c_i_i: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 42.
+enc8-I_S_O_-_I_R_-_6: OK [S=k:v] (count 1)
+encw-I_S_O_-_I_R_-_6: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+enc8-i_s_o_-_8_8_5_9_-_1: OK [S=k:v] (count 1)
+encw-i_s_o_-_8_8_5_9_-_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+enc8-i_s_o_8_8_5_9_-_1: OK [S=k:v] (count 1)
+encw-i_s_o_8_8_5_9_-_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 44.
+enc8-I_S_O_-_8_8_5_9_-_1: OK [S=k:v] (count 1)
+encw-I_S_O_-_8_8_5_9_-_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+enc8-l_a_t_i_n_1: OK [S=k:v] (count 1)
+encw-l_a_t_i_n_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+enc8-L_a_t_i_n_1: OK [S=k:v] (count 1)
+encw-L_a_t_i_n_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+enc8-l_1: OK [S=k:v] (count 1)
+encw-l_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 37.
+enc8-c_p_8_1_9: OK [S=k:v] (count 1)
+encw-c_p_8_1_9: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+enc8-i_b_m_8_1_9: OK [S=k:v] (count 1)
+encw-i_b_m_8_1_9: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+enc8-c_s_i_s_o_l_a_t_i_n_1: OK [S=k:v] (count 1)
+encw-c_s_i_s_o_l_a_t_i_n_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 46.
+enc8-i_s_o_-_i_r_-_1_0_0: OK [S=k:v] (count 1)
+encw-i_s_o_-_i_r_-_1_0_0: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+enc8-I_S_O_-_I_R_-_1_0_0: OK [S=k:v] (count 1)
+encw-I_S_O_-_I_R_-_1_0_0: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+enc8-i_s_o___8_8_5_9_-_1: OK [S=k:v] (count 1)
+encw-i_s_o___8_8_5_9_-_1: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+enc8-i_s_o___8_8_5_9_-_1_:_1_9_8_7: OK [S=k:v] (count 1)
+encw-i_s_o___8_8_5_9_-_1_:_1_9_8_7: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 50.
+enc8-i_s_o_8_8_5_9_1: XmlException: System does not support 'iso88591' encoding. Line 1, position 31.
+encw-i_s_o_8_8_5_9_1: XmlException: System does not support 'iso88591' encoding. Line 1, position 31.
+enc8-l_a_t_i_n: XmlException: System does not support 'latin' encoding. Line 1, position 31.
+encw-l_a_t_i_n: XmlException: System does not support 'latin' encoding. Line 1, position 31.
+enc8-i_s_o_8_8_5_9: XmlException: System does not support 'iso8859' encoding. Line 1, position 31.
+encw-i_s_o_8_8_5_9: XmlException: System does not support 'iso8859' encoding. Line 1, position 31.
+enc8-u_t_f_-_1_6: XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+encw-u_t_f_-_1_6: OK [S=k:v] (count 1)
+enc8-u_t_f_1_6: XmlException: System does not support 'utf16' encoding. Line 1, position 31.
+encw-u_t_f_1_6: XmlException: System does not support 'utf16' encoding. Line 1, position 31.
+enc8-u_t_f___1_6: XmlException: System does not support 'utf_16' encoding. Line 1, position 31.
+encw-u_t_f___1_6: XmlException: System does not support 'utf_16' encoding. Line 1, position 31.
+enc8-u_n_i_c_o_d_e: XmlException: Data at the root level is invalid. Line 1, position 41.
+encw-u_n_i_c_o_d_e: OK [S=k:v] (count 1)
+enc8-c_s_u_n_i_c_o_d_e: XmlException: System does not support 'csunicode' encoding. Line 1, position 31.
+encw-c_s_u_n_i_c_o_d_e: XmlException: System does not support 'csunicode' encoding. Line 1, position 31.
+enc8-u_c_s_-_2: XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+encw-u_c_s_-_2: OK [S=k:v] (count 1)
+enc8-i_s_o_-_1_0_6_4_6_-_U_C_S_-_2: XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+encw-i_s_o_-_1_0_6_4_6_-_U_C_S_-_2: OK [S=k:v] (count 1)
+enc8-u_n_i_c_o_d_e_f_f_f_e: XmlException: Data at the root level is invalid. Line 1, position 45.
+encw-u_n_i_c_o_d_e_f_f_f_e: XmlException: Data at the root level is invalid. Line 1, position 45.
+enc8-u_n_i_c_o_d_e_f_e_f_f: XmlException: System does not support 'unicodefeff' encoding. Line 1, position 31.
+encw-u_n_i_c_o_d_e_f_e_f_f: XmlException: System does not support 'unicodefeff' encoding. Line 1, position 31.
+enc8-u_t_f_-_1_6_l_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+encw-u_t_f_-_1_6_l_e: OK [S=k:v] (count 1)
+enc8-u_t_f_-_1_6_b_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+encw-u_t_f_-_1_6_b_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+enc8-U_T_F_-_1_6_L_E: XmlException: Data at the root level is invalid. Line 1, position 42.
+encw-U_T_F_-_1_6_L_E: OK [S=k:v] (count 1)
+enc8-u_t_f_-_3_2: XmlException: Data at the root level is invalid. Line 1, position 40.
+encw-u_t_f_-_3_2: XmlException: Data at the root level is invalid. Line 1, position 40.
+enc8-u_t_f_3_2: XmlException: System does not support 'utf32' encoding. Line 1, position 31.
+encw-u_t_f_3_2: XmlException: System does not support 'utf32' encoding. Line 1, position 31.
+enc8-u_t_f_-_3_2_l_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+encw-u_t_f_-_3_2_l_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+enc8-u_t_f_-_3_2_b_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+encw-u_t_f_-_3_2_b_e: XmlException: Data at the root level is invalid. Line 1, position 42.
+enc8-U_T_F_-_3_2: XmlException: Data at the root level is invalid. Line 1, position 40.
+encw-U_T_F_-_3_2: XmlException: Data at the root level is invalid. Line 1, position 40.
+enc8-o_c_h_a_r: XmlException: System does not support 'ochar' encoding. Line 1, position 31.
+encw-o_c_h_a_r: XmlException: System does not support 'ochar' encoding. Line 1, position 31.
+enc8-u_c_s_-_4: OK [S=k:v] (count 1)
+encw-u_c_s_-_4: OK [S=k:v] (count 1)
+enc8-i_s_o_-_1_0_6_4_6_-_U_C_S_-_4: XmlException: System does not support 'iso-10646-UCS-4' encoding. Line 1, position 31.
+encw-i_s_o_-_1_0_6_4_6_-_U_C_S_-_4: XmlException: System does not support 'iso-10646-UCS-4' encoding. Line 1, position 31.
+enc8-u_t_f_-_7: XmlException: System does not support 'utf-7' encoding. Line 1, position 31.
+encw-u_t_f_-_7: XmlException: System does not support 'utf-7' encoding. Line 1, position 31.
+enc8-U_T_F_-_7: XmlException: System does not support 'UTF-7' encoding. Line 1, position 31.
+encw-U_T_F_-_7: XmlException: System does not support 'UTF-7' encoding. Line 1, position 31.
+enc8-u_n_i_c_o_d_e_-_1_-_1_-_u_t_f_-_7: XmlException: System does not support 'unicode-1-1-utf-7' encoding. Line 1, position 31.
+encw-u_n_i_c_o_d_e_-_1_-_1_-_u_t_f_-_7: XmlException: System does not support 'unicode-1-1-utf-7' encoding. Line 1, position 31.
+enc8-w_i_n_d_o_w_s_-_1_2_5_2: XmlException: System does not support 'windows-1252' encoding. Line 1, position 31.
+encw-w_i_n_d_o_w_s_-_1_2_5_2: XmlException: System does not support 'windows-1252' encoding. Line 1, position 31.
+enc8-c_p_1_2_5_2: XmlException: System does not support 'cp1252' encoding. Line 1, position 31.
+encw-c_p_1_2_5_2: XmlException: System does not support 'cp1252' encoding. Line 1, position 31.
+enc8-I_S_O_-_8_8_5_9_-_1_5: XmlException: System does not support 'ISO-8859-15' encoding. Line 1, position 31.
+encw-I_S_O_-_8_8_5_9_-_1_5: XmlException: System does not support 'ISO-8859-15' encoding. Line 1, position 31.
+enc8-k_o_i_8_-_r: XmlException: System does not support 'koi8-r' encoding. Line 1, position 31.
+encw-k_o_i_8_-_r: XmlException: System does not support 'koi8-r' encoding. Line 1, position 31.
+enc8-g_b_2_3_1_2: XmlException: System does not support 'gb2312' encoding. Line 1, position 31.
+encw-g_b_2_3_1_2: XmlException: System does not support 'gb2312' encoding. Line 1, position 31.
+enc8-b_i_g_5: XmlException: System does not support 'big5' encoding. Line 1, position 31.
+encw-b_i_g_5: XmlException: System does not support 'big5' encoding. Line 1, position 31.
+enc8-s_h_i_f_t___j_i_s: XmlException: System does not support 'shift_jis' encoding. Line 1, position 31.
+encw-s_h_i_f_t___j_i_s: XmlException: System does not support 'shift_jis' encoding. Line 1, position 31.
+enc8-I_B_M_4_3_7: XmlException: System does not support 'IBM437' encoding. Line 1, position 31.
+encw-I_B_M_4_3_7: XmlException: System does not support 'IBM437' encoding. Line 1, position 31.
+enc8-u_s: OK [S=k:v] (count 1)
+encw-u_s: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 37.
+enc8-x20: XmlException: System does not support ' ' encoding. Line 1, position 31.
+encw-x20: XmlException: System does not support ' ' encoding. Line 1, position 31.
+enc8-u_t_f_-_8_x20: XmlException: System does not support 'utf-8 ' encoding. Line 1, position 31.
+encw-u_t_f_-_8_x20: XmlException: System does not support 'utf-8 ' encoding. Line 1, position 31.
+enc8-x: XmlException: System does not support 'x' encoding. Line 1, position 31.
+encw-x: XmlException: System does not support 'x' encoding. Line 1, position 31.
+=== review round 8: XML name production sweep ===
+name-start-B6: XmlException: Name cannot begin with the '¶' character, hexadecimal value 0xB6. Line 1, position 8.
+name-cont-B6: XmlException: The '¶' character, hexadecimal value 0xB6, cannot be included in a name. Line 1, position 9.
+attr-start-B6: XmlException: Name cannot begin with the '¶' character, hexadecimal value 0xB6. Line 1, position 12.
+name-start-B7: XmlException: Name cannot begin with the '·' character, hexadecimal value 0xB7. Line 1, position 8.
+name-cont-B7: OK
+attr-start-B7: XmlException: Name cannot begin with the '·' character, hexadecimal value 0xB7. Line 1, position 12.
+name-start-B8: XmlException: Name cannot begin with the '¸' character, hexadecimal value 0xB8. Line 1, position 8.
+name-cont-B8: XmlException: The '¸' character, hexadecimal value 0xB8, cannot be included in a name. Line 1, position 9.
+attr-start-B8: XmlException: Name cannot begin with the '¸' character, hexadecimal value 0xB8. Line 1, position 12.
+name-start-BF: XmlException: Name cannot begin with the '¿' character, hexadecimal value 0xBF. Line 1, position 8.
+name-cont-BF: XmlException: The '¿' character, hexadecimal value 0xBF, cannot be included in a name. Line 1, position 9.
+attr-start-BF: XmlException: Name cannot begin with the '¿' character, hexadecimal value 0xBF. Line 1, position 12.
+name-start-C0: OK
+name-cont-C0: OK
+attr-start-C0: OK
+name-start-D6: OK
+name-cont-D6: OK
+attr-start-D6: OK
+name-start-D7: XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 8.
+name-cont-D7: XmlException: The '×' character, hexadecimal value 0xD7, cannot be included in a name. Line 1, position 9.
+attr-start-D7: XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 12.
+name-start-D8: OK
+name-cont-D8: OK
+attr-start-D8: OK
+name-start-F6: OK
+name-cont-F6: OK
+attr-start-F6: OK
+name-start-F7: XmlException: Name cannot begin with the '÷' character, hexadecimal value 0xF7. Line 1, position 8.
+name-cont-F7: XmlException: The '÷' character, hexadecimal value 0xF7, cannot be included in a name. Line 1, position 9.
+attr-start-F7: XmlException: Name cannot begin with the '÷' character, hexadecimal value 0xF7. Line 1, position 12.
+name-start-F8: OK
+name-cont-F8: OK
+attr-start-F8: OK
+name-start-FF: OK
+name-cont-FF: OK
+attr-start-FF: OK
+name-start-100: OK
+name-cont-100: OK
+attr-start-100: OK
+name-start-131: OK
+name-cont-131: OK
+attr-start-131: OK
+name-start-2B0: XmlException: Name cannot begin with the 'ʰ' character, hexadecimal value 0x2B0. Line 1, position 8.
+name-cont-2B0: XmlException: The 'ʰ' character, hexadecimal value 0x2B0, cannot be included in a name. Line 1, position 9.
+attr-start-2B0: XmlException: Name cannot begin with the 'ʰ' character, hexadecimal value 0x2B0. Line 1, position 12.
+name-start-300: XmlException: Name cannot begin with the '̀' character, hexadecimal value 0x300. Line 1, position 8.
+name-cont-300: OK
+attr-start-300: XmlException: Name cannot begin with the '̀' character, hexadecimal value 0x300. Line 1, position 12.
+name-start-36F: XmlException: Name cannot begin with the 'ͯ' character, hexadecimal value 0x36F. Line 1, position 8.
+name-cont-36F: XmlException: The 'ͯ' character, hexadecimal value 0x36F, cannot be included in a name. Line 1, position 9.
+attr-start-36F: XmlException: Name cannot begin with the 'ͯ' character, hexadecimal value 0x36F. Line 1, position 12.
+name-start-370: XmlException: Name cannot begin with the 'Ͱ' character, hexadecimal value 0x370. Line 1, position 8.
+name-cont-370: XmlException: The 'Ͱ' character, hexadecimal value 0x370, cannot be included in a name. Line 1, position 9.
+attr-start-370: XmlException: Name cannot begin with the 'Ͱ' character, hexadecimal value 0x370. Line 1, position 12.
+name-start-37D: XmlException: Name cannot begin with the 'ͽ' character, hexadecimal value 0x37D. Line 1, position 8.
+name-cont-37D: XmlException: The 'ͽ' character, hexadecimal value 0x37D, cannot be included in a name. Line 1, position 9.
+attr-start-37D: XmlException: Name cannot begin with the 'ͽ' character, hexadecimal value 0x37D. Line 1, position 12.
+name-start-387: XmlException: Name cannot begin with the '·' character, hexadecimal value 0x387. Line 1, position 8.
+name-cont-387: OK
+attr-start-387: XmlException: Name cannot begin with the '·' character, hexadecimal value 0x387. Line 1, position 12.
+name-start-670: XmlException: Name cannot begin with the 'ٰ' character, hexadecimal value 0x670. Line 1, position 8.
+name-cont-670: OK
+attr-start-670: XmlException: Name cannot begin with the 'ٰ' character, hexadecimal value 0x670. Line 1, position 12.
+name-start-900: XmlException: Name cannot begin with the 'ऀ' character, hexadecimal value 0x900. Line 1, position 8.
+name-cont-900: XmlException: The 'ऀ' character, hexadecimal value 0x900, cannot be included in a name. Line 1, position 9.
+attr-start-900: XmlException: Name cannot begin with the 'ऀ' character, hexadecimal value 0x900. Line 1, position 12.
+name-start-200B: XmlException: Name cannot begin with the '​' character, hexadecimal value 0x200B. Line 1, position 8.
+name-cont-200B: XmlException: The '​' character, hexadecimal value 0x200B, cannot be included in a name. Line 1, position 9.
+attr-start-200B: XmlException: Name cannot begin with the '​' character, hexadecimal value 0x200B. Line 1, position 12.
+name-start-2028: XmlException: Name cannot begin with the ' ' character, hexadecimal value 0x2028. Line 1, position 8.
+name-cont-2028: XmlException: The ' ' character, hexadecimal value 0x2028, cannot be included in a name. Line 1, position 9.
+attr-start-2028: XmlException: Name cannot begin with the ' ' character, hexadecimal value 0x2028. Line 1, position 12.
+name-start-3007: OK
+name-cont-3007: OK
+attr-start-3007: OK
+name-start-3021: OK
+name-cont-3021: OK
+attr-start-3021: OK
+name-start-E000: XmlException: Name cannot begin with the '' character, hexadecimal value 0xE000. Line 1, position 8.
+name-cont-E000: XmlException: The '' character, hexadecimal value 0xE000, cannot be included in a name. Line 1, position 9.
+attr-start-E000: XmlException: Name cannot begin with the '' character, hexadecimal value 0xE000. Line 1, position 12.
+name-start-F8FF: XmlException: Name cannot begin with the '' character, hexadecimal value 0xF8FF. Line 1, position 8.
+name-cont-F8FF: XmlException: The '' character, hexadecimal value 0xF8FF, cannot be included in a name. Line 1, position 9.
+attr-start-F8FF: XmlException: Name cannot begin with the '' character, hexadecimal value 0xF8FF. Line 1, position 12.
+name-start-FEFF: XmlException: Name cannot begin with the '﻿' character, hexadecimal value 0xFEFF. Line 1, position 8.
+name-cont-FEFF: XmlException: The '﻿' character, hexadecimal value 0xFEFF, cannot be included in a name. Line 1, position 9.
+attr-start-FEFF: XmlException: Name cannot begin with the '﻿' character, hexadecimal value 0xFEFF. Line 1, position 12.
+name-start-10000: XmlException: Name cannot begin with the '𐀀' character, hexadecimal value 0x10000. Line 1, position 8.
+name-cont-10000: XmlException: The '𐀀' character, hexadecimal value 0x10000, cannot be included in a name. Line 1, position 9.
+attr-start-10000: XmlException: Name cannot begin with the '𐀀' character, hexadecimal value 0x10000. Line 1, position 12.
+name-start-10FFFD: XmlException: Name cannot begin with the '􏿽' character, hexadecimal value 0x10FFFD. Line 1, position 8.
+name-cont-10FFFD: XmlException: The '􏿽' character, hexadecimal value 0x10FFFD, cannot be included in a name. Line 1, position 9.
+attr-start-10FFFD: XmlException: Name cannot begin with the '􏿽' character, hexadecimal value 0x10FFFD. Line 1, position 12.
+name-start-20000: XmlException: Name cannot begin with the '𠀀' character, hexadecimal value 0x20000. Line 1, position 8.
+name-cont-20000: XmlException: The '𠀀' character, hexadecimal value 0x20000, cannot be included in a name. Line 1, position 9.
+attr-start-20000: XmlException: Name cannot begin with the '𠀀' character, hexadecimal value 0x20000. Line 1, position 12.
+=== review round 9: encoding registry and decode ===
+resolve 'utf-8': UTF8EncodingSealed body=utf-8 web=utf-8
+resolve 'utf8': ArgumentException
+resolve 'UTF-8': UTF8EncodingSealed body=utf-8 web=utf-8
+resolve 'unicode-1-1-utf-8': UTF8EncodingSealed body=utf-8 web=utf-8
+resolve 'csutf8': ArgumentException
+resolve 'u-t-f-8': ArgumentException
+resolve 'utf_8': ArgumentException
+resolve 'us-ascii': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'us_ascii': ArgumentException
+resolve 'ascii': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'ANSI_X3.4-1968': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'ansix341968': ArgumentException
+resolve 'ansi_x3.4_1968': ArgumentException
+resolve 'ansi_x3.4-1986': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'iso-ir-6': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'iso646-us': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'iso646irv6': ArgumentException
+resolve 'csascii': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'us': ASCIIEncodingSealed body=us-ascii web=us-ascii
+resolve 'iso-8859-1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'iso8859-1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'latin1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'l1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'cp819': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'ibm819': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'csisolatin1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'iso-ir-100': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'iso_8859-1': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'iso_8859-1:1987': Latin1EncodingSealed body=iso-8859-1 web=iso-8859-1
+resolve 'iso88591': ArgumentException
+resolve 'latin': ArgumentException
+resolve 'iso8859': ArgumentException
+resolve 'utf-16': UnicodeEncoding body=utf-16 web=utf-16
+resolve 'utf16': ArgumentException
+resolve 'utf_16': ArgumentException
+resolve 'unicode': UnicodeEncoding body=utf-16 web=utf-16
+resolve 'csunicode': ArgumentException
+resolve 'ucs-2': UnicodeEncoding body=utf-16 web=utf-16
+resolve 'iso-10646-UCS-2': UnicodeEncoding body=utf-16 web=utf-16
+resolve 'unicodefffe': UnicodeEncoding body=utf-16BE web=utf-16BE
+resolve 'unicodefeff': ArgumentException
+resolve 'utf-16le': UnicodeEncoding body=utf-16 web=utf-16
+resolve 'utf-16be': UnicodeEncoding body=utf-16BE web=utf-16BE
+resolve 'utf-32': UTF32Encoding body=utf-32 web=utf-32
+resolve 'utf32': ArgumentException
+resolve 'utf-32le': UTF32Encoding body=utf-32 web=utf-32
+resolve 'utf-32be': UTF32Encoding body=utf-32BE web=utf-32BE
+resolve 'ucs-4': ArgumentException
+resolve 'iso-10646-UCS-4': ArgumentException
+resolve 'ochar': ArgumentException
+resolve 'utf-7': NotSupportedException
+resolve 'windows-1252': ArgumentException
+resolve 'x': ArgumentException
+decode8-us: OK [S=k:Caf??] (count 1)
+decodeW-us: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 37.
+decode8-ucs-4: OK [S=k:Café] (count 1)
+decodeW-ucs-4: OK [S=k:Café] (count 1)
+decode8-unicode: XmlException: Data at the root level is invalid. Line 1, position 41.
+decodeW-unicode: OK [S=k:Café] (count 1)
+decode8-utf-32: XmlException: Data at the root level is invalid. Line 1, position 40.
+decodeW-utf-32: XmlException: Data at the root level is invalid. Line 1, position 40.
+decode8-utf-16le: XmlException: Data at the root level is invalid. Line 1, position 42.
+decodeW-utf-16le: OK [S=k:Café] (count 1)
+decode8-utf-8: OK [S=k:Café] (count 1)
+decodeW-utf-8: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+=== review round 10: name-table reflection scan ===
+table System.Private.CoreLib!System.Numerics.BitOperations+Crc32Fallback::s_crcTable UInt32[][256]
+table System.Private.CoreLib!System.Runtime.CompilerServices.CastHelpers::s_table Int32[][1542]
+method System.Private.CoreLib!System.IO.Path::GetInvalidFileNameChars(0)
+method System.Private.Xml!System.SR::get_Xml_BadStartNameChar(0)
+method System.Private.Xml!System.SR::get_Xml_BadNameChar(0)
+method System.Private.Xml!System.SR::get_Xml_BadNameCharWithPos(0)
+method System.Private.Xml!System.SR::get_Xml_InvalidNameCharsDetail(0)
+method System.Private.Xml!System.SR::get_Xml_InvalidNameChars(0)
+method System.Private.Xml!System.Xml.XmlCharType::IsNCNameCharXml4e(1)
+method System.Private.Xml!System.Xml.XmlCharType::IsStartNCNameCharXml4e(1)
+method System.Private.Xml!System.Xml.XmlCharType::IsNameCharXml4e(1)
+method System.Private.Xml!System.Xml.XmlConvert::IsStartNCNameChar(1)
+method System.Private.Xml!System.Xml.XmlConvert::IsNCNameChar(1)
+method System.Private.Xml!System.Xml.XmlConvert::CreateInvalidNameCharException(3)
+method System.Private.Xml!System.Xml.XmlReader::IsName(1)
+table System.Private.Xml!System.Xml.XmlTextWriter::s_defaultIndentChars Char[][64]
+=== review round 11: name-check functions and odd encodings ===
+charfun IsWhiteSpace(Char)
+charfun IsNCNameSingleChar(Char)
+charfun IsStartNCNameSingleChar(Char)
+charfun IsNameSingleChar(Char)
+charfun IsCharData(Char)
+charfun IsPubidChar(Char)
+charfun IsTextChar(Char)
+charfun IsAttributeValueChar(Char)
+charfun IsLetter(Char)
+charfun IsNCNameCharXml4e(Char)
+charfun IsStartNCNameCharXml4e(Char)
+charfun IsNameCharXml4e(Char)
+charfun IsHighSurrogate(Int32)
+charfun IsLowSurrogate(Int32)
+charfun IsSurrogate(Int32)
+charfun IsWhiteSpace: true-at 
+charfun IsNCNameSingleChar: true-at B7,C0,D6,D8,F6,F8,FF,100,131,300,387,670,3007,3021
+charfun IsStartNCNameSingleChar: true-at C0,D6,D8,F6,F8,FF,100,131,3007,3021
+charfun IsNameSingleChar: true-at B7,C0,D6,D8,F6,F8,FF,100,131,300,387,670,3007,3021
+charfun IsCharData: true-at B6,B7,B8,BF,C0,D6,D7,D8,F6,F7,F8,FF,100,131,2B0,300,36F,370,37D,387,670,900,200B,2028,3007,3021,E000,F8FF,FEFF
+charfun IsPubidChar: true-at 
+charfun IsTextChar: true-at B6,B7,B8,BF,C0,D6,D7,D8,F6,F7,F8,FF,100,131,2B0,300,36F,370,37D,387,670,900,200B,2028,3007,3021,E000,F8FF,FEFF
+charfun IsAttributeValueChar: true-at B6,B7,B8,BF,C0,D6,D7,D8,F6,F7,F8,FF,100,131,2B0,300,36F,370,37D,387,670,900,200B,2028,3007,3021,E000,F8FF,FEFF
+charfun IsLetter: true-at C0,D6,D8,F6,F8,FF,100,131,3007,3021
+charfun IsNCNameCharXml4e: true-at B7,C0,D6,D8,F6,F8,FF,100,131,300,387,670,3007,3021
+charfun IsStartNCNameCharXml4e: true-at C0,D6,D8,F6,F8,FF,100,131,3007,3021
+charfun IsNameCharXml4e: true-at B7,C0,D6,D8,F6,F8,FF,100,131,300,387,670,3007,3021
+odd-ucs-3: XmlException: System does not support 'ucs-3' encoding. Line 1, position 31.
+odd-ucs-5: XmlException: System does not support 'ucs-5' encoding. Line 1, position 31.
+odd-ucs: XmlException: System does not support 'ucs' encoding. Line 1, position 31.
+odd-UCS-4: OK [S=k:v] (count 1)
+odd-Ucs-4: OK [S=k:v] (count 1)
+odd-ucs_4: XmlException: System does not support 'ucs_4' encoding. Line 1, position 31.
+odd-ucs4: XmlException: System does not support 'ucs4' encoding. Line 1, position 31.
+odd-us-3: XmlException: System does not support 'us-3' encoding. Line 1, position 31.
+odd-utf-0: XmlException: System does not support 'utf-0' encoding. Line 1, position 31.
+odd-utf-9: XmlException: System does not support 'utf-9' encoding. Line 1, position 31.
+odd-utf-128: XmlException: System does not support 'utf-128' encoding. Line 1, position 31.
+odd-utf-4: XmlException: System does not support 'utf-4' encoding. Line 1, position 31.
+odd-csucs4: XmlException: System does not support 'csucs4' encoding. Line 1, position 31.
+odd-iso-ir-1: XmlException: System does not support 'iso-ir-1' encoding. Line 1, position 31.
+odd-unicode-1-1-utf-16: XmlException: System does not support 'unicode-1-1-utf-16' encoding. Line 1, position 31.
+odd-utf-16-8: XmlException: System does not support 'utf-16-8' encoding. Line 1, position 31.
+odd-unicodefffe-1: XmlException: System does not support 'unicodefffe-1' encoding. Line 1, position 31.
+wide-utf32le-decl32: OK [S=k:v] (count 1)
+wide-utf32le-decl32le: OK [S=k:v] (count 1)
+wide-utf32be-decl32be: OK [S=k:v] (count 1)
+wide-utf32be-decl32: XmlException: Data at the root level is invalid. Line 1, position 40.
+wide-utf16be-decl16: OK [S=k:v] (count 1)
+wide-utf16be-declunicodefffe: OK [S=k:v] (count 1)
+wide-utf16be-decl16be: OK [S=k:v] (count 1)
+wide-utf16be-declunicode: XmlException: Data at the root level is invalid. Line 1, position 41.
+wide-utf16le-nodecl-noenc: OK [S=k:v] (count 1)
+=== review round 12: CharProperties table dump ===
+field s_publicIdChars System.Buffers.SearchValues`1[[System.Char, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]
+field s_asciiCharDataChars System.Buffers.SearchValues`1[[System.Char, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]
+field s_whitespaceChars System.Buffers.SearchValues`1[[System.Char, System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]]
+=== review round 13: strict-vs-lenient utf-8 and colon names ===
+strict-utf-8: XmlException: Invalid character in the given encoding. Line 1, position 85.
+strict-UTF-8: XmlException: Invalid character in the given encoding. Line 1, position 85.
+strict-unicode-1-1-utf-8: OK [S=k:a�?] (count 1)
+strict-nodecl: XmlException: Invalid character in the given encoding. Line 1, position 47.
+colon-start: XmlException: Name cannot begin with the ':' character, hexadecimal value 0x3A. Line 1, position 8.
+colon-only: XmlException: Name cannot begin with the ':' character, hexadecimal value 0x3A. Line 1, position 8.
+colon-middle: XmlException: 'a' is an undeclared prefix. Line 1, position 8.
+colon-attr: XmlException: Name cannot begin with the ':' character, hexadecimal value 0x3A. Line 1, position 12.
+=== review round 14: registry keys and remaining edges ===
+registry type System.Private.CoreLib!System.Text.EncodingTable
+registry EncodingTable.s_nameToCodePage keys 32:
+ANSI_X3.4-1968
+ansi_x3.4-1986
+ascii
+cp819
+csascii
+csisolatin1
+ibm819
+iso-10646-UCS-2
+iso-8859-1
+iso-ir-100
+iso-ir-6
+iso646-us
+iso8859-1
+iso_8859-1
+iso_8859-1:1987
+l1
+latin1
+ucs-2
+unicode
+unicode-1-1-utf-7
+unicode-1-1-utf-8
+unicodefffe
+us
+us-ascii
+utf-16
+utf-16be
+utf-16le
+utf-32
+utf-32be
+utf-32le
+utf-7
+utf-8
+edge-latin1-over-wide: XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+edge-utf16-over-utf32: XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+edge-ucs4-over-wide: OK [S=k:v] (count 1)
+edge-ucs4-over-8bit: OK [S=k:v] (count 1)
+edge-entity-times: XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 26.
+edge-entity-in-subset: OK
+edge-utf16le-full-nodecl-bom: OK [S=k:v] (count 1)
+=== review round 15: DTD subset shapes ===
+--- dtd-junk ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 17.
+--- dtd-element-times ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 27.
+--- dtd-element-ok ---
+[S] RootVersion = 429
+--- dtd-bare-amp-value ---
+EXCEPTION XmlException: '"' is an unexpected token. The expected token is ';'. Line 1, position 32.
+--- dtd-lt-value ---
+EXCEPTION XmlException: '<', hexadecimal value 0x3C, is an invalid attribute character. Line 1, position 30.
+--- dtd-external-unreferenced ---
+[S] RootVersion = 429
+--- dtd-external-text ---
+[S] k = v
+--- dtd-param-ref ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 32.
+--- dtd-unterminated-subset ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 34.
+--- dtd-notation-times ---
+EXCEPTION XmlException: Name cannot begin with the '×' character, hexadecimal value 0xD7. Line 1, position 28.
+--- dtd-comment-in-subset ---
+[S] k = 429
+--- dtd-comment-bad-in-subset ---
+EXCEPTION XmlException: An XML comment cannot contain '--', and '-' cannot be the last character. Line 1, position 23.
+--- dtd-chain-1 ---
+[S] RootVersion = 429
+--- dtd-chain-10 ---
+[S] RootVersion = 429
+--- dtd-chain-100 ---
+[S] RootVersion = 429
+--- dtd-chain-1000 ---
+[S] RootVersion = 429
+--- dtd-wide-expansion ---
+[S] k = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...[2000000 chars, sha256 be8889d3b8893c11d290b8dcf682164c326a90e6998f6bddb25d9a3a02daf666]
+=== review round 16: external DTDs and value edges ===
+--- dtd-external-system ---
+[S] RootVersion = 429
+--- dtd-external-public ---
+[S] RootVersion = 429
+--- dtd-external-legacy ---
+EXCEPTION XmlException: Expecting external ID, '[' or '>'. Line 1, position 16.
+--- dtd-entity-control-value ---
+EXCEPTION XmlException: '', hexadecimal value 0x01, is an invalid character. Line 1, position 30.
+--- dtd-entity-digit-name-ref ---
+EXCEPTION XmlException: An error occurred while parsing EntityName. Line 1, position 80.
+--- dtd-entity-colon-name ---
+EXCEPTION XmlException: An error occurred while parsing EntityName. Line 1, position 82.
+--- dtd-entity-unquoted ---
+EXCEPTION XmlException: Expecting an external identifier or an entity value. Line 1, position 28.
+--- dtd-entity-nested-quote ---
+[S] k = a'b
+--- dtd-attlist-ok ---
+[S] k = v
+--- dtd-conditional ---
+EXCEPTION XmlException: A conditional section is not allowed in an internal subset. Line 1, position 17.
+=== review round 17: colon entity references ===
+--- colon-ref-undeclared-attr ---
+EXCEPTION XmlException: An error occurred while parsing EntityName. Line 1, position 80.
+--- colon-ref-declared-text ---
+EXCEPTION XmlException: An error occurred while parsing EntityName. Line 1, position 53.
+--- colon-ref-declared-attr-simple ---
+EXCEPTION XmlException: An error occurred while parsing EntityName. Line 1, position 82.
+--- colon-ref-numeric-attr ---
+[S] k = A
+=== review round 18: subset keyword strictness ===
+--- dtd-unknown-kw ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 19.
+--- dtd-entity-lower ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 19.
+--- dtd-element-lower ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 19.
+--- dtd-comment-only-subset ---
+[S] RootVersion = 429
+--- dtd-empty-subset ---
+[S] RootVersion = 429
+--- dtd-ext-and-subset ---
+[S] k = 429
+--- dtd-entity-system-unquoted ---
+EXCEPTION XmlException: 'x' is an unexpected token. The expected token is '"' or '''. Line 1, position 35.
+--- dtd-entity-public-one-id ---
+EXCEPTION XmlException: '>' is an unexpected token. The expected token is '"' or '''. Line 1, position 40.
+--- dtd-attlist-lower-ok ---
+[S] RootVersion = 429
+--- dtd-entity-then-junk ---
+EXCEPTION XmlException: Expected DTD markup was not found. Line 1, position 34.
+--- dtd-entity-value-gt ---
+[S] k = a>b
+--- dtd-numeric-ref-in-value ---
+[S] k = 429
+--- dtd-entity-external-text-nested ---
+[S] RootVersion = 429
+=== review round 19: name table dump and reader verify ===
+nametable start: 0041-005A 005F 0061-007A 00C0-00D6 00D8-00F6 00F8-0131 0134-013E 0141-0148 014A-017E 0180-01C3 01CD-01F0 01F4-01F5 01FA-0217 0250-02A8 02BB-02C1 0386 0388-038A 038C 038E-03A1 03A3-03CE 03D0-03D6 03DA 03DC 03DE 03E0 03E2-03F3 0401-040C 040E-044F 0451-045C 045E-0481 0490-04C4 04C7-04C8 04CB-04CC 04D0-04EB 04EE-04F5 04F8-04F9 0531-0556 0559 0561-0586 05D0-05EA 05F0-05F2 0621-063A 0641-064A 0671-06B7 06BA-06BE 06C0-06CE 06D0-06D3 06D5 06E5-06E6 0905-0939 093D 0958-0961 0985-098C 098F-0990 0993-09A8 09AA-09B0 09B2 09B6-09B9 09DC-09DD 09DF-09E1 09F0-09F1 0A05-0A0A 0A0F-0A10 0A13-0A28 0A2A-0A30 0A32-0A33 0A35-0A36 0A38-0A39 0A59-0A5C 0A5E 0A72-0A74 0A85-0A8B 0A8D 0A8F-0A91 0A93-0AA8 0AAA-0AB0 0AB2-0AB3 0AB5-0AB9 0ABD 0AE0 0B05-0B0C 0B0F-0B10 0B13-0B28 0B2A-0B30 0B32-0B33 0B36-0B39 0B3D 0B5C-0B5D 0B5F-0B61 0B85-0B8A 0B8E-0B90 0B92-0B95 0B99-0B9A 0B9C 0B9E-0B9F 0BA3-0BA4 0BA8-0BAA 0BAE-0BB5 0BB7-0BB9 0C05-0C0C 0C0E-0C10 0C12-0C28 0C2A-0C33 0C35-0C39 0C60-0C61 0C85-0C8C 0C8E-0C90 0C92-0CA8 0CAA-0CB3 0CB5-0CB9 0CDE 0CE0-0CE1 0D05-0D0C 0D0E-0D10 0D12-0D28 0D2A-0D39 0D60-0D61 0E01-0E2E 0E30 0E32-0E33 0E40-0E45 0E81-0E82 0E84 0E87-0E88 0E8A 0E8D 0E94-0E97 0E99-0E9F 0EA1-0EA3 0EA5 0EA7 0EAA-0EAB 0EAD-0EAE 0EB0 0EB2-0EB3 0EBD 0EC0-0EC4 0F40-0F47 0F49-0F69 10A0-10C5 10D0-10F6 1100 1102-1103 1105-1107 1109 110B-110C 110E-1112 113C 113E 1140 114C 114E 1150 1154-1155 1159 115F-1161 1163 1165 1167 1169 116D-116E 1172-1173 1175 119E 11A8 11AB 11AE-11AF 11B7-11B8 11BA 11BC-11C2 11EB 11F0 11F9 1E00-1E9B 1EA0-1EF9 1F00-1F15 1F18-1F1D 1F20-1F45 1F48-1F4D 1F50-1F57 1F59 1F5B 1F5D 1F5F-1F7D 1F80-1FB4 1FB6-1FBC 1FBE 1FC2-1FC4 1FC6-1FCC 1FD0-1FD3 1FD6-1FDB 1FE0-1FEC 1FF2-1FF4 1FF6-1FFC 2126 212A-212B 212E 2180-2182 3007 3021-3029 3041-3094 30A1-30FA 3105-312C 4E00-9FA5 AC00-D7A3
+nametable char: 002D-002E 0030-003A 0041-005A 005F 0061-007A 00B7 00C0-00D6 00D8-00F6 00F8-0131 0134-013E 0141-0148 014A-017E 0180-01C3 01CD-01F0 01F4-01F5 01FA-0217 0250-02A8 02BB-02C1 02D0-02D1 0300-0345 0360-0361 0386-038A 038C 038E-03A1 03A3-03CE 03D0-03D6 03DA 03DC 03DE 03E0 03E2-03F3 0401-040C 040E-044F 0451-045C 045E-0481 0483-0486 0490-04C4 04C7-04C8 04CB-04CC 04D0-04EB 04EE-04F5 04F8-04F9 0531-0556 0559 0561-0586 0591-05A1 05A3-05B9 05BB-05BD 05BF 05C1-05C2 05C4 05D0-05EA 05F0-05F2 0621-063A 0640-0652 0660-0669 0670-06B7 06BA-06BE 06C0-06CE 06D0-06D3 06D5-06E8 06EA-06ED 06F0-06F9 0901-0903 0905-0939 093C-094D 0951-0954 0958-0963 0966-096F 0981-0983 0985-098C 098F-0990 0993-09A8 09AA-09B0 09B2 09B6-09B9 09BC 09BE-09C4 09C7-09C8 09CB-09CD 09D7 09DC-09DD 09DF-09E3 09E6-09F1 0A02 0A05-0A0A 0A0F-0A10 0A13-0A28 0A2A-0A30 0A32-0A33 0A35-0A36 0A38-0A39 0A3C 0A3E-0A42 0A47-0A48 0A4B-0A4D 0A59-0A5C 0A5E 0A66-0A74 0A81-0A83 0A85-0A8B 0A8D 0A8F-0A91 0A93-0AA8 0AAA-0AB0 0AB2-0AB3 0AB5-0AB9 0ABC-0AC5 0AC7-0AC9 0ACB-0ACD 0AE0 0AE6-0AEF 0B01-0B03 0B05-0B0C 0B0F-0B10 0B13-0B28 0B2A-0B30 0B32-0B33 0B36-0B39 0B3C-0B43 0B47-0B48 0B4B-0B4D 0B56-0B57 0B5C-0B5D 0B5F-0B61 0B66-0B6F 0B82-0B83 0B85-0B8A 0B8E-0B90 0B92-0B95 0B99-0B9A 0B9C 0B9E-0B9F 0BA3-0BA4 0BA8-0BAA 0BAE-0BB5 0BB7-0BB9 0BBE-0BC2 0BC6-0BC8 0BCA-0BCD 0BD7 0BE7-0BEF 0C01-0C03 0C05-0C0C 0C0E-0C10 0C12-0C28 0C2A-0C33 0C35-0C39 0C3E-0C44 0C46-0C48 0C4A-0C4D 0C55-0C56 0C60-0C61 0C66-0C6F 0C82-0C83 0C85-0C8C 0C8E-0C90 0C92-0CA8 0CAA-0CB3 0CB5-0CB9 0CBE-0CC4 0CC6-0CC8 0CCA-0CCD 0CD5-0CD6 0CDE 0CE0-0CE1 0CE6-0CEF 0D02-0D03 0D05-0D0C 0D0E-0D10 0D12-0D28 0D2A-0D39 0D3E-0D43 0D46-0D48 0D4A-0D4D 0D57 0D60-0D61 0D66-0D6F 0E01-0E2E 0E30-0E3A 0E40-0E4E 0E50-0E59 0E81-0E82 0E84 0E87-0E88 0E8A 0E8D 0E94-0E97 0E99-0E9F 0EA1-0EA3 0EA5 0EA7 0EAA-0EAB 0EAD-0EAE 0EB0-0EB9 0EBB-0EBD 0EC0-0EC4 0EC6 0EC8-0ECD 0ED0-0ED9 0F18-0F19 0F20-0F29 0F35 0F37 0F39 0F3E-0F47 0F49-0F69 0F71-0F84 0F86-0F8B 0F90-0F95 0F97 0F99-0FAD 0FB1-0FB7 0FB9 10A0-10C5 10D0-10F6 1100 1102-1103 1105-1107 1109 110B-110C 110E-1112 113C 113E 1140 114C 114E 1150 1154-1155 1159 115F-1161 1163 1165 1167 1169 116D-116E 1172-1173 1175 119E 11A8 11AB 11AE-11AF 11B7-11B8 11BA 11BC-11C2 11EB 11F0 11F9 1E00-1E9B 1EA0-1EF9 1F00-1F15 1F18-1F1D 1F20-1F45 1F48-1F4D 1F50-1F57 1F59 1F5B 1F5D 1F5F-1F7D 1F80-1FB4 1FB6-1FBC 1FBE 1FC2-1FC4 1FC6-1FCC 1FD0-1FD3 1FD6-1FDB 1FE0-1FEC 1FF2-1FF4 1FF6-1FFC 20D0-20DC 20E1 2126 212A-212B 212E 2180-2182 3005 3007 3021-302F 3031-3035 3041-3094 3099-309A 309D-309E 30A1-30FA 30FC-30FE 3105-312C 4E00-9FA5 AC00-D7A3
+candiff xml4e single: start: identical; char: identical
+candiff xml4e convert: start: identical; char: first-diff 003A (xml4e=yes, other=no)
+verify name-start-B6 reader=refused xml4e=refused match=yes
+verify name-cont-B6 reader=refused xml4e=refused match=yes
+verify attr-start-B6 reader=refused xml4e=refused match=yes
+verify name-start-B7 reader=refused xml4e=refused match=yes
+verify name-cont-B7 reader=ok xml4e=ok match=yes
+verify attr-start-B7 reader=refused xml4e=refused match=yes
+verify name-start-B8 reader=refused xml4e=refused match=yes
+verify name-cont-B8 reader=refused xml4e=refused match=yes
+verify attr-start-B8 reader=refused xml4e=refused match=yes
+verify name-start-BF reader=refused xml4e=refused match=yes
+verify name-cont-BF reader=refused xml4e=refused match=yes
+verify attr-start-BF reader=refused xml4e=refused match=yes
+verify name-start-C0 reader=ok xml4e=ok match=yes
+verify name-cont-C0 reader=ok xml4e=ok match=yes
+verify attr-start-C0 reader=ok xml4e=ok match=yes
+verify name-start-D6 reader=ok xml4e=ok match=yes
+verify name-cont-D6 reader=ok xml4e=ok match=yes
+verify attr-start-D6 reader=ok xml4e=ok match=yes
+verify name-start-D7 reader=refused xml4e=refused match=yes
+verify name-cont-D7 reader=refused xml4e=refused match=yes
+verify attr-start-D7 reader=refused xml4e=refused match=yes
+verify name-start-D8 reader=ok xml4e=ok match=yes
+verify name-cont-D8 reader=ok xml4e=ok match=yes
+verify attr-start-D8 reader=ok xml4e=ok match=yes
+verify name-start-F6 reader=ok xml4e=ok match=yes
+verify name-cont-F6 reader=ok xml4e=ok match=yes
+verify attr-start-F6 reader=ok xml4e=ok match=yes
+verify name-start-F7 reader=refused xml4e=refused match=yes
+verify name-cont-F7 reader=refused xml4e=refused match=yes
+verify attr-start-F7 reader=refused xml4e=refused match=yes
+verify name-start-F8 reader=ok xml4e=ok match=yes
+verify name-cont-F8 reader=ok xml4e=ok match=yes
+verify attr-start-F8 reader=ok xml4e=ok match=yes
+verify name-start-FF reader=ok xml4e=ok match=yes
+verify name-cont-FF reader=ok xml4e=ok match=yes
+verify attr-start-FF reader=ok xml4e=ok match=yes
+verify name-start-100 reader=ok xml4e=ok match=yes
+verify name-cont-100 reader=ok xml4e=ok match=yes
+verify attr-start-100 reader=ok xml4e=ok match=yes
+verify name-start-131 reader=ok xml4e=ok match=yes
+verify name-cont-131 reader=ok xml4e=ok match=yes
+verify attr-start-131 reader=ok xml4e=ok match=yes
+verify name-start-2B0 reader=refused xml4e=refused match=yes
+verify name-cont-2B0 reader=refused xml4e=refused match=yes
+verify attr-start-2B0 reader=refused xml4e=refused match=yes
+verify name-start-300 reader=refused xml4e=refused match=yes
+verify name-cont-300 reader=ok xml4e=ok match=yes
+verify attr-start-300 reader=refused xml4e=refused match=yes
+verify name-start-36F reader=refused xml4e=refused match=yes
+verify name-cont-36F reader=refused xml4e=refused match=yes
+verify attr-start-36F reader=refused xml4e=refused match=yes
+verify name-start-370 reader=refused xml4e=refused match=yes
+verify name-cont-370 reader=refused xml4e=refused match=yes
+verify attr-start-370 reader=refused xml4e=refused match=yes
+verify name-start-37D reader=refused xml4e=refused match=yes
+verify name-cont-37D reader=refused xml4e=refused match=yes
+verify attr-start-37D reader=refused xml4e=refused match=yes
+verify name-start-387 reader=refused xml4e=refused match=yes
+verify name-cont-387 reader=ok xml4e=ok match=yes
+verify attr-start-387 reader=refused xml4e=refused match=yes
+verify name-start-670 reader=refused xml4e=refused match=yes
+verify name-cont-670 reader=ok xml4e=ok match=yes
+verify attr-start-670 reader=refused xml4e=refused match=yes
+verify name-start-900 reader=refused xml4e=refused match=yes
+verify name-cont-900 reader=refused xml4e=refused match=yes
+verify attr-start-900 reader=refused xml4e=refused match=yes
+verify name-start-200B reader=refused xml4e=refused match=yes
+verify name-cont-200B reader=refused xml4e=refused match=yes
+verify attr-start-200B reader=refused xml4e=refused match=yes
+verify name-start-2028 reader=refused xml4e=refused match=yes
+verify name-cont-2028 reader=refused xml4e=refused match=yes
+verify attr-start-2028 reader=refused xml4e=refused match=yes
+verify name-start-3007 reader=ok xml4e=ok match=yes
+verify name-cont-3007 reader=ok xml4e=ok match=yes
+verify attr-start-3007 reader=ok xml4e=ok match=yes
+verify name-start-3021 reader=ok xml4e=ok match=yes
+verify name-cont-3021 reader=ok xml4e=ok match=yes
+verify attr-start-3021 reader=ok xml4e=ok match=yes
+verify name-start-E000 reader=refused xml4e=refused match=yes
+verify name-cont-E000 reader=refused xml4e=refused match=yes
+verify attr-start-E000 reader=refused xml4e=refused match=yes
+verify name-start-F8FF reader=refused xml4e=refused match=yes
+verify name-cont-F8FF reader=refused xml4e=refused match=yes
+verify attr-start-F8FF reader=refused xml4e=refused match=yes
+verify name-start-FEFF reader=refused xml4e=refused match=yes
+verify name-cont-FEFF reader=refused xml4e=refused match=yes
+verify attr-start-FEFF reader=refused xml4e=refused match=yes
+verify name-start-10000 reader=refused xml4e=refused match=yes
+verify name-cont-10000 reader=refused xml4e=refused match=yes
+verify attr-start-10000 reader=refused xml4e=refused match=yes
+verify name-start-10FFFD reader=refused xml4e=refused match=yes
+verify name-cont-10FFFD reader=refused xml4e=refused match=yes
+verify attr-start-10FFFD reader=refused xml4e=refused match=yes
+verify name-start-20000 reader=refused xml4e=refused match=yes
+verify name-cont-20000 reader=refused xml4e=refused match=yes
+verify attr-start-20000 reader=refused xml4e=refused match=yes
+verify mismatches: 0
+=== review round 20: encoding alias table ===
+alias|utf-8|8bit|OK [S=k:v] (count 1)
+alias|utf-8|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+alias|utf8|8bit|REFUSED|XmlException: System does not support 'utf8' encoding. Line 1, position 31.
+alias|utf8|wide|REFUSED|XmlException: System does not support 'utf8' encoding. Line 1, position 31.
+alias|UTF-8|8bit|OK [S=k:v] (count 1)
+alias|UTF-8|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+alias|Utf-8|8bit|OK [S=k:v] (count 1)
+alias|Utf-8|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+alias|unicode-1-1-utf-8|8bit|OK [S=k:v] (count 1)
+alias|unicode-1-1-utf-8|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 52.
+alias|csutf8|8bit|REFUSED|XmlException: System does not support 'csutf8' encoding. Line 1, position 31.
+alias|csutf8|wide|REFUSED|XmlException: System does not support 'csutf8' encoding. Line 1, position 31.
+alias|iso-10646-UTF-8|8bit|REFUSED|XmlException: System does not support 'iso-10646-UTF-8' encoding. Line 1, position 31.
+alias|iso-10646-UTF-8|wide|REFUSED|XmlException: System does not support 'iso-10646-UTF-8' encoding. Line 1, position 31.
+alias|u-t-f-8|8bit|REFUSED|XmlException: System does not support 'u-t-f-8' encoding. Line 1, position 31.
+alias|u-t-f-8|wide|REFUSED|XmlException: System does not support 'u-t-f-8' encoding. Line 1, position 31.
+alias|utf_8|8bit|REFUSED|XmlException: System does not support 'utf_8' encoding. Line 1, position 31.
+alias|utf_8|wide|REFUSED|XmlException: System does not support 'utf_8' encoding. Line 1, position 31.
+alias|utf 8|8bit|REFUSED|XmlException: System does not support 'utf 8' encoding. Line 1, position 31.
+alias|utf 8|wide|REFUSED|XmlException: System does not support 'utf 8' encoding. Line 1, position 31.
+alias|utf8 |8bit|REFUSED|XmlException: System does not support 'utf8 ' encoding. Line 1, position 31.
+alias|utf8 |wide|REFUSED|XmlException: System does not support 'utf8 ' encoding. Line 1, position 31.
+alias| utf-8|8bit|REFUSED|XmlException: System does not support ' utf-8' encoding. Line 1, position 31.
+alias| utf-8|wide|REFUSED|XmlException: System does not support ' utf-8' encoding. Line 1, position 31.
+alias|us-ascii|8bit|OK [S=k:v] (count 1)
+alias|us-ascii|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+alias|us_ascii|8bit|REFUSED|XmlException: System does not support 'us_ascii' encoding. Line 1, position 31.
+alias|us_ascii|wide|REFUSED|XmlException: System does not support 'us_ascii' encoding. Line 1, position 31.
+alias|ascii|8bit|OK [S=k:v] (count 1)
+alias|ascii|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+alias|ANSI_X3.4-1968|8bit|OK [S=k:v] (count 1)
+alias|ANSI_X3.4-1968|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 49.
+alias|ansix341968|8bit|REFUSED|XmlException: System does not support 'ansix341968' encoding. Line 1, position 31.
+alias|ansix341968|wide|REFUSED|XmlException: System does not support 'ansix341968' encoding. Line 1, position 31.
+alias|ansi_x3.4_1968|8bit|REFUSED|XmlException: System does not support 'ansi_x3.4_1968' encoding. Line 1, position 31.
+alias|ansi_x3.4_1968|wide|REFUSED|XmlException: System does not support 'ansi_x3.4_1968' encoding. Line 1, position 31.
+alias|ansi_x3.4-1986|8bit|OK [S=k:v] (count 1)
+alias|ansi_x3.4-1986|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 49.
+alias|iso-ir-6|8bit|OK [S=k:v] (count 1)
+alias|iso-ir-6|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+alias|iso646-us|8bit|OK [S=k:v] (count 1)
+alias|iso646-us|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 44.
+alias|iso646irv6|8bit|REFUSED|XmlException: System does not support 'iso646irv6' encoding. Line 1, position 31.
+alias|iso646irv6|wide|REFUSED|XmlException: System does not support 'iso646irv6' encoding. Line 1, position 31.
+alias|csascii|8bit|OK [S=k:v] (count 1)
+alias|csascii|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 42.
+alias|ISO-IR-6|8bit|OK [S=k:v] (count 1)
+alias|ISO-IR-6|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 43.
+alias|iso-8859-1|8bit|OK [S=k:v] (count 1)
+alias|iso-8859-1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+alias|iso8859-1|8bit|OK [S=k:v] (count 1)
+alias|iso8859-1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 44.
+alias|ISO-8859-1|8bit|OK [S=k:v] (count 1)
+alias|ISO-8859-1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+alias|latin1|8bit|OK [S=k:v] (count 1)
+alias|latin1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+alias|Latin1|8bit|OK [S=k:v] (count 1)
+alias|Latin1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+alias|l1|8bit|OK [S=k:v] (count 1)
+alias|l1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 37.
+alias|cp819|8bit|OK [S=k:v] (count 1)
+alias|cp819|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 40.
+alias|ibm819|8bit|OK [S=k:v] (count 1)
+alias|ibm819|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 41.
+alias|csisolatin1|8bit|OK [S=k:v] (count 1)
+alias|csisolatin1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 46.
+alias|iso-ir-100|8bit|OK [S=k:v] (count 1)
+alias|iso-ir-100|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+alias|ISO-IR-100|8bit|OK [S=k:v] (count 1)
+alias|ISO-IR-100|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+alias|iso_8859-1|8bit|OK [S=k:v] (count 1)
+alias|iso_8859-1|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 45.
+alias|iso_8859-1:1987|8bit|OK [S=k:v] (count 1)
+alias|iso_8859-1:1987|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 50.
+alias|iso88591|8bit|REFUSED|XmlException: System does not support 'iso88591' encoding. Line 1, position 31.
+alias|iso88591|wide|REFUSED|XmlException: System does not support 'iso88591' encoding. Line 1, position 31.
+alias|latin|8bit|REFUSED|XmlException: System does not support 'latin' encoding. Line 1, position 31.
+alias|latin|wide|REFUSED|XmlException: System does not support 'latin' encoding. Line 1, position 31.
+alias|iso8859|8bit|REFUSED|XmlException: System does not support 'iso8859' encoding. Line 1, position 31.
+alias|iso8859|wide|REFUSED|XmlException: System does not support 'iso8859' encoding. Line 1, position 31.
+alias|utf-16|8bit|REFUSED|XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+alias|utf-16|wide|OK [S=k:v] (count 1)
+alias|utf16|8bit|REFUSED|XmlException: System does not support 'utf16' encoding. Line 1, position 31.
+alias|utf16|wide|REFUSED|XmlException: System does not support 'utf16' encoding. Line 1, position 31.
+alias|utf_16|8bit|REFUSED|XmlException: System does not support 'utf_16' encoding. Line 1, position 31.
+alias|utf_16|wide|REFUSED|XmlException: System does not support 'utf_16' encoding. Line 1, position 31.
+alias|unicode|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 41.
+alias|unicode|wide|OK [S=k:v] (count 1)
+alias|csunicode|8bit|REFUSED|XmlException: System does not support 'csunicode' encoding. Line 1, position 31.
+alias|csunicode|wide|REFUSED|XmlException: System does not support 'csunicode' encoding. Line 1, position 31.
+alias|ucs-2|8bit|REFUSED|XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+alias|ucs-2|wide|OK [S=k:v] (count 1)
+alias|iso-10646-UCS-2|8bit|REFUSED|XmlException: There is no Unicode byte order mark. Cannot switch to Unicode.
+alias|iso-10646-UCS-2|wide|OK [S=k:v] (count 1)
+alias|unicodefffe|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 45.
+alias|unicodefffe|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 45.
+alias|unicodefeff|8bit|REFUSED|XmlException: System does not support 'unicodefeff' encoding. Line 1, position 31.
+alias|unicodefeff|wide|REFUSED|XmlException: System does not support 'unicodefeff' encoding. Line 1, position 31.
+alias|utf-16le|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|utf-16le|wide|OK [S=k:v] (count 1)
+alias|utf-16be|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|utf-16be|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|UTF-16LE|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|UTF-16LE|wide|OK [S=k:v] (count 1)
+alias|utf-32|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 40.
+alias|utf-32|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 40.
+alias|utf32|8bit|REFUSED|XmlException: System does not support 'utf32' encoding. Line 1, position 31.
+alias|utf32|wide|REFUSED|XmlException: System does not support 'utf32' encoding. Line 1, position 31.
+alias|utf-32le|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|utf-32le|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|utf-32be|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|utf-32be|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 42.
+alias|UTF-32|8bit|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 40.
+alias|UTF-32|wide|REFUSED|XmlException: Data at the root level is invalid. Line 1, position 40.
+alias|ochar|8bit|REFUSED|XmlException: System does not support 'ochar' encoding. Line 1, position 31.
+alias|ochar|wide|REFUSED|XmlException: System does not support 'ochar' encoding. Line 1, position 31.
+alias|ucs-4|8bit|OK [S=k:v] (count 1)
+alias|ucs-4|wide|OK [S=k:v] (count 1)
+alias|iso-10646-UCS-4|8bit|REFUSED|XmlException: System does not support 'iso-10646-UCS-4' encoding. Line 1, position 31.
+alias|iso-10646-UCS-4|wide|REFUSED|XmlException: System does not support 'iso-10646-UCS-4' encoding. Line 1, position 31.
+alias|utf-7|8bit|REFUSED|XmlException: System does not support 'utf-7' encoding. Line 1, position 31.
+alias|utf-7|wide|REFUSED|XmlException: System does not support 'utf-7' encoding. Line 1, position 31.
+alias|UTF-7|8bit|REFUSED|XmlException: System does not support 'UTF-7' encoding. Line 1, position 31.
+alias|UTF-7|wide|REFUSED|XmlException: System does not support 'UTF-7' encoding. Line 1, position 31.
+alias|unicode-1-1-utf-7|8bit|REFUSED|XmlException: System does not support 'unicode-1-1-utf-7' encoding. Line 1, position 31.
+alias|unicode-1-1-utf-7|wide|REFUSED|XmlException: System does not support 'unicode-1-1-utf-7' encoding. Line 1, position 31.
+alias|windows-1252|8bit|REFUSED|XmlException: System does not support 'windows-1252' encoding. Line 1, position 31.
+alias|windows-1252|wide|REFUSED|XmlException: System does not support 'windows-1252' encoding. Line 1, position 31.
+alias|cp1252|8bit|REFUSED|XmlException: System does not support 'cp1252' encoding. Line 1, position 31.
+alias|cp1252|wide|REFUSED|XmlException: System does not support 'cp1252' encoding. Line 1, position 31.
+alias|ISO-8859-15|8bit|REFUSED|XmlException: System does not support 'ISO-8859-15' encoding. Line 1, position 31.
+alias|ISO-8859-15|wide|REFUSED|XmlException: System does not support 'ISO-8859-15' encoding. Line 1, position 31.
+alias|koi8-r|8bit|REFUSED|XmlException: System does not support 'koi8-r' encoding. Line 1, position 31.
+alias|koi8-r|wide|REFUSED|XmlException: System does not support 'koi8-r' encoding. Line 1, position 31.
+alias|gb2312|8bit|REFUSED|XmlException: System does not support 'gb2312' encoding. Line 1, position 31.
+alias|gb2312|wide|REFUSED|XmlException: System does not support 'gb2312' encoding. Line 1, position 31.
+alias|big5|8bit|REFUSED|XmlException: System does not support 'big5' encoding. Line 1, position 31.
+alias|big5|wide|REFUSED|XmlException: System does not support 'big5' encoding. Line 1, position 31.
+alias|shift_jis|8bit|REFUSED|XmlException: System does not support 'shift_jis' encoding. Line 1, position 31.
+alias|shift_jis|wide|REFUSED|XmlException: System does not support 'shift_jis' encoding. Line 1, position 31.
+alias|IBM437|8bit|REFUSED|XmlException: System does not support 'IBM437' encoding. Line 1, position 31.
+alias|IBM437|wide|REFUSED|XmlException: System does not support 'IBM437' encoding. Line 1, position 31.
+alias|us|8bit|OK [S=k:v] (count 1)
+alias|us|wide|REFUSED|XmlException: Name cannot begin with the '.' character, hexadecimal value 0x00. Line 1, position 37.
+alias| |8bit|REFUSED|XmlException: System does not support ' ' encoding. Line 1, position 31.
+alias| |wide|REFUSED|XmlException: System does not support ' ' encoding. Line 1, position 31.
+alias|utf-8 |8bit|REFUSED|XmlException: System does not support 'utf-8 ' encoding. Line 1, position 31.
+alias|utf-8 |wide|REFUSED|XmlException: System does not support 'utf-8 ' encoding. Line 1, position 31.
+alias|x|8bit|REFUSED|XmlException: System does not support 'x' encoding. Line 1, position 31.
+alias|x|wide|REFUSED|XmlException: System does not support 'x' encoding. Line 1, position 31.
+alias|ucs-3|8bit|REFUSED|XmlException: System does not support 'ucs-3' encoding. Line 1, position 31.
+alias|ucs-3|wide|REFUSED|XmlException: System does not support 'ucs-3' encoding. Line 1, position 31.
+alias|ucs-5|8bit|REFUSED|XmlException: System does not support 'ucs-5' encoding. Line 1, position 31.
+alias|ucs-5|wide|REFUSED|XmlException: System does not support 'ucs-5' encoding. Line 1, position 31.
+alias|ucs|8bit|REFUSED|XmlException: System does not support 'ucs' encoding. Line 1, position 31.
+alias|ucs|wide|REFUSED|XmlException: System does not support 'ucs' encoding. Line 1, position 31.
+alias|UCS-4|8bit|OK [S=k:v] (count 1)
+alias|UCS-4|wide|OK [S=k:v] (count 1)
+alias|Ucs-4|8bit|OK [S=k:v] (count 1)
+alias|Ucs-4|wide|OK [S=k:v] (count 1)
+alias|ucs_4|8bit|REFUSED|XmlException: System does not support 'ucs_4' encoding. Line 1, position 31.
+alias|ucs_4|wide|REFUSED|XmlException: System does not support 'ucs_4' encoding. Line 1, position 31.
+alias|ucs4|8bit|REFUSED|XmlException: System does not support 'ucs4' encoding. Line 1, position 31.
+alias|ucs4|wide|REFUSED|XmlException: System does not support 'ucs4' encoding. Line 1, position 31.
+alias|us-3|8bit|REFUSED|XmlException: System does not support 'us-3' encoding. Line 1, position 31.
+alias|us-3|wide|REFUSED|XmlException: System does not support 'us-3' encoding. Line 1, position 31.
+alias|utf-0|8bit|REFUSED|XmlException: System does not support 'utf-0' encoding. Line 1, position 31.
+alias|utf-0|wide|REFUSED|XmlException: System does not support 'utf-0' encoding. Line 1, position 31.
+alias|utf-9|8bit|REFUSED|XmlException: System does not support 'utf-9' encoding. Line 1, position 31.
+alias|utf-9|wide|REFUSED|XmlException: System does not support 'utf-9' encoding. Line 1, position 31.
+alias|utf-128|8bit|REFUSED|XmlException: System does not support 'utf-128' encoding. Line 1, position 31.
+alias|utf-128|wide|REFUSED|XmlException: System does not support 'utf-128' encoding. Line 1, position 31.
+alias|utf-4|8bit|REFUSED|XmlException: System does not support 'utf-4' encoding. Line 1, position 31.
+alias|utf-4|wide|REFUSED|XmlException: System does not support 'utf-4' encoding. Line 1, position 31.
+alias|csucs4|8bit|REFUSED|XmlException: System does not support 'csucs4' encoding. Line 1, position 31.
+alias|csucs4|wide|REFUSED|XmlException: System does not support 'csucs4' encoding. Line 1, position 31.
+alias|iso-ir-1|8bit|REFUSED|XmlException: System does not support 'iso-ir-1' encoding. Line 1, position 31.
+alias|iso-ir-1|wide|REFUSED|XmlException: System does not support 'iso-ir-1' encoding. Line 1, position 31.
+alias|unicode-1-1-utf-16|8bit|REFUSED|XmlException: System does not support 'unicode-1-1-utf-16' encoding. Line 1, position 31.
+alias|unicode-1-1-utf-16|wide|REFUSED|XmlException: System does not support 'unicode-1-1-utf-16' encoding. Line 1, position 31.
+alias|utf-16-8|8bit|REFUSED|XmlException: System does not support 'utf-16-8' encoding. Line 1, position 31.
+alias|utf-16-8|wide|REFUSED|XmlException: System does not support 'utf-16-8' encoding. Line 1, position 31.
+alias|unicodefffe-1|8bit|REFUSED|XmlException: System does not support 'unicodefffe-1' encoding. Line 1, position 31.
+alias|unicodefffe-1|wide|REFUSED|XmlException: System does not support 'unicodefffe-1' encoding. Line 1, position 31.
+=== review round 21: attribute count bound ===
+--- attrs-100-distinct ---
+[S] RootVersion = 429
+--- attrs-300-distinct ---
+[S] RootVersion = 429
+=== review round 22: numeric reference code points ===
+numref-codes lone-high: [U+D800]
+numref-codes over-range: [U+DC00,U+DC00]
+numref-codes nul: [U+0000]
+numref-codes pair: [U+D83D,U+DE00]
+numref-codes pair-reversed: [U+DE00,U+D83D]
+numref-codes pair-split: [U+D83D,U+0078,U+DE00]
+numref-codes max: [U+DBFF,U+DFFF]
+numref-codes d7ff: [U+D7FF]
+numref-codes e000: [U+E000]

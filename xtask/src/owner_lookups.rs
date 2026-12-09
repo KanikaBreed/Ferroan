@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `cargo xtask live owner-lookups` proves the region's owner lookups against
 //! the pinned Robust services: `getaccount`, Groups V2 `GETGROUP` (remote and

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Level names from `CategoryLogLevels.FromSettings` and `set log level`.
 //! `FATAL` is `ERROR`: `tracing` has no fatal level. `ALL` is trace.
