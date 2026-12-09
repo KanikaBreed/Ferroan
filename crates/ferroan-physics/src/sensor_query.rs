@@ -447,10 +447,6 @@ mod tests {
         assert!(payload.starts_with(
             "format 1\nsource JoltScene.cs 963-994\ndispatch JoltScene.cs 665-687\nmarker JoltScene.cs 911-917\nwindow 32\nfilter Avatar\nradius 5\nnative not_called\nclock none\n"
         ));
-        assert!(
-            payload.contains("clock none\n"),
-            "no wall-clock field is masked"
-        );
         assert_eq!(
             line_value(&payload, "window ").expect("window"),
             MAX_QUERY_HITS.to_string()
@@ -460,6 +456,18 @@ mod tests {
         let bodies = parse_cases(&payload);
         assert_eq!(bodies.len(), records.len(), "one record per case");
         assert!(!bodies.is_empty());
+        // The header's `clock none` is the oracle's claim about its own capture,
+        // so the claim is tested on the recorded text: this project masks a
+        // wall-clock or a process field as `#` (the console fixture's RSS and
+        // thread counts are), and no recorded case body carries one. The replay
+        // below is what makes the row's closure hold rather than this line — the
+        // handler here has no clock to read and still reproduces every recorded
+        // line byte for byte, and the oracle compares two reads of the capture,
+        // so a clock that moves fails the capture before it reaches this file.
+        assert!(
+            !bodies.iter().any(|(_, body)| body.contains('#')),
+            "a recorded case body carries a masked field"
+        );
         let mut replayed = 0;
         for (name, body) in &bodies {
             let record = &records
