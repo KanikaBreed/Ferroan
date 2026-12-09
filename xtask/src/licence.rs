@@ -5,7 +5,10 @@
 //!
 //! `headers` refuses a file whose SPDX identifier names a GPL-family or other
 //! copyleft licence. `cargo xtask check` and `--docs-only` run it over the
-//! tracked files and the untracked files Git does not ignore.
+//! tracked files and the untracked files Git does not ignore. A scan that
+//! finds no SPDX header at all fails too, because it has not read the tree.
+//! The tests plant copyleft headers in a scratch repository, and compare the
+//! scan of this repository with a count made without `git grep`.
 //!
 //! `dependencies` reads `cargo metadata` for the locked workspace. Every
 //! workspace crate must be `MIT`. Every other package must declare an SPDX
@@ -31,22 +34,55 @@ const COPYLEFT: [&str; 9] = [
 ];
 
 pub(crate) fn headers(root: &Path) -> bool {
-    let output = match Command::new("git")
-        .args(["grep", "-I", "-n", "--untracked", "-F", TAG, "--", "."])
-        .current_dir(root)
-        .output()
-    {
-        Ok(output) => output,
+    let scan = match scan_headers(root) {
+        Ok(scan) => scan,
         Err(error) => {
-            eprintln!("licence headers: could not run git grep: {error}");
+            eprintln!("licence headers: {error}");
             return false;
         }
     };
+    if scan.seen == 0 {
+        // Every Ferroan source file carries a header, so a scan that read
+        // none has not read the tree and cannot clear it.
+        eprintln!(
+            "licence headers: the scan of {} found no SPDX header, so it did not read the tree (D162)",
+            root.display()
+        );
+        return false;
+    }
+    if scan.problems.is_empty() {
+        println!(
+            "Licence headers: no copyleft SPDX identifier in {} headers.",
+            scan.seen
+        );
+        return true;
+    }
+    for problem in &scan.problems {
+        eprintln!("licence headers: {problem} (Ferroan is MIT, D162)");
+    }
+    false
+}
+
+/// What one pass over the tree found.
+#[derive(Debug)]
+struct HeaderScan {
+    /// Lines that carry the SPDX tag.
+    seen: usize,
+    /// `path:line: identifiers` for each header that names a copyleft licence.
+    problems: Vec<String>,
+}
+
+/// Read every SPDX header in the tracked files and in the untracked files Git
+/// does not ignore.
+fn scan_headers(root: &Path) -> Result<HeaderScan, String> {
+    let output = git(root)
+        .args(["grep", "-I", "-n", "--untracked", "-F", TAG, "--", "."])
+        .output()
+        .map_err(|error| format!("could not run git grep: {error}"))?;
     // git grep exits 1 when nothing matches, which is not an error here.
     if !output.status.success() && output.status.code() != Some(1) {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        eprintln!("licence headers: git grep failed: {stderr}");
-        return false;
+        return Err(format!("git grep failed: {stderr}"));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut seen = 0usize;
@@ -64,14 +100,18 @@ pub(crate) fn headers(root: &Path) -> bool {
             problems.push(format!("{place}: {}", hits.join(", ")));
         }
     }
-    if problems.is_empty() {
-        println!("Licence headers: no copyleft SPDX identifier in {seen} headers.");
-        return true;
-    }
-    for problem in &problems {
-        eprintln!("licence headers: {problem} (Ferroan is MIT, D162)");
-    }
-    false
+    Ok(HeaderScan { seen, problems })
+}
+
+/// `git` run in `root`, without a repository the caller's environment names.
+fn git(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    command
 }
 
 pub(crate) fn dependencies(root: &Path, cargo: &OsStr) -> bool {
@@ -412,6 +452,146 @@ mod tests {
             split_grep_line("a/b.rs:12:// text: more"),
             Some(("a/b.rs:12", "// text: more"))
         );
+    }
+
+    /// A scratch Git repository under the system temporary directory,
+    /// removed when dropped.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("ferroan-licence-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create fixture directory");
+            let status = git(&dir)
+                .args(["init", "-q", "."])
+                .status()
+                .expect("run git init");
+            assert!(status.success(), "git init failed");
+            Fixture(dir)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create fixture subdirectory");
+            }
+            std::fs::write(path, text).expect("write fixture file");
+        }
+
+        fn track(&self, paths: &[&str]) {
+            let status = git(&self.0)
+                .arg("add")
+                .arg("--")
+                .args(paths)
+                .status()
+                .expect("run git add");
+            assert!(status.success(), "git add failed");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn scan_reports_planted_copyleft_headers_and_skips_ignored_files() {
+        let repo = Fixture::new("planted");
+        repo.write("src/clean.rs", &format!("// {TAG} MIT\nfn main() {{}}\n"));
+        repo.write(
+            "src/tracked_gpl.rs",
+            &format!("// Copyright\n// {TAG} GPL-3.0-or-later\n"),
+        );
+        repo.write(
+            "docs/dual.md",
+            &format!("<!-- {TAG} MIT OR AGPL-3.0-only -->\n"),
+        );
+        repo.write("untracked_gpl.rs", &format!("// {TAG} LGPL-2.1\n"));
+        repo.write("ignored/gpl.rs", &format!("// {TAG} GPL-2.0\n"));
+        repo.write(".gitignore", "ignored/\n");
+        repo.write("no_header.rs", "fn main() {}\n");
+        repo.track(&[
+            "src/clean.rs",
+            "src/tracked_gpl.rs",
+            "docs/dual.md",
+            ".gitignore",
+            "no_header.rs",
+        ]);
+
+        let scan = scan_headers(&repo.0).expect("scan the fixture");
+        assert_eq!(scan.seen, 4, "{scan:?}");
+        let mut problems = scan.problems.clone();
+        problems.sort();
+        assert_eq!(
+            problems,
+            [
+                "docs/dual.md:1: AGPL-3.0-only",
+                "src/tracked_gpl.rs:2: GPL-3.0-or-later",
+                "untracked_gpl.rs:1: LGPL-2.1",
+            ],
+            "{scan:?}"
+        );
+        assert!(!headers(&repo.0));
+    }
+
+    #[test]
+    fn a_scan_that_reads_no_header_fails() {
+        let repo = Fixture::new("empty");
+        repo.write("README.md", "No header here.\n");
+        repo.track(&["README.md"]);
+        let scan = scan_headers(&repo.0).expect("scan the fixture");
+        assert_eq!(scan.seen, 0, "{scan:?}");
+        assert!(!headers(&repo.0));
+    }
+
+    /// The scan of the real tree sees every SPDX line in every file Git
+    /// lists, counted here without `git grep`, so a change to the grep
+    /// invocation that skips files fails instead of clearing them.
+    #[test]
+    fn scan_of_the_repository_sees_every_header() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("xtask sits under the workspace root");
+        let listed = git(root)
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .output()
+            .expect("run git ls-files");
+        assert!(listed.status.success(), "git ls-files failed");
+        let mut expected = 0usize;
+        let mut own_header = false;
+        for path in listed.stdout.split(|byte| *byte == 0) {
+            if path.is_empty() {
+                continue;
+            }
+            let path = String::from_utf8_lossy(path);
+            // A tracked file deleted from the worktree is not read.
+            let Ok(bytes) = std::fs::read(root.join(path.as_ref())) else {
+                continue;
+            };
+            // git grep -I skips binary files.
+            if bytes.contains(&0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let lines = text.lines().filter(|line| line.contains(TAG)).count();
+            expected += lines;
+            if path == "xtask/src/licence.rs" && lines > 0 {
+                own_header = true;
+            }
+        }
+        assert!(own_header, "xtask/src/licence.rs has no SPDX line");
+        assert!(expected > 0);
+        let scan = scan_headers(root).expect("scan the repository");
+        assert_eq!(scan.seen, expected, "{scan:?}");
     }
 
     #[test]
