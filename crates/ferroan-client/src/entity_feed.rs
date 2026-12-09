@@ -590,4 +590,48 @@ mod tests {
         expect.push(0);
         assert_eq!(writer.buf, expect);
     }
+
+    /// P3.61 (Q181): `SendAgentAlertMessage` (LLClientView.cs 3232–3243) —
+    /// the "/" that shows the message in the viewer's top-right box unless it
+    /// is modal or already carries one of the special formats; the receiving
+    /// viewer's own agent id; and the text cut at the 255 length
+    /// `StringToBytes256` hands `Utils.StringToBytes`, NUL-terminated in the
+    /// 256 field.
+    #[test]
+    fn the_agent_alert_applies_the_slash_rule_the_agent_id_and_the_bound() {
+        let agent = uuid::Uuid::from_u128(7);
+        let text = "Object was too complex to be made physical: (4 of 3 convex hulls)";
+        let alert = agent_alert(agent, text, false);
+        assert_eq!(alert.agent_data.agent_id, agent);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            ferroan_protocol::field_str(&alert.alert_data.message),
+            format!("/{text}")
+        );
+        // The formats the aware modules send ride as they are.
+        for special in [
+            "ALERT: look",
+            "NOTIFY: look",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let alert = agent_alert(agent, special, false);
+            assert_eq!(ferroan_protocol::field_str(&alert.alert_data.message), special);
+        }
+        // A modal message takes no slash.
+        let alert = agent_alert(agent, text, true);
+        assert!(alert.alert_data.modal);
+        assert_eq!(ferroan_protocol::field_str(&alert.alert_data.message), text);
+        // The bound: 255 bytes of text and the terminator, cut on a character
+        // boundary — "/" plus 127 two-byte characters is 255.
+        let long = format!("/{}", "é".repeat(300));
+        let alert = agent_alert(agent, &long, true);
+        let bytes = &alert.alert_data.message;
+        assert_eq!(bytes.len(), 256);
+        assert_eq!(bytes.last(), Some(&0));
+        assert_eq!(
+            ferroan_protocol::field_str(bytes),
+            format!("/{}", "é".repeat(127))
+        );
+    }
 }
