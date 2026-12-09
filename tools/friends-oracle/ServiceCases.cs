@@ -1,0 +1,523 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The friends and mute-list suites: the pinned service and POST handler on a
+// loopback BaseHttpServer, over SQLite, MySQL or PostgreSQL. Every observation
+// is what the pin answers, including where the three backends disagree, so a
+// port that answers one backend's shape fails here.
+
+using System.Data;
+using System.Data.SQLite;
+using System.Globalization;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MySqlConnector;
+using Nini.Config;
+using Npgsql;
+using OpenSim.Framework;
+using OpenSim.Framework.Servers.HttpServer;
+using OpenSim.Framework.ServiceAuth;
+using OpenSim.Server.Base;
+using OpenSim.Server.Handlers.Friends;
+using OpenSim.Server.Handlers.GridUser;
+using OpenSim.Services.EstateService;
+using OpenSim.Services.Friends;
+
+/// One POST per step, and the reply the pin gave. `table` records the rows as
+/// they stand after the step; `clock` records the stamp the handler chose for
+/// itself, so a replay can fix its own clock to the same second.
+delegate string PostStep(string label, string body, bool shard = false, bool table = false, bool clock = false);
+
+/// One statement the fixture seeds. The service cannot write these rows: a flag
+/// that does not convert, an `Offered` of 1, a mute id that is not a uuid.
+delegate void SqlStep(string label, string statement, bool table = false);
+
+static class ServiceCases
+{
+    const string AgentA = "11111111-1111-4111-8111-111111111111";
+    const string AgentB = "22222222-2222-4222-8222-222222222222";
+    const string AgentC = "33333333-3333-4333-8333-333333333333";
+    const string AgentD = "44444444-4444-4444-8444-444444444444";
+    const string MuteA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const string MuteB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    /// A Hypergrid id: a uuid, then the home grid and the name.
+    /// `Util.ParseUniversalUserIdentifier` reads the head, and MySQL's prefix
+    /// lookup finds a row a uuid lookup cannot.
+    const string Hypergrid = AgentA + ";http://grid.example/;Name";
+
+    /// The two ids that carry a LIKE metacharacter. MySQL escapes them at the
+    /// pin; before TB47 was fixed it did not, and `%` matched every principal.
+    const string Percent = AgentD + "%junk";
+    const string Underscore = AgentD + "_junk";
+
+    public static int Run(string suite, string mode, string action, string pin, uint port, string path)
+    {
+        string backend = mode == "service-mysql" ? "mysql" : mode == "service-postgres" ? "postgres" : "sqlite";
+        bool friends = suite == "friends";
+        string route = friends ? "/friends" : "/mutelist";
+        var temporary = new List<string>();
+        string ado;
+        if (backend == "sqlite")
+        {
+            string file = Prepare(friends ? "FriendsStore.db" : "MuteListStore.db", temporary);
+            ado = "Data Source=" + file + ";Version=3;Pooling=False;";
+        }
+        else
+        {
+            string variable = backend == "mysql" ? "FERROAN_FRIENDS_ADO_MYSQL" : "FERROAN_FRIENDS_ADO_POSTGRES";
+            ado = Environment.GetEnvironmentVariable(variable) ?? "";
+            if (ado.Length == 0)
+                throw new InvalidOperationException("missing ADO connection for " + backend + " (" + variable + ")");
+        }
+
+        var config = new IniConfigSource();
+        if (friends)
+        {
+            IConfig section = config.AddConfig("FriendsService");
+            section.Set("LocalServiceModule", Provider(backend) + ":FriendsService");
+            section.Set("StorageProvider", Provider(backend));
+            section.Set("ConnectionString", ado);
+            section.Set("Realm", "Friends");
+        }
+        else
+        {
+            IConfig section = config.AddConfig("MuteListService");
+            section.Set("LocalServiceModule", Provider(backend) + ":MuteListService");
+            IConfig database = config.AddConfig("DatabaseService");
+            database.Set("StorageProvider", Provider(backend));
+            database.Set("ConnectionString", ado);
+        }
+
+        var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
+        if (friends)
+        {
+            var service = new FriendsService(config);
+            server.AddStreamHandler(new FriendsServerPostHandler(service, ServiceAuth.Create(config, "FriendsService")));
+        }
+        else
+        {
+            var service = new MuteListService(config);
+            server.AddStreamHandler(new MuteListServerPostHandler(service, ServiceAuth.Create(config, "MuteListService")));
+        }
+        // Both constructors above ran the pin's migration for the store.
+        // PostgreSQL is case-sensitive once a name is quoted and the pin quotes
+        // every column of these two tables, so the seed statements quote them
+        // there and leave them plain for SQLite and MySQL.
+        Func<string, string> quote = backend == "postgres"
+            ? (string name) => "\"" + name + "\""
+            : (string name) => name;
+        var steps = new List<JsonObject>();
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+
+        string Post(string label, string body, bool shard = false, bool table = false, bool clock = false)
+        {
+            int sampled = clock ? Util.UnixTimeSinceEpoch() : 0;
+            using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + route);
+            request.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
+            if (shard)
+                request.Headers.TryAddWithoutValidation("X-SecondLife-Shard", "fixture");
+            using var response = client.Send(request);
+            byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            var step = new JsonObject
+            {
+                ["label"] = label,
+                ["kind"] = "post",
+                ["route"] = route,
+                ["body"] = body,
+                ["shard"] = shard,
+                ["status"] = (int)response.StatusCode,
+                ["contentType"] = response.Content.Headers.ContentType?.ToString() ?? "",
+                ["reply"] = Convert.ToHexStringLower(reply),
+            };
+            if (table || clock)
+                step["table"] = Snapshot(backend, ado, friends);
+            if (clock)
+            {
+                // The handler reads the clock itself. The recorded value is the
+                // one the row carries, and a step that crossed a second boundary
+                // is not reproducible, so the run is rerun rather than recorded.
+                string written = Stamp(step["table"], AgentA, MuteA, "Alpha");
+                if (written.Length != 0
+                    && int.TryParse(written, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stamp)
+                    && stamp != sampled)
+                    throw new InvalidOperationException("the clock crossed a second during \"" + label + "\"; rerun");
+                step["unix"] = written.Length == 0 ? sampled : int.Parse(written, CultureInfo.InvariantCulture);
+            }
+            steps.Add(step);
+            return Result(Encoding.UTF8.GetString(reply));
+        }
+
+        void Sql(string label, string statement, bool table = false)
+        {
+            Execute(backend, ado, statement);
+            var step = new JsonObject { ["label"] = label, ["kind"] = "sql", ["sql"] = statement };
+            if (table)
+                step["table"] = Snapshot(backend, ado, friends);
+            steps.Add(step);
+        }
+
+        // The rows this fixture owns are removed before the first step, and the
+        // removal is recorded as a step, so a replay clears the same ids from a
+        // MySQL or PostgreSQL database another run left behind.
+        Clean(backend, ado, friends, steps);
+        server.Start(false, false);
+
+        try
+        {
+            if (friends)
+                FriendSteps(Post, Sql, quote);
+            else
+                MuteSteps(Post, Sql, quote);
+        }
+        finally
+        {
+            server.Stop();
+        }
+
+        JsonArray rows = Snapshot(backend, ado, friends);
+        var json = JsonSerializer.Serialize(
+            new { pin, backend, suite, steps, rows },
+            new JsonSerializerOptions { WriteIndented = true }).ReplaceLineEndings("\n") + "\n";
+        if (action == "generate")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, json);
+        }
+        else if (action != "verify" || File.ReadAllText(path).ReplaceLineEndings("\n") != json)
+            throw new InvalidOperationException(suite + " HTTP observations differ");
+        foreach (string file in temporary)
+            TryDelete(file);
+        Console.WriteLine(suite + ": " + steps.Count + " steps match on " + backend);
+        return 0;
+    }
+
+    /// The friends suite: an empty table, then pairs, then the flags a row can
+    /// carry, then the ids a principal can be written as, then the deletes.
+    static void FriendSteps(PostStep post, SqlStep sql, Func<string, string> quote)
+    {
+        post("get friends of nobody", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("get friends string of nobody", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
+        post("no method", "PRINCIPALID=" + AgentA);
+        post("unknown method", "METHOD=nope&PRINCIPALID=" + AgentA);
+        post("missing principal", "METHOD=getfriends");
+        post("missing principal string", "METHOD=getfriends_string");
+        post("principal not a uuid", "METHOD=getfriends&PRINCIPALID=not-a-uuid");
+        post("principal braced", "METHOD=getfriends&PRINCIPALID={" + AgentA + "}");
+        post("principal uppercase", "METHOD=getfriends&PRINCIPALID=" + AgentA.ToUpperInvariant());
+        post("principal 32 hex", "METHOD=getfriends&PRINCIPALID=11111111111141118111111111111111");
+        post("principal with a leading space", "METHOD=getfriends&PRINCIPALID=%20" + AgentA);
+        post("principal with a trailing space", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%20");
+        post("store the first pair", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7", table: true);
+        post("get the first pair", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("get the first pair as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
+        post("store the second pair", "METHOD=storefriend&PrincipalID=" + AgentB + "&Friend=" + AgentA + "&MyFlags=3", table: true);
+        post("get after the second pair", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        // The same principal written the ways a client may write it, now that a
+        // row exists for a lookup to find. The first twelve steps run against an
+        // empty table, where every spelling answers null whatever the parser does.
+        post("get a braced principal", "METHOD=getfriends&PRINCIPALID={" + AgentA + "}");
+        post("get an uppercase principal", "METHOD=getfriends&PRINCIPALID=" + AgentA.ToUpperInvariant());
+        post("get a 32 hex principal", "METHOD=getfriends&PRINCIPALID=11111111111141118111111111111111");
+        post("get a principal with a leading space", "METHOD=getfriends&PRINCIPALID=%20" + AgentA);
+        post("get a principal with a trailing space", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%20");
+        post("get a 32 hex principal as text", "METHOD=getfriends_string&PRINCIPALID=11111111111141118111111111111111");
+        post("store the third pair without flags", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentC, table: true);
+        post("get after the third pair", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("store flags that do not parse", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=abc", table: true);
+        post("get after flags that do not parse", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("store flags that overflow", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=99999999999", table: true);
+        sql("seed a flag that does not convert", $"update Friends set {quote("Flags")} = 'abc' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
+        post("get a flag that does not convert", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("get a flag that does not convert as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
+        sql("seed a flag that overflows", $"update Friends set {quote("Flags")} = '99999999999' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
+        post("get a flag that overflows", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        sql("seed a blank flag", $"update Friends set {quote("Flags")} = '' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
+        post("get a blank flag", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        sql("seed an offered row", $"update Friends set {quote("Offered")} = '1' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentB}'", table: true);
+        post("get the offered row", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("store over the offered row", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7", table: true);
+        post("get after storing over the offered row", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("store a hypergrid row", "METHOD=storefriend&PrincipalID=" + Uri.EscapeDataString(Hypergrid) + "&Friend=" + AgentC + "&MyFlags=5", table: true);
+        post("get the hypergrid id as text", "METHOD=getfriends_string&PRINCIPALID=" + Uri.EscapeDataString(Hypergrid));
+        post("get the bare uuid as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA, table: true);
+        post("get the bare uuid", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("store the plain prefix row", "METHOD=storefriend&PrincipalID=" + AgentD + "&Friend=" + AgentA + "&MyFlags=1", table: true);
+        post("store a percent principal", "METHOD=storefriend&PrincipalID=" + Uri.EscapeDataString(Percent) + "&Friend=" + AgentA + "&MyFlags=1", table: true);
+        post("store an underscore principal", "METHOD=storefriend&PrincipalID=" + Uri.EscapeDataString(Underscore) + "&Friend=" + AgentB + "&MyFlags=1", table: true);
+        post("get the prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD);
+        post("get the percent prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD + "%25");
+        post("get the underscore prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD + "%5F");
+        post("delete the third pair", "METHOD=deletefriend&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentC, table: true);
+        post("delete a pair that is gone", "METHOD=deletefriend&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentC, table: true);
+        post("delete by text", "METHOD=deletefriend_string&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentB, table: true);
+        post("get after the deletes", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("delete with a principal that is not a uuid, as text", "METHOD=deletefriend_string&PRINCIPALID=not-a-uuid&FRIEND=" + AgentB, table: true);
+        post("delete with a principal that is not a uuid", "METHOD=deletefriend&PRINCIPALID=not-a-uuid&FRIEND=" + AgentB, table: true);
+        post("store an empty friend", "METHOD=storefriend&PrincipalID=" + AgentC + "&Friend=&MyFlags=2", table: true);
+        post("get the empty friend", "METHOD=getfriends&PRINCIPALID=" + AgentC);
+        post("delete the empty friend", "METHOD=deletefriend_string&PRINCIPALID=" + AgentC + "&FRIEND=", table: true);
+        post("shard refused", "METHOD=getfriends&PRINCIPALID=" + AgentA, true);
+        post("empty body", "");
+    }
+
+    /// The mute-list suite. The list is a text block and a crc, so the crc round
+    /// trip and a second mute of one agent are the two cases a port gets wrong.
+    static void MuteSteps(PostStep post, SqlStep sql, Func<string, string> quote)
+    {
+        post("get with no mutes", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
+        post("get with no crc", "METHOD=get&agentid=" + AgentA);
+        post("get with no agent", "METHOD=get&mutecrc=0");
+        post("get with a bad agent", "METHOD=get&agentid=not-a-uuid&mutecrc=0");
+        post("get with a braced agent", "METHOD=get&agentid={" + AgentA + "}&mutecrc=0");
+        post("get with a bad crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=abc");
+        post("get with a negative crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=-1");
+        post("get with a crc past uint32", "METHOD=get&agentid=" + AgentA + "&mutecrc=4294967296");
+        post("get with a spaced crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=%200");
+        post("no method", "agentid=" + AgentA + "&mutecrc=0");
+        post("unknown method", "METHOD=nope&agentid=" + AgentA);
+        post("update with no mute id", "METHOD=update&agentid=" + AgentA);
+        post("update with a bad mute id", "METHOD=update&agentid=" + AgentA + "&muteid=zz");
+        post("update with a bad type", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutetype=abc");
+        post("update with a bad stamp", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutestamp=abc");
+        post("update the first mute", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutename=Alpha&mutetype=1&muteflags=2&mutestamp=1700000000", table: true);
+        string listed = post("get the list", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
+        string crc = Crc(listed);
+        post("get the list with its crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=" + crc);
+        post("get the list with a crc of one", "METHOD=get&agentid=" + AgentA + "&mutecrc=1");
+        // The agent written the ways a client may write it, now that a row exists
+        // for the lookup to find.
+        post("get the list with an uppercase agent", "METHOD=get&agentid=" + AgentA.ToUpperInvariant() + "&mutecrc=0");
+        post("get the list with a spaced agent", "METHOD=get&agentid=%20" + AgentA + "&mutecrc=0");
+        post("update the second mute", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteB + "&mutename=Beta&mutetype=2&muteflags=0&mutestamp=1700000001", table: true);
+        post("get both mutes", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
+        post("update without a stamp", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutename=Alpha", table: true, clock: true);
+        post("get after the default stamp", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
+        post("update a mute for another agent", "METHOD=update&agentid=" + AgentB + "&muteid=" + MuteA + "&mutename=Gamma&mutetype=1&muteflags=0&mutestamp=1700000002", table: true);
+        post("get the other agent", "METHOD=get&agentid=" + AgentB + "&mutecrc=0");
+        post("update with a pipe in the name", "METHOD=update&agentid=" + AgentC + "&muteid=" + MuteB + "&mutename=Delta|Echo&mutetype=1&muteflags=0&mutestamp=1700000003", table: true);
+        post("update with a plus in the name", "METHOD=update&agentid=" + AgentC + "&muteid=" + MuteB + "&mutename=Fox+Two&mutetype=1&muteflags=0&mutestamp=1700000004", table: true);
+        post("get the names with separators", "METHOD=get&agentid=" + AgentC + "&mutecrc=0");
+        post("update with a 65 character name", "METHOD=update&agentid=" + AgentC + "&muteid=" + MuteA + "&mutename=" + new string('n', 65) + "&mutestamp=1700000005", table: true);
+        post("update with no type or flags", "METHOD=update&agentid=" + AgentB + "&muteid=" + MuteB + "&mutename=Zeta&mutestamp=1700000006", table: true);
+        post("update a mute for the fourth agent", "METHOD=update&agentid=" + AgentD + "&muteid=" + MuteA + "&mutename=Eta&mutetype=1&muteflags=0&mutestamp=1700000007", table: true);
+        sql("seed a mute id that is not a uuid", $"update MuteList set {quote("MuteID")} = 'not-a-uuid' where {quote("AgentID")} = '{AgentD}' and {quote("MuteName")} = 'Eta'", table: true);
+        post("get the mute id that is not a uuid", "METHOD=get&agentid=" + AgentD + "&mutecrc=0");
+        post("delete a mute that is not there", "METHOD=delete&agentid=" + AgentA + "&muteid=" + MuteB + "&mutename=Nobody");
+        post("delete with no name", "METHOD=delete&agentid=" + AgentA + "&muteid=" + MuteB);
+        post("delete the second mute", "METHOD=delete&agentid=" + AgentA + "&muteid=" + MuteB + "&mutename=Beta", table: true);
+        post("delete the first mute", "METHOD=delete&agentid=" + AgentA + "&muteid=" + MuteA + "&mutename=Alpha", table: true);
+        post("get after the deletes", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
+        post("delete with a bad agent", "METHOD=delete&agentid=not-a-uuid&muteid=" + MuteA);
+        post("delete with a bad mute id", "METHOD=delete&agentid=" + AgentB + "&muteid=zz");
+        post("delete the other agent's mute", "METHOD=delete&agentid=" + AgentB + "&muteid=" + MuteA + "&mutename=Gamma", table: true);
+        post("delete the fourth agent's mute", "METHOD=delete&agentid=" + AgentD + "&muteid=" + MuteA + "&mutename=Eta", table: true);
+        post("shard refused", "METHOD=get&agentid=" + AgentA + "&mutecrc=0", true);
+        post("empty body", "");
+    }
+
+    /// `Crc32.Compute` of the text a `get` returned, which is what the next
+    /// request carries. The pin's own CRC, not a second implementation.
+    static string Crc(string base64)
+    {
+        byte[] data = base64.Length == 0 ? Array.Empty<byte>() : Convert.FromBase64String(base64);
+        return Crc32.Compute(data).ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// The `result` of a reply, or "" when there is none.
+    static string Result(string xml)
+    {
+        try
+        {
+            Dictionary<string, object> parsed = ServerUtils.ParseXmlResponse(xml);
+            return parsed.TryGetValue("result", out object value) ? value?.ToString() ?? "" : "";
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+    }
+
+    static string Provider(string backend) => backend switch
+    {
+        "sqlite" => typeof(OpenSim.Data.SQLite.SQLiteFriendsData).Assembly.Location,
+        "mysql" => typeof(OpenSim.Data.MySQL.MySqlFriendsData).Assembly.Location,
+        _ => typeof(OpenSim.Data.PGSQL.PGSQLFriendsData).Assembly.Location,
+    };
+
+    /// The rows as they stand, read with plain SQL rather than through a plugin:
+    /// each backend's own lookup differs, and the fixture has to show the rows.
+    static JsonArray Snapshot(string backend, string ado, bool friends) =>
+        Query(backend, ado, friends ? FriendsSelect(backend) : MuteSelect(backend));
+
+    /// Every column is cast to text and aliased, so both sides read strings and
+    /// the fixture's keys are the column names. A PostgreSQL `char(16)` keeps
+    /// its padding through the cast, which is the point: `Convert.ToInt32`
+    /// trims it and a port that does not trim reads a different number.
+    static string FriendsSelect(string backend) => backend switch
+    {
+        "mysql" => "select cast(PrincipalID as char) as PrincipalID, cast(Friend as char) as Friend, cast(Flags as char) as Flags, cast(Offered as char) as Offered from Friends order by PrincipalID, Friend",
+        "postgres" => "select \"PrincipalID\"::text as \"PrincipalID\", \"Friend\"::text as \"Friend\", \"Flags\"::text as \"Flags\", \"Offered\"::text as \"Offered\" from Friends order by \"PrincipalID\", \"Friend\"",
+        _ => "select cast(PrincipalID as text) as PrincipalID, cast(Friend as text) as Friend, cast(Flags as text) as Flags, cast(Offered as text) as Offered from Friends order by PrincipalID, Friend",
+    };
+
+    static string MuteSelect(string backend) => backend switch
+    {
+        "mysql" => "select cast(AgentID as char) as AgentID, cast(MuteID as char) as MuteID, cast(MuteName as char) as MuteName, cast(MuteType as char) as MuteType, cast(MuteFlags as char) as MuteFlags, cast(Stamp as char) as Stamp from MuteList order by AgentID, MuteID, MuteName",
+        "postgres" => "select \"AgentID\"::text as \"AgentID\", \"MuteID\"::text as \"MuteID\", \"MuteName\"::text as \"MuteName\", \"MuteType\"::text as \"MuteType\", \"MuteFlags\"::text as \"MuteFlags\", \"Stamp\"::text as \"Stamp\" from MuteList order by \"AgentID\", \"MuteID\", \"MuteName\"",
+        _ => "select cast(AgentID as text) as AgentID, cast(MuteID as text) as MuteID, cast(MuteName as text) as MuteName, cast(MuteType as text) as MuteType, cast(MuteFlags as text) as MuteFlags, cast(Stamp as text) as Stamp from MuteList order by AgentID, MuteID, MuteName",
+    };
+
+    static JsonArray Query(string backend, string ado, string sql)
+    {
+        var rows = new JsonArray();
+        foreach (JsonObject row in Read(backend, ado, sql))
+            rows.Add(row);
+        return rows;
+    }
+
+    /// The `Stamp` one recorded row carries, or "" when the row is not there.
+    static string Stamp(JsonNode table, string agent, string mute, string name)
+    {
+        if (table is not JsonArray rows)
+            return "";
+        foreach (JsonNode row in rows)
+        {
+            if (row is not JsonObject cells)
+                continue;
+            if (Cell(cells, "AgentID") != agent || Cell(cells, "MuteID") != mute || Cell(cells, "MuteName") != name)
+                continue;
+            return Cell(cells, "Stamp");
+        }
+        return "";
+    }
+
+    static string Cell(JsonObject cells, string key) =>
+        cells[key] is JsonValue value && value.TryGetValue<string>(out string text) ? text : "";
+
+    /// Every row as text. A PostgreSQL `char(16)` arrives padded and the
+    /// fixture keeps that padding, because `Convert.ToInt32` trims it and a
+    /// port that does not trim reads a different number.
+    static List<JsonObject> Read(string backend, string ado, string sql)
+    {
+        var rows = new List<JsonObject>();
+        if (backend == "mysql")
+        {
+            using var db = new MySqlConnection(ado);
+            db.Open();
+            using var cmd = new MySqlCommand(sql, db);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                rows.Add(Text(reader));
+            return rows;
+        }
+        if (backend == "postgres")
+        {
+            using var db = new NpgsqlConnection(ado);
+            db.Open();
+            using var cmd = new NpgsqlCommand(sql, db);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                rows.Add(Text(reader));
+            return rows;
+        }
+        using var lite = new SQLiteConnection(ado);
+        lite.Open();
+        using var scmd = new SQLiteCommand(sql, lite);
+        using var sreader = scmd.ExecuteReader();
+        while (sreader.Read())
+            rows.Add(Text(sreader));
+        return rows;
+    }
+
+    static JsonObject Text(IDataReader reader)
+    {
+        var row = new JsonObject();
+        for (int index = 0; index < reader.FieldCount; index++)
+            row[reader.GetName(index)] = reader.IsDBNull(index)
+                ? ""
+                : Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture) ?? "";
+        return row;
+    }
+
+    static void Execute(string backend, string ado, string sql)
+    {
+        if (backend == "mysql")
+        {
+            using var db = new MySqlConnection(ado);
+            db.Open();
+            using var cmd = new MySqlCommand(sql, db);
+            cmd.ExecuteNonQuery();
+            return;
+        }
+        if (backend == "postgres")
+        {
+            using var db = new NpgsqlConnection(ado);
+            db.Open();
+            using var cmd = new NpgsqlCommand(sql, db);
+            cmd.ExecuteNonQuery();
+            return;
+        }
+        using var lite = new SQLiteConnection(ado);
+        lite.Open();
+        using var scmd = new SQLiteCommand(sql, lite);
+        scmd.ExecuteNonQuery();
+    }
+
+    /// The ids this fixture owns. A shared MySQL or PostgreSQL database keeps
+    /// other stores' rows, so only these are removed. Each removal is a recorded
+    /// step, because a replay has to clear the same ids.
+    static void Clean(string backend, string ado, bool friends, List<JsonObject> steps)
+    {
+        string table = friends ? "Friends" : "MuteList";
+        string column = friends ? "PrincipalID" : "AgentID";
+        string quoted = backend == "postgres" ? "\"" + column + "\"" : "`" + column + "`";
+        string[] ids = new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore };
+        foreach (string id in ids)
+        {
+            string statement = $"delete from {table} where {quoted} = '{Escape(id)}'";
+            Execute(backend, ado, statement);
+            steps.Add(new JsonObject
+            {
+                ["label"] = "clear " + id,
+                ["kind"] = "sql",
+                ["sql"] = statement,
+            });
+        }
+    }
+
+    /// The ids are constants of this file and carry no quote; this keeps one
+    /// stray apostrophe from becoming a syntax error instead of a failure.
+    static string Escape(string value) => value.Replace("'", "''");
+
+    /// The committed schema fixture when the task set `FERROAN_FRIENDS_SQLITE_DIR`,
+    /// so both sides start from the same file; an empty file otherwise, which the
+    /// pin's own migration fills.
+    static string Prepare(string name, List<string> temporary)
+    {
+        string directory = Environment.GetEnvironmentVariable("FERROAN_FRIENDS_SQLITE_DIR") ?? "";
+        string file = Path.Combine(
+            Path.GetTempPath(),
+            "ferroan-" + Path.GetFileNameWithoutExtension(name) + "-" + Guid.NewGuid().ToString("N") + ".db");
+        string committed = directory.Length == 0 ? "" : Path.Combine(directory, name);
+        if (committed.Length != 0 && File.Exists(committed))
+        {
+            File.Copy(committed, file);
+            Console.WriteLine("sqlite: started from the committed " + name);
+        }
+        else
+        {
+            File.WriteAllBytes(file, Array.Empty<byte>());
+            Console.WriteLine("sqlite: started from an empty file; the pin's migration builds the schema");
+        }
+        temporary.Add(file);
+        return file;
+    }
+
+    static void TryDelete(string file)
+    {
+        try { File.Delete(file); } catch (IOException) { }
+    }
+}
