@@ -5,6 +5,67 @@
 // It is GPL-3.0-or-later and links the MIT engine. It does not go back
 // into that tree. The Rust crate calls only the functions in
 // ferroan_executor.h.
+//
+// The ported bodies are the F1.2 integer family (`llFloor`, `llCeil`,
+// `llRound`, `llModPow` and the `FloatToInteger` guard they share) and
+// the P4.F2.2 structural list edits (`llList2List`, `llDeleteSubList`,
+// `llList2ListStrided`, `llListInsertList`, `llList2ListSlice`,
+// `llListReplaceList`, under the `NormaliseLslRange`/`InLslRange` rule).
+// The rest of this file is Ferroan's own shim code. The ported sources'
+// notices:
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to C++ for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//   (cite lines 1-37; the same BSD text is licenses/Halcyon.txt)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Those ported portions remain available under BSD-3-Clause and form part
+// of Ferroan's GPL-3.0-or-later work. The C# sources are not copied.
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The `FloatToInteger` guard also ports
+//   Source/InWorldz.Phlox/Util/LslConvert.cs
+//   (lines 22-27)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and remains available under MPL-2.0.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
