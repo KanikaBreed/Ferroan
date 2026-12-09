@@ -2509,7 +2509,11 @@ impl RegionScene {
     /// body, the pose and the velocity it has, and the counts still show it.
     /// False for a part the scene does not hold, for a root that is gone, for
     /// a part or a root that is not dynamic, for a part that is itself the
-    /// root, and for one that is already welded.
+    /// root, and for one the drain has already welded. `LinkChild` takes a
+    /// child already in the list — it skips the add, sets `_linkRoot` again
+    /// and marks the root again — so a repeated link before the drain is taken
+    /// here too; after it there is no body left to weld and the scene refuses
+    /// rather than rebuild the same compound.
     pub(crate) fn link_prim(&mut self, child: u32, root: u32) -> bool {
         if child == root || self.linked_to.contains_key(&child) {
             return false;
@@ -9859,5 +9863,203 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The refusals the membership and spin entry points make, and what each
+    /// one leaves behind: a local the scene does not hold, a part linked to
+    /// itself, a part or a root the scene holds without dynamics, a child
+    /// already welded, a delink of a part that is not a welded child, and a
+    /// spin that is not a number. `JoltPrim.RotationalVelocity`'s setter
+    /// refuses a value that is not a number and leaves the last one
+    /// (1594–1605), and `link` and `delink` take nothing when the part they
+    /// are given is not what they act on, so every part reads back exactly as
+    /// it did before the call.
+    #[test]
+    fn a_refused_link_delink_or_spin_leaves_the_part_as_it_was() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let dynamics = || crate::PrimDynamics {
+            density: 1000.0,
+            gravity_modifier: 1.0,
+            buoyancy: 0.0,
+        };
+        let part = |local: u32, at: f32, dynamics: Option<crate::PrimDynamics>| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: dynamics.is_some(),
+            convex: false,
+            dynamics,
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(500, 128.0, Some(dynamics())),
+                        part(501, 130.0, Some(dynamics())),
+                        part(502, 132.0, None),
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        let read = |local: u32| physics.scene_prim_state(local).expect("read");
+        let before = (read(500), read(501), read(502));
+
+        // A self-link, a part and a root the scene does not hold, and a part
+        // or a root the scene holds without dynamics.
+        assert!(!physics.link_scene_prim(500, 500).expect("link"));
+        assert!(!physics.link_scene_prim(999, 500).expect("link"));
+        assert!(!physics.link_scene_prim(501, 999).expect("link"));
+        assert!(!physics.link_scene_prim(502, 500).expect("link"));
+        assert!(!physics.link_scene_prim(501, 502).expect("link"));
+        // A delink of a part that is not a welded child, and of a local the
+        // scene does not hold.
+        assert!(!physics.delink_scene_prim(500).expect("delink"));
+        assert!(!physics.delink_scene_prim(999).expect("delink"));
+        // A spin that is not a number, and a local the scene does not hold.
+        assert!(
+            !physics
+                .set_scene_prim_angular(500, [f32::NAN, 0.0, 0.0])
+                .expect("spin")
+        );
+        assert!(
+            !physics
+                .set_scene_prim_angular(999, [0.0, 0.0, 1.0])
+                .expect("spin")
+        );
+        assert_eq!((read(500), read(501), read(502)), before);
+
+        // The real link, taken twice before the drain as `LinkChild` takes it:
+        // the child keeps the body it has until the drain welds it.
+        assert!(physics.link_scene_prim(501, 500).expect("link"));
+        assert!(physics.link_scene_prim(501, 500).expect("link"));
+        assert!(read(501).expect("the part is in the scene").body);
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let state = read(501).expect("the part is in the scene");
+        assert!(state.welded && !state.body, "the drain did not weld it");
+        // The same link on a child the root has welded is refused, and nothing
+        // moves: there is no body left to weld.
+        let welded = read(501);
+        assert!(!physics.link_scene_prim(501, 500).expect("link"));
+        assert_eq!(read(501), welded);
+        // A spin that is not a number leaves a welded child's last one, and a
+        // real one reaches it.
+        assert!(
+            !physics
+                .set_scene_prim_angular(501, [f32::NAN, 0.0, 0.0])
+                .expect("spin")
+        );
+        assert_eq!(
+            read(501).expect("the part is in the scene").angular,
+            [0.0; 3]
+        );
+        assert!(
+            physics
+                .set_scene_prim_angular(501, [0.0, 0.0, 2.0])
+                .expect("spin")
+        );
+        assert_eq!(
+            read(501).expect("the part is in the scene").angular,
+            [0.0, 0.0, 2.0]
+        );
+    }
+
+    /// A delink the body table will not admit: the part stays welded to its
+    /// root, the centre still reads as the two parts' weighted one, the two
+    /// live counts do not move, and the refusal is reported through
+    /// `physics.scene-bodies` as placement and the stock boxes report it
+    /// ([docs/LIMITS.md](../../../docs/LIMITS.md)). Pin9 would leave the part
+    /// body-less with no root; the refusal keeps a state the engine can still
+    /// read, and is the one place this row deviates from it.
+    #[test]
+    fn a_delink_past_the_body_table_leaves_the_part_welded() {
+        let _hold = hold_jolt();
+        let _refusals = crate::terrain::test_refusal_lock();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        // Four bodies: the terrain's slot and three.
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxBodies = 4\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let part = |local: u32, at: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![part(600, 128.0), part(601, 130.0)])
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(601, 600).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        // The weld released the child's body, so fill the table back up until
+        // the scene refuses the next box.
+        let mut filled = 0;
+        for index in 0..4 {
+            let placed = physics
+                .add_scene_box(
+                    [0.5; 3],
+                    [200.0 + 2.0 * index as f32, 200.0, 40.0],
+                    false,
+                    1.0,
+                )
+                .is_ok();
+            if !placed {
+                break;
+            }
+            filled += 1;
+        }
+        assert!(filled > 0, "the table was not filled");
+        // Filling the table reported its own refusal. The delink below must
+        // report one more and nothing else.
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        let counts = physics.scene_counts().expect("counts");
+        // Ten kilograms each, two metres apart: the centre is one metre east
+        // of the root's origin while the child is in the list the centre is
+        // computed from.
+        let root = physics.scene_prim_state(600).expect("read").expect("held");
+        assert!((root.center_of_mass[0] - 129.0).abs() < 1e-3, "{root:?}");
+
+        assert!(!physics.delink_scene_prim(601).expect("delink"));
+        let child = physics.scene_prim_state(601).expect("read").expect("held");
+        assert!(child.welded && !child.body, "the part left the linkset");
+        let after = physics.scene_prim_state(600).expect("read").expect("held");
+        assert!((after.center_of_mass[0] - 129.0).abs() < 1e-3, "{after:?}");
+        assert_eq!(physics.scene_counts().expect("counts"), counts);
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before,
+            1
+        );
     }
 }
