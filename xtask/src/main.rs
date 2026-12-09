@@ -258,6 +258,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask asset fsassets-files
        cargo xtask griduser cross
        cargo xtask griduser service
+       cargo xtask library generate
+       cargo xtask library verify
+       cargo xtask library compare
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
@@ -514,6 +517,9 @@ fn main() -> ExitCode {
         ["asset", "fsassets-files"] => asset_oracle::fsassets_files(),
         ["griduser", "cross"] => asset_oracle::griduser_cross(),
         ["griduser", "service"] => asset_oracle::griduser_service(),
+        ["library", "generate"] => asset_oracle::library_generate(),
+        ["library", "verify"] => asset_oracle::library_verify(),
+        ["library", "compare"] => asset_oracle::library_compare(),
         ["avatar", "appearance-generate"] => asset_oracle::avatar_appearance(true),
         ["avatar", "appearance-verify"] => asset_oracle::avatar_appearance(false),
         ["avatar", "bakes-generate"] => asset_oracle::avatar_bakes(true),
