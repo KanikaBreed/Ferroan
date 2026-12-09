@@ -26,7 +26,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
 | [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates and OAR loads | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
-| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua and YEngine state (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
+| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua and YEngine state (the only crate that links SLua) | 4 | In progress; the `ossl` and `iw` tables route every declared name (Q418), and the `ll`, `os`, `iw` and `bot` function bodies remain |
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
@@ -65,6 +65,6 @@ The current compatibility target is [KanikaBreed/OpenSim-Tranquillity](https://g
 ## Rules that shape the code
 
 - **Wire compatibility.** Every crate that talks to the outside speaks exactly what the C# server speaks, so Rust and C# pieces can share a grid ([D2](docs/DECISIONS.md)).
-- **Unsafe code in two places.** The workspace forbids unsafe code. `ferroan-physics` allows it only in the `native` module, wrapping Jolt. `ferroan-scripting` allows it only in the `executor` module, wrapping Linden's SLua engine through the C interface ([D123](docs/DECISIONS.md)). Every unsafe block in those crates needs a `SAFETY` comment covering ownership, lifetime, threading and bounds.
+- **Unsafe code in two places.** The workspace forbids unsafe code. `ferroan-physics` allows it only in the `native` module, wrapping Jolt. `ferroan-scripting` allows it only in the `executor` module, wrapping Linden's SLua engine through the C interface ([D123](docs/DECISIONS.md)). The build compiles the pinned engine from a patched copy in `OUT_DIR` ([D161](docs/DECISIONS.md)): the LSL compiler routes `os*` calls to the `ossl` table and `iw*` calls to `iw` under their full names, and picks an overloaded builtin's form by argument types. A second fingerprint covers that patch. Every unsafe block in those crates needs a `SAFETY` comment covering ownership, lifetime, threading and bounds.
 - **Threads.** tokio runs networking and services. The region frame loop, Jolt and the SLua engine each get their own thread ([D6](docs/DECISIONS.md)). Linden's engine requires that each VM environment be used by one thread at a time.
 - **No plug-in loading.** Region modules are compiled in. Third-party C# modules cannot load into Ferroan.
