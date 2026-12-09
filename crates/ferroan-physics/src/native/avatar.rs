@@ -206,9 +206,17 @@ pub(crate) struct CharacterEntry {
 impl RegionScene {
     /// `CreateCharacter` (3024). The descriptor's position must be finite and
     /// its orientation usable (2033-2041); C# throws there, the thread API
-    /// answers `Bounds`. The capsule clamps like `BuildStandingCapsule`
-    /// (3744): `MathF.Max(0.01f, …)` keeps a NaN, which cooks to nothing and
-    /// is refused as `Cook`.
+    /// answers `Bounds`. Every other float field must be finite too — the pin
+    /// does not check them, and a NaN half-height or radius would survive the
+    /// `BuildStandingCapsule` (3744) `MathF.Max(0.01f, …)` clamps, which keep
+    /// a NaN, and reach the capsule: `JPH_CapsuleShape_Create` never returns
+    /// null (joltc.cpp 2638-2644), so no `Cook` refusal can fire on it, and
+    /// the NaN would reach the controller and, through the query marker, the
+    /// broadphase. Ferroan refuses any non-finite field with `Bounds` before
+    /// allocating anything, the way the pin's own mutator policy (2042-2044:
+    /// a non-finite value is "never passed to Jolt") does for the setters;
+    /// the gap is recorded in TRANQUILLITY_BUGS.md as TB257. The capsule
+    /// clamps like `BuildStandingCapsule` for the finite values.
     ///
     /// The controller is stepped outside the solve; the marker is a kinematic
     /// body on the AvatarQuery layer that never enters it, so a body-table
@@ -236,7 +244,21 @@ impl RegionScene {
             );
             return Err(NativeError::Bounds);
         }
-        if !desc.position.iter().all(|v| v.is_finite()) || !usable_orientation(desc.orientation) {
+        // The pin guards only the position and the orientation (3037) and
+        // lets a non-finite tuning field through to the capsule and the
+        // controller (TB257); Ferroan refuses any non-finite field here,
+        // before any allocation.
+        if !desc.position.iter().all(|v| v.is_finite())
+            || !usable_orientation(desc.orientation)
+            || !desc.half_height.is_finite()
+            || !desc.radius.is_finite()
+            || !desc.mass.is_finite()
+            || !desc.friction.is_finite()
+            || !desc.max_slope_angle.is_finite()
+            || !desc.step_height.is_finite()
+            || !desc.push_strength.is_finite()
+            || !desc.jump_speed.is_finite()
+        {
             return Err(NativeError::Bounds);
         }
         let half = at_least(0.01, desc.half_height);

@@ -7487,9 +7487,10 @@ mod tests {
     }
 
     /// The refusals and the lifecycle the thread API answers: a non-finite
-    /// position, an unusable orientation and a non-finite desired velocity
-    /// leave the scene unchanged; a removed handle leaves and is refused
-    /// again; its slot is reissued with a new generation.
+    /// position, an unusable orientation, a non-finite capsule or tuning
+    /// field (the pin's gap, TB257) and a non-finite desired velocity leave
+    /// the scene unchanged; a removed handle leaves and is refused again;
+    /// its slot is reissued with a new generation.
     #[test]
     fn character_refusals_and_lifecycle() {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
@@ -7531,6 +7532,32 @@ mod tests {
                 .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 0.0]))
                 .is_err()
         );
+        // A non-finite capsule or tuning field is refused too — the pin
+        // guards only the position and the orientation (3037), and
+        // `JPH_CapsuleShape_Create` never returns null (joltc.cpp 2638-2644),
+        // so a NaN size would reach the controller and the broadphase
+        // (TRANQUILLITY_BUGS.md TB257). Each of these leaves the scene
+        // unchanged.
+        macro_rules! refuses {
+            ($field:ident, $value:expr) => {
+                let mut bad = descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]);
+                bad.$field = $value;
+                assert_eq!(
+                    physics.add_scene_character(bad),
+                    Err(crate::NativeError::Bounds),
+                    "{} is refused",
+                    stringify!($field)
+                );
+            };
+        }
+        refuses!(half_height, f32::NAN);
+        refuses!(radius, f32::NAN);
+        refuses!(mass, f32::NAN);
+        refuses!(friction, f32::NAN);
+        refuses!(max_slope_angle, f32::NAN);
+        refuses!(step_height, f32::NAN);
+        refuses!(push_strength, f32::NAN);
+        refuses!(jump_speed, f32::INFINITY);
         assert!(physics.scene_character_states().expect("states").is_empty());
         let first = physics
             .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
