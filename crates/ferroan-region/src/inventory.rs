@@ -76,6 +76,9 @@ pub struct InvItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub creator_id: String,
+    /// `CreatorData`, the `home_url;name` form. C#'s default is the empty
+    /// string (`SceneObjectPart.cs` 573), never null.
+    pub creator_data: String,
     pub owner: Uuid,
     pub group_id: Uuid,
     pub group_owned: bool,
@@ -200,6 +203,38 @@ impl InventoryClient {
         })
     }
 
+    /// `GetFolderForType` (`XInventoryServicesConnector.cs` 190–199): the
+    /// principal's folder of a type, or `Ok(None)` when the service has none.
+    pub async fn folder_for_type(
+        &self,
+        principal: Uuid,
+        type_code: i32,
+    ) -> Result<Option<InvFolder>, InventoryError> {
+        let body =
+            format!("METHOD=GETFOLDERFORTYPE&PRINCIPAL={principal}&TYPE={type_code}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("folder") {
+            Some(Field::Map(map)) => Some(build_folder(map)),
+            _ => None,
+        })
+    }
+
+    /// `GetRootFolder` (180–188): the principal's root folder.
+    pub async fn root_folder(&self, principal: Uuid) -> Result<Option<InvFolder>, InventoryError> {
+        let body = format!("METHOD=GETROOTFOLDER&PRINCIPAL={principal}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("folder") {
+            Some(Field::Map(map)) => Some(build_folder(map)),
+            _ => None,
+        })
+    }
+
     pub async fn add_item(&self, item: &InvItem) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         let mut put = |key: &str, value: String| {
@@ -214,7 +249,7 @@ impl InventoryClient {
         put("InvType", item.inv_type.to_string());
         put("Folder", item.folder.to_string());
         put("CreatorId", item.creator_id.clone());
-        put("CreatorData", String::new());
+        put("CreatorData", item.creator_data.clone());
         put("Description", item.description.clone());
         put("NextPermissions", item.next_permissions.to_string());
         put("CurrentPermissions", item.current_permissions.to_string());
@@ -344,6 +379,7 @@ fn build_item(data: &FieldMap) -> InvItem {
         inv_type: int_field(data, "InvType").unwrap_or(0),
         folder: uuid_field(data, "Folder").unwrap_or(Uuid::nil()),
         creator_id: text_field(data, "CreatorId").unwrap_or_default().to_owned(),
+        creator_data: text_field(data, "CreatorData").unwrap_or_default().to_owned(),
         next_permissions: uint_field(data, "NextPermissions"),
         current_permissions: uint_field(data, "CurrentPermissions"),
         base_permissions: uint_field(data, "BasePermissions"),

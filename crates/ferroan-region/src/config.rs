@@ -142,6 +142,11 @@ pub struct RegionConfig {
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
+    /// The region's `Permissions.PropagatePermissions()` for a copy to
+    /// inventory: the `propagate_permissions` key (code default true) under
+    /// enforcement, false under bypass, and true without the permissions
+    /// module (`Scene.Permissions.cs` 236–248 has no handler then).
+    pub propagate_permissions: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -437,6 +442,15 @@ impl RegionConfig {
         // RegionSettings is not an INI section. The handshake owner stays the
         // INI estate owner. Admission may replace it from the estate tables.
         let staff_permissions = StaffPermissions::read(server)?;
+        let propagate_permissions = match staff_permissions {
+            // No module: `ScenePermissions.PropagatePermissions` finds no
+            // handler and answers true.
+            StaffPermissions::NoModule => true,
+            // `PermissionsModule.PropagatePermissions` answers false while
+            // server-side object permissions are off.
+            StaffPermissions::Bypass => false,
+            StaffPermissions::Enforce => permission_flag(server, "propagate_permissions", true)?,
+        };
         let (allow_grid_gods, region_owner_is_god, region_manager_is_god) =
             if staff_permissions == StaffPermissions::NoModule {
                 (false, false, false)
@@ -473,6 +487,7 @@ impl RegionConfig {
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
             staff_permissions,
+            propagate_permissions,
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,

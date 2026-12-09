@@ -419,6 +419,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
             | SceneCall::DeRezDelete(_)
+            | SceneCall::DeRezTake { .. }
             | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
             | SceneCall::ObjectName(_)
