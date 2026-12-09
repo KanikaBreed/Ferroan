@@ -28,6 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "conformance")]
+use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
     SCRIPT_START_SAYS, drop_bound, refuse,
@@ -1318,6 +1320,150 @@ pub(crate) fn run_quanta(
     })
 }
 
+/// Bytes one conformance result may hold. The shim enforces this before it
+/// copies the script's returned value, and reports the full length so the
+/// caller can refuse it through `script.conformance-result`.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RESULT_BYTES: usize = 4096;
+
+/// The value `tests/SLConformance.test.cpp` at the pin requires every case
+/// to return (344).
+#[cfg(feature = "conformance")]
+const CONFORMANCE_EXPECTED: &[u8] = b"OK";
+
+/// One conformance script's run (P4.28a1).
+///
+/// The record is private on purpose. The pinned verdict is not a compare of
+/// the whole record: the suite reads the last value as a C string, so the
+/// only verdict this type offers is [`ConformanceRun::passes`] (and
+/// [`ConformanceRun::matches`] for a probe's own expected text), both of
+/// which read the value the way line 344 reads it. [`ConformanceRun::value`]
+/// hands out the whole record for a probe that needs the bytes themselves.
+#[cfg(feature = "conformance")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConformanceRun {
+    /// The bytes the chunk's last returned value held, every one of them.
+    /// Empty when the chunk returned nothing or its last value was no string
+    /// or number; the bare VM's `REQUIRE(lua_gettop(L))` and
+    /// `REQUIRE(lua_isstring(L, -1))` (342-343) fail those cases, and so does
+    /// [`ConformanceRun::passes`], because an empty value never reads as
+    /// `OK`. The value keeps bytes past an embedded NUL, and
+    /// `script.conformance-result` bounds this full length.
+    result: Vec<u8>,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceRun {
+    /// The whole recorded value, bytes past an embedded NUL included. This
+    /// is the record, not the verdict: a case passes on
+    /// [`ConformanceRun::passes`].
+    pub fn value(&self) -> &[u8] {
+        &self.result
+    }
+
+    /// The pinned verdict: whether the recorded value passes
+    /// `CHECK_EQ(std::string(lua_tostring(L, -1)), std::string("OK"))`
+    /// (`tests/SLConformance.test.cpp` 344). A script that faulted or did not
+    /// finish never reaches a `ConformanceRun`, as the bare VM's
+    /// `checkStatus` fails it first.
+    pub fn passes(&self) -> bool {
+        self.matches(CONFORMANCE_EXPECTED)
+    }
+
+    /// Whether the recorded value reads as `expected` under the pinned
+    /// comparison.
+    ///
+    /// `tests/SLConformance.test.cpp` at the pin compares
+    /// `std::string(lua_tostring(L, -1))` with `std::string("OK")` (344).
+    /// That `std::string` constructor takes the `const char*` the VM hands
+    /// back — `lua_tolstring` returns the value's own buffer, `svalue(o)`
+    /// (`VM/src/lapi.cpp` 548-565) — so it reads the value up to its first
+    /// NUL byte. A last value carrying an embedded NUL therefore compares as
+    /// the bytes before it, and the bytes after it take no part in the
+    /// verdict: `"OK" .. string.char(0) .. "NO"` reads as `"OK"` and passes,
+    /// while `"NO" .. string.char(0) .. "OK"` reads as `"NO"` and fails.
+    ///
+    /// This is the comparison, not the record. The record keeps every byte
+    /// and the cap still bounds the full length, so a value whose prefix is
+    /// short and whose whole length is past the cap is still refused.
+    pub fn matches(&self, expected: &[u8]) -> bool {
+        let end = self
+            .result
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.result.len());
+        self.result[..end] == *expected
+    }
+}
+
+/// Run one conformance script on the Executor host through the shim.
+///
+/// The script thread is the caller. The shim compiles the source with
+/// `luau_compile_asset`, builds the image, instantiates the script and runs
+/// its staged main under the Resident policy, with the test-only helpers of
+/// the conformance paragraph registered. The script's last returned value is
+/// the result, as the pinned suite checks the last value on the stack. A
+/// fault is an `ExecError::Engine` carrying the engine's fault text; the
+/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
+/// before the shim copies it.
+#[cfg(feature = "conformance")]
+pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+    bound_source(source)?;
+    let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
+    let mut result_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment, image and script and
+    // frees them before returning. `source` is borrowed for the call.
+    // `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `result` or `err`. The
+    // record the wrapper writes lives in this call's frame.
+    // Threading: the script thread is the caller. The Resident policy checks
+    // the clock on this thread and does not start a watchdog, and no other
+    // thread reaches this environment.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
+    // capacities the shim writes, including the trailing NUL in `err`. The
+    // shim writes at most `result.len()` bytes into `result`; on the cap
+    // refusal it writes nothing and reports the full length in `result_len`.
+    let code = unsafe {
+        ferroan_executor_conformance(
+            source.as_ptr(),
+            source.len(),
+            result.as_mut_ptr(),
+            result.len(),
+            &mut result_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 2 {
+        let configured = u64::try_from(CONFORMANCE_RESULT_BYTES).unwrap_or(u64::MAX);
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RESULT,
+            Kind::Hard,
+            configured,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if result_len > result.len() {
+        return Err(ExecError::Engine(
+            "result record exceeds the buffer".to_owned(),
+        ));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    result.truncate(result_len);
+    Ok(ConformanceRun { result })
+}
+
 fn message_from(buf: &[u8]) -> String {
     let bytes = CStr::from_bytes_until_nul(buf)
         .map(|text| text.to_bytes())
@@ -1505,6 +1651,23 @@ unsafe extern "C" {
         second_after: *mut c_int,
         first_reading: *mut c_int,
         second_reading: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+}
+
+// SAFETY: this function is the C API in `ferroan_executor.h`. It exists only
+// under the crate's `conformance` feature; the default build declares neither
+// it nor the native implementation. Ownership, lifetime, threading and bounds
+// are stated at the call in `run_conformance`.
+#[cfg(feature = "conformance")]
+unsafe extern "C" {
+    fn ferroan_executor_conformance(
+        source: *const u8,
+        len: usize,
+        result: *mut u8,
+        result_cap: usize,
+        result_len: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
