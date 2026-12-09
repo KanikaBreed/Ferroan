@@ -31,8 +31,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
-    SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -41,6 +42,23 @@ use ferroan_diag::{
 /// on that buffer. `FERROAN_EXECUTOR_CHUNK_BYTES` in `ferroan_executor.h` is
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
+
+/// Bytes one snapshot parse may charge its element and entry counts against.
+///
+/// The shim's parsed values cost far more than the blob bytes that name them,
+/// so the shim charges every count against this budget before it allocates
+/// and reports the crossing charge on `script.snapshot-parse-bytes`.
+/// `SNAPSHOT_PARSE_BUDGET` in `src/executor.cpp` is the same number.
+pub(crate) const SNAPSHOT_PARSE_BUDGET: usize = 64 * 1024 * 1024;
+
+/// List levels the shim's snapshot parser accepts.
+///
+/// The shim refuses a value nested past this depth and hands back the depth
+/// the blob nested to, reported on `script.snapshot-depth`.
+/// `SNAPSHOT_DEPTH` in `src/executor.cpp` is the same number, and the
+/// encoder's own nesting refusal is the same count: the shim accepts exactly
+/// what the encoder can emit.
+pub(crate) const SNAPSHOT_DEPTH: usize = 64;
 
 /// Refuse a source longer than [`CHUNK_BYTES`] and report it on
 /// `script.chunk-bytes`. A caller checks this before it copies the source.
@@ -128,6 +146,33 @@ pub struct RegionStart {
     pub paused: bool,
 }
 
+/// Bytes one script's memory account may grow to.
+///
+/// Phlox `MemoryInfo.MAX_MEMORY` is `0x20000` and Linden's
+/// `kDefaultMemoryLimit` is `1024 * 128` (`Executor.h` 23–24); both are this
+/// many bytes, and `fixtures/script-memory/header.txt` records the same limit
+/// at the pin. The VM's own limit still stops growth inside a running
+/// script; this is the bound on a grow request handed to the memory entries.
+pub const MEMORY_LIMIT_BYTES: u64 = 131_072;
+
+/// Refuse a memory grow request past [`MEMORY_LIMIT_BYTES`] and report it on
+/// `script.memory-grow`. A caller checks this before the native memory call
+/// and before any grow request is queued. The refused request allocates
+/// nothing and starts nothing.
+pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
+    if bytes > MEMORY_LIMIT_BYTES {
+        refuse(
+            SCRIPT_MEMORY_GROW,
+            Kind::Hard,
+            MEMORY_LIMIT_BYTES,
+            bytes,
+            "script.memory",
+        );
+        return Err(ExecError::Memory);
+    }
+    Ok(())
+}
+
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
@@ -213,6 +258,24 @@ pub(crate) fn run_script(
         );
         return Err(ExecError::Chunk);
     }
+    // The clock pair is two floats the native call reads. The pin returns the
+    // stored `LastReportedSimFPS` and `Scene.TimeDilation` as they are
+    // (`LSLSystemAPI.cs` 1852–1853) and does not reject a non-finite float.
+    // Ferroan refuses a pair whose either float is a NaN or an infinity here,
+    // on `script.clock-finite`, before the native call. A finite pair,
+    // including 0 and a negative value, reaches the engine as it is.
+    let non_finite =
+        usize::from(!clock.sim_fps.is_finite()) + usize::from(!clock.time_dilation.is_finite());
+    if non_finite > 0 {
+        refuse(
+            SCRIPT_CLOCK_FINITE,
+            Kind::Hard,
+            2,
+            u64::try_from(non_finite).unwrap_or(u64::MAX),
+            "script.clock",
+        );
+        return Err(ExecError::Clock);
+    }
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
@@ -244,6 +307,116 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if message_len > message.len() {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    message.truncate(message_len);
+    Ok(HostSay { channel, message })
+}
+
+/// Run one LSL source through the shim with the snapshot globals written in.
+///
+/// The staged main initializes the globals, then the shim writes each entry of
+/// `blob` into the global it names, then `state_entry` runs and the say it
+/// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+/// The script thread is the caller. This call does not keep the environment.
+pub(crate) fn run_snapshot_script(
+    source: &[u8],
+    blob: &[u8],
+    clock: crate::stats::RegionClock,
+) -> Result<HostSay, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot);
+    }
+    let mut channel = 0i32;
+    let mut message = vec![0u8; 4096];
+    let mut message_len = 0usize;
+    let mut parse_observed = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` and
+    // `blob` are borrowed for the call. `message`, `parse_observed` and
+    // `err` are ours.
+    // Lifetime: the shim does not keep `source`, `blob`, `message`,
+    // `channel`, `message_len`, `parse_observed` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`, and `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, which is `FERROAN_EXECUTOR_SNAPSHOT_BYTES`.
+    // `message.len()`, `parse_observed`'s slot and `err.len()` are the
+    // capacities the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_snapshot_script(
+            source.as_ptr(),
+            source.len(),
+            clock.sim_fps,
+            clock.time_dilation,
+            blob.as_ptr(),
+            blob.len(),
+            &mut channel,
+            message.as_mut_ptr(),
+            message.len(),
+            &mut message_len,
+            &mut parse_observed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 3 {
+        // The shim's element budget refused the parse; the charge it would
+        // have taken is the readout's observed value.
+        let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_PARSE_BYTES,
+            Kind::Hard,
+            budget,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotParse);
+    }
+    if code == 4 {
+        // The shim's depth bound refused the parse; the depth the blob
+        // nested to is the readout's observed value.
+        let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_DEPTH,
+            Kind::Hard,
+            bound,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotDepth);
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -829,6 +1002,18 @@ pub enum ExecError {
     /// ([`SAY_LIST_COUNT`] lines or [`SAY_LIST_BYTES`] message bytes) and
     /// the value that crossed it.
     SayList { configured: u64, observed: u64 },
+    /// A memory grow request is past [`MEMORY_LIMIT_BYTES`].
+    Memory,
+    /// The globals blob is longer than [`crate::snapshot::SNAPSHOT_BYTES`].
+    Snapshot,
+    /// The shim's element budget refused the parsed globals: their counts
+    /// would carry the parse past [`SNAPSHOT_PARSE_BUDGET`], reported on
+    /// `script.snapshot-parse-bytes`.
+    SnapshotParse,
+    /// The shim's depth bound refused the parsed globals: the blob nested
+    /// past [`SNAPSHOT_DEPTH`] list levels, reported on
+    /// `script.snapshot-depth`.
+    SnapshotDepth,
 }
 
 impl fmt::Display for ExecError {
@@ -851,6 +1036,25 @@ impl fmt::Display for ExecError {
             } => write!(
                 formatter,
                 "a recorded run said past the script.say-list cap of {configured} (observed {observed})"
+            ),
+            Self::Memory => write!(
+                formatter,
+                "memory grow is past the {MEMORY_LIMIT_BYTES}-byte limit"
+            ),
+            Self::Snapshot => write!(
+                formatter,
+                "snapshot globals are longer than {} bytes",
+                crate::snapshot::SNAPSHOT_BYTES
+            ),
+            Self::SnapshotParse => write!(
+                formatter,
+                "snapshot globals exceed the element budget of {} bytes",
+                SNAPSHOT_PARSE_BUDGET
+            ),
+            Self::SnapshotDepth => write!(
+                formatter,
+                "snapshot globals nest deeper than {} list levels",
+                SNAPSHOT_DEPTH
             ),
         }
     }
@@ -915,10 +1119,19 @@ pub struct MemoryPair {
     pub second_reading: i32,
 }
 
-/// Run the resize source. The clock does not advance, and this does not call `lua_gc`.
+/// Run the resize source for a grow request of `requested` bytes. The clock
+/// does not advance, and this does not call `lua_gc`.
+///
+/// The request is the bound this operation enforces: [`admit_memory_grow`]
+/// refuses a request past [`MEMORY_LIMIT_BYTES`] here, before the source is
+/// length-checked and before the native memory call, so the refused request
+/// reaches neither the shim nor the engine. The resize source itself is the
+/// pin's fixed probe; the request is what the caller asked the memory account
+/// to grow, and it gates whether the probe runs at all.
 ///
 /// The script thread is the caller. A public entry point does not call this.
-pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
+pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
     let mut kept = 0;
@@ -933,8 +1146,10 @@ pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
     // the shim does not keep them.
     // Threading: the script thread is the caller. The shim's clock does not
     // start a watchdog, and this call does not start another thread.
-    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
-    // capacity the shim writes, including the trailing NUL.
+    // Bounds: `requested` is at most `MEMORY_LIMIT_BYTES` (checked above, so
+    // the native call only runs for an admitted request). `source.len()` is at
+    // most `CHUNK_BYTES`. `err.len()` is the capacity the shim writes,
+    // including the trailing NUL.
     let code = unsafe {
         ferroan_executor_memory_grow(
             source.as_ptr(),
@@ -1547,6 +1762,21 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_run_snapshot_script(
+        source: *const u8,
+        len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        blob: *const u8,
+        blob_len: usize,
+        channel: *mut i32,
+        message: *mut u8,
+        message_cap: usize,
+        message_len: *mut usize,
+        parse_observed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_script_says(
         source: *const u8,
         len: usize,
@@ -1675,10 +1905,10 @@ unsafe extern "C" {
 
 // ---------------------------------------------------------------------------
 // The pure script functions' C entry (P4.F1.7, Q341). The bodies are the
-// safe functions in `functions.rs`; the shim (`executor.cpp`) marshals the
+// safe functions in `functions/strings.rs`; the shim (`executor.cpp`) marshals the
 // Lua values, calls [`ferroan_pure_call`], and pushes the result. This is
 // the D123 boundary: the foreign-pointer operations stay in the executor
-// module, and every function in `functions.rs` stays safe Rust.
+// module, and every function in `functions/strings.rs` stays safe Rust.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
@@ -2219,7 +2449,8 @@ seen = 1
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
         let mut thread = ScriptThread::start().unwrap();
-        let memory = thread.memory_grow(&chunk).unwrap_err();
+        // An admitted request; the overlong source is what the boundary refuses.
+        let memory = thread.memory_grow(MEMORY_LIMIT_BYTES, &chunk).unwrap_err();
         assert!(matches!(memory, ExecError::Chunk));
         thread.stop().unwrap();
     }
@@ -2267,12 +2498,15 @@ seen = 1
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}")
-                    .as_bytes()
+                format!(
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
@@ -2449,6 +2683,89 @@ seen = 1
         let (said, _) = worker.run_script(lua.as_bytes(), false).unwrap();
         assert_eq!(said.channel, limit);
         assert_eq!(said.message, b"limit");
+    }
+
+    /// Q255: a memory grow request past the pin's limit is refused before the
+    /// native memory call. The limit is the pin's: `tools/memory-oracle`
+    /// records it in `fixtures/script-memory/header.txt` at Pin10. A request
+    /// at the limit is admitted; one byte past it is not. The refused request
+    /// starts no thread and allocates nothing.
+    #[test]
+    fn an_oversize_memory_grow_is_refused_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES).is_ok());
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES - 1).is_ok());
+        let error = admit_memory_grow(MEMORY_LIMIT_BYTES + 1).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = admit_memory_grow(u64::MAX).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+    }
+
+    /// Q255 review fix: the requested size is carried through to the boundary
+    /// operation, where it is enforced. An excessive request is refused with
+    /// the admission error before the native memory call, and the same request
+    /// at the limit is admitted and runs the pin's resize probe. The expected
+    /// `limit`, `grew` and `kept` come from `fixtures/script-memory/header.txt`,
+    /// the pin's C# oracle, not from decoding the request here.
+    #[test]
+    fn the_memory_grow_boundary_enforces_the_request_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        let mut thread = ScriptThread::start().unwrap();
+        // An excessive request is refused with the admission error. The Memory
+        // variant is produced only by `admit_memory_grow`, so the native shim
+        // never ran for it. The entry refuses before a slot or a copy; the
+        // boundary operation refuses again before the native call.
+        let error = thread
+            .memory_grow(MEMORY_LIMIT_BYTES + 1, grow_src)
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = thread.memory_grow(u64::MAX, grow_src).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The same request one byte under the limit is admitted: the boundary
+        // runs the probe and the result matches the pin's recording.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES - 1, grow_src)
+            .unwrap();
+        assert_eq!(grow.limit, limit);
+        assert_eq!(grow.grew, field(header, "grew"));
+        assert_eq!(grow.kept, field(header, "kept"));
+        thread.stop().unwrap();
+    }
+
+    /// Q255: a non-finite float argument never reaches the native call. The
+    /// account stores what the last frame posted, and `run_script` hands that
+    /// pair to the engine. A NaN or an infinity in either float is refused
+    /// here, on `script.clock-finite`, before the native call. A finite pair,
+    /// including 0 and a negative value the pin stores, still runs.
+    #[test]
+    fn a_non_finite_clock_is_refused_before_the_native_call() {
+        let source = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let thread = ScriptThread::start().unwrap();
+        thread.end_scene_frame(f32::NAN).unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: f32::INFINITY,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: 45.0,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let (said, _) = thread.run_script(source, true).unwrap();
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
     }
 
     #[test]
@@ -2661,7 +2978,10 @@ seen = 1
         let mut thread = ScriptThread::start().unwrap();
         let caller = std::thread::current().id();
 
-        let grow = thread.memory_grow(grow_src.as_bytes()).unwrap();
+        // The request is admitted at the pin's limit; the resize probe runs.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES, grow_src.as_bytes())
+            .unwrap();
         assert_ne!(thread.ran_on(), caller);
         assert_eq!(thread.ran_on(), thread.id());
         assert_eq!(grow.grew, grew);

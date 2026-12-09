@@ -20,6 +20,7 @@ hover-ground-east
 toggle
 resize
 pose
+keyframed
 camera-cast
 camera-shapes
 camera-fall
