@@ -34,6 +34,7 @@
 //! Compressed blocks are P2.5b1. The predicate is here so a rez, a selection
 //! or a name edit is already not cachable when that row reads it.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Five minutes, in `DateTime` ticks. The comparison is strict `>`.
@@ -46,6 +47,30 @@ pub(crate) fn utc_ticks() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     EPOCH_TICKS.saturating_add(i64::try_from(unix.as_nanos() / 100).unwrap_or(i64::MAX))
+}
+
+/// One region's cache clock: the ticks `HasGroupChanged` stamps and the ticks
+/// `IsViewerCachable` compares against, so both sides of the five-minute
+/// eligibility read the same value (Q387).
+///
+/// Production reads [`utc_ticks`]. A test pins ticks instead, which drives the
+/// age across the boundary without waiting five minutes.
+#[derive(Default)]
+pub(crate) struct Clock(AtomicI64);
+
+impl Clock {
+    /// The pinned ticks, or the real clock while nothing is pinned. Zero is
+    /// not a tick `DateTime.UtcNow` produces, so it is the sentinel.
+    pub(crate) fn now(&self) -> i64 {
+        let pinned = self.0.load(Ordering::Relaxed);
+        if pinned != 0 { pinned } else { utc_ticks() }
+    }
+
+    /// Pin the clock for a test. `0` restores the real one.
+    #[cfg(test)]
+    pub(crate) fn pin(&self, ticks: i64) {
+        self.0.store(ticks, Ordering::Relaxed);
+    }
 }
 
 /// The group facts `IsViewerCachable` reads.

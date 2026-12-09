@@ -222,11 +222,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
-    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
-        tracing::warn!(
-            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
-        );
-    }
     let terrain = load_terrain(&config).await?;
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when

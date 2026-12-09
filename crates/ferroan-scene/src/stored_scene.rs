@@ -650,6 +650,8 @@ pub(crate) struct StoredScene {
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
+    /// `DateTime.UtcNow` for `HasGroupChanged` and `IsViewerCachable`.
+    clock: viewer_cache::Clock,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -884,7 +886,21 @@ impl StoredScene {
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
+            clock: viewer_cache::Clock::default(),
         }
+    }
+
+    /// The ticks `IsViewerCachable` compares against and `HasGroupChanged`
+    /// stamps: one clock for both sides of the five-minute eligibility.
+    pub(crate) fn now_ticks(&self) -> i64 {
+        self.clock.now()
+    }
+
+    /// Pin the cache clock so a test drives the eligibility age across the
+    /// five-minute boundary. `0` reads the real clock again.
+    #[cfg(test)]
+    pub(crate) fn pin_clock_ticks(&self, ticks: i64) {
+        self.clock.pin(ticks);
     }
 
     /// `Scene.PhysicalPrims`, from `[Startup] physical_prim` (default true).
@@ -1333,9 +1349,9 @@ impl StoredScene {
         let window = self.persist_sample();
         let mut runtime = self.runtime();
         if temporary {
-            runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+            runtime.changed.insert(local_id, self.clock.now());
         } else {
-            Self::stamp_changed(&mut runtime, local_id, window);
+            self.stamp_changed(&mut runtime, local_id, window);
         }
         runtime.parts.insert(
             local_id,
@@ -1550,6 +1566,18 @@ impl StoredScene {
             .unwrap_or(0)
     }
 
+    /// Write `timeLastChanged` and nothing else: no revision, no dirty mark.
+    /// The oracle sets `SceneObjectGroup.timeLastChanged` by reflection to stand
+    /// on either side of the five-minute eligibility, and a replay of that
+    /// record needs the same write (Q387).
+    #[cfg(test)]
+    pub(crate) fn set_changed_ticks_for_test(&self, local_id: u32, ticks: i64) {
+        let Some(root) = self.root_local(local_id) else {
+            return;
+        };
+        self.runtime().changed.insert(root, ticks);
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn group_selected(&self, root: u32) -> bool {
         let runtime = self.runtime();
@@ -1576,8 +1604,8 @@ impl StoredScene {
 
     /// `HasGroupChanged`. The first dirty timestamp stays. Every later edit
     /// refreshes the minimum and maximum from the region at that edit.
-    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
-        let now = viewer_cache::utc_ticks();
+    fn stamp_changed(&self, runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
+        let now = self.clock.now();
         runtime.changed.insert(root, now);
         let first = runtime
             .windows
@@ -1618,7 +1646,7 @@ impl StoredScene {
                     prim.part.description = description;
                 }
             }
-            Self::stamp_changed(&mut runtime, root, window);
+            self.stamp_changed(&mut runtime, root, window);
             return true;
         }
         if !stored {
@@ -1633,7 +1661,7 @@ impl StoredScene {
                 slot.1 = Some(description);
             }
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
         true
     }
 
@@ -1771,7 +1799,7 @@ impl StoredScene {
                 }
             }
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
     }
 
     /// Texture, shape, extra parameters, click action or material.
@@ -1834,7 +1862,7 @@ impl StoredScene {
         if effect.child_shape && local_id != root {
             runtime.rezzed.insert(root, viewer_cache::utc_ticks());
         }
-        Self::stamp_changed(&mut runtime, root, window);
+        self.stamp_changed(&mut runtime, root, window);
         effect
     }
 
@@ -1906,7 +1934,7 @@ impl StoredScene {
             }
         }
         let window = self.persist_sample();
-        Self::stamp_changed(&mut self.runtime(), root, window);
+        self.stamp_changed(&mut self.runtime(), root, window);
         effect
     }
 

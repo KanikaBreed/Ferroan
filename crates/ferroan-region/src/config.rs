@@ -239,11 +239,14 @@ pub struct RegionConfig {
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
-    /// Applied when true and the viewer object cache is off.
+    /// Applied when true; the viewer object cache no longer turns it off
+    /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
+    /// (`LLClientView.cs` 5962–5967).
     pub objects_culling_by_distance: bool,
     /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent is true,
-    /// as `LLUDPServer` starts. While this is on, distance culling stays off
-    /// and startup warns when culling was requested. Re-entry probes are later.
+    /// as `LLUDPServer` starts. `HandlerRegionHandshakeReply` stores the
+    /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
+    /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
