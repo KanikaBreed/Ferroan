@@ -2584,8 +2584,13 @@ pub unsafe extern "C" fn ferroan_json_2_list(
     // is a one-item list of the source (docs/LIMITS.md,
     // `script.json-bytes`), so the source crosses the boundary as the
     // contract's answer whatever bound fires, and a refusal here would
-    // answer differently. The parse bound reports the crossing before any
-    // element is built.
+    // answer differently. A bound ahead of this copy would not bound the
+    // allocation either, because the answer *is* the document: this entry
+    // copies it into the element's string and into the strings block below
+    // and the shim copies it into the Lua string, while `transcode`
+    // allocates nothing for a valid-UTF-8 document, which passes through
+    // borrowed. The parse bound reports the crossing before any element is
+    // built.
     let text = match crate::json::transcode(json) {
         Ok(text) => text,
         Err(error) => {
