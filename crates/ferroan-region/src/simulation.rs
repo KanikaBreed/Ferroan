@@ -72,7 +72,7 @@
 // Scene.CheckLandPositionAccess admits a god or an estate manager before the
 // root-agent count. Those extra roots share region.root-bypass.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The simulation service calls made by C# Robust during a local grid login.
 //! The source hop's release DELETE is implemented. A child `CreateAgent` that

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Physics for Ferroan.
 //!
@@ -101,6 +101,8 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+#[cfg(test)]
+mod keyframed;
 mod live_flags;
 mod mesh;
 mod mesh_cache;

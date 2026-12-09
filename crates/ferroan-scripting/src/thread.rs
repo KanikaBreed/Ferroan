@@ -41,7 +41,7 @@
 // (SceneGraph.cs) at the same revision, under the OpenSimulator BSD notice
 // kept in src/stats.rs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The script thread.
 //!
@@ -109,18 +109,19 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
     SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
     MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
-    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
-    run_script_says,
+    RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script, run_script_says, run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceRun, run_conformance};
+use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -301,7 +302,15 @@ enum Command {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
     },
+    /// Run one LSL script with its snapshot globals written in. The source
+    /// and the encoded globals arrive together, after the queue accepts them.
+    Snapshot {
+        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    },
     Grow {
+        /// The grow request the boundary operation admits or refuses.
+        requested: u64,
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryGrow, ExecError>>,
     },
@@ -998,6 +1007,52 @@ impl ScriptThread {
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
+    /// Run one LSL script on this thread with its snapshot globals written in.
+    ///
+    /// The staged main initializes the globals, the shim writes each entry of
+    /// `blob` into the global it names, then `state_entry` runs and the say it
+    /// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+    /// Both lengths are checked before the buffers are copied onto that
+    /// thread, and the copies wait until the command queue accepts the request.
+    pub fn run_snapshot_script(
+        &self,
+        source: &[u8],
+        blob: &[u8],
+    ) -> Result<(HostSay, ThreadId), ExecError> {
+        let source_len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if source_len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                source_len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+        if blob_len > SNAPSHOT_BYTES {
+            refuse(
+                SCRIPT_SNAPSHOT_BYTES,
+                Kind::Hard,
+                SNAPSHOT_BYTES,
+                blob_len,
+                "script.snapshot",
+            );
+            return Err(ExecError::Snapshot);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::Snapshot {
+            body: body_rx,
+            reply: reply_tx,
+        })?;
+        body_tx
+            .send((source.to_vec(), blob.to_vec()))
+            .map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
     /// Run one default script on this thread and record every `ll.Say` line.
     ///
     /// Like [`Self::run_script`], but a say loop is not cut off at the first
@@ -1161,11 +1216,25 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread. The source is a fixture
-    /// measurement input from `fixtures/script-memory`, not external text;
-    /// see [`Self::submit_source`] for why a source cannot stall the thread.
-    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
-        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    /// Run the resize source on this thread for a grow request of `requested`
+    /// bytes.
+    ///
+    /// The request is refused here, before a slot is taken and before the
+    /// source is copied, when it is past [`MEMORY_LIMIT_BYTES`][crate::MEMORY_LIMIT_BYTES].
+    /// The request then rides on to the boundary operation, which refuses it
+    /// again before the native memory call, so the native call only ever runs
+    /// for an admitted request.
+    ///
+    /// The source is a fixture measurement input from `fixtures/script-memory`,
+    /// not external text; see [`Self::submit_source`] for why a source cannot
+    /// stall the thread.
+    pub fn memory_grow(&self, requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        admit_memory_grow(requested)?;
+        self.submit_source(source, move |source, reply| Command::Grow {
+            requested,
+            source,
+            reply,
+        })
     }
 
     /// Run the host-function source on this thread. The source is a fixture
@@ -1900,6 +1969,20 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
             }
+            Command::Snapshot { body, reply } => {
+                let id = std::thread::current().id();
+                let result = match body.recv() {
+                    Ok((source, blob)) => {
+                        let clock = RegionClock {
+                            sim_fps: account.region_fps(),
+                            time_dilation: account.region_time_dilation(),
+                        };
+                        run_snapshot_script(&source, &blob, clock).map(|say| (say, id))
+                    }
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
+            }
             Command::Rez {
                 id,
                 source,
@@ -1973,9 +2056,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
-            Command::Grow { source, reply } => {
+            Command::Grow {
+                requested,
+                source,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => memory_grow(&source),
+                    Ok(source) => memory_grow(requested, &source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -3145,7 +3232,11 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
+        // Admitted request; the overlong source is what the boundary refuses.
+        assert!(matches!(
+            worker.memory_grow(crate::MEMORY_LIMIT_BYTES, &huge),
+            Err(ExecError::Chunk)
+        ));
 
         drop(release_tx);
         assert!(
@@ -3171,6 +3262,37 @@ mod tests {
             }
             other => panic!("expected the engine refusal, got {other:?}"),
         }
+    }
+
+    /// Q255 first-pass review fix: the boundary operation enforces the
+    /// request itself. The public entry refuses an oversize request before a
+    /// slot or a copy, so this test puts the request on the command path
+    /// directly — the way [`Command::Grow`] carries it — and requires the
+    /// boundary operation to refuse it on the script thread, before the
+    /// native call. The `ExecError::Memory` variant is produced only by
+    /// `admit_memory_grow`, so if the boundary operation dropped its
+    /// admission check the pin's probe would run and reply `Ok`, failing
+    /// this test. The grow source is the pin's resize probe from
+    /// `fixtures/script-memory`, written by `tools/memory-oracle` at the pin;
+    /// the refusal itself is the boundary this row adds, with no C#
+    /// counterpart.
+    #[test]
+    fn the_boundary_operation_refuses_an_oversize_request_that_skipped_the_entry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        // Bypass `ScriptThread::memory_grow`'s entry refusal and send the
+        // oversize request the way the command path carries it.
+        let error = thread
+            .submit_source(grow_src, |source, reply| Command::Grow {
+                requested: u64::MAX,
+                source,
+                reply,
+            })
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The refusal happened on the script thread, at the boundary.
+        assert_eq!(thread.ran_on(), thread.id());
+        thread.stop().unwrap();
     }
 
     #[test]

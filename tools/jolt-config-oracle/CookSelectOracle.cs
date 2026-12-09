@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned CookMeshShape (JoltScene.cs 1282-1366) through CookPrimShape
 // (1203-1276) and records the backend calls. CookMeshShapeCore is 1546-1722.

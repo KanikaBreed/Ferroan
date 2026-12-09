@@ -29,7 +29,7 @@
 // This file is a clean rewrite for the MIT relicense (Q405) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! LLSD notation format (`application/llsd+notation`), as carried by the
 //! GLTF material override payload of `GenericStreamingMessage`.

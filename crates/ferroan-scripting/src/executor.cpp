@@ -1,10 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // C++ shim over Linden's Executor. This is the D13 exception in D123.
-// It is GPL-3.0-or-later and links the MIT engine. It does not go back
-// into that tree. The Rust crate calls only the functions in
-// ferroan_executor.h.
+// It is MIT, like the engine it links. The Rust crate calls only the
+// functions in ferroan_executor.h.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -44,6 +43,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using Luau::Executor::HandlerRunStatus;
@@ -61,7 +61,7 @@ using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
 // The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
+// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the trampolines
 // below call is in crates/ferroan-scripting/src/executor.rs, the D123
 // boundary that marshals the Lua values. The ids and the status codes match
 // the constants in that file.
@@ -1024,13 +1024,357 @@ void init_builtins() {
     });
 }
 
+// One parsed entry of the globals blob. The encoding and its bounds are
+// documented in src/snapshot.rs. The parser bounds every length while it
+// reads, and a list nests at most SNAPSHOT_DEPTH deep.
+constexpr size_t SNAPSHOT_DEPTH = 64;
+
+// Bytes one parse may charge its element and entry counts against. A parsed
+// value costs far more in memory than the blob bytes that name it — a null
+// list item is one blob byte and one ParsedValue of about 80 bytes — so the
+// one-byte-per-element count bound alone would let a blob at the
+// FERROAN_EXECUTOR_SNAPSHOT_BYTES cap drive several hundred megabytes of
+// allocation. Every count is charged against this budget before it is
+// allocated; the charge that would cross it refuses the parse. Keep this
+// equal to SNAPSHOT_PARSE_BUDGET in src/executor.rs.
+constexpr size_t SNAPSHOT_PARSE_BUDGET = 64 * 1024 * 1024;
+
+struct ParsedValue {
+    uint8_t kind = 0; // 0 null, 1 int, 2 float, 3 string, 4 vector, 5 rotation, 6 list
+    int32_t number = 0;
+    float parts[4] = {};
+    std::string text;
+    std::vector<ParsedValue> items;
+};
+
+struct ParsedGlobal {
+    std::string name;
+    ParsedValue value;
+};
+
+// The parse budget of one blob, threaded through the parse so nested lists
+// charge the same budget.
+struct SnapshotParse {
+    size_t budget = SNAPSHOT_PARSE_BUDGET;
+    bool crossed = false;
+    size_t crossed_charge = 0;
+    bool depth_crossed = false;
+    size_t crossed_depth = 0;
+
+    // Charge `count` values of `unit` bytes. The division keeps the product
+    // from overflowing on any target; the saturated charge is what the
+    // readout reports when the budget would have crossed.
+    bool charge(size_t count, size_t unit) {
+        if (count > budget / unit) {
+            crossed = true;
+            crossed_charge = count > SIZE_MAX / unit ? SIZE_MAX : count * unit;
+            return false;
+        }
+        budget -= count * unit;
+        return true;
+    }
+};
+
+// The blob is little-endian. Every read checks the bytes left, so a truncated
+// or over-long blob fails here instead of reading past its end.
+struct BlobCursor {
+    const uint8_t *data;
+    size_t len;
+    size_t at = 0;
+
+    bool take(size_t count, const uint8_t *&out) {
+        if (count > len - at) {
+            return false;
+        }
+        out = data + at;
+        at += count;
+        return true;
+    }
+
+    bool u8(uint8_t &out) {
+        const uint8_t *p = nullptr;
+        if (!take(1, p)) {
+            return false;
+        }
+        out = *p;
+        return true;
+    }
+
+    // The blob is little-endian. The bytes decide the value, not the host.
+    template <typename T> bool wide(T &out) {
+        const uint8_t *p = nullptr;
+        if (!take(sizeof(T), p)) {
+            return false;
+        }
+        uint64_t decoded = 0;
+        for (size_t i = 0; i < sizeof(T); i++) {
+            decoded |= static_cast<uint64_t>(p[i]) << (8 * i);
+        }
+        if constexpr (std::is_signed_v<T>) {
+            // The decode buffer is a uint32_t, so a signed read is at most
+            // 32 bits. The blob carries no wider signed field.
+            static_assert(sizeof(T) <= sizeof(uint32_t), "signed snapshot field is 32 bits");
+            uint32_t bits = static_cast<uint32_t>(decoded);
+            std::memcpy(&out, &bits, sizeof(out));
+        } else {
+            out = static_cast<T>(decoded);
+        }
+        return true;
+    }
+
+    bool text(size_t count, std::string &out) {
+        const uint8_t *p = nullptr;
+        if (!take(count, p)) {
+            return false;
+        }
+        out.assign(reinterpret_cast<const char *>(p), count);
+        return true;
+    }
+};
+
+bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth, SnapshotParse &parse) {
+    if (depth > SNAPSHOT_DEPTH) {
+        // The depth bound refused the blob. Record the depth it reached so
+        // the Rust side reports the bound on script.snapshot-depth; the
+        // refusal is a bound hit, not a malformed blob: the bytes that
+        // follow are well formed, only the nesting is past the bound.
+        parse.depth_crossed = true;
+        parse.crossed_depth = depth;
+        return false;
+    }
+    if (!cursor.u8(out.kind)) {
+        return false;
+    }
+    switch (out.kind) {
+    case 0:
+        return true;
+    case 1: {
+        int32_t number = 0;
+        if (!cursor.wide(number)) {
+            return false;
+        }
+        out.number = number;
+        return true;
+    }
+    case 2: {
+        uint32_t bits = 0;
+        if (!cursor.wide(bits)) {
+            return false;
+        }
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        out.parts[0] = value;
+        return true;
+    }
+    case 3: {
+        uint32_t len = 0;
+        if (!cursor.wide(len)) {
+            return false;
+        }
+        // The length field is already behind the cursor, so the bytes must
+        // fit what is left.
+        if (static_cast<uint64_t>(len) > cursor.len - cursor.at) {
+            return false;
+        }
+        return cursor.text(len, out.text);
+    }
+    case 4:
+    case 5: {
+        size_t parts = out.kind == 4 ? 3 : 4;
+        for (size_t i = 0; i < parts; i++) {
+            uint32_t bits = 0;
+            if (!cursor.wide(bits)) {
+                return false;
+            }
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            out.parts[i] = value;
+        }
+        return true;
+    }
+    case 6: {
+        uint32_t count = 0;
+        if (!cursor.wide(count)) {
+            return false;
+        }
+        // Every item is at least one byte, so the count cannot pass the end.
+        if (static_cast<uint64_t>(count) > cursor.len - cursor.at) {
+            return false;
+        }
+        // The items are charged against the parse budget before they are
+        // allocated: the count bound above is one byte per item, but every
+        // ParsedValue costs far more than the byte that named it.
+        if (!parse.charge(count, sizeof(ParsedValue))) {
+            return false;
+        }
+        out.items.resize(count);
+        for (uint32_t i = 0; i < count; i++) {
+            if (!parse_value(cursor, out.items[i], depth + 1, parse)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool parse_globals(
+    const uint8_t *blob, size_t blob_len, std::vector<ParsedGlobal> &out, SnapshotParse &parse) {
+    BlobCursor cursor {blob, blob_len};
+    uint32_t count = 0;
+    if (!cursor.wide(count)) {
+        return false;
+    }
+    // Every entry is at least three bytes: the name length, one name byte and
+    // one kind byte.
+    if (static_cast<uint64_t>(count) > (cursor.len - cursor.at) / 3) {
+        return false;
+    }
+    // The entries are charged against the parse budget before they are
+    // allocated, like the list items.
+    if (!parse.charge(count, sizeof(ParsedGlobal))) {
+        return false;
+    }
+    out.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        ParsedGlobal &global = out[i];
+        uint16_t name_len = 0;
+        if (!cursor.wide(name_len)) {
+            return false;
+        }
+        if (static_cast<uint64_t>(name_len) + 1 > cursor.len - cursor.at) {
+            return false;
+        }
+        if (!cursor.text(name_len, global.name)) {
+            return false;
+        }
+        // lua_setglobal takes a C string, so a name with an embedded NUL
+        // would silently write a different global than the one this entry
+        // names, and the script would read a stale or nil global with no
+        // error. Luau has no length-explicit setglobal; refuse the blob.
+        if (global.name.find('\0') != std::string::npos) {
+            return false;
+        }
+        if (!parse_value(cursor, global.value, 0, parse)) {
+            return false;
+        }
+    }
+    return cursor.at == cursor.len;
+}
+
+// Push one parsed value and leave it on top. The float, vector and rotation
+// parts are already narrowed to f32 by the Rust encoder, the way the compiled
+// code narrows a float global when the script assigns one.
+void push_parsed(lua_State *L, const ParsedValue &value) {
+    switch (value.kind) {
+    case 0:
+        lua_pushnil(L);
+        break;
+    case 1:
+        luaSL_pushinteger(L, value.number);
+        break;
+    case 2:
+        lua_pushnumber(L, static_cast<double>(value.parts[0]));
+        break;
+    case 3:
+        lua_pushlstring(L, value.text.data(), value.text.size());
+        break;
+    case 4:
+#if LUA_VECTOR_SIZE == 4
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2], 0.0f);
+#else
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2]);
+#endif
+        break;
+    case 5:
+        luaSL_pushquaternion(L, value.parts[0], value.parts[1], value.parts[2], value.parts[3]);
+        break;
+    default: {
+        // The table holds the parsed items, so SNAPSHOT_PARSE_BUDGET bounds
+        // its size the same way it bounds the parse that built them.
+        lua_createtable(L, static_cast<int>(value.items.size()), 0);
+        for (size_t i = 0; i < value.items.size(); i++) {
+            push_parsed(L, value.items[i]);
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+        break;
+    }
+    }
+}
+
+// Write every entry into its own global. This runs between handlers: the
+// staged main has finished and state_entry has not started, so no coroutine
+// is mid-instruction. The handler thread shares the instance's globals.
+//
+// A declared `key` global holds a UTAG_UUID userdata after the staged main:
+// the compiler initializes every key global by calling the `uuid` builtin on
+// its initializer, or on the type's default key when the declaration carries
+// none (`visit(LSLGlobalVariable)` LSLCompiler.cpp 509-535, `pushConstant`'s
+// LST_KEY arm 2018-2031 and the default key Tailslide/tailslide/builtins.cc
+// 49-66 at SLua a02d459a; the builtin is `lsl_key_ctor` llsl.cpp 102-122,
+// registered as `uuid` at 1780). The compiled code keeps treating the global
+// as a key: `if (k)` compiles to `lsl.is_key_truthy` (LSLCompiler.cpp
+// 924-930), which raises a type error on anything that is not UTAG_UUID
+// userdata (llsl.cpp 909-925), and `key == key` compares the interned
+// userdata (llsl.cpp `push_uuid_common` 1142-1188). The slot map cannot tell
+// a `key` from a `string` global — `iarStrings` holds both (Pin10
+// `XMRInstAbstract.cs` 52) — so the value the staged main left tells them
+// apart here: a string value loaded into such a global goes in as a key
+// userdata (`luaSL_pushuuidlstring`, llsl.h 100), keeping the declared type.
+//
+// A null value keeps the staged main's typed default. The pin's restore path
+// can leave null in a slot: `XMRInstCtor.cs` allocates the arrays
+// (`strings = new string[tmpVars.Count]` 863), restores without global
+// initialization (`doGblInit = false` 1105) and installs the decoded arrays
+// (1116), so a stream whose slots are null restores with null and the codec
+// decodes a null string element as `Value::Null` (`store_element`: null
+// becomes the default). The compiled code cannot read nil — `if (k)` raises
+// the type error above, and a concat or cast on a nil string ends the run —
+// so writing the nil would reproduce the failure this function's key path
+// fixes. The staged main already installed the declared type's LSL default
+// for every declared global (`getDefaultValue` LSLCompiler.cpp 530;
+// `init_default_values` builtins.cc 51-58: integer 0, float 0.0, string "",
+// key "" — the `uuid` builtin makes it the uncompressed empty-text key, not
+// NULL_KEY, per the comment at builtins.cc 54-55 — vector <0, 0, 0>,
+// quaternion <0, 0, 0, 1>), and the pin's own initialization path uses
+// those same defaults, so keeping the staged value is the closest typed
+// equivalent of the null the pin holds.
+int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char *err,
+                  size_t err_cap) {
+    lua_State *L = script.getInstanceState();
+    if (L == nullptr) {
+        write_cstr(err, err_cap, "instance state is missing");
+        return 1;
+    }
+    for (const ParsedGlobal &global : globals) {
+        if (global.value.kind == 0) {
+            continue; // the null keeps the staged main's typed default
+        }
+        if (global.value.kind == 3) {
+            lua_getglobal(L, global.name.c_str());
+            const bool key_global = lua_touserdatatagged(L, -1, UTAG_UUID) != nullptr;
+            lua_pop(L, 1);
+            if (key_global) {
+                luaSL_pushuuidlstring(L, global.value.text.data(), global.value.text.size());
+                lua_setglobal(L, global.name.c_str());
+                continue;
+            }
+        }
+        push_parsed(L, global.value);
+        lua_setglobal(L, global.name.c_str());
+    }
+    return 0;
+}
+
 // Runs one compiled asset through the steps both run entries take: the
 // environment, the image, the script, and the staged main plus `state_entry`
 // loop. `record` carries the owner and the sim FPS, and the list fields when
 // the caller set them. Returns 0 finished, 1 fault or unfinished (text in
 // `fault`), 2 the say-list cap stopped it.
-int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record, char *fault,
-              size_t fault_cap) {
+int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record,
+              const std::vector<ParsedGlobal> *globals, char *fault, size_t fault_cap) {
     Luau::BytecodeHeader header;
     size_t bytecode_start = 0;
     if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
@@ -1082,6 +1426,7 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     // refusal text are Ferroan's own bound, not the engine's: the harness's
     // resume loop is open-ended (for (;;) at CLI/src/Harness.cpp:98).
     RunResult result;
+    bool globals_written = false;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;
         if (!script->isHandlerActive()) {
@@ -1103,6 +1448,16 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
         }
         if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
             break;
+        }
+        // The staged main has just finished (no event was called and it
+        // returned Ok), so its global initializers have run. Write the
+        // snapshot globals once here, before state_entry reads them.
+        if (globals != nullptr && event == Luau::LSLEvent::None &&
+            result.status == HandlerRunStatus::Ok && !globals_written) {
+            globals_written = true;
+            if (write_globals(*script, *globals, fault, fault_cap) != 0) {
+                return 1;
+            }
         }
         if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
             break;
@@ -1149,12 +1504,13 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
 }
 
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
-                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
+                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len,
+                 const std::vector<ParsedGlobal> *globals, char *err,
                  size_t err_cap) {
     SayRecord record;
     record.sim_fps = sim_fps;
     record.time_dilation = time_dilation;
-    int status = run_asset(asset, asset_len, is_lsl, record, err, err_cap);
+    int status = run_asset(asset, asset_len, is_lsl, record, globals, err, err_cap);
     if (status != 0) {
         return 1;
     }
@@ -2131,11 +2487,93 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
                 return 1;
             }
             return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
-                                message_len, err, err_cap);
+                                message_len, nullptr, err, err_cap);
         }
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
-                            message_cap, message_len, err, err_cap);
+                            message_cap, message_len, nullptr, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
+                                                    float time_dilation, const uint8_t *blob,
+                                                    size_t blob_len, int32_t *channel,
+                                                    uint8_t *message, size_t message_cap,
+                                                    size_t *message_len, size_t *parse_observed,
+                                                    char *err, size_t err_cap) {
+    if (channel == nullptr || message_len == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    // The symmetric guard for the blob: a mismatched pair is refused here,
+    // so the parse condition below only checks the length. The Rust wrapper
+    // passes a slice's pointer and length together and cannot produce the
+    // mismatch; this is the C boundary's own contract, as `missing source`
+    // is for the source.
+    if (blob == nullptr && blob_len != 0) {
+        write_cstr(err, err_cap, "missing globals blob");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (blob_len > FERROAN_EXECUTOR_SNAPSHOT_BYTES) {
+        write_cstr(err, err_cap, "snapshot globals exceed the byte cap");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            return 1;
+        }
+        std::vector<ParsedGlobal> globals;
+        if (blob_len != 0) {
+            SnapshotParse parse;
+            if (!parse_globals(blob, blob_len, globals, parse)) {
+                if (parse.crossed) {
+                    // The element budget refused the parse. Return code 3
+                    // tells the Rust side to report the crossing charge
+                    // through ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_charge;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals exceed the element budget");
+                    return 3;
+                }
+                if (parse.depth_crossed) {
+                    // The depth bound refused the parse. Return code 4 tells
+                    // the Rust side to report the crossing depth through
+                    // ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_depth;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals nest deeper than 64 list levels");
+                    return 4;
+                }
+                write_cstr(err, err_cap, "snapshot globals blob is malformed");
+                return 1;
+            }
+        }
+        return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message,
+                            message_cap, message_len, globals.empty() ? nullptr : &globals, err,
+                            err_cap);
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;
@@ -2199,10 +2637,10 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
                 write_err(err, err_cap, asset.bytes, asset_len);
                 return 1;
             }
-            status = run_asset(asset.bytes, asset_len, true, record, fault, sizeof(fault));
+            status = run_asset(asset.bytes, asset_len, true, record, nullptr, fault, sizeof(fault));
         } else {
             std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
-            status = run_asset(asset.data(), asset.size(), false, record, fault, sizeof(fault));
+            status = run_asset(asset.data(), asset.size(), false, record, nullptr, fault, sizeof(fault));
         }
         if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
             return 2;
@@ -2885,7 +3323,7 @@ struct ConformanceRecord {
 // above the current limit, Script.cpp 1163-1172), so the raised limit is the
 // host-configured one: instantiateScript keeps whatever ScriptConfig carries,
 // and a first load keeps it. Measured on this host: slfunctions.lua, the
-// largest of the four, returns OK at 320 KiB and faults at 256 KiB, so 512
+// largest of the corpus, returns OK at 320 KiB and faults at 256 KiB, so 512
 // KiB is the next power of two above the peak with room over it. A script
 // past the limit faults, and the row sees the fault.
 const int kConformanceMemoryLimit = 512 * 1024;
