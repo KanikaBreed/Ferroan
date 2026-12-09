@@ -10069,8 +10069,7 @@ mod tests {
             let _ = walker_feed.take_avatar_packets(usize::MAX);
             let _ = left_feed.take_avatar_packets(usize::MAX);
             // Walk off the hidden parcel.
-            scene.presences.get_mut(&walker).unwrap().pose.position =
-                [128.0, 128.0, 25.0];
+            scene.presences.get_mut(&walker).unwrap().pose.position = [128.0, 128.0, 25.0];
             note_parcel_crossings(&mut scene);
             if god_walker {
                 // The god keeps the avatar it left: no kill reaches it, and
@@ -10086,10 +10085,7 @@ mod tests {
                 );
             } else {
                 // The plain walker loses the avatar it left, and sends none.
-                assert_eq!(
-                    packet_kinds(&walker_feed),
-                    [('K', u128::from(left_local))]
-                );
+                assert_eq!(packet_kinds(&walker_feed), [('K', u128::from(left_local))]);
                 assert!(packet_kinds(&left_feed).is_empty());
             }
         }
@@ -10128,10 +10124,7 @@ mod tests {
         // Walk onto the hidden parcel.
         scene.presences.get_mut(&walker).unwrap().pose.position = [10.0, 2.0, 25.0];
         note_parcel_crossings(&mut scene);
-        assert_eq!(
-            packet_kinds(&plain_feed),
-            [('K', u128::from(walker_local))]
-        );
+        assert_eq!(packet_kinds(&plain_feed), [('K', u128::from(walker_local))]);
         assert!(packet_kinds(&god_feed).is_empty());
         assert_eq!(
             packet_kinds(&walker_feed),
