@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // `double.ToString()` on .NET 10.0.14, en-US. The runtime source is not copied.
 // YEngine calls that method for a float token.

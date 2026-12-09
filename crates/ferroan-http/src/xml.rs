@@ -30,7 +30,7 @@
 // Element names use XmlConvert.EncodeLocalName / DecodeName. That .NET source
 // is not copied; the escapes are what those methods produce.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `ServerUtils.BuildXmlResponse` and `ParseXmlResponse`.
 //!

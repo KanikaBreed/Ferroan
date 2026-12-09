@@ -65,6 +65,6 @@ cargo test --workspace --locked
 
 ## Licence and attribution
 
-Ferroan is licensed under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE). Code ported from Tranquillity, OpenMetaverse or Aurora Viewer keeps the copyright and licence notices of the file it came from. [NOTICE.md](NOTICE.md) lists the sources and their licences.
+Ferroan is licensed under the MIT License; see [LICENSE](LICENSE). It was GPL-3.0-or-later until 9 December 2026 ([D162](docs/DECISIONS.md)). Code ported from Tranquillity, OpenMetaverse, Halcyon, Phlox or .NET keeps the copyright and licence notices of the file it came from. [Ferrobot](https://github.com/BlackBox-Roleplay-Systems/Ferrobot), a GPL test client, is run as a separate process and is not part of Ferroan. [NOTICE.md](NOTICE.md) lists the sources and their licences.
 
 This is an independent project. It is not an official OpenSimulator, Tranquillity or Linden Lab release. Second Life is a trademark of Linden Research, Inc.

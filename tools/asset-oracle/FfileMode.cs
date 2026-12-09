@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Reads and writes FSAssets files with the pin's HashToPath, HashToFile and
 // GetFsData. The connector is not constructed, so it does not open a database

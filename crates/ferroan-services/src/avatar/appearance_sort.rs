@@ -28,7 +28,7 @@
 // Ported from src/runtime/src/libraries/System.Private.CoreLib/src/System/Collections/Generic/ArraySortHelper.cs
 //   dotnet/dotnet @ 0427b9abbead3fa64c6655eb4290c537397131fa (.NET 10.0.14).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::AppearanceItem;
 

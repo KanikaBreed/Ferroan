@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // In-process Harness.Run for the pinned `drop` scenario, on the deterministic linux-x64 joltc
 // the pin records (origin Rebuilt, joltc 886e0886, Jolt e77f1755).
@@ -26,12 +26,20 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes keyframed.txt: repeated position sets moved over the covered
+// time of a substepping heartbeat, a heartbeat that takes no step, a jump, a
+// follow-band hold and a turn past the jump angle (KeyframedOracle.cs).
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
-// mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// mesh, and a two-hull linkset compound, and for each cell case the real
+// Build acceptance over the same rings (HullCellsOracle.cs).
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes prim-cells.txt: the hole two physical default-type prims
+// keep, the rays down them on the Static|Dynamic filter, the convex
+// contrast that fills the hole, and each actor's mass bits
+// (PrimCellsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -171,6 +179,7 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("keyframed").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
         manifest.Append("camera-fall").Append('\n');
@@ -180,6 +189,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("prim-cells").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -227,6 +237,9 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string keyframed = KeyframedText();
+        RejectMachinePaths(keyframed, reference);
+        File.WriteAllText(Path.Combine(directory, "keyframed.txt"), keyframed);
         string cameraCast = CameraCastText();
         RejectMachinePaths(cameraCast, reference);
         File.WriteAllText(Path.Combine(directory, "camera-cast.txt"), cameraCast);
@@ -254,6 +267,9 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string primCells = PrimCellsText();
+        RejectMachinePaths(primCells, reference);
+        File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
     }
 
 

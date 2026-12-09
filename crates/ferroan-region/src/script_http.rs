@@ -40,7 +40,7 @@
 //
 // The IPv4 parser remains available under the MIT license. The Tranquillity
 // port remains available under BSD-3-Clause. Both form part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause AND MIT
 
