@@ -2161,6 +2161,78 @@ async fn cross_refusals(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
         .expect("row");
     assert_eq!(read.data["InsigniaID"], "11111111111141118111111111111111");
 
+    // A *declared* `char(36)` key column that is not a `Guid`. The two rows
+    // above are `Data` columns, so this store answers their text; `GroupID` is
+    // a declared field and every id this store binds goes through
+    // `Uuid::to_string()`, so only a raw statement can put one there. The
+    // plugin's reader throws and loses the whole row set either way, and this
+    // store answers the zero id through `omv_uuid`, the parser the SQLite store
+    // uses, so the two Ferroan stores read the row alike. `declared_uuid` is the
+    // one function every declared id column of the eight tables goes through,
+    // so this case pins it for `RoleID`, `InviteID`, `NoticeID` and the rest
+    // too. `docs/found/Q33b.md` records the choice.
+    const BAD_ID: &str = "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz";
+    assert_eq!(BAD_ID.len(), 36, "a `char(36)` column holds 36 characters");
+    let url = std::env::var("FERROAN_MYSQL_URL").expect("the cross-read has a url");
+    let raw = Pool::connect_sqlx_url(&url)
+        .await
+        .expect("open a second pool for the raw row");
+    let mysql = raw.mysql().expect("a MySQL pool").clone();
+    sqlx::query(
+        "INSERT INTO `os_groups_groups` (`GroupID`, `Name`, `Charter`, `ShowInList`) \
+         VALUES (?, 'bad id row', 'c', 1)",
+    )
+    .bind(BAD_ID)
+    .execute(&mysql)
+    .await
+    .expect("insert the bad id");
+
+    let plugin = csharp_status(oracle, ado, "retrieve-groups", json!({"pattern": "bad id"}));
+    assert!(
+        !plugin.status.success(),
+        "the plugin read a declared char(36) that is not a Guid: {}",
+        plugin.stdout
+    );
+    assert!(
+        plugin
+            .stderr
+            .contains("Could not parse CHAR(36) value as Guid"),
+        "the bad declared id failed differently: {}",
+        scrub(&plugin.stderr)
+    );
+    let found = store
+        .retrieve_groups("bad id")
+        .await
+        .expect("the store read the bad id");
+    assert_eq!(
+        found.iter().map(|row| row.group_id).collect::<Vec<_>>(),
+        vec![Uuid::nil()],
+        "the bad declared id answered {found:?}"
+    );
+    // The zero id the store answered is not a handle on the row: addressing it
+    // finds nothing, so the fallback cannot turn an unreadable row into a
+    // group some other call then acts on.
+    assert!(
+        store
+            .retrieve_group(Uuid::nil())
+            .await
+            .expect("read the zero id")
+            .is_none(),
+        "the zero id addressed a row"
+    );
+
+    sqlx::query("DELETE FROM `os_groups_groups` WHERE `GroupID` = ?")
+        .bind(BAD_ID)
+        .execute(&mysql)
+        .await
+        .expect("delete the bad id");
+    let found = store
+        .retrieve_groups("bad id")
+        .await
+        .expect("read after the delete");
+    assert!(found.is_empty(), "the bad id row survived: {found:?}");
+    raw.close().await;
+
     // A four-byte character cannot reach a utf8mb3 column. The plugin swallows
     // MySQL's refusal and answers false; this store reports it.
     let wide = group(G4, "emoji \u{1F98A}", "1");
