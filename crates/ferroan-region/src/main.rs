@@ -396,9 +396,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the take queue was already taken");
             }
         }
-        // The rez worker (Q73). The frame holds the sender, so a missing
-        // worker fills the queue and then refuses with
-        // `region.inventory-rez-jobs`; only an inbox already taken logs.
+        // The rez worker (Q73). The frame holds the sender; the worker is the
+        // queue's one receiver. A closed queue — no rez worker holds the
+        // receiver, a missing inventory or asset URI, or an inbox already
+        // taken — is not the bound: the request drops with its own log line
+        // instead. Only a full queue reports `region.inventory-rez-jobs`
+        // (docs/LIMITS.md).
         // `BypassPermissions` is the module's `m_bypassPermissions`
         // (`PermissionsModule.cs` 158): true while server-side object
         // permissions are off, and true with no module at all, where
