@@ -338,7 +338,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q34b | P1.11b: MySQL profiles store with a two-way C# cross-read | READY after Q34a |
 | Q34c | P1.11c: PostgreSQL profiles store with a two-way C# cross-read | READY after Q34a |
 | Q34d | P1.11d: the JSON-RPC wire layer for profiles | READY after Q34a |
-| Q34e | P1.11e: profiles service and its eighteen methods | BLOCKED (waits for the manager's `ControlPlaneAccess` decision; then READY after Q34d) |
+| Q34e | P1.11e: profiles service and its eighteen methods | READY after Q34d |
 | Q34f | P1.11f: `live compare profiles` and `--rust profiles` | READY after Q34b, Q34c and Q34e |
 | Q35 | P1.12: estates and Experiences over Robust | IN PROGRESS (`feat/q35-estates-experiences`, issue #75) |
 | Q36 | P1.13: login | READY after Q35 |
