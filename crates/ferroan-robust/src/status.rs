@@ -26,7 +26,7 @@ use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
-    ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
+    ExperienceHttp, FriendsHttp, GridUserHttp, GroupsHttp, MuteListHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -82,6 +82,7 @@ pub struct Pools {
     mutelist: Option<MuteListHttp>,
     estate: Option<EstateHttp>,
     experience: Option<ExperienceHttp>,
+    groups: Option<GroupsHttp>,
 }
 
 impl Pools {
@@ -142,6 +143,11 @@ impl Pools {
 
     pub fn experience(mut self, http: ExperienceHttp) -> Self {
         self.experience = Some(http);
+        self
+    }
+
+    pub fn groups(mut self, http: GroupsHttp) -> Self {
+        self.groups = Some(http);
         self
     }
 }
@@ -227,6 +233,10 @@ impl RobustMeters {
                     .experience
                     .as_ref()
                     .map(ExperienceHttp::pool_occupancy),
+            ),
+            (
+                "groups",
+                self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -614,6 +624,10 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .experience
                 .as_ref()
                 .map(ExperienceHttp::pool_occupancy),
+        ),
+        (
+            "groups",
+            meters.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {

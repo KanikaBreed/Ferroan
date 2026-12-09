@@ -34,7 +34,11 @@
 //! present); the shipped grid ini lists neither. An estate database must
 //! already be an EstateStore: SQLite version 13, MySQL version 38, or
 //! PostgreSQL version 16. An Experience database must be MySQL Experience
-//! version 4, the only Experience store the pin has.
+//! version 4, the only Experience store the pin has. The Groups V2 connector
+//! serves `POST /groups` and is selected the way the estate and Experience
+//! connectors are; it opens a SQLite `os_groups_Store` (version 2) and the
+//! grid-user store its `[GridUserService]` section names. Its write methods are
+//! P1.10e and answer an unknown method until then.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -46,7 +50,7 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, GroupsHttp, MuteListHttp, PresenceHttp,
     authorization_router, listen_address, network_port, open_authorization,
 };
 
@@ -117,6 +121,7 @@ fn run() -> Result<(), String> {
         let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
+        let groups = GroupsHttp::selected(config, port).map_err(|error| error.to_string())?;
         if !presence
             && !assets
             && !accounts
@@ -130,11 +135,12 @@ fn run() -> Result<(), String> {
             && !mutelist
             && !estates
             && !experiences
+            && !groups
             && bakes.is_none()
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, FriendsService or MuteListService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, FriendsService or MuteListService section"
                     .to_string(),
             );
         }
@@ -268,6 +274,14 @@ fn run() -> Result<(), String> {
             pools = pools.experience(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: experience service on {listen}:{port}");
+        }
+        if groups {
+            let http = GroupsHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.groups(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: groups service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

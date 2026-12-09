@@ -350,6 +350,22 @@ pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
     None
 }
 
+/// The same acceptance as [`omv_uuid`], but a text it would answer as nil is an
+/// error. OpenMetaverse's `UUID(string)` constructor throws on one and
+/// `UUID.TryParse` answers nil; the store reads columns with the latter and the
+/// connector's handlers build ids with the former, so the service layer needs
+/// both. `GroupsServiceRobustConnector.cs` 309 is one of the throwing sites:
+/// its `Dispatch` catches the exception and answers the failure document.
+pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
+    let text = text.trim_matches(' ');
+    if matches!(text.len(), 32 | 36)
+        && let Ok(id) = Uuid::parse_str(text)
+    {
+        return Ok(id);
+    }
+    Err(())
+}
+
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a
 /// backslash, because `RetrieveGroups` escapes `LIKE` with `\` (80).
 pub fn escape_like(text: &str) -> String {

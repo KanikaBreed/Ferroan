@@ -54,7 +54,7 @@ pub use estate::EstateHttp;
 pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use griduser::GridUserHttp;
-pub use groups::{GroupData, GroupsStore};
+pub use groups::{GroupData, GroupsHttp, GroupsStore};
 pub use mutelist::MuteListHttp;
 pub use presence::PresenceHttp;
 

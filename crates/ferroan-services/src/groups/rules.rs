@@ -1,0 +1,238 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2026 Ferroan contributors
+//
+// Ported to Rust for Ferroan from
+//   Addons/OpenSim.Addons.Groups/Service/GroupRules.cs
+//   Addons/OpenSim.Addons.Groups/Service/GroupsService.cs (OwnerRoleOf, PowersOf)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The `GroupPowers` bit values are OpenMetaverse's, not the pin's source: they
+// are read out of the `UtopiaSkye.OpenMetaverse` 1.2.9 assembly that
+// Tranquillity ships (REFERENCES.md), and `MEMBER_VISIBLE` and
+// `GROUP_BAN_ACCESS` are the two the read paths name.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `GroupRules`: who a Groups V2 avatar believes, decided from three reads.
+//!
+//! `GroupRules.cs` 40-176 is the one place every permission the service checks
+//! comes from, so this port keeps it one place too. `GroupRules.For` reads the
+//! group, its roles and the roles the avatar holds; the read paths of this row
+//! need three of its answers — whether the group exists, whether the avatar may
+//! read the ban list, and the visible-role filter of `_GetGroupRoleMembers` and
+//! `GetGroupMembers`.
+
+use uuid::Uuid;
+
+use super::model::{GroupData, RoleData, RoleMembershipData};
+use super::store::{GroupsStore, StoreError};
+
+/// `GroupRules.AllPowers` (`GroupRules.cs` 42), the viewer's `GP_ALL_POWERS`.
+pub const ALL_POWERS: u64 = u64::MAX;
+
+/// OpenMetaverse `GroupPowers.MemberVisible`, bit 47: the role shows in a
+/// member list an outsider may read.
+pub const MEMBER_VISIBLE: u64 = 1 << 47;
+
+/// OpenMetaverse `GroupPowers.GroupBanAccess`, bit 51: "Manage ban list".
+pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
+
+/// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158): the group's own owners
+/// role, or nil when the row has none or its text is not an id.
+pub fn owner_role_of(group: Option<&GroupData>) -> Uuid {
+    group
+        .and_then(|data| data.data.get("OwnerRoleID"))
+        .and_then(|text| Uuid::parse_str(text).ok())
+        .unwrap_or(Uuid::nil())
+}
+
+/// `GroupRules.PowersOf` (`GroupRules.cs` 161-175): the abilities of the roles
+/// held. The owners role answers every bit whatever its stored mask, and a role
+/// whose id is not among `roles` contributes nothing.
+pub fn powers_of(held: &[RoleMembershipData], roles: &[RoleData], owner_role_id: Uuid) -> u64 {
+    let mut powers = 0u64;
+    for entry in held {
+        if !owner_role_id.is_nil() && entry.role_id == owner_role_id {
+            return ALL_POWERS;
+        }
+        if let Some(role) = roles.iter().find(|role| role.role_id == entry.role_id)
+            && let Some(text) = role.data.get("Powers")
+            && let Ok(value) = parse_u64(text)
+        {
+            powers |= value;
+        }
+    }
+    powers
+}
+
+/// `UInt64.Parse` of a stored powers mask, as `GroupRules.PowersOf` 171 calls
+/// it through `TryParse`: surrounding whitespace is allowed and a sign is not.
+fn parse_u64(text: &str) -> Result<u64, ()> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('+') || trimmed.starts_with('-') {
+        return Err(());
+    }
+    trimmed.parse::<u64>().map_err(|_| ())
+}
+
+/// The rules for one avatar in one group (`GroupRules.cs` 50-94), from the
+/// three reads `GroupRules.For` makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    exists: bool,
+    powers: u64,
+}
+
+impl Rules {
+    /// `GroupRules.For` (`GroupRules.cs` 60-68). A missing group gives an
+    /// avatar with no abilities; an empty agent id reads no roles.
+    pub async fn for_agent(
+        store: &GroupsStore,
+        group_id: Uuid,
+        agent_id: &str,
+    ) -> Result<Self, StoreError> {
+        let group = store.retrieve_group(group_id).await?;
+        let exists = group.is_some();
+        let owner_role_id = owner_role_of(group.as_ref());
+        let roles = store.retrieve_roles(group_id).await?;
+        let held = if agent_id.is_empty() {
+            Vec::new()
+        } else {
+            store.retrieve_member_roles(group_id, agent_id).await?
+        };
+        // `GroupRules.For` 67 keeps only the rows the store answered; the
+        // Ferroan store never answers a null row, so the two sets are equal.
+        let powers = if held.is_empty() {
+            0
+        } else {
+            powers_of(&held, &roles, owner_role_id)
+        };
+        Ok(Self { exists, powers })
+    }
+
+    /// `GroupRules.GroupExists` (`GroupRules.cs` 79).
+    pub fn group_exists(&self) -> bool {
+        self.exists
+    }
+
+    /// `GroupRules.Has` (`GroupRules.cs` 89): every bit of `power` is held.
+    pub fn has(&self, power: u64) -> bool {
+        self.powers & power == power
+    }
+
+    /// `GroupRules.CanManageBans` (`GroupRules.cs` 94), "Manage ban list".
+    pub fn can_manage_bans(&self) -> bool {
+        self.has(GROUP_BAN_ACCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pin's own `GroupPowers` values, read out of the shipped assembly.
+    #[test]
+    fn the_two_powers_the_reads_name_are_the_pins_bits() {
+        assert_eq!(MEMBER_VISIBLE, 140_737_488_355_328);
+        assert_eq!(GROUP_BAN_ACCESS, 2_251_799_813_685_248);
+        assert_eq!(ALL_POWERS, u64::MAX);
+    }
+
+    #[test]
+    fn owner_role_reads_the_groups_own_column() {
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("OwnerRoleID".to_string(), Uuid::from_u128(7).to_string());
+        let group = GroupData {
+            group_id: Uuid::from_u128(1),
+            data,
+        };
+        assert_eq!(owner_role_of(Some(&group)), Uuid::from_u128(7));
+        assert_eq!(owner_role_of(None), Uuid::nil());
+    }
+
+    /// `GroupRules.PowersOf` 168-169: the owners role answers every bit even
+    /// when its stored mask is zero, which is how `fixtures/group-memberships`
+    /// describes East's Owners role.
+    #[test]
+    fn the_owners_role_answers_every_bit_from_a_zero_mask() {
+        let owner = Uuid::from_u128(0x20);
+        let mut mask = std::collections::BTreeMap::new();
+        mask.insert("Powers".to_string(), "0".to_string());
+        let roles = vec![RoleData {
+            group_id: Uuid::nil(),
+            role_id: owner,
+            data: mask,
+        }];
+        let held = vec![RoleMembershipData {
+            group_id: Uuid::nil(),
+            role_id: owner,
+            principal_id: "a".to_string(),
+        }];
+        assert_eq!(powers_of(&held, &roles, owner), ALL_POWERS);
+    }
+
+    /// A role the group does not have contributes nothing, and a mask that is
+    /// not an unsigned integer contributes nothing rather than refusing.
+    #[test]
+    fn an_unknown_or_unparsable_mask_contributes_nothing() {
+        let mut bad = std::collections::BTreeMap::new();
+        bad.insert("Powers".to_string(), " 8 ".to_string());
+        let mut worse = std::collections::BTreeMap::new();
+        worse.insert("Powers".to_string(), "-1".to_string());
+        let roles = vec![
+            RoleData {
+                group_id: Uuid::nil(),
+                role_id: Uuid::from_u128(1),
+                data: bad,
+            },
+            RoleData {
+                group_id: Uuid::nil(),
+                role_id: Uuid::from_u128(2),
+                data: worse,
+            },
+        ];
+        let held = vec![
+            RoleMembershipData {
+                group_id: Uuid::nil(),
+                role_id: Uuid::from_u128(1),
+                principal_id: "a".to_string(),
+            },
+            RoleMembershipData {
+                group_id: Uuid::nil(),
+                role_id: Uuid::from_u128(2),
+                principal_id: "a".to_string(),
+            },
+            RoleMembershipData {
+                group_id: Uuid::nil(),
+                role_id: Uuid::from_u128(3),
+                principal_id: "a".to_string(),
+            },
+        ];
+        assert_eq!(powers_of(&held, &roles, Uuid::nil()), 8);
+        assert_eq!(parse_u64("+8"), Err(()));
+        assert_eq!(parse_u64("8\t"), Ok(8));
+    }
+}

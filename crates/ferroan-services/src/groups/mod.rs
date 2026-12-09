@@ -30,23 +30,47 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The Groups V2 stores: the port of `SQLiteGroupsData` (`store.rs`, Q33a)
-//! and of `PGSQLGroupsData` (`postgres.rs`, Q33c), the `IGroupsData` plugins
-//! a standalone runs with the local connector on each engine. No service
-//! rules and no HTTP live here yet; the stores, the pinned oracle and the
-//! two-way cross-reads are these rows (P1.10a, P1.10c). The MySQL store is
+//! The Groups V2 stores and the service reads over them.
+//!
+//! The stores are the ports of `SQLiteGroupsData` (`store.rs`, Q33a) and
+//! of `PGSQLGroupsData` (`postgres.rs`, Q33c), the `IGroupsData` plugins
+//! a standalone runs with the local connector on each engine. Each has
+//! the pinned oracle and a two-way cross-read. The MySQL store is
 //! P1.10b.
+//!
+//! The service reads, `GroupRules` and `POST /groups` are P1.10d (Q33d):
+//! `service.rs` follows `GroupsService`'s read half, `rules.rs` follows
+//! `GroupRules`, `wire.rs` follows `GroupsDataUtils`' record forms and
+//! `http.rs` follows `GroupsServiceRobustConnector`'s dispatcher and its
+//! nine read methods.
+//!
+//! The writes (`PUTGROUP`, `ADDAGENTTOGROUP`, `PUTROLE`, `BAN`, …) are
+//! P1.10e (Q33e) and are not here; until they land the dispatcher answers
+//! an unknown method for them, as it does for any method it does not
+//! know.
 
+mod http;
 mod model;
+mod open;
 mod postgres;
+mod rules;
+mod service;
 mod store;
 #[cfg(test)]
 mod tests;
+mod wire;
 
+pub use http::{GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
     omv_uuid, omv_uuid_parsed, search_pattern,
 };
+pub use open::{CONNECTOR, GroupsOpenError, SECTION};
 pub use postgres::PgGroupsStore;
+pub use rules::{ALL_POWERS, GROUP_BAN_ACCESS, MEMBER_VISIBLE, Rules, owner_role_of, powers_of};
+pub use service::{
+    BanRecord, FindHit, GroupRecord, GroupsError, GroupsService, MemberRecord, MembershipRecord,
+    NoticeInfo, NoticeRecord, REPLY_ROWS, RoleMemberRecord, RoleRecord,
+};
 pub use store::{GroupsStore, StoreError};
