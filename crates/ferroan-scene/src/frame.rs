@@ -11513,7 +11513,9 @@ mod tests {
     /// stays with its next-owner mask and its pending update alone — the
     /// narrowing lands on the live part only once the queue admits the job,
     /// as C# narrows inside the copy that always runs. C#'s deleter queue is
-    /// unbounded.
+    /// unbounded. Both refused calls are made: a TakeCopy, which has no kill
+    /// to precede, and a Take, whose kill block runs after the queue — the
+    /// path the guarantee names is the one that carries a kill.
     #[test]
     fn a_full_take_queue_refuses_before_any_kill() {
         let _limits = crate::parcels::limits_lock();
@@ -11541,11 +11543,6 @@ mod tests {
             .unwrap();
         let _ = frames(&frame);
         assert!(crate::parcels::limit_hits("region.take-jobs", "refuse") > before);
-        for _ in 0..TAKE_JOBS {
-            let job = inbox.try_recv().expect("a job rides out");
-            assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
-        }
-        assert!(inbox.try_recv().is_err());
         // The refusal stripped nothing: the mask is the fixture's, and the
         // pending update is the adjust's, at the CRC the adjust advanced.
         assert_eq!(
@@ -11555,13 +11552,43 @@ mod tests {
         assert_eq!(take_wire_crc(&frame, root), crc_before.wrapping_add(1));
         assert!(frame.objects.describe(root).is_some());
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        // The guarantee on the path a kill follows. The queue is still full —
+        // nothing has been taken out of it — so a Take refuses before the
+        // kill block after `try_send` runs: the root stays in the world, no
+        // viewer is told to kill it, and the bound reports again.
+        let hits = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            hits + 1
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, root), (0, 0));
+        }
+        // Neither refused call rode out; the sixteen fillers did.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("a job rides out");
+            assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        }
+        assert!(inbox.try_recv().is_err());
     }
 
     /// A closed take queue is not the bound: no copy worker holds the
     /// receiver (a missing service URI, or an inbox already taken), so no
     /// queue depth was measured. The job is dropped with its own log line
     /// instead of borrowing `region.take-jobs` and an invented observed
-    /// value; the adjust's full update still reached the viewers.
+    /// value; the adjust's full update still reached the viewers. Both
+    /// dropped calls are made: a TakeCopy and a Take, whose kill block runs
+    /// after the queue — the path the refusal-before-any-kill guarantee
+    /// names is the one that carries a kill.
     #[test]
     fn a_closed_take_queue_drops_the_job_without_borrowing_the_cap_id() {
         let _limits = crate::parcels::limits_lock();
@@ -11591,6 +11618,25 @@ mod tests {
         // kill helper drains the same queues, so it reads after this one.
         assert_eq!(full_flags(&feeds[0], owner).len(), 1);
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        // The Take path again: with no receiver to admit the job, the Take
+        // drops too — the root stays in the world, no viewer is told to kill
+        // it, and the closed queue still borrows no bound id.
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            before
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, root), (0, 0));
+        }
     }
 
     /// `AdjustChildPrimPermissions` on the take path (`SceneObjectGroup.cs`
