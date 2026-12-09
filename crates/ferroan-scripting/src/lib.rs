@@ -50,16 +50,18 @@
 //! `SendArrays` over the same two tables, without stack frames. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
-//! runs the default script on that thread, and [`ScriptThread::region_start`]
-//! opens one fresh region start of a loaded prim's LSL item there too and
-//! keeps that instance by item id, as the pin keeps its interpreter. The
-//! thread drives those sessions itself, as the pin's master scheduler loop
-//! does: a sleep parks the session on the thread's own sleep heap, unfinished
-//! work goes back on its own run queue, a parcel-paused session is never
-//! driven, every drive's says go to the session's [`RegionSink`] once, and
-//! [`ScriptThread::region_state`] reads the last drive's record. A
-//! command is refused once 64 are already waiting, and the source is copied
-//! only after the queue accepts it. An evaluation, the default script and a
+//! runs the default script on that thread, and
+//! [`ScriptThread::run_script_says`] runs it while recording every `ll.Say`
+//! line it makes, and [`ScriptThread::region_start`] opens one fresh region
+//! start of a loaded prim's LSL item there too and keeps that instance by
+//! item id, as the pin keeps its interpreter. The thread drives those
+//! sessions itself, as the pin's master scheduler loop does: a sleep parks
+//! the session on the thread's own sleep heap, unfinished work goes back on
+//! its own run queue, a parcel-paused session is never driven, every drive's
+//! says go to the session's [`RegionSink`] once, and
+//! [`ScriptThread::region_state`] reads the last drive's record. A command
+//! is refused once 64 are already waiting, and the source is copied only
+//! after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
@@ -81,6 +83,11 @@
 //! [`ScriptThread::rez_script`] times the default script's `state_entry` and
 //! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
 //! `ScriptMS` and `ScriptEps`.
+//! [`OsslGate`] reads the `[OSSL]` keys the way the pin's `OsslGate.cs`
+//! does: the master switch, the threat maximum, and the `Allow_` and
+//! `Creators_` lines. A denied call carries the pin's exact text; the `os*`
+//! bodies that throw it are later rows, and this row's [`NoWorld`] grants no
+//! role token.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -91,8 +98,10 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod functions;
 mod number;
 mod object;
+mod ossl_gate;
 mod permissions;
 mod slots;
 mod stats;
@@ -104,14 +113,18 @@ pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_
 #[cfg(feature = "conformance")]
 pub use executor::ConformanceRun;
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault,
+    MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, SAY_LIST_BYTES,
+    SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_source_len,
 };
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
+pub use ossl_gate::{
+    CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
+    OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
@@ -123,9 +136,9 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP, Schedule,
-    ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError,
-    Wake,
+    DEBUG_CHANNEL, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP,
+    Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

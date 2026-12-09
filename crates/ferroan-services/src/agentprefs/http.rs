@@ -71,6 +71,12 @@ impl AgentPreferencesHttp {
         self.service.pool_occupancy()
     }
 
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.service.closer()
+    }
+
     pub fn into_router(self) -> Router {
         Router::new()
             .route("/agentprefs", post(post_agentprefs))

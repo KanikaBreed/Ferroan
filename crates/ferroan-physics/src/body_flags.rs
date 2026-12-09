@@ -1809,6 +1809,11 @@ mod tests {
     #[test]
     fn resized_geometry_survives_recreation_and_children_retire_with_their_root() {
         let _owner = crate::thread::OwnerGuard::enter();
+        // The link cap at the end of this test reports `region.linkset-prims`,
+        // an id the shape store's bound test counts with equality assertions
+        // under the crate-wide lock; every test that counts a shared id runs
+        // under it.
+        let _guard = crate::terrain::test_refusal_lock();
         let mut owner = StepOwner::new([0., 0., -9.8], 0.02, 1. / 11., 6, 32);
         let body = PlacedBody {
             position: [0., 0., 100.],
