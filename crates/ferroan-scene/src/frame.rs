@@ -8052,6 +8052,71 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q77 review: a successful crossing must release the crossed linkset's
+    /// physics bodies too. C#'s silent `DeleteSceneObject`
+    /// (`EntityTransferModule.cs` 2978–2988 at Pin9) closes the group, and
+    /// the frame's answer path does the same: `end_crossing_left` drops the
+    /// group and marks its root physics-dirty, so the next sync sends the
+    /// removals and a camera ray on the worker no longer sees the prims —
+    /// the bodies must not keep colliding after the object left the region.
+    #[test]
+    fn a_successful_crossing_releases_the_crossed_bodies() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        // Down onto the box from above; the terrain at 25 m is out of reach.
+        let ray = || ferroan_physics::CameraRay {
+            origin: [128.5, 64.5, 46.0],
+            direction: [0.0, 0.0, -1.0],
+            length: 8.0,
+        };
+        let before = physics.camera_ray(ray());
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let before = before.try_recv().unwrap();
+        assert!(before.hit, "the placed box is not in the worker's scene");
+        assert_eq!(before.id, root);
+
+        // The crossing: the job rides to the frame's crossing queue, and the
+        // answer a `True` reply brings drops the group, as the worker's
+        // `finish_crossing` does in production.
+        scene.start_crossing(root, [264.0, 128.0, 40.0]);
+        assert!(scene.crossings.contains_key(&root));
+        scene.finish_crossing(root, true);
+        assert!(!scene.crossings.contains_key(&root));
+        // The next sync finds the dropped root physics-dirty with no prims
+        // left and sends the removals.
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(scene.objects.take_physics_dirty().is_empty());
+        assert!(!scene.physics_placed.contains_key(&root));
+        let after = physics.camera_ray(ray());
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let after = after.try_recv().unwrap();
+        assert!(
+            !after.hit,
+            "the crossed prims are still in the worker's scene"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
