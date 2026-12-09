@@ -12,6 +12,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using OpenMetaverse;
 using OpenSim.Data;
+using OpenSim.Data.MySQL;
 using OpenSim.Data.SQLite;
 using OpenSim.Framework;
 
@@ -27,6 +28,7 @@ if (args.Length != 1 || !IsOperation(args[0]))
     return 2;
 }
 
+string backend = Environment.GetEnvironmentVariable("FERROAN_INVENTORY_BACKEND") ?? "sqlite";
 string ado = Environment.GetEnvironmentVariable("FERROAN_INVENTORY_ADO") ?? "";
 if (ado.Length == 0)
 {
@@ -50,9 +52,7 @@ try
             Write(new JsonObject { ["asset_type"] = (int)AssetType.Gesture });
             break;
         default:
-            // SQLiteXInventoryData ignores its realm argument and names the two
-            // tables itself, so the value passed here only reads as the store.
-            IXInventoryData plugin = new SQLiteXInventoryData(ado, "XInventoryStore");
+            IXInventoryData plugin = Open(backend, ado);
             Write(Call(plugin, args[0], body));
             break;
     }
@@ -64,6 +64,19 @@ catch (Exception error)
 }
 
 return 0;
+
+/// The pin's own two inventory plugins, built the way `XInventoryService.cs`
+/// 99 builds them: with an empty realm. Both constructors ignore the realm and
+/// name `inventoryfolders` and `inventoryitems` themselves, and the MySQL
+/// folder handler runs the `InventoryStore` migration when it is built
+/// (`MySQLGenericTableHandler.cs` 70-81), so a MySQL database that has no
+/// inventory tables gets them there. PostgreSQL is P1.5c and not referenced.
+static IXInventoryData Open(string backend, string ado) => backend switch
+{
+    "sqlite" => new SQLiteXInventoryData(ado, "XInventoryStore"),
+    "mysql" => new MySQLXInventoryData(ado, string.Empty),
+    _ => throw new InvalidOperationException("backend must be sqlite or mysql"),
+};
 
 static bool IsOperation(string name)
 {
