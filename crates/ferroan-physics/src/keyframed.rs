@@ -592,3 +592,88 @@ fn a_body_created_kinematic_is_repositioned_and_starts_no_move() {
         "a heartbeat moved a body with no move to follow"
     );
 }
+
+#[test]
+fn a_set_inside_the_dynamic_window_repositions_the_body_and_begins_no_series() {
+    // `JoltPrim.cs` 1059–1061 sends a set on a prim whose body is not kinematic to
+    // `WatchesMoves && NoteMoveSet`, and `WatchesMoves`
+    // (`JoltPrim.Kinematic.cs` 225) is false for a physical prim, so the set falls
+    // through to `RepositionBody()` (1100–1127), which sets the body's transform at
+    // once. A series kept across the toggle must not turn that set into a waiting
+    // pose on a body no heartbeat steps, and must not begin a second series; the
+    // recording does not reach this branch, because no run sets a prim inside the
+    // window (`docs/found/Q130.md`).
+    let worker = platform();
+    let mut actor = [128.0f32, 128.0, f32::from_bits(header_bits("platform_pz"))];
+    for _ in 0..6 {
+        actor[0] += 0.25;
+        assert!(
+            worker
+                .edit_body(0, BodyEdit::Position(actor))
+                .unwrap()
+                .applied,
+            "the set was refused"
+        );
+        worker.heartbeat(1.0 / 11.0).unwrap();
+        if waiting(&worker) {
+            break;
+        }
+    }
+    assert!(waiting(&worker), "no series began");
+
+    // Physical: the body is recreated dynamic and the series is kept with it.
+    assert!(
+        worker
+            .edit_body(0, BodyEdit::Physical(true))
+            .unwrap()
+            .applied,
+        "the toggle was refused"
+    );
+    let turned: StepView = worker.placed_views().unwrap()[0];
+    assert_eq!(turned.motion, BodyMotion::Dynamic);
+    worker.heartbeat(1.0 / 11.0).unwrap();
+    let falling: StepView = worker.placed_views().unwrap()[0];
+
+    // The set inside the window: moved to the pose at once, on the same handle.
+    let target = [
+        falling.position[0] + 0.25,
+        falling.position[1],
+        falling.position[2],
+    ];
+    assert!(
+        worker
+            .edit_body(0, BodyEdit::Position(target))
+            .unwrap()
+            .applied,
+        "the set was refused"
+    );
+    let posed: StepView = worker.placed_views().unwrap()[0];
+    assert_eq!(
+        posed.id, falling.id,
+        "a set inside the window remade the body"
+    );
+    assert_eq!(
+        posed.position, target,
+        "the set was not repositioned at once"
+    );
+    assert_eq!(
+        posed.actor_position, target,
+        "the actor did not take the pose"
+    );
+
+    // Toggled back, the series is still there: a kinematic body of its own.
+    assert!(
+        worker
+            .edit_body(0, BodyEdit::Physical(false))
+            .unwrap()
+            .applied,
+        "the toggle back was refused"
+    );
+    let back: StepView = worker.placed_views().unwrap()[0];
+    assert_eq!(
+        back.motion,
+        BodyMotion::Kinematic,
+        "the series did not survive the toggle"
+    );
+    assert_ne!(back.id, posed.id, "the toggle back did not remake the body");
+}
