@@ -2089,6 +2089,50 @@ mod tests {
         assert_eq!(mode(&server), StaffPermissions::NoModule);
     }
 
+    /// Whether a copy widens the item's permissions to its next owner is the
+    /// region's `PropagatePermissions()` answer. With no permissions module no
+    /// handler answers and the region propagates (`Scene.Permissions.cs`
+    /// 236–248); `PermissionsModule` answers false while server-side object
+    /// permissions are off (159, 684–690) and otherwise reads the
+    /// `propagate_permissions` key, whose code default is true (159).
+    #[test]
+    fn the_propagate_answer_follows_the_module_and_the_key() {
+        let propagate = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .propagate_permissions
+        };
+        // A value that is neither true nor false is an error, not a default.
+        let mut broken = server();
+        broken.set("Permissions", "propagate_permissions", "perhaps");
+        assert!(RegionConfig::from_configs(&broken, &regions()).is_err());
+        let mut server = server();
+        // No key anywhere: the code default is true.
+        assert!(propagate(&server));
+        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
+        // value: it falls through as `GetConfigVarFromSections` does.
+        server.set("Permissions", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "propagate_permissions", "");
+        server.set("Startup", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Startup", "propagate_permissions", "true");
+        assert!(propagate(&server));
+        // Server-side object permissions off: the module answers false whatever
+        // the key says.
+        server.set("Permissions", "propagate_permissions", "true");
+        server.set("Startup", "serverside_object_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "serverside_object_permissions", "true");
+        assert!(propagate(&server));
+        // No permissions module: no handler answers, and the region propagates
+        // whatever the key says.
+        server.set("Permissions", "propagate_permissions", "false");
+        server.set("Permissions", "serverside_object_permissions", "unused");
+        server.set("Startup", "permissionmodules", "PrimLimitsModule");
+        assert!(propagate(&server));
+    }
+
     #[test]
     fn secure_permissions_loading_names_the_first_missing_module() {
         let mut server = server();
