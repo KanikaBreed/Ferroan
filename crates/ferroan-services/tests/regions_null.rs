@@ -12,6 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ferroan_services::regions::RegionStoreError;
@@ -30,6 +31,62 @@ async fn three_null_providers_match_the_pin10_sequence() {
         "the fixture is recorded at Pin10"
     );
 
+    // The revision is not the only thing that binds this file to the pin. An
+    // emptied or truncated `steps` array would replay nothing and still pass, so
+    // the shape the oracle writes is asserted before any step is: the count
+    // docs/found/Q29a.md reports, the three instances it builds, and every
+    // operation the row's behaviors are told apart by.
+    let steps = fixture["steps"].as_array().unwrap();
+    assert_eq!(
+        steps.len(),
+        43,
+        "docs/found/Q29a.md reports 43 recorded steps"
+    );
+    let instances: BTreeSet<u64> = steps
+        .iter()
+        .map(|step| step["instance"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        instances,
+        BTreeSet::from([0, 1, 2]),
+        "the recording covers the static-instance row and both default instances"
+    );
+    assert!(
+        steps
+            .iter()
+            .all(|step| step["op"].as_str().is_some_and(|op| !op.is_empty())),
+        "every step names one operation"
+    );
+    let ops: BTreeSet<&str> = steps
+        .iter()
+        .filter_map(|step| step["op"].as_str())
+        .collect();
+    for wanted in [
+        "store",
+        "store-long",
+        "store-percent",
+        "store-noflags",
+        "get-id",
+        "get-specific-folded",
+        "get-name-folded",
+        "get-name-percent",
+        "get-name-escaped",
+        "get-at-inside",
+        "get-at-outside",
+        "get-range-hit",
+        "get-range-miss",
+        "delete-hit",
+        "delete-miss",
+        "default-regions",
+        "online-regions",
+        "online-regions-without-cell",
+    ] {
+        assert!(
+            ops.contains(wanted),
+            "the recording lost every {wanted} step, so it no longer tells that behavior apart"
+        );
+    }
+
     // The oracle builds the "!static" instance first and the two default ones
     // after its first call, so no process Instance exists when the first step
     // runs. A later instance changes nothing: the first default one owns the
@@ -39,7 +96,7 @@ async fn three_null_providers_match_the_pin10_sequence() {
     // it, and the Null provider keeps that same object.
     let mut held: Vec<Option<Arc<RegionData>>> = vec![None];
 
-    for (index, step) in fixture["steps"].as_array().unwrap().iter().enumerate() {
+    for (index, step) in steps.iter().enumerate() {
         let wanted = step["instance"].as_u64().unwrap() as usize;
         while stores.len() <= wanted {
             stores.push(NullRegionData::shared());
