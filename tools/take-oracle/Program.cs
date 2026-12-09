@@ -496,10 +496,18 @@ static class Program
     /// The CRC pins: `Helpers.InventoryCRC` over all-zero ids with the call
     /// site's constants (`LLClientView.cs` 2869, 2909–2915: creation date
     /// 1000, sale type 0, sale price 100, flags 1, the full permission mask
-    /// four times), and the pinned library's own `UUID.CRC()` word sum for
-    /// every fixture uuid a reply can carry. Ferroan's replay compares its
-    /// port against both; addition is the only combination the wire CRC makes,
-    /// and Ferroan's unit test pins the wrapping.
+    /// four times), the same sum with each of the call's six uuid arguments
+    /// set to a distinct non-zero fixture uuid on its own, that sum with all
+    /// six set at once, and the pinned library's own `UUID.CRC()` word sum for
+    /// every fixture uuid a reply can carry. The pinned library has one
+    /// sixteen-parameter overload and exactly six `UUID` parameters —
+    /// `assetID`, `groupID`, `ownerID`, `creatorID`, `itemID`, `folderID`,
+    /// with the sale price the `int` between `groupID` and `ownerID` — so the
+    /// per-argument sums are what make a dropped, duplicated or mis-assigned
+    /// uuid term fail the replay instead of adding zero at the all-zero pin.
+    /// Ferroan's replay compares its port against all of them; addition is the
+    /// only combination the wire CRC makes, and Ferroan's unit test pins the
+    /// wrapping.
     /// </summary>
     static object DescribeCrc()
     {
@@ -520,25 +528,45 @@ static class Program
             TaskItemId,
             GroupId,
         ];
+
+        // `SendInventoryItemCreateUpdate`'s own call with only its six uuid
+        // arguments varying. The other ten stay fixed in every sum below: the
+        // call site's eight literals, and the two type bytes every recorded
+        // item shares (Object).
+        uint Crc(UUID assetID, UUID groupID, UUID ownerID, UUID creatorID,
+                 UUID itemID, UUID folderID) => Helpers.InventoryCRC(
+            1000,
+            0,
+            (sbyte)InventoryType.Object,
+            (sbyte)AssetType.Object,
+            assetID,
+            groupID,
+            100,
+            ownerID,
+            creatorID,
+            itemID,
+            folderID,
+            full,
+            1,
+            full,
+            full,
+            full);
+
         return new
         {
-            zeroIds = Helpers.InventoryCRC(
-                1000,
-                0,
-                (sbyte)InventoryType.Object,
-                (sbyte)AssetType.Object,
-                zero,
-                zero,
-                100,
-                zero,
-                zero,
-                zero,
-                zero,
-                full,
-                1,
-                full,
-                full,
-                full),
+            zeroIds = Crc(zero, zero, zero, zero, zero, zero),
+            // One uuid argument at a time, each a distinct non-zero fixture
+            // uuid, so the six terms cannot hide behind one another.
+            byArgument = new[]
+            {
+                new { argument = "assetID", id = Taker.ToString(), crc = Crc(Taker, zero, zero, zero, zero, zero) },
+                new { argument = "groupID", id = GroupId.ToString(), crc = Crc(zero, GroupId, zero, zero, zero, zero) },
+                new { argument = "ownerID", id = Other.ToString(), crc = Crc(zero, zero, Other, zero, zero, zero) },
+                new { argument = "creatorID", id = CreatorA.ToString(), crc = Crc(zero, zero, zero, CreatorA, zero, zero) },
+                new { argument = "itemID", id = TaskItemId.ToString(), crc = Crc(zero, zero, zero, zero, TaskItemId, zero) },
+                new { argument = "folderID", id = TrashFolderId.ToString(), crc = Crc(zero, zero, zero, zero, zero, TrashFolderId) },
+            },
+            allDistinct = Crc(Taker, GroupId, Other, CreatorA, TaskItemId, TrashFolderId),
             uuids = ids.Select(id => new { id = id.ToString(), crc = id.CRC() }).ToArray(),
         };
     }

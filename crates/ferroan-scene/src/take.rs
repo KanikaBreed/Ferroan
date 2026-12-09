@@ -882,14 +882,30 @@ mod tests {
     }
 
     // The CRC pins: the library's `Helpers.InventoryCRC` sum over all-zero ids
-    // with the call site's constants, and every fixture uuid's `UUID.CRC()`.
-    // The per-case item and asset ids are random, so a per-case CRC literal is
-    // not storable; the formula is what the fixture pins.
+    // with the call site's constants, the same sum with each of the call's six
+    // uuid arguments set to a distinct non-zero fixture uuid on its own, that
+    // sum with all six at once, and every fixture uuid's `UUID.CRC()`. The
+    // per-case item and asset ids are random, so a per-case CRC literal is not
+    // storable; the formula is what the fixture pins. The per-argument sums
+    // matter on their own: at the all-zero pin a dropped or duplicated uuid
+    // term adds zero and nothing notices.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct FixtureCrc {
         zero_ids: u32,
+        by_argument: Vec<FixtureArgumentCrc>,
+        all_distinct: u32,
         uuids: Vec<FixtureUuidCrc>,
+    }
+
+    /// One uuid argument of the pinned sixteen-parameter `InventoryCRC`
+    /// overload, recorded by the C# parameter's own name.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureArgumentCrc {
+        argument: String,
+        id: String,
+        crc: u32,
     }
 
     #[derive(Deserialize)]
@@ -1172,11 +1188,14 @@ mod tests {
 
     /// The fixture's `crc` block: the pinned library's own sums —
     /// `Helpers.InventoryCRC` over all-zero ids with the
-    /// `SendInventoryItemCreateUpdate` call site's constants, and every
-    /// fixture uuid's `UUID.CRC()`. The per-case sums are not storable (the
-    /// item and asset ids are random version-4 ids), so these two halves are
-    /// what the replay recomputes from: Ferroan's `uuid_crc` word reading
-    /// and `inventory_crc`'s constants must reproduce them exactly.
+    /// `SendInventoryItemCreateUpdate` call site's constants, the same sum
+    /// with each of its six uuid arguments set to a distinct non-zero fixture
+    /// uuid on its own and with all six at once, and every fixture uuid's
+    /// `UUID.CRC()`. The per-case sums are not storable (the item and asset
+    /// ids are random version-4 ids), so these are what the replay recomputes
+    /// from: Ferroan's `uuid_crc` word reading and `inventory_crc`'s term set
+    /// must reproduce all of them exactly, each uuid parameter carrying its
+    /// own term.
     #[test]
     fn the_recorded_crc_sums_pin_the_wire_crc_reading() {
         let fixture: TakeFixture =
@@ -1205,6 +1224,75 @@ mod tests {
             ),
             fixture.crc.zero_ids,
             "the zero-ids CRC sum"
+        );
+        // One uuid argument at a time, each a distinct non-zero fixture uuid,
+        // keyed by the C# parameter's own name. The all-zero sum above cannot
+        // tell a term the port drops, duplicates or gives to the wrong
+        // parameter: every uuid term contributes nothing to it. Naming the
+        // parameter each sum varies is what pins all six.
+        assert_eq!(
+            fixture.crc.by_argument.len(),
+            6,
+            "the call's six uuid arguments"
+        );
+        let recorded = |argument: &str| -> Uuid {
+            let pinned = fixture
+                .crc
+                .by_argument
+                .iter()
+                .find(|pinned| pinned.argument == argument)
+                .unwrap_or_else(|| panic!("{argument}: the fixture records no sum for it"));
+            let id = fixture_uuid(&pinned.id);
+            let (asset, group, owner, creator, item, folder) = match argument {
+                "assetID" => (id, zero, zero, zero, zero, zero),
+                "groupID" => (zero, id, zero, zero, zero, zero),
+                "ownerID" => (zero, zero, id, zero, zero, zero),
+                "creatorID" => (zero, zero, zero, id, zero, zero),
+                "itemID" => (zero, zero, zero, zero, id, zero),
+                "folderID" => (zero, zero, zero, zero, zero, id),
+                other => panic!("{other}: not one of the call's six uuid arguments"),
+            };
+            assert_eq!(
+                crate::create_update::inventory_crc(
+                    INV_TYPE_OBJECT as i8,
+                    ASSET_TYPE_OBJECT as i8,
+                    asset,
+                    group,
+                    owner,
+                    creator,
+                    item,
+                    folder,
+                ),
+                pinned.crc,
+                "{argument}: the CRC with that one uuid argument"
+            );
+            id
+        };
+        let (asset_id, group_id, owner_id, creator_id, item_id, folder_id) = (
+            recorded("assetID"),
+            recorded("groupID"),
+            recorded("ownerID"),
+            recorded("creatorID"),
+            recorded("itemID"),
+            recorded("folderID"),
+        );
+        // All six at once. The wire CRC is a pure sum, so this also pins that
+        // no term depends on another argument. The sum is symmetric in the six
+        // ids, so which item field feeds which parameter cannot move it — in
+        // C# either — and no recording of this field can pin that.
+        assert_eq!(
+            crate::create_update::inventory_crc(
+                INV_TYPE_OBJECT as i8,
+                ASSET_TYPE_OBJECT as i8,
+                asset_id,
+                group_id,
+                owner_id,
+                creator_id,
+                item_id,
+                folder_id,
+            ),
+            fixture.crc.all_distinct,
+            "the CRC over six distinct uuid arguments"
         );
     }
 

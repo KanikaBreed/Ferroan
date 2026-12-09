@@ -60,8 +60,11 @@
 //! runs on the sum reads the first group big-endian, the second and third
 //! groups pair-swapped little-endian, and the last two plain little-endian,
 //! over the string-order bytes the `uuid` crate returns. The take oracle
-//! records the pinned library's own sums — its `InventoryCRC` over zero ids
-//! and every fixture uuid's `UUID.CRC()` — so the replay pins this reading.
+//! records the pinned library's own sums — its `InventoryCRC` over zero ids,
+//! over each of the call's six uuid arguments set on its own, over all six at
+//! once, and every fixture uuid's `UUID.CRC()` — so the replay pins this
+//! reading and the term set with it. The sum is symmetric in the six ids, so
+//! which item field feeds which parameter cannot move the wire CRC.
 //!
 //! The packet is reliable and zero-coded (`UpdateCreateInventoryItemPacket`'s
 //! constructor sets both; the template says the same). C# writes it on the
@@ -186,10 +189,19 @@ pub fn create_update_packet(
 /// vary with the item; the masks, the flags, the creation date, the sale type
 /// and the sale price are the call site's constants. Every addition wraps, as
 /// C# `uint` addition does. The take oracle's replay compares it against the
-/// fixture's recorded zero-ids sum.
-// The C# signature takes sixteen arguments; the port keeps the six ids and
-// the two type bytes and fixes the call site's ten constants, which still
-// leaves eight parameters.
+/// fixture's recorded sums: the zero-ids one, one with each uuid argument set
+/// on its own, and one with all six at once.
+// The pinned library's single overload takes sixteen arguments, six of them
+// `UUID` — `assetID`, `groupID`, `ownerID`, `creatorID`, `itemID`, `folderID`,
+// the sale price being the `int` between `groupID` and `ownerID` — and none of
+// them optional. The port keeps the six ids and the two type bytes and fixes
+// the call site's eight constants: the creation date 1000, the sale type 0,
+// the sale price 100, the flags 1 and the full permission mask four times. Six
+// plus two plus eight is sixteen, and eight parameters remain. The sale type's
+// `(uint)saleType * 0x07073096` term is zero at this call site, so it is not
+// carried. The sum is symmetric in the six ids, so which item field feeds
+// which argument cannot move the wire CRC; what the per-argument sums pin is
+// the term set — a term dropped, added twice, or not a uuid sum at all.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn inventory_crc(
     inv_type: i8,
