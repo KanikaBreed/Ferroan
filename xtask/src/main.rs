@@ -58,6 +58,10 @@
 //! `session-zone` checks MySQL and PostgreSQL session zones against Pin8 on
 //! throwaway servers.
 //!
+//! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
+//! inventory store read each other's `inventoryfolders` and `inventoryitems`
+//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -99,6 +103,12 @@
 //! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
 //! fixture. Neither starts the live harness, and neither is part of
 //! `cargo xtask check`.
+//!
+//! `script-engine generate` rebuilds the `ResolveScriptEngine` routing oracle
+//! at the pin and writes `fixtures/script-engine`. `script-engine verify`
+//! diffs that fixture. It compiles the pinned `ScriptCompileTarget.cs` flag
+//! decode and mirrors `Scene.ResolveScriptEngine`. Neither starts a region, and
+//! neither is part of `cargo xtask check`.
 //!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
@@ -162,6 +172,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
@@ -235,6 +246,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
        cargo xtask viewer-cache verify
+       cargo xtask script-engine generate
+       cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -252,6 +265,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs cross
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
+       cargo xtask friends service-generate|service-verify
+       cargo xtask mutelist service-generate|service-verify
+       cargo xtask inventory cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -485,6 +501,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/viewer-cache"),
             "verify",
         ),
+        ["script-engine", "generate"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "generate",
+        ),
+        ["script-engine", "verify"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "verify",
+        ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
@@ -523,6 +551,11 @@ fn main() -> ExitCode {
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["friends", "service-generate"] => friends_oracle::friends_service(true),
+        ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
+        ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
+        ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -936,6 +969,7 @@ mod tests {
         let help = ferroan_bot::register::live_run_help();
         let expected = concat!(
             "       cargo xtask live run object-cross grid --physics basicphysics\n",
+            "       cargo xtask live run object-cross grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",

@@ -263,13 +263,17 @@ mod tests {
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let service = include_str!("../../../fixtures/script-oracle/service.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{service}"
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{service}"
                 )
                 .as_bytes()
             ),
@@ -404,13 +408,17 @@ mod tests {
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let service = include_str!("../../../fixtures/script-oracle/service.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{service}"
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{service}"
                 )
                 .as_bytes()
             ),
@@ -608,13 +616,17 @@ mod tests {
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let text = include_str!("../../../fixtures/script-oracle/service.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/service.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{text}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{text}"
                 )
                 .as_bytes()
             ),

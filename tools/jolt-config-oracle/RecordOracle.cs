@@ -50,6 +50,12 @@
 // It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
 // JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
 // (CutRayOracle.cs).
+// It also writes convex.txt: one explicit convex hull of a physical cut-box
+// part of shape type CONVEX, its non-zero mass and its rest through sleep
+// (ConvexOracle.cs).
+// It also writes materials.txt: the four live setters on one rate-0 scene,
+// the preset tables and the guards' refusals, and the sleep-and-wake cases
+// (MaterialsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -203,6 +209,9 @@ static partial class RecordOracle
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
+        manifest.Append("convex").Append('\n');
+        manifest.Append("materials").Append('\n');
+        manifest.Append("landing-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -292,6 +301,15 @@ static partial class RecordOracle
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
+        string convex = ConvexText();
+        RejectMachinePaths(convex, reference);
+        File.WriteAllText(Path.Combine(directory, "convex.txt"), convex);
+        string materials = MaterialsText();
+        RejectMachinePaths(materials, reference);
+        File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string landingRay = LandingRayText();
+        RejectMachinePaths(landingRay, reference);
+        File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
     }
 
 

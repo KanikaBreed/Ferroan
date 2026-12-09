@@ -254,6 +254,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             frame,
             assets.as_ref(),
             scripts_disabled,
+            &config.script_engines,
             &mut chat,
         )
         .await;
@@ -335,6 +336,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut cross_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -393,6 +395,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the take queue was already taken");
+            }
+        }
+        // The object crossing worker (Q77). A missing worker leaves the
+        // channel closed, so a crossing keeps its object.
+        match (
+            frame.cross_inbox(),
+            ferroan_region::simulation_client::SimulationClient::new(),
+        ) {
+            (Some(inbox), Ok(client)) => {
+                cross_drive = Some(ferroan_region::object_cross::spawn(
+                    inbox,
+                    Arc::clone(frame),
+                    ferroan_region::object_cross::CrossContext::new(&config, client),
+                ));
+            }
+            (None, _) => tracing::warn!("ferroan-region: the crossing queue was already taken"),
+            (_, Err(error)) => {
+                tracing::warn!("ferroan-region: objects will not cross: {error}");
             }
         }
         let caps_out = caps.clone();
@@ -517,6 +537,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = cross_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -598,6 +622,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // The copy worker goes with it: a copy in flight is abandoned the way the
     // pin's worker thread dies with the process.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // A crossing still being posted dies here with its worker: the task is
+    // cancelled before it answers, so the frame never hears and the object
+    // stays, as the pin's crossing thread dies with the process.
+    if let Some(task) = cross_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -4089,9 +4120,14 @@ mod tests {
         // `ScriptEps` is `Math.Round(events * updateTimeFactor)`: one event in
         // a three-second interval rounds to 0, two round to 1.
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let routing = ferroan_scene::RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+        };
         for id in [1, 2] {
             let said = frame
-                .rez_script(id, lsl, true)
+                .rez_script(id, lsl, true, routing.clone())
                 .unwrap()
                 .wait()
                 .await

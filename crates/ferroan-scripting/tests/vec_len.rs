@@ -24,8 +24,18 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -208,12 +218,15 @@ fn the_vec_cases_match_the_phlox_recording() {
     let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let text = include_str!("../../../fixtures/script-oracle/vec.txt");
+    let json = include_str!("../../../fixtures/script-oracle/json.txt");
+    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
     let service = include_str!("../../../fixtures/script-oracle/service.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}{service}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}{json}{json_get}{json_list}{service}"
             )
             .as_bytes()
         ),
@@ -348,6 +361,7 @@ fn a_region_start_sees_the_phlox_vec_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
