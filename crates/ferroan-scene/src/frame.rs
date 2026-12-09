@@ -661,6 +661,10 @@ enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<Presence>>,
     },
+    ViewerGod {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<bool>>,
+    },
     Motion {
         agent: Uuid,
         reply: oneshot::Sender<Option<Motion>>,
@@ -2329,6 +2333,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `ScenePresence.IsViewerUIGod` as the attach path stored it on the
+    /// viewer's link; the frame's hide checks read the same flag
+    /// (`viewer_is_god`). `None` when no viewer carries that agent. This
+    /// does not take an inbound slot.
+    pub fn viewer_god(&self, agent: Uuid) -> Result<Pending<Option<bool>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ViewerGod { agent, reply })?;
+        Ok(answer)
+    }
+
     pub fn frames(&self) -> Result<Pending<u64>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::Frames { reply })?;
@@ -2644,6 +2658,14 @@ fn answer(
         }
         Request::Read { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.pose));
+        }
+        Request::ViewerGod { agent, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.viewer_god),
+            );
         }
         Request::Motion { agent, reply } => {
             let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
