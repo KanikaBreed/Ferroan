@@ -816,9 +816,10 @@ impl Physics {
     /// `delink` on a welded part (`JoltPrim.cs` 2001–2020): it takes its own
     /// body where its root has carried it, at the root's velocity plus the
     /// cross of the root's spin and its offset from the root, and with the
-    /// root's spin. The root's compound is released at the next heartbeat.
-    /// False for a part that is not welded, and for one the body table will not
-    /// admit.
+    /// root's spin. The root's compound is released at the next heartbeat. A
+    /// part whose `link` the drain has not run yet cancels the pending link
+    /// instead and keeps the body it has (2003–2016). False for a part that is
+    /// not welded and not pending, and for one the body table will not admit.
     pub fn delink_scene_prim(&self, local: u32) -> Result<bool, NativeError> {
         self.with_scene(move |scene| Ok(scene.delink_prim(local)))
     }

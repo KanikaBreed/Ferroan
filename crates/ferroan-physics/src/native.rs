@@ -2597,11 +2597,41 @@ impl RegionScene {
     /// the next drain releases its compound, and the part's new body is asleep
     /// until the drain after that (`RegisterPendingActivation`, 632–640).
     ///
-    /// False for a part that is not a welded child, for a root that is gone,
-    /// for a carry that is not a number, and for one the body table will not
-    /// admit: the part stays welded and nothing is rebuilt, where Pin9 would
-    /// leave it body-less.
+    /// A child the drain has not welded yet cancels its pending link instead,
+    /// as `delink` does in Pin9 for a part with `_linkRoot != null &&
+    /// !_welded` (2003–2016): `_linkRoot` is cleared, `UnlinkChild` takes the
+    /// part off `_linkChildren` and marks the root again (2044–2055), and the
+    /// part keeps the body, pose and velocity it has, so the next rebuild
+    /// leaves it the part with a body of its own it never stopped being.
+    ///
+    /// False for a part that is neither a welded child nor a pending one. The
+    /// welded path refuses more: a root that is gone, a carry that is not a
+    /// number, and a body the table will not admit — there the part stays
+    /// welded and nothing is rebuilt, where Pin9 would leave it body-less.
     pub(crate) fn delink_prim(&mut self, local: u32) -> bool {
+        // The pending child: `link` only recorded the membership and marked
+        // the root, and the weld waits for the drain. Pin9's `delink` cancels
+        // it there too (2003–2016): the part leaves the root's pending weld
+        // list, its `link_root` goes back to itself, and the root stays
+        // marked, as `UnlinkChild`'s `MarkLinksetDirty` leaves it, so the next
+        // drain rebuilds the root without the part. No body is read or made
+        // here, so this needs no `system_lock`.
+        if !self.linked_to.contains_key(&local) {
+            let Some(root) = self.prims.get(&local).map(|held| held.link_root) else {
+                return false;
+            };
+            if root == local {
+                return false;
+            }
+            if let Some(entry) = self.dirty_links.iter_mut().find(|entry| entry.root == root) {
+                entry.weld.retain(|welded| *welded != local);
+            }
+            if let Some(held) = self.prims.get_mut(&local) {
+                held.link_root = local;
+            }
+            self.note(format!("Delink pending child={local:X} root={root:X}"));
+            return true;
+        }
         // Held across the whole call, not only the body create: `current_part`
         // reads the root's body below, under the invariant `prim_state` and
         // `rebuild` hold it under, and the read must not race a step.
@@ -10453,5 +10483,73 @@ mod tests {
             (counts.bodies - 1, counts.shapes + 1),
             "{counts:?} then {after:?}"
         );
+    }
+
+    /// The delink between the `link` and the drain cancels it, as Pin9's
+    /// `delink` cancels a part with `_linkRoot != null && !_welded`
+    /// (`JoltPrim.cs` 2003–2016): `_linkRoot` is cleared, `UnlinkChild` takes
+    /// the part off `_linkChildren` and marks the root again (2044–2055), and
+    /// the part keeps the body, pose and velocity it has. The root stays
+    /// marked, so the next drain rebuilds it without the part, and the part
+    /// goes on with its own body. Where the drain had nothing to cancel, the
+    /// pending weld list would have welded the part anyway.
+    #[test]
+    fn a_delink_before_the_drain_cancels_the_link() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxBodies = 64\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let part = |local: u32, at: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![part(840, 128.0), part(841, 130.0)])
+                .expect("sync"),
+            2
+        );
+        let counts = physics.scene_counts().expect("counts");
+        let read = |local: u32| {
+            physics
+                .scene_prim_state(local)
+                .expect("read")
+                .expect("the part is in the scene")
+        };
+        let before = (read(840), read(841));
+        assert!(physics.link_scene_prim(841, 840).expect("link"));
+        // The delink lands between the link and the drain.
+        assert!(physics.delink_scene_prim(841).expect("delink"));
+        // Nothing moved: the part keeps the body it has and the root is not
+        // welded, exactly as before the link.
+        assert_eq!((read(840), read(841)), before);
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        // The root stayed marked, so its rebuild ran — with no child to weld,
+        // it is the lone body it always was.
+        let child = read(841);
+        assert!(child.body && !child.welded, "{child:?}");
+        assert!((child.body_mass - 10.0).abs() < 1e-3, "{child:?}");
+        let root = read(840);
+        assert!(root.body && !root.welded, "{root:?}");
+        assert!((root.body_mass - 10.0).abs() < 1e-3, "{root:?}");
+        assert_eq!(physics.scene_counts().expect("counts"), counts);
     }
 }
