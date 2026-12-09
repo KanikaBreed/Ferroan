@@ -59,7 +59,7 @@ use ferroan_client::{
     SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
-use ferroan_region::config::{RegionConfig, RegionConfigError};
+use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::inventory::InventoryClient;
@@ -335,6 +335,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
     let mut take_drive = None;
+    let mut rez_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -393,6 +394,48 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the take queue was already taken");
+            }
+        }
+        // The rez worker (Q73). The frame holds the sender, so a missing
+        // worker fills the queue and then refuses with
+        // `region.inventory-rez-jobs`; only an inbox already taken logs.
+        // `BypassPermissions` is the module's `m_bypassPermissions`
+        // (`PermissionsModule.cs` 158): true while server-side object
+        // permissions are off, and true with no module at all, where
+        // `Scene.Permissions.BypassPermissions` finds no handler and answers
+        // true (`Scene.Permissions.cs` 221–233).
+        match frame.inventory_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        rez_drive = Some(ferroan_region::rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                            assets,
+                            fetch.library().clone(),
+                            config.propagate_permissions,
+                            bypass,
+                            config.name.clone(),
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: inventory rezzes will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the rez queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -517,6 +560,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -596,8 +643,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
     }
     // The copy worker goes with it: a copy in flight is abandoned the way the
-    // pin's worker thread dies with the process.
+    // pin's worker thread dies with the process. The rez worker too.
     if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = rez_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1350,6 +1401,18 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             local_ids,
         } => queued(frame.derez_take(agent, take_copy, destination_id, local_ids)),
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
+        SceneCall::RezObject(rez) => queued(frame.rez_object(
+            ferroan_scene::inventory_rez::RezObjectRequest {
+                agent,
+                item_id: rez.item_id,
+                group: rez.group,
+                ray_start: rez.ray_start,
+                ray_end: rez.ray_end,
+                ray_target: rez.ray_target,
+                ray_end_is_intersection: rez.ray_end_is_intersection,
+                rez_selected: rez.rez_selected,
+            },
+        )),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
@@ -2175,6 +2238,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::Alert(text) => {
                     out.push(ferroan_client::AvatarPacket::Alert(
                         ferroan_client::alert_message(&text),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::AgentAlert(text) => {
+                    out.push(ferroan_client::AvatarPacket::AgentAlert(
+                        ferroan_client::agent_alert_message(self.viewer, &text),
                     ));
                 }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {

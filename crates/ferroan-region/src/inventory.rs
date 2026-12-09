@@ -27,6 +27,8 @@
 //   Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs
 //   Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
+// and, for GetItem and DeleteItems (Q73), re-read at
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -187,6 +189,26 @@ impl InventoryClient {
         Ok(Some(slots))
     }
 
+    /// `GetItem` (`XInventoryServicesConnector.cs` 536–560): one item of the
+    /// principal. `Ok(None)` is the service answering null, a refusal or an
+    /// exception the connector catches; `Err` is a transport failure the
+    /// caller treats the same way, as the pin's caught exception does.
+    pub async fn get_item(
+        &self,
+        principal: Uuid,
+        id: Uuid,
+    ) -> Result<Option<InvItem>, InventoryError> {
+        let body = format!("METHOD=GETITEM&ID={id}&PRINCIPAL={principal}");
+        let reply = self.post_raw(&body).await?;
+        if !check_return(&reply) {
+            return Ok(None);
+        }
+        Ok(match reply.get("item") {
+            Some(Field::Map(map)) => Some(build_item(map)),
+            _ => None,
+        })
+    }
+
     pub async fn folder(
         &self,
         principal: Uuid,
@@ -265,6 +287,23 @@ impl InventoryClient {
         put("Flags", item.flags.to_string());
         put("CreationDate", item.creation_date.to_string());
         put("ExperienceID", Uuid::nil().to_string());
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw(&body).await?;
+        Ok(check_return(&reply))
+    }
+
+    /// `DeleteItems` (`XInventoryServicesConnector.cs` 516–534): the ids are
+    /// a list, which `ServerUtils.BuildQueryString` encodes as repeated
+    /// `ITEMS[]=` pairs. The answer is the service's `RESULT`; the pin's rez
+    /// ignores it, and its only caller here logs a refusal.
+    pub async fn delete_items(&self, principal: Uuid, ids: &[Uuid]) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("DELETEITEMS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "ITEMS".to_owned(),
+            Field::List(ids.iter().map(Uuid::to_string).collect()),
+        );
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
         let reply = self.post_raw(&body).await?;
         Ok(check_return(&reply))

@@ -199,6 +199,14 @@ impl FetchCaps {
         }
     }
 
+    /// The in-process library, for the rez worker's `LibraryService.GetItem`
+    /// fallback (Q73): `InventoryAccessModule.RezObject` asks the library
+    /// when the user inventory has no such item
+    /// (`InventoryAccessModule.cs` 908–914 at Pin10).
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
     /// Register uploader paths on the agent that asked for them.
     pub fn bind_uploader_routes(&self, routes: UploaderRoutes) {
         let _ = self.routes.set(routes);
