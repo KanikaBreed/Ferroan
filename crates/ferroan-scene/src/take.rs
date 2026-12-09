@@ -48,7 +48,7 @@
 //! `CoalesceMultipleObjectsToInventory` true, the shipped default; the region
 //! does not read that key). Each bundle becomes one [`TakeBundle`]: the item
 //! permissions from `AddPermissions` (665–712), the destination folder from
-//! `CreateItemForObject` (786–888), and the asset and item fields from
+//! `CreateItemForObject` (722–889), and the asset and item fields from
 //! `CopyBundleToInventory` (569–615). The task serializes the snapshots,
 //! stores the asset, adds the item over HTTP and posts the
 //! `UpdateCreateInventoryItem` reply the copy ends with (623–640, Q213).
@@ -198,7 +198,7 @@ pub struct TakeBundle {
     /// The bundle owner (`g.OwnerID`): the asset's creator
     /// (`CreateAsset(..., objlist[0].OwnerID.ToString())`, 605–609).
     pub asset_creator: Uuid,
-    /// The item's `Owner` (`CreateItemForObject` 786–800): the taker for a
+    /// The item's `Owner` (`CreateItemForObject` 731–767, 884): the taker for a
     /// Take or TakeCopy; for a Delete the object owner, or the last owner
     /// when the object is group-owned (`RootPart.OwnerID.Equals(RootPart.
     /// GroupID)` sends `LastOwnerID` instead). The folder lookup and the
@@ -314,7 +314,7 @@ pub fn plan_bundles(
         let Some(root) = take_root(&refs) else {
             continue;
         };
-        // `CreateItemForObject` 786–800: a group-owned object (`RootPart.
+        // `CreateItemForObject` 731–767: a group-owned object (`RootPart.
         // OwnerID.Equals(RootPart.GroupID)`, both readings of a zero pair
         // included, as the pin reads it) sends its copy to the last owner;
         // every other action's item belongs to the taker.
@@ -465,7 +465,7 @@ pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: b
     }
 }
 
-/// `CreateItemForObject`'s folder decision for the three actions (786–867),
+/// `CreateItemForObject`'s folder decision for the three actions (785–867),
 /// with Ferroan's `FromFolderID` always zero: no region path rezzes an object
 /// from an inventory item yet (P2.8e, Q73), so the "put it back where it came
 /// from" branch at 839–866 cannot fire. A take-copy always overrides the
@@ -1466,7 +1466,7 @@ mod tests {
                 } else {
                     assert_eq!(fixture_uuid(&item.folder), wanted, "{name}: item folder");
                 }
-                // `CreateItemForObject`'s `Owner = userID` (786–800): the
+                // `CreateItemForObject`'s `Owner = userID` (731–767, 884): the
                 // taker for a take, the object owner or the last owner for a
                 // delete.
                 assert_eq!(
@@ -1567,7 +1567,7 @@ mod tests {
 
     /// The folder types C# asked for, read back from the recording. Every code
     /// is one Ferroan resolves, and the counts follow the paths through
-    /// `CreateItemForObject` (786–877): the zero-destination block (813–834)
+    /// `CreateItemForObject` (785–877): the zero-destination block (813–834)
     /// asks Object for another's group and LostAndFound for the taker's own,
     /// the unconditional TakeCopy override (837–838) asks Object once more, an
     /// explicit folder asks nothing, a refused add repeats the type lookup

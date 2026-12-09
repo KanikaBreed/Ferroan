@@ -256,7 +256,7 @@ async fn copy_bundle(
         flags: bundle.flags,
         creator_id: bundle.root.creator_id.clone(),
         creator_data: bundle.root.creator_data.clone(),
-        // `CreateItemForObject`'s `Owner = userID` (786–800, 878–884): the
+        // `CreateItemForObject`'s `Owner = userID` (731–767, 879–886): the
         // taker for a take, the object owner or last owner for a delete.
         owner: bundle.item_owner,
         group_id: Uuid::nil(),
