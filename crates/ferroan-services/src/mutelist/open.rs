@@ -109,8 +109,13 @@ impl MuteListHttp {
         let backend = backend(&provider)?;
         let connection = connection_string(config)
             .ok_or(MuteListError::Config("No ConnectionString configured"))?;
-        let pool = Pool::open(backend, &connection, &[STORE]).await?;
+        // The shard setting is read before the pool opens: a `Pool` has no
+        // `Drop` and `close()` is the only deterministic end of its
+        // connections, so an error returned after `Pool::open` would drop the
+        // pool with connections and pool tasks still alive. `MuteListStore::new`
+        // takes the pool as it is, so nothing else fallible follows the open.
         let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
+        let pool = Pool::open(backend, &connection, &[STORE]).await?;
         Ok(Self::new(
             MuteListService::new(MuteListStore::new(pool), clock),
             reject_shard_header,

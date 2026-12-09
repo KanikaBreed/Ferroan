@@ -94,9 +94,18 @@ impl FriendsHttp {
             .or_else(|| nonempty(config, "DatabaseService", "ConnectionString"))
             .ok_or(FriendsError::Config("No ConnectionString configured"))?;
         let realm = nonempty(config, SECTION, "Realm").unwrap_or(DEFAULT_REALM);
+        // Every fallible read runs before the pool opens. A `Pool` has no
+        // `Drop`, and `close()` is the only deterministic end of its
+        // connections, so an error returned after `Pool::open` would drop the
+        // pool with connections and pool tasks still alive. The realm is
+        // checked here the way `FriendsStore::new` checks it, and the shard
+        // setting is read here, so nothing fallible follows the open.
+        if !crate::sql_ident(realm) {
+            return Err(FriendsError::Store(super::store::StoreError::Realm));
+        }
+        let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
         let pool = Pool::open(backend, connection, &[STORE]).await?;
         let store = FriendsStore::new(pool, realm)?;
-        let reject_shard_header = !config_bool_either(config, "AllowllHTTPRequestIn", false)?;
         Ok(Self::new(FriendsService::new(store), reject_shard_header))
     }
 }
