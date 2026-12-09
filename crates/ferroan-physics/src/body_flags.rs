@@ -1949,6 +1949,41 @@ mod tests {
         check(&owner, "releasedWhileStatic");
     }
 
+    /// `JoltPrim.Velocity` (1571–1592) caches the value on the actor whatever the
+    /// body's kind, and `CreateBodyInternal` (573) hands that cache to the next
+    /// body it makes, so a prim carrying a velocity when it is made physical gives
+    /// the dynamic body that velocity. Nothing recorded shows it: every beat of the
+    /// keyframed physical window has `vx`/`vy` `00000000`, and the spin the
+    /// `body-flags.txt` phases carry is what `live_flags.rs` compares.
+    #[test]
+    fn a_toggle_gives_the_next_body_the_velocity_the_actor_carries() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new([0., 0., -9.8], 0.0, 1. / 11., 6, 32);
+        owner
+            .insert(PlacedBody {
+                position: [128., 128., 25.],
+                half: [1.; 3],
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        // A static body, so the cache is the only thing the value lands in.
+        owner.set_linear_velocity(0, [1.5, 0., -0.25]);
+        assert!(owner.set_physical(0, true).applied);
+        let view = owner.views()[0];
+        assert_eq!(view.motion, BodyMotion::Dynamic);
+        assert_eq!(
+            view.velocity,
+            [1.5, 0., -0.25],
+            "the body came without the velocity the actor carries"
+        );
+    }
+
     #[test]
     fn resized_geometry_survives_recreation_and_children_retire_with_their_root() {
         let _owner = crate::thread::OwnerGuard::enter();
