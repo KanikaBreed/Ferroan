@@ -132,6 +132,11 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+    /// `SendAgentAlertMessage` to the receiving viewer (P3.61, Q181): the
+    /// dialog body the region task carries. `LLClientView.SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3243) stamps the viewer's own agent id and
+    /// prepends the "/" when the circuit builds the packet.
+    AgentAlert(String),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
 }

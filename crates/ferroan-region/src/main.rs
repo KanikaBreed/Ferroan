@@ -2208,6 +2208,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::alert_message(&text),
                     ));
                 }
+                // `SendAgentAlertMessage` (P3.61, Q181): the viewer's own
+                // agent id, the "/" the method prepends, the task category.
+                ferroan_scene::AvatarPacket::AgentAlert(text) => {
+                    out.push(ferroan_client::AvatarPacket::AgentAlert(
+                        ferroan_client::agent_alert(self.viewer, &text, false),
+                    ));
+                }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
@@ -6465,6 +6472,39 @@ mod tests {
         assert_eq!(
             packets_for(other),
             (vec![(stand.animation, 1), (held.animation, 9)], Vec::new())
+        );
+    }
+
+    /// P3.61 (Q181): the feed's `SendAgentAlertMessage` turn — the viewer's
+    /// own agent id, the "/" the method prepends (`LLClientView.cs` 3237),
+    /// not modal, and the dialog body the frame carried.
+    #[test]
+    fn the_scene_feed_stamps_the_agent_alert_with_the_viewer_and_the_slash() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let viewer = Uuid::from_u128(98);
+        let feed = frame.new_feed();
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::AgentAlert(
+            "Object was too complex to be made physical: (4 of 3 convex hulls)".to_owned(),
+        ));
+        let scene_feed = SceneFeed {
+            viewer,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::AgentAlert(alert) = &packets[0] else {
+            panic!("an AgentAlertMessage");
+        };
+        assert_eq!(alert.agent_data.agent_id, viewer);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            ferroan_protocol::field_str(&alert.alert_data.message),
+            "/Object was too complex to be made physical: (4 of 3 convex hulls)"
         );
     }
 

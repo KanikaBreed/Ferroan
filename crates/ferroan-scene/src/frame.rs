@@ -3982,8 +3982,66 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
 /// Bring the worker's prims up to date, then hand it the new camera rays.
 fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     sync_prim_bodies(physics, scene, false);
+    apply_complexity_refusals(physics, scene);
     submit_camera_rays(physics, scene);
     submit_scene_water(physics, scene);
+}
+
+/// P3.61 (Q181): the frame's half of `CarryOutPhysicsRefusal`
+/// (`SceneObjectGroup.cs` 3528–3534), for the refusals the worker's
+/// `CheckComplexityLimit` (`JoltPrim.cs` 318–332) raised during the sync:
+/// tell the owner, then make the object non-physical. The alert goes first,
+/// as C# sends it before `ScriptSetPhysicsStatus(false)`; the text is the
+/// C# message with the detail the engine carried (`"(8 of 5 convex hulls)"`,
+/// `JoltPrim.cs` 330). `Scene::send` no-ops for an owner who is not a
+/// connected viewer, as `DialogModule.SendAlertToUser`'s `sp?.` leaves an
+/// owner without a presence unsent (`DialogModule.cs` 94–98).
+///
+/// The clear goes through the stored flag path
+/// ([`StoredScene::clear_physics_refusal`]), which marks the root physics
+/// dirty, and the sync at the end re-places the parts as static bodies in
+/// the same tick: the non-physical result at the engine. Nothing
+/// re-physicalizes when the count drops — the row closes on the object
+/// staying non-physical, and the cleared flag stays until an explicit
+/// toggle. A refusal for a group the guard already refuses (deleted, or
+/// non-physical since the sync) alerts nobody and changes nothing, as
+/// `PhysicsTooComplex`'s guard does.
+fn apply_complexity_refusals(physics: &Physics, scene: &mut Scene) {
+    let refusals = match physics.scene_complexity_refusals() {
+        Ok(refusals) => refusals,
+        Err(error) => {
+            log::error!("ferroan-scene: complexity refusals: {error}");
+            return;
+        }
+    };
+    if refusals.is_empty() {
+        return;
+    }
+    let mut cleared = false;
+    for refusal in refusals {
+        let Some(owner) = scene.objects.refusal_target(refusal.root) else {
+            continue;
+        };
+        // The alert text `CarryOutPhysicsRefusal` sends. The "/" the viewer
+        // shows it in the top right is `SendAgentAlertMessage`'s
+        // (`LLClientView.cs` 3237), which the wire builder applies.
+        scene.send(
+            &owner,
+            AvatarPacket::AgentAlert(format!(
+                "Object was too complex to be made physical: {}",
+                refusal.detail
+            )),
+        );
+        if let Some(effect) = scene.objects.clear_physics_refusal(refusal.root) {
+            scene.offer_flag_effect(&effect);
+            cleared = true;
+        }
+    }
+    if cleared {
+        // The same tick: the parts come back as the static bodies the
+        // cleared flags make them.
+        sync_prim_bodies(physics, scene, false);
+    }
 }
 
 /// Push the water height a `WaterHeight` request stored to the worker, as
@@ -5598,7 +5656,12 @@ impl Scene {
     /// `CanEditObject`, then the flag or extra-physics update. A missing part
     /// is left alone. Each part whose flags change gets a full update. A valid
     /// extra-physics block queues physics properties for the editing client.
-    /// Physics actors and the complexity alert are not run (D147).
+    ///
+    /// Physics actors are not run here (D147). The complexity alert D147 left
+    /// to the physics row now arrives: this edit stamps the root
+    /// physics-dirty, the next sync hands the revised flags to the worker,
+    /// and a compound over `[Jolt] MaxPhysicalComplexity` raises the refusal
+    /// `apply_complexity_refusals` carries out (Q181).
     fn apply_flag_packet(&self, agent: Uuid, edit: &crate::PrimFlagEdit) {
         let local_id = edit.local_id();
         if local_id == 0 || !self.allows_edit(agent, local_id) {
@@ -7857,6 +7920,42 @@ mod tests {
         group
     }
 
+    /// The one-metre hollow box the cells fixture and the camera-ray test
+    /// cook: the square profile with the 25 % hole, four convex cells
+    /// (`fixtures/jolt-record/prim-cells.txt`).
+    fn hollow_group(id: u128, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
+        let mut group = named_group(id, "Hollow", owner, position);
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.profile_hollow = 25000;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        group
+    }
+
+    /// The group root whose part carries `uuid`, as the worker's refusals
+    /// name it.
+    fn root_of_uuid(scene: &Scene, uuid: u128) -> u32 {
+        scene
+            .objects
+            .physics_roots()
+            .into_iter()
+            .find(|root| {
+                scene
+                    .objects
+                    .view(*root)
+                    .is_some_and(|view| view.part.uuid.as_u128() == uuid)
+            })
+            .unwrap()
+    }
+
+    /// The stored part's `PrimFlags.Physics` bit, as the group's live read.
+    fn physics_flag(scene: &Scene, root: u32) -> u32 {
+        scene.objects.view(root).unwrap().part.flags & 1
+    }
+
     fn camera_update(now: u64, sequence: u32, camera: [f32; 3]) -> MotionUpdate {
         let mut update = walking_update(now, sequence, 0);
         update.camera_center = camera;
@@ -8115,6 +8214,83 @@ mod tests {
             !after.hit,
             "the crossed prims are still in the worker's scene"
         );
+    }
+
+    /// P3.61 (Q181), end to end through the frame's real path: a restored
+    /// hollow box — four cells — joins the startup sync in a region with
+    /// `[Jolt] MaxPhysicalComplexity = 3` as a physical group, the worker's
+    /// `CheckComplexityLimit` refuses it, and the frame's half of
+    /// `CarryOutPhysicsRefusal` tells the owner "Object was too complex to be
+    /// made physical: (4 of 3 convex hulls)", clears the stored PHYSICS flag
+    /// through the stored edit path, and re-syncs in the same tick, so the
+    /// part comes back a static body. The control box beside it (one hull, at
+    /// or under the limit) stays physical and dynamic and its owner is told
+    /// nothing. The next drain is silent and the cleared flag stays: the row
+    /// closes on the object not coming back.
+    #[test]
+    fn a_compound_over_the_limit_is_alerted_made_static_and_never_comes_back() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+        )
+        .unwrap();
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let owner = Uuid::from_u128(0x6180);
+        let watcher = Uuid::from_u128(0x6181);
+        let mut refused = hollow_group(0x6182, owner, [126.0, 128.0, 40.0]);
+        refused.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut kept = box_group(0x6183, watcher, [130.0, 128.0, 40.0]);
+        kept.parts[0].flags |= 1;
+        let mut scene = object_scene(
+            vec![refused, kept],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let feed = open_stored_viewer(&mut scene, owner);
+        let other = open_stored_viewer(&mut scene, watcher);
+        // The startup sync is the `ApplyPhysics` for each restored group
+        // before the first viewer can attach; the refusal rises there and the
+        // frame's first `hand_to_physics` carries it out.
+        sync_prim_bodies(&physics, &mut scene, true);
+        hand_to_physics(&physics, &mut scene);
+        assert_eq!(
+            agent_alert_texts(&feed),
+            ["Object was too complex to be made physical: (4 of 3 convex hulls)"]
+        );
+        assert!(agent_alert_texts(&other).is_empty());
+        let refused_root = root_of_uuid(&scene, 0x6182);
+        let kept_root = root_of_uuid(&scene, 0x6183);
+        // The stored flags: the refused group is non-physical, the control is
+        // not. C# `AssertRefused`: no part holds the Physics flag.
+        assert_eq!(physics_flag(&scene, refused_root), 0);
+        assert_eq!(physics_flag(&scene, kept_root), 1);
+        // The bodies: the refused part is static and holds its spawn, the
+        // control is a dynamic body that falls on the next heartbeat.
+        let held = physics.scene_prim_state(refused_root).unwrap().unwrap();
+        let moved = physics.scene_prim_state(kept_root).unwrap().unwrap();
+        assert!(held.body && !held.welded, "{held:?}");
+        assert_eq!(held.body_mass, 0.0, "{held:?}");
+        assert!(moved.body_mass > 0.0, "{moved:?}");
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let after = physics.scene_prim_state(refused_root).unwrap().unwrap();
+        assert_eq!(after.position, held.position, "the static body moved");
+        let fallen = physics.scene_prim_state(kept_root).unwrap().unwrap();
+        assert!(
+            fallen.position[2] < moved.position[2],
+            "the control did not fall: {fallen:?}"
+        );
+        // Nothing comes back: the next drain raises no second alert and the
+        // cleared flag stays cleared.
+        hand_to_physics(&physics, &mut scene);
+        assert!(agent_alert_texts(&feed).is_empty());
+        assert_eq!(physics_flag(&scene, refused_root), 0);
     }
 
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
@@ -8432,6 +8608,7 @@ mod tests {
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
+                | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_) => None,
             })
             .collect()
@@ -13264,6 +13441,16 @@ mod tests {
             .into_iter()
             .filter_map(|packet| match packet {
                 AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn agent_alert_texts(feed: &ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(text) => Some(text),
                 _ => None,
             })
             .collect()
