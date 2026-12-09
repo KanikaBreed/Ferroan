@@ -18,13 +18,14 @@
 //!
 //! The cases are replayed here on the Ferroan engine with the same name and
 //! expression, and the said text must match the recording byte for byte.
-//! Two later tests cover the entries the production path uses: the region
-//! start sees one case per function, `osOldList2ListStrided` included, and
-//! the row's one out-of-range edge — a start still negative after the
-//! length was added once, where the pin's `data[i]` read throws
-//! `IndexOutOfRangeException` and the tick catch stops the script — dies
-//! the way the pin's stop does, on both the worker entry and the region
-//! path.
+//! Later tests cover the entries the production path uses: the region start
+//! sees one case per function, `osOldList2ListStrided` included; a quanta
+//! session sees the family through `llcompat`, with `ll` keeping the
+//! engine's own SLua semantics; and the row's one out-of-range edge — a
+//! start still negative after the length was added once, where the pin's
+//! `data[i]` read throws `IndexOutOfRangeException` and the tick catch
+//! stops the script — dies the way the pin's stop does, on both the worker
+//! entry and the region path.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -156,7 +157,9 @@ fn the_list_cases_match_the_phlox_recording() {
     let text = include_str!("../../../fixtures/script-oracle/list-edit.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
-        sha256_hex(format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()),
+        sha256_hex(
+            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
+        ),
         digest.trim(),
         "the digest does not cover the recordings"
     );
@@ -350,5 +353,119 @@ fn the_osold_negative_start_stop_matches_the_pin() {
         worker.region_state(item).unwrap().is_none(),
         "the killed script is still held"
     );
+    worker.stop().unwrap();
+}
+
+/// What the quanta script's nineteen print lines must say, and what each
+/// line is. The values are the recorded cases' on the same list minus the
+/// vector (Luau has no vector literal), so every function is exercised and
+/// every element the assertions touch is checked, not only a count.
+const QUANTA_EXPECTED: [(&str, &str); 19] = [
+    ("2.5", "llcompat.List2List(L, 1, 3)[1]"),
+    ("7.5", "llcompat.List2List(L, 1, 3)[3]"),
+    ("3", "#llcompat.List2List(L, 1, 3)"),
+    ("4", "#llcompat.DeleteSubList(L, 1, 2)"),
+    ("1", "llcompat.DeleteSubList(L, 1, 2)[1]"),
+    ("8", "llcompat.DeleteSubList(L, 1, 2)[4]"),
+    ("7", "#llcompat.ListInsertList(L, {0.5}, 2)"),
+    ("0.5", "llcompat.ListInsertList(L, {0.5}, 2)[3]"),
+    ("5", "#llcompat.ListReplaceList(L, {9.5}, 2, 3)"),
+    ("9.5", "llcompat.ListReplaceList(L, {9.5}, 2, 3)[3]"),
+    ("3", "#llcompat.List2ListStrided(L, 0, 5, 2)"),
+    ("1", "llcompat.List2ListStrided(L, 0, 5, 2)[1]"),
+    (
+        "z",
+        "llcompat.List2ListStrided(L, 0, 5, 2)[3] — the walk is 0, 2, 4 and index 4 is \"z\"",
+    ),
+    ("2", "#llcompat.List2ListSlice(L, 0, -1, 3, 0)"),
+    ("7.5", "llcompat.List2ListSlice(L, 0, -1, 3, 0)[2]"),
+    ("2", "#llcompat.OldList2ListStrided(L, 3, 1, 2)"),
+    ("1", "llcompat.OldList2ListStrided(L, 3, 1, 2)[1]"),
+    ("z", "llcompat.OldList2ListStrided(L, 3, 1, 2)[2]"),
+    (
+        "10",
+        "ll.List2List({10, 20, 30}, 1, 2)[1] keeps the engine's own semantics",
+    ),
+];
+
+/// The quanta entry is the third environment site: `populate_print` installs
+/// the family where `begin_script` and `run_quanta` build their environment
+/// (the same setup the default-script run uses, Q336), and this test is what
+/// keeps that wiring falsifiable — without it, deleting the call would leave
+/// the suite green. The quanta environment is the engine's SLua one, so the
+/// family reaches it through `llcompat`: the engine registers the
+/// compat-eligible four into `ll` with compat mode off there (lll.cpp
+/// 1049-1059), and the last line pins that `ll` keeps them — a port that
+/// dropped the environment condition would shadow `ll.List2List` and answer
+/// LSL's `[1, 2]`, whose first element is 20, where the engine's 1-based
+/// range says 10. The script is Luau, not LSL: bare statements and the list
+/// without its vector element (Luau has no vector literal), and every print
+/// wrapped in `tostring` — the quanta print record takes strings only, so a
+/// bare length or number marks the record bad. The recording's `(string)`
+/// text is the LSL replay's job; this test's is the wiring and the values.
+#[test]
+fn a_quanta_session_sees_the_phlox_list_values() {
+    let source = b"local L = {1, 2.5, \"x\", 7.5, \"z\", 8}\n\
+                   print(tostring(llcompat.List2List(L, 1, 3)[1]))\n\
+                   print(tostring(llcompat.List2List(L, 1, 3)[3]))\n\
+                   print(tostring(#llcompat.List2List(L, 1, 3)))\n\
+                   print(tostring(#llcompat.DeleteSubList(L, 1, 2)))\n\
+                   print(tostring(llcompat.DeleteSubList(L, 1, 2)[1]))\n\
+                   print(tostring(llcompat.DeleteSubList(L, 1, 2)[4]))\n\
+                   print(tostring(#llcompat.ListInsertList(L, {0.5}, 2)))\n\
+                   print(tostring(llcompat.ListInsertList(L, {0.5}, 2)[3]))\n\
+                   print(tostring(#llcompat.ListReplaceList(L, {9.5}, 2, 3)))\n\
+                   print(tostring(llcompat.ListReplaceList(L, {9.5}, 2, 3)[3]))\n\
+                   print(tostring(#llcompat.List2ListStrided(L, 0, 5, 2)))\n\
+                   print(tostring(llcompat.List2ListStrided(L, 0, 5, 2)[1]))\n\
+                   print(tostring(llcompat.List2ListStrided(L, 0, 5, 2)[3]))\n\
+                   print(tostring(#llcompat.List2ListSlice(L, 0, -1, 3, 0)))\n\
+                   print(tostring(llcompat.List2ListSlice(L, 0, -1, 3, 0)[2]))\n\
+                   print(tostring(#llcompat.OldList2ListStrided(L, 3, 1, 2)))\n\
+                   print(tostring(llcompat.OldList2ListStrided(L, 3, 1, 2)[1]))\n\
+                   print(tostring(llcompat.OldList2ListStrided(L, 3, 1, 2)[2]))\n\
+                   print(tostring(ll.List2List({10, 20, 30}, 1, 2)[1]))\n";
+    let mut worker = ScriptThread::start().unwrap();
+
+    // The scheduled entry, resumed until it finishes.
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(
+        lines.len(),
+        QUANTA_EXPECTED.len(),
+        "printed: {:?}",
+        slice.printed
+    );
+    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
+        assert_eq!(lines[i], *want, "{what}: printed {:?}", slice.printed);
+    }
+
+    // The one-shot entry, the same source.
+    let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the quanta run did not finish: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(
+        lines.len(),
+        QUANTA_EXPECTED.len(),
+        "printed: {:?}",
+        run.printed
+    );
+    for (i, (want, what)) in QUANTA_EXPECTED.iter().enumerate() {
+        assert_eq!(lines[i], *want, "{what}: printed {:?}", run.printed);
+    }
     worker.stop().unwrap();
 }
