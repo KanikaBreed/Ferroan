@@ -308,14 +308,39 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (#297) |
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (#386) |
 | Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (#425) |
-| Q28 | P1.5: inventory and the library | READY after Q27 (issue #68) |
-| Q29 | P1.6: grid service | READY after Q28 (issue #69) |
+| Q28 | P1.5: inventory and the library | SPLIT into Q28a to Q28g (issue #68) |
+| Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | READY after Q24 |
+| Q28b | P1.5b: MySQL inventory store with a two-way C# cross-read | READY after Q28a |
+| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (TB257) | READY after Q28a |
+| Q28d | P1.5d: inventory service reads and their `POST /xinventory` forms | READY after Q28a |
+| Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (TB258) | READY after Q28d |
+| Q28f | P1.5f: the library from `ferroan-robust` | READY after Q24 |
+| Q28g | P1.5g: `live compare inventory`, `--rust inventory` and the 10,000-item fetch | READY after Q28b, Q28c and Q28e |
+| Q29 | P1.6: grid service | SPLIT into Q29a to Q29f (issue #69) |
+| Q29a | P1.6a: regions store on MySQL and the Null provider, `tools/grid-oracle` and the cross-read | READY after Q24 |
+| Q29b | P1.6b: PostgreSQL regions store with a two-way C# cross-read | READY after Q29a |
+| Q29c | P1.6c: `POST /grid` registration and the id lookups | READY after Q29a |
+| Q29d | P1.6d: name lookups and `RegionURI` | READY after Q29c |
+| Q29e | P1.6e: region lists, flags and grid info | READY after Q29c |
+| Q29f | P1.6f: `live compare grid` and `--rust grid` | READY after Q29b, Q29d and Q29e |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
-| Q31 | P1.8: friends and the mute list | READY after Q30 (issue #71) |
-| Q32 | P1.9: offline IM | READY after Q31 (issue #72) |
-| Q33 | P1.10: Groups V2 | READY after Q32 (issue #73) |
-| Q34 | P1.11: profiles and search | READY after Q33 (issue #74) |
-| Q35 | P1.12: estates and Experiences over Robust | READY after Q34 (issue #75) |
+| Q31 | P1.8: friends and the mute list | IN PROGRESS (`feat/q31-friends-mute-list`, issue #71) |
+| Q32 | P1.9: offline IM | IN PROGRESS (`feat/q32-offline-im`, issue #72) |
+| Q33 | P1.10: Groups V2 | SPLIT into Q33a to Q33f (issue #73) |
+| Q33a | P1.10a: groups store on SQLite, `tools/groups-oracle` and the cross-read | READY after Q24 |
+| Q33b | P1.10b: MySQL groups store with a two-way C# cross-read | READY after Q33a |
+| Q33c | P1.10c: PostgreSQL groups store with a two-way C# cross-read | READY after Q33a |
+| Q33d | P1.10d: groups service reads and their `POST /groups` forms | READY after Q33a |
+| Q33e | P1.10e: groups service writes and their `POST /groups` forms | READY after Q33d |
+| Q33f | P1.10f: change notices, `live compare groups`, `--rust groups` and the bot scenarios | READY after Q33b, Q33c and Q33e |
+| Q34 | P1.11: profiles and search | SPLIT into Q34a to Q34f (issue #74) |
+| Q34a | P1.11a: profiles store on SQLite, `tools/profiles-oracle` and the cross-read | READY after Q24 |
+| Q34b | P1.11b: MySQL profiles store with a two-way C# cross-read | READY after Q34a |
+| Q34c | P1.11c: PostgreSQL profiles store with a two-way C# cross-read | READY after Q34a |
+| Q34d | P1.11d: the JSON-RPC wire layer for profiles | READY after Q34a |
+| Q34e | P1.11e: profiles service and its eighteen methods | READY after Q34d; waits for the manager's `ControlPlaneAccess` decision |
+| Q34f | P1.11f: `live compare profiles` and `--rust profiles` | READY after Q34b, Q34c and Q34e |
+| Q35 | P1.12: estates and Experiences over Robust | IN PROGRESS (`feat/q35-estates-experiences`, issue #75) |
 | Q36 | P1.13: login | READY after Q35 |
 | Q37 | P1.14: hypergrid (split first) | READY after Q36 |
 | Q38 | P1.15: money server | READY after Q37 |
@@ -1251,6 +1276,14 @@ The cap cannot land in the merge change. Q214 streams the tar, and `Session::nex
 2. **Q216b — the terrain-member cap** (after Q214 lands and after Q216a, about half a day). In `walk`, map the region path first. When the relative path is under `terrains/` and ends in `.r32` or `.f32`, refuse a declared size above 75,759,615 bytes under a new limit id, before `read_body`. That id is not `terrain.edge` and not `oar.member-bytes`. 75,759,615 is handed to the decoder, which trims it to 4096. 75,759,616 is refused and nothing is allocated. Generate those bodies in the test; do not commit them. A `--merge` load skips terrain unless `--merge-terrain` is set (`ArchiveReadRequest.cs` 498–501): that skip is the walk, so it belongs here, and an oversized terrain member is still refused before the body is read. The walk takes the merge flags it needs and does not parse the console line (Q378). A terrain member that passes the cap is merged with Q216a. No live region.
 
 Q217 stays `READY after Q216` until the manager retargets it to the last part. P2.0e4.3 stays the parent until both parts are done. The deferred `SaveTerrain` on the terrain tick stays Q217. This note does not add queue rows and does not retarget Q217. No new decision or Tranquillity bug number is used.
+
+### Q28, Q29, Q33 and Q34 split (Q429)
+
+**9 December 2026.** Four Phase 1 rows were reported as more than a day by the lanes that tried them: Q28 (P1.5, filed under the voided number Q422), Q29 (P1.6, filed as Q423), Q33 (P1.10) and Q34 (P1.11). Each is split the way Q26 and Q27 were: stores one database at a time with a C# cross-read, then the service and its endpoints, then a live compare. Each part's acceptance, Pin10 `7dbaf74dd6` files and lines are on its TASKS.md row. The issue stays on the parent, and the parts close it together.
+
+The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29.
+
+Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; which row owns region-side group chat (`GroupsMessagingModule.cs`), which P1.10 names and no part can evidence; what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's TB257 reads are matched or fixed (Q28c).
 
 ## Found while working
 
