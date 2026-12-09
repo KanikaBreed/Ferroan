@@ -153,8 +153,10 @@ pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_
 pub use ferroan_physics::CameraReply;
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
-// the engine stays linked through the scene alone (P4.17, D123).
-pub use ferroan_scripting::{HostSay, RegionNote, RegionSink};
+// the engine stays linked through the scene alone (P4.17, D123). The frame's
+// rez path carries the routing types too: the script-start refusal names the
+// owning object and reads the region's engine layout (D125, Q294).
+pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,

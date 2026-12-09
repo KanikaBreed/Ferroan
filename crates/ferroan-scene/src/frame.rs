@@ -81,7 +81,8 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::{
-    ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, ScriptThread,
+    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -101,7 +102,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
@@ -888,6 +889,7 @@ enum Request {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
+        routing: RezRouting,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -906,6 +908,7 @@ enum Request {
         source: Vec<u8>,
         parcel_allows: bool,
         sink: RegionSink,
+        layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
@@ -2104,11 +2107,23 @@ impl TerrainFrame {
     /// once with [`ExecError::Chunk`] or [`ExecError::Backlog`]. Neither
     /// copies the source. A refusal from the script thread's own queue
     /// reaches the answer too.
+    ///
+    /// `routing` carries the object that owns the script item, the item's
+    /// flags and the region's engine layout. When the compile refuses a
+    /// script the region routes to YEngine, the answer is
+    /// [`RezError::Refused`]: the report named the object, the item and the
+    /// reason once under `script.yengine-only`, and the script is not
+    /// started (D125). Every other failure is an ordinary error.
+    ///
+    /// The region's own fresh start of loaded prims goes through
+    /// [`Self::start_region_script`], which makes the same refusal from the
+    /// stored item's flags and the region's engine layout.
     pub fn rez_script(
         &self,
         id: u64,
         source: &[u8],
         lsl: bool,
+        routing: RezRouting,
     ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -2123,6 +2138,7 @@ impl TerrainFrame {
             id,
             source: source.to_vec(),
             lsl,
+            routing,
             reply,
             _ticket: ticket,
         })?;
@@ -2160,12 +2176,24 @@ impl TerrainFrame {
     /// source over `script.chunk-bytes` is answered at once with
     /// [`RegionScriptOutcome::Refused`]; it is not copied and does not
     /// reach the frame.
+    ///
+    /// `layout` is the region's engine layout (`[Startup]
+    /// DefaultScriptEngine` and the engines its ini loads). The frame reads
+    /// the stored item's flags, and with the source and `layout` routes the
+    /// item as the pin's `ResolveScriptEngine` does at each start
+    /// (`SceneObjectPartInventory.cs` 551-553). When the compile refuses a
+    /// script that routes to YEngine, the answer is
+    /// [`RegionScriptOutcome::YEngineOnly`]: the script is not started, and
+    /// the report named the part, the item and the reason once under
+    /// `script.yengine-only` (D125). Every other refusal stays
+    /// [`RegionScriptOutcome::Refused`].
     pub fn start_region_script(
         &self,
         item: RegionScriptItem,
         source: &[u8],
         parcel_allows: bool,
         sink: RegionSink,
+        layout: EngineLayout,
     ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -2177,6 +2205,7 @@ impl TerrainFrame {
             source: source.to_vec(),
             parcel_allows,
             sink,
+            layout,
             reply,
         })?;
         Ok(answer)
@@ -3059,6 +3088,7 @@ fn answer(
             id,
             source,
             lsl,
+            routing,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -3073,6 +3103,7 @@ fn answer(
                     id,
                     &source,
                     lsl,
+                    routing,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -3104,6 +3135,7 @@ fn answer(
             source,
             parcel_allows,
             sink,
+            layout,
             reply,
         } => {
             // The frame re-reads the item: the region walked the stored
@@ -3112,10 +3144,21 @@ fn answer(
             // source is the pin's missing asset.
             let outcome = match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
-                    match item_state(&scene.objects.groups, item.part_id, item.item_id) {
-                        None | Some(false) => RegionScriptOutcome::Stopped,
-                        Some(true) if source.is_empty() => RegionScriptOutcome::MissingAsset,
-                        Some(true) => decide(thread, item, &source, parcel_allows, sink),
+                    match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
+                        None => RegionScriptOutcome::Stopped,
+                        Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
+                        Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        // The stored item's flags carry its saved engine
+                        // choice, read with the source and the layout.
+                        Some(stored) => decide(
+                            thread,
+                            item,
+                            &source,
+                            parcel_allows,
+                            sink,
+                            stored.flags,
+                            layout,
+                        ),
                     }
                 }
                 None => RegionScriptOutcome::Refused(
@@ -7116,6 +7159,24 @@ mod tests {
         assert!(index + 1 >= ticks, "saw only {} ticks", index + 1);
     }
 
+    /// The engine layout the shipped ini gives a region: Phlox the default,
+    /// both engines loaded (`RegionServerDefaults.ini` at the pin), and no
+    /// saved state, as a Ferroan region keeps none.
+    fn shipped_layout() -> EngineLayout {
+        EngineLayout::from_region("InWorldz.Phlox", true, true)
+    }
+
+    /// The routing the frame rez tests hand the script thread: no owning
+    /// object, no saved choice, and a Phlox-default region with both engines
+    /// loaded and no saved state.
+    fn test_routing() -> RezRouting {
+        RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        }
+    }
+
     /// A source past `script.chunk-bytes` and a rez past
     /// `script.rez-requests` are answered at once with the refusal, and
     /// neither reaches the frame. A rez the frame took frees its slot.
@@ -7124,7 +7185,10 @@ mod tests {
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let frame = TerrainFrame::start_without_map().unwrap();
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
-        let refused = frame.rez_script(1, &long, true).unwrap().blocking_wait();
+        let refused = frame
+            .rez_script(1, &long, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             refused.unwrap(),
             Err(RezError::Exec(ExecError::Chunk))
@@ -7134,13 +7198,16 @@ mod tests {
         // Hold the frame so accepted rezzes wait in its request channel.
         let stalled = frame.stall(Duration::from_millis(400)).unwrap();
         let waiting: Vec<_> = (1..=3)
-            .map(|id| frame.rez_script(id, lsl, true).unwrap())
+            .map(|id| frame.rez_script(id, lsl, true, test_routing()).unwrap())
             .collect();
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
         frame
             .rez_waiting
             .fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
-        let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
+        let full = frame
+            .rez_script(99, lsl, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             full.unwrap(),
             Err(RezError::Exec(ExecError::Backlog))
@@ -7204,7 +7271,7 @@ mod tests {
         };
 
         let started = frame
-            .start_region_script(item(33), source, true, Box::new(|_| {}))
+            .start_region_script(item(33), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -7230,7 +7297,7 @@ mod tests {
         );
 
         let stopped_outcome = frame
-            .start_region_script(item(34), source, true, Box::new(|_| {}))
+            .start_region_script(item(34), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -7240,14 +7307,14 @@ mod tests {
         // above: the pin registers one interpreter per item id, so a second
         // fresh start of the same item is refused.
         let again = frame
-            .start_region_script(item(33), source, true, Box::new(|_| {}))
+            .start_region_script(item(33), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
         assert!(matches!(again, RegionScriptOutcome::Refused(_)));
 
         let paused = frame
-            .start_region_script(item(35), source, false, Box::new(|_| {}))
+            .start_region_script(item(35), source, false, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -7260,7 +7327,7 @@ mod tests {
         );
 
         let missing = frame
-            .start_region_script(item(33), b"", true, Box::new(|_| {}))
+            .start_region_script(item(33), b"", true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -7268,7 +7335,7 @@ mod tests {
 
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
         let refused = frame
-            .start_region_script(item(33), &long, true, Box::new(|_| {}))
+            .start_region_script(item(33), &long, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -7309,6 +7376,7 @@ mod tests {
                 source,
                 true,
                 Box::new(|_| {}),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -7340,6 +7408,7 @@ mod tests {
                 source,
                 true,
                 Box::new(|_| {}),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -7514,6 +7583,7 @@ mod tests {
                 Box::new(move |note| {
                     let _ = tx.send(note);
                 }),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -7549,6 +7619,155 @@ mod tests {
             ]
         );
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    /// The script-start API answers a YEngine-routed compile failure with
+    /// the refusal: the script is not started, and the answer names the
+    /// object, the item and the reason (D125, Q294). The region's fresh
+    /// start makes the same refusal; see
+    /// `a_yengine_routed_loaded_item_is_refused_at_the_region_start`.
+    #[test]
+    fn a_yengine_routed_compile_failure_is_refused_on_the_rez_path() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The header routes the script to YEngine on a Phlox-default region;
+        // the yoption body is what only YEngine can compile, so the LSL
+        // compiler refuses it.
+        let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+        let routing = RezRouting {
+            object: 5,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        };
+        let answer = frame
+            .rez_script(6, source, true, routing)
+            .unwrap()
+            .blocking_wait();
+        match answer.unwrap() {
+            Err(RezError::Refused(refusal)) => {
+                assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+                assert!(refusal.message.contains("object=5"));
+                assert!(refusal.message.contains("item=6"));
+                assert!(refusal.message.contains("reason="));
+            }
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        // The script is not started: it is not counted.
+        assert!(!frame.derez_script(6).unwrap().blocking_wait().unwrap());
+    }
+
+    /// One stored part holding LSL items with the given ids and flags, all
+    /// running, on a frame with no map.
+    fn frame_with_items(part_id: Uuid, items: &[(u128, u32)]) -> TerrainFrame {
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        for (id, flags) in items {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(*id);
+            row.inv_type = INV_TYPE_LSL;
+            row.running = true;
+            row.flags = *flags;
+            part.items.push(row);
+        }
+        TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The production start path refuses a loaded item only YEngine can
+    /// compile (D125, P4.29): the region routes it to YEngine and the
+    /// compile refuses it, so the answer is the refusal naming the part, the
+    /// item and the reason under `script.yengine-only`, and the script is
+    /// neither started nor held. Each of the routes a Ferroan region can
+    /// reach is driven: the `//YEngine:` header, the engine choice saved in
+    /// the item's flags (`ScriptEngineChoices` code 1 in bits 25 to 27), and
+    /// a YEngine default engine. A compile failure the region routes to
+    /// Phlox stays an ordinary refusal with no report.
+    #[test]
+    fn a_yengine_routed_loaded_item_is_refused_at_the_region_start() {
+        let part_id = Uuid::from_u128(61);
+        // Saved choice YEngine: `ScriptEngineChoices` code 1 at bit 25.
+        let yengine_choice = 1u32 << 25;
+        let frame = frame_with_items(part_id, &[(62, 0), (63, yengine_choice), (64, 0), (65, 0)]);
+        let item = |id: u128| RegionScriptItem {
+            item_id: Uuid::from_u128(id),
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+        // The yoption body is what only YEngine compiles; the LSL compiler
+        // refuses it.
+        let headed = b"//YEngine:\nyoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let plain = b"yoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let start = |id: u128, source: &[u8], layout: EngineLayout| {
+            frame
+                .start_region_script(item(id), source, true, Box::new(|_| {}), layout)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        let refused = |outcome: RegionScriptOutcome, id: u128| match outcome {
+            RegionScriptOutcome::YEngineOnly(refusal) => {
+                assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+                assert!(
+                    refusal.message.contains(&format!("object={part_id}")),
+                    "{}",
+                    refusal.message
+                );
+                assert!(
+                    refusal
+                        .message
+                        .contains(&format!("item={}", Uuid::from_u128(id))),
+                    "{}",
+                    refusal.message
+                );
+                assert!(refusal.message.contains("reason="), "{}", refusal.message);
+                // The compiler's diagnostic spans lines; the report is one.
+                assert!(
+                    !refusal.message.chars().any(char::is_control),
+                    "{}",
+                    refusal.message
+                );
+            }
+            other => panic!("expected the YEngine-only refusal, got {other:?}"),
+        };
+
+        // The header routes it on the shipped Phlox-default layout.
+        refused(start(62, headed, shipped_layout()), 62);
+        // The saved choice routes it with no header.
+        refused(start(63, plain, shipped_layout()), 63);
+        // A YEngine default routes it with neither.
+        refused(
+            start(64, plain, EngineLayout::from_region("YEngine", true, true)),
+            64,
+        );
+        // A header for YEngine when the region does not load YEngine falls
+        // through to the Phlox default: an ordinary refusal.
+        let unloaded = start(
+            65,
+            headed,
+            EngineLayout::from_region("InWorldz.Phlox", false, true),
+        );
+        assert!(
+            matches!(unloaded, RegionScriptOutcome::Refused(_)),
+            "{unloaded:?}"
+        );
+
+        // Nothing was held: the same items start once given a source the
+        // compiler takes, which a held item would refuse as already held.
+        let good = b"default { state_entry() { llSay(0, \"ok\"); } }";
+        for id in [62, 63, 64, 65] {
+            let outcome = start(id, good, shipped_layout());
+            assert!(
+                matches!(outcome, RegionScriptOutcome::Started { .. }),
+                "item {id}: {outcome:?}"
+            );
+        }
     }
 
     #[test]
