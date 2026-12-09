@@ -139,20 +139,24 @@ struct ShapeRecord {
     /// `RefCount`: the creator's reference is 1 (`RegisterShape`
     /// 2047-2052).
     ref_count: i32,
-    /// `IsWrapper`: a compound over other shapes (1829, 1860). The contact
-    /// and density rows read it; this row's tests check it.
+    /// `IsWrapper`: a compound over other shapes (1829, 1860). This row's
+    /// tests check it; no production reader yet.
     #[cfg_attr(not(test), allow(dead_code))]
     is_wrapper: bool,
     /// `CompoundChildUserData`: the ordered child user data of a
-    /// `StaticCompound`, in child order (1807, 1818, 1830). The contact row
-    /// (Q392) reads it through `ResolveChildUserData`; this row's tests
-    /// check it.
+    /// `StaticCompound`, in child order (1807, 1818, 1830). This row's tests
+    /// check it. The dispatch row that names a contact report's struck part
+    /// (C# `ResolveStruckPart`, 1677-1678, through `ResolveChildUserData`,
+    /// 2273-2284) reads it; Q392's contact row closes on the report's point,
+    /// normal, relative speed and impulse estimate only, and the ray row
+    /// resolves a struck child through the law's parts table instead.
     #[cfg_attr(not(test), allow(dead_code))]
     child_user_data: Option<Vec<u32>>,
     /// `CompoundIndexBits` (1821-1823, 1831): the smallest `b` with
     /// `(1 << b) >= childCount`. C# keeps it an `int`; the formula never
-    /// goes negative, so it is stored unsigned. The contact row (Q392)
-    /// reads it; this row's tests check it.
+    /// goes negative, so it is stored unsigned. This row's tests check it;
+    /// `ResolveChildUserData`'s mask (2280-2283) is its reader, which the
+    /// dispatch row above carries.
     #[cfg_attr(not(test), allow(dead_code))]
     index_bits: u32,
     /// `HullHandles` (1844, 1853, 1861): the native hulls of a hull

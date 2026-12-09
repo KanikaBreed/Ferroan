@@ -160,6 +160,12 @@ pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
+pub const BOT_LOGIN_BODY: &str = "bot.login-body";
+pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
+pub const BOT_SEED_BODY: &str = "bot.seed-body";
+pub const BOT_EVENT_BODY: &str = "bot.event-body";
+pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
+pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
@@ -240,6 +246,7 @@ pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
+pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
@@ -250,6 +257,21 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
+pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
+pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
+/// Binary operations the `script-fuzz` eval case will run in one chunk.
+pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
+
+/// UTF-16 code units in an `iwParseString2List` source.
+pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
+/// Total entries in the three `iwParseString2List` list arguments.
+pub const SCRIPT_PARSE_LIST_ENTRIES: &str = "script.parse-list-entries";
+/// Running UTF-16 units of the delimiter texts built from those lists.
+pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
+/// Entries in the `iwParseString2List` result list.
+pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
+/// Code points the `iwParseString2List` delimiter searches decode or compare in one call.
+pub const SCRIPT_PARSE_SEARCH_STEPS: &str = "script.parse-search-steps";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";

@@ -28,9 +28,11 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(feature = "conformance")]
+use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
-    SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -126,6 +128,33 @@ pub struct RegionStart {
     pub paused: bool,
 }
 
+/// Bytes one script's memory account may grow to.
+///
+/// Phlox `MemoryInfo.MAX_MEMORY` is `0x20000` and Linden's
+/// `kDefaultMemoryLimit` is `1024 * 128` (`Executor.h` 23–24); both are this
+/// many bytes, and `fixtures/script-memory/header.txt` records the same limit
+/// at the pin. The VM's own limit still stops growth inside a running
+/// script; this is the bound on a grow request handed to the memory entries.
+pub const MEMORY_LIMIT_BYTES: u64 = 131_072;
+
+/// Refuse a memory grow request past [`MEMORY_LIMIT_BYTES`] and report it on
+/// `script.memory-grow`. A caller checks this before the native memory call
+/// and before any grow request is queued. The refused request allocates
+/// nothing and starts nothing.
+pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
+    if bytes > MEMORY_LIMIT_BYTES {
+        refuse(
+            SCRIPT_MEMORY_GROW,
+            Kind::Hard,
+            MEMORY_LIMIT_BYTES,
+            bytes,
+            "script.memory",
+        );
+        return Err(ExecError::Memory);
+    }
+    Ok(())
+}
+
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
@@ -210,6 +239,24 @@ pub(crate) fn run_script(
             "script.chunk",
         );
         return Err(ExecError::Chunk);
+    }
+    // The clock pair is two floats the native call reads. The pin returns the
+    // stored `LastReportedSimFPS` and `Scene.TimeDilation` as they are
+    // (`LSLSystemAPI.cs` 1852–1853) and does not reject a non-finite float.
+    // Ferroan refuses a pair whose either float is a NaN or an infinity here,
+    // on `script.clock-finite`, before the native call. A finite pair,
+    // including 0 and a negative value, reaches the engine as it is.
+    let non_finite =
+        usize::from(!clock.sim_fps.is_finite()) + usize::from(!clock.time_dilation.is_finite());
+    if non_finite > 0 {
+        refuse(
+            SCRIPT_CLOCK_FINITE,
+            Kind::Hard,
+            2,
+            u64::try_from(non_finite).unwrap_or(u64::MAX),
+            "script.clock",
+        );
+        return Err(ExecError::Clock);
     }
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
@@ -827,6 +874,8 @@ pub enum ExecError {
     /// ([`SAY_LIST_COUNT`] lines or [`SAY_LIST_BYTES`] message bytes) and
     /// the value that crossed it.
     SayList { configured: u64, observed: u64 },
+    /// A memory grow request is past [`MEMORY_LIMIT_BYTES`].
+    Memory,
 }
 
 impl fmt::Display for ExecError {
@@ -849,6 +898,10 @@ impl fmt::Display for ExecError {
             } => write!(
                 formatter,
                 "a recorded run said past the script.say-list cap of {configured} (observed {observed})"
+            ),
+            Self::Memory => write!(
+                formatter,
+                "memory grow is past the {MEMORY_LIMIT_BYTES}-byte limit"
             ),
         }
     }
@@ -913,10 +966,19 @@ pub struct MemoryPair {
     pub second_reading: i32,
 }
 
-/// Run the resize source. The clock does not advance, and this does not call `lua_gc`.
+/// Run the resize source for a grow request of `requested` bytes. The clock
+/// does not advance, and this does not call `lua_gc`.
+///
+/// The request is the bound this operation enforces: [`admit_memory_grow`]
+/// refuses a request past [`MEMORY_LIMIT_BYTES`] here, before the source is
+/// length-checked and before the native memory call, so the refused request
+/// reaches neither the shim nor the engine. The resize source itself is the
+/// pin's fixed probe; the request is what the caller asked the memory account
+/// to grow, and it gates whether the probe runs at all.
 ///
 /// The script thread is the caller. A public entry point does not call this.
-pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
+pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
     let mut kept = 0;
@@ -931,8 +993,10 @@ pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
     // the shim does not keep them.
     // Threading: the script thread is the caller. The shim's clock does not
     // start a watchdog, and this call does not start another thread.
-    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
-    // capacity the shim writes, including the trailing NUL.
+    // Bounds: `requested` is at most `MEMORY_LIMIT_BYTES` (checked above, so
+    // the native call only runs for an admitted request). `source.len()` is at
+    // most `CHUNK_BYTES`. `err.len()` is the capacity the shim writes,
+    // including the trailing NUL.
     let code = unsafe {
         ferroan_executor_memory_grow(
             source.as_ptr(),
@@ -1318,6 +1382,150 @@ pub(crate) fn run_quanta(
     })
 }
 
+/// Bytes one conformance result may hold. The shim enforces this before it
+/// copies the script's returned value, and reports the full length so the
+/// caller can refuse it through `script.conformance-result`.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RESULT_BYTES: usize = 4096;
+
+/// The value `tests/SLConformance.test.cpp` at the pin requires every case
+/// to return (344).
+#[cfg(feature = "conformance")]
+const CONFORMANCE_EXPECTED: &[u8] = b"OK";
+
+/// One conformance script's run (P4.28a1).
+///
+/// The record is private on purpose. The pinned verdict is not a compare of
+/// the whole record: the suite reads the last value as a C string, so the
+/// only verdict this type offers is [`ConformanceRun::passes`] (and
+/// [`ConformanceRun::matches`] for a probe's own expected text), both of
+/// which read the value the way line 344 reads it. [`ConformanceRun::value`]
+/// hands out the whole record for a probe that needs the bytes themselves.
+#[cfg(feature = "conformance")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConformanceRun {
+    /// The bytes the chunk's last returned value held, every one of them.
+    /// Empty when the chunk returned nothing or its last value was no string
+    /// or number; the bare VM's `REQUIRE(lua_gettop(L))` and
+    /// `REQUIRE(lua_isstring(L, -1))` (342-343) fail those cases, and so does
+    /// [`ConformanceRun::passes`], because an empty value never reads as
+    /// `OK`. The value keeps bytes past an embedded NUL, and
+    /// `script.conformance-result` bounds this full length.
+    result: Vec<u8>,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceRun {
+    /// The whole recorded value, bytes past an embedded NUL included. This
+    /// is the record, not the verdict: a case passes on
+    /// [`ConformanceRun::passes`].
+    pub fn value(&self) -> &[u8] {
+        &self.result
+    }
+
+    /// The pinned verdict: whether the recorded value passes
+    /// `CHECK_EQ(std::string(lua_tostring(L, -1)), std::string("OK"))`
+    /// (`tests/SLConformance.test.cpp` 344). A script that faulted or did not
+    /// finish never reaches a `ConformanceRun`, as the bare VM's
+    /// `checkStatus` fails it first.
+    pub fn passes(&self) -> bool {
+        self.matches(CONFORMANCE_EXPECTED)
+    }
+
+    /// Whether the recorded value reads as `expected` under the pinned
+    /// comparison.
+    ///
+    /// `tests/SLConformance.test.cpp` at the pin compares
+    /// `std::string(lua_tostring(L, -1))` with `std::string("OK")` (344).
+    /// That `std::string` constructor takes the `const char*` the VM hands
+    /// back — `lua_tolstring` returns the value's own buffer, `svalue(o)`
+    /// (`VM/src/lapi.cpp` 548-565) — so it reads the value up to its first
+    /// NUL byte. A last value carrying an embedded NUL therefore compares as
+    /// the bytes before it, and the bytes after it take no part in the
+    /// verdict: `"OK" .. string.char(0) .. "NO"` reads as `"OK"` and passes,
+    /// while `"NO" .. string.char(0) .. "OK"` reads as `"NO"` and fails.
+    ///
+    /// This is the comparison, not the record. The record keeps every byte
+    /// and the cap still bounds the full length, so a value whose prefix is
+    /// short and whose whole length is past the cap is still refused.
+    pub fn matches(&self, expected: &[u8]) -> bool {
+        let end = self
+            .result
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.result.len());
+        self.result[..end] == *expected
+    }
+}
+
+/// Run one conformance script on the Executor host through the shim.
+///
+/// The script thread is the caller. The shim compiles the source with
+/// `luau_compile_asset`, builds the image, instantiates the script and runs
+/// its staged main under the Resident policy, with the test-only helpers of
+/// the conformance paragraph registered. The script's last returned value is
+/// the result, as the pinned suite checks the last value on the stack. A
+/// fault is an `ExecError::Engine` carrying the engine's fault text; the
+/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
+/// before the shim copies it.
+#[cfg(feature = "conformance")]
+pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+    bound_source(source)?;
+    let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
+    let mut result_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment, image and script and
+    // frees them before returning. `source` is borrowed for the call.
+    // `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `result` or `err`. The
+    // record the wrapper writes lives in this call's frame.
+    // Threading: the script thread is the caller. The Resident policy checks
+    // the clock on this thread and does not start a watchdog, and no other
+    // thread reaches this environment.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
+    // capacities the shim writes, including the trailing NUL in `err`. The
+    // shim writes at most `result.len()` bytes into `result`; on the cap
+    // refusal it writes nothing and reports the full length in `result_len`.
+    let code = unsafe {
+        ferroan_executor_conformance(
+            source.as_ptr(),
+            source.len(),
+            result.as_mut_ptr(),
+            result.len(),
+            &mut result_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 2 {
+        let configured = u64::try_from(CONFORMANCE_RESULT_BYTES).unwrap_or(u64::MAX);
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RESULT,
+            Kind::Hard,
+            configured,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if result_len > result.len() {
+        return Err(ExecError::Engine(
+            "result record exceeds the buffer".to_owned(),
+        ));
+    }
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    result.truncate(result_len);
+    Ok(ConformanceRun { result })
+}
+
 fn message_from(buf: &[u8]) -> String {
     let bytes = CStr::from_bytes_until_nul(buf)
         .map(|text| text.to_bytes())
@@ -1510,12 +1718,29 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
+// SAFETY: this function is the C API in `ferroan_executor.h`. It exists only
+// under the crate's `conformance` feature; the default build declares neither
+// it nor the native implementation. Ownership, lifetime, threading and bounds
+// are stated at the call in `run_conformance`.
+#[cfg(feature = "conformance")]
+unsafe extern "C" {
+    fn ferroan_executor_conformance(
+        source: *const u8,
+        len: usize,
+        result: *mut u8,
+        result_cap: usize,
+        result_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+}
+
 // ---------------------------------------------------------------------------
 // The pure script functions' C entry (P4.F1.7, Q341). The bodies are the
-// safe functions in `functions.rs`; the shim (`executor.cpp`) marshals the
+// safe functions in `functions/strings.rs`; the shim (`executor.cpp`) marshals the
 // Lua values, calls [`ferroan_pure_call`], and pushes the result. This is
 // the D123 boundary: the foreign-pointer operations stay in the executor
-// module, and every function in `functions.rs` stays safe Rust.
+// module, and every function in `functions/strings.rs` stays safe Rust.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
@@ -2056,7 +2281,8 @@ seen = 1
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
         let mut thread = ScriptThread::start().unwrap();
-        let memory = thread.memory_grow(&chunk).unwrap_err();
+        // An admitted request; the overlong source is what the boundary refuses.
+        let memory = thread.memory_grow(MEMORY_LIMIT_BYTES, &chunk).unwrap_err();
         assert!(matches!(memory, ExecError::Chunk));
         thread.stop().unwrap();
     }
@@ -2104,12 +2330,15 @@ seen = 1
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}")
-                    .as_bytes()
+                format!(
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
@@ -2286,6 +2515,89 @@ seen = 1
         let (said, _) = worker.run_script(lua.as_bytes(), false).unwrap();
         assert_eq!(said.channel, limit);
         assert_eq!(said.message, b"limit");
+    }
+
+    /// Q255: a memory grow request past the pin's limit is refused before the
+    /// native memory call. The limit is the pin's: `tools/memory-oracle`
+    /// records it in `fixtures/script-memory/header.txt` at Pin10. A request
+    /// at the limit is admitted; one byte past it is not. The refused request
+    /// starts no thread and allocates nothing.
+    #[test]
+    fn an_oversize_memory_grow_is_refused_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES).is_ok());
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES - 1).is_ok());
+        let error = admit_memory_grow(MEMORY_LIMIT_BYTES + 1).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = admit_memory_grow(u64::MAX).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+    }
+
+    /// Q255 review fix: the requested size is carried through to the boundary
+    /// operation, where it is enforced. An excessive request is refused with
+    /// the admission error before the native memory call, and the same request
+    /// at the limit is admitted and runs the pin's resize probe. The expected
+    /// `limit`, `grew` and `kept` come from `fixtures/script-memory/header.txt`,
+    /// the pin's C# oracle, not from decoding the request here.
+    #[test]
+    fn the_memory_grow_boundary_enforces_the_request_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        let mut thread = ScriptThread::start().unwrap();
+        // An excessive request is refused with the admission error. The Memory
+        // variant is produced only by `admit_memory_grow`, so the native shim
+        // never ran for it. The entry refuses before a slot or a copy; the
+        // boundary operation refuses again before the native call.
+        let error = thread
+            .memory_grow(MEMORY_LIMIT_BYTES + 1, grow_src)
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = thread.memory_grow(u64::MAX, grow_src).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The same request one byte under the limit is admitted: the boundary
+        // runs the probe and the result matches the pin's recording.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES - 1, grow_src)
+            .unwrap();
+        assert_eq!(grow.limit, limit);
+        assert_eq!(grow.grew, field(header, "grew"));
+        assert_eq!(grow.kept, field(header, "kept"));
+        thread.stop().unwrap();
+    }
+
+    /// Q255: a non-finite float argument never reaches the native call. The
+    /// account stores what the last frame posted, and `run_script` hands that
+    /// pair to the engine. A NaN or an infinity in either float is refused
+    /// here, on `script.clock-finite`, before the native call. A finite pair,
+    /// including 0 and a negative value the pin stores, still runs.
+    #[test]
+    fn a_non_finite_clock_is_refused_before_the_native_call() {
+        let source = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let thread = ScriptThread::start().unwrap();
+        thread.end_scene_frame(f32::NAN).unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: f32::INFINITY,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: 45.0,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let (said, _) = thread.run_script(source, true).unwrap();
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
     }
 
     #[test]
@@ -2498,7 +2810,10 @@ seen = 1
         let mut thread = ScriptThread::start().unwrap();
         let caller = std::thread::current().id();
 
-        let grow = thread.memory_grow(grow_src.as_bytes()).unwrap();
+        // The request is admitted at the pin's limit; the resize probe runs.
+        let grow = thread
+            .memory_grow(MEMORY_LIMIT_BYTES, grow_src.as_bytes())
+            .unwrap();
         assert_ne!(thread.ran_on(), caller);
         assert_eq!(thread.ran_on(), thread.id());
         assert_eq!(grow.grew, grew);
