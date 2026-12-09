@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares the pinned scheduler's region-start trace with what the script
 //! thread does at a fresh region start.
@@ -140,6 +140,7 @@ fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> 
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
         }
     }
@@ -206,10 +207,12 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23501);
+    let asset = Uuid::from_u128(0x923501);
     let (sink, notes) = channel_sink();
     let start = thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             true,
@@ -243,10 +246,12 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23502);
+    let asset = Uuid::from_u128(0x923502);
     let (sink, notes) = channel_sink();
     let start = thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             true,
@@ -285,10 +290,12 @@ fn a_paused_start_matches_the_trace_outcome() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23503);
+    let asset = Uuid::from_u128(0x923503);
     let (sink, notes) = channel_sink();
     let start = thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             false,
@@ -327,10 +334,12 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23504);
+    let asset = Uuid::from_u128(0x923504);
     let (sink, notes) = channel_sink();
     let start = thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             true,
@@ -371,10 +380,12 @@ fn a_sleeping_changed_handler_runs_once_like_the_trace() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23505);
+    let asset = Uuid::from_u128(0x923505);
     let (sink, notes) = channel_sink();
     thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             true,
@@ -403,10 +414,12 @@ fn a_long_start_finishes_like_the_trace() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23506);
+    let asset = Uuid::from_u128(0x923506);
     let (sink, notes) = channel_sink();
     thread
         .region_start(
             item,
+            asset,
             &trace.source,
             CHANGED_REGION_START,
             true,

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // The one block Ferroan's template adds to libopenmetaverse follows
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (SendInstantMessage)

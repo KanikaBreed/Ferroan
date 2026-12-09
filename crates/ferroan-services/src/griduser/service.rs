@@ -27,7 +27,7 @@
 //   Source/OpenSim.Services.UserAccountService/GridUserService.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Grid-user service.
 //!
@@ -333,6 +333,10 @@ fn soonest_key(cache: &HashMap<String, Slot>) -> Option<String> {
 impl GridUserService<GridUserStore, SystemClock> {
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.data.pool_occupancy()
+    }
+
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.data.closer()
     }
 }
 

@@ -39,7 +39,7 @@
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One script's event queue.
 //!
@@ -253,12 +253,29 @@ mod tests {
     fn the_flood_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}").as_bytes()),
+            sha256(
+                format!(
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
+                )
+                .as_bytes()
+            ),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -380,12 +397,29 @@ mod tests {
     fn the_reset_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}").as_bytes()),
+            sha256(
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
+                )
+                .as_bytes()
+            ),
             digest.trim()
         );
 

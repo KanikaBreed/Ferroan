@@ -62,7 +62,7 @@
 //   OpenMetaverse.Types/UtilsConversions.cs UInt16ToFloat
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 // The decode remains available under BSD-3-Clause and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -84,7 +84,7 @@ const TRIANGLE_KEYS: [&str; 4] = ["physics_shape", "physics_mesh", "medium_lod",
 
 /// Vertices, triangles and hull points in one asset. One submesh addresses
 /// vertices with a `u16`. `docs/LIMITS.md` lists this as `physics.mesh-points`.
-const MESH_POINTS: usize = 65_536;
+pub(crate) const MESH_POINTS: usize = 65_536;
 
 struct PointBudget {
     used: usize,
@@ -1036,8 +1036,10 @@ mod tests {
             .unwrap_or(0)
     }
 
+    // The shape cooks refuse `physics.mesh-points` as well (Q391), so this
+    // count is shared beyond this module's tests: take the crate-wide
+    // limit-test lock instead of a module-local one.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 }

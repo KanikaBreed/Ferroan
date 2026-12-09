@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
 //! every limit id is listed in `docs/LIMITS.md` and named from a call site,
 //! then runs formatting, clippy (warnings denied) and the workspace tests.
-//! With `--docs-only` it stops after the Markdown, limit-id, login-gate and
-//! personal-path checks.
+//! It refuses a copyleft SPDX header and a copyleft-only locked dependency
+//! (D162). With `--docs-only` it stops after the Markdown, limit-id,
+//! login-gate, personal-path and licence-header checks.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -25,6 +26,9 @@
 //! Grid, Presence and GridUser connectors against the status fixtures. Both
 //! need the .NET SDK and the reference checkouts. The Linux live workflow
 //! runs `verify` and `status-verify`.
+//!
+//! `login generate` and `login verify` run the pinned XML-RPC login handler
+//! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
@@ -91,6 +95,11 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
+//! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `script-engine generate` rebuilds the `ResolveScriptEngine` routing oracle
 //! at the pin and writes `fixtures/script-engine`. `script-engine verify`
 //! diffs that fixture. It compiles the pinned `ScriptCompileTarget.cs` flag
@@ -113,8 +122,9 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
-//! of these starts a server or the live harness.
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -158,6 +168,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
@@ -167,6 +178,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_probe;
 mod jolt;
+mod licence;
 mod limit_ids;
 mod limits_probe;
 mod live;
@@ -192,6 +204,7 @@ mod signal;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
+mod yengine_globals;
 mod yengine_tokens;
 mod yengine_values;
 
@@ -223,8 +236,12 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask login generate
+       cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-cache generate
+       cargo xtask viewer-cache verify
        cargo xtask script-engine generate
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
@@ -242,6 +259,10 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask estate service-generate|service-verify
+       cargo xtask experience service-generate|service-verify
+       cargo xtask friends service-generate|service-verify
+       cargo xtask mutelist service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -255,11 +276,15 @@ usage: cargo xtask check [--docs-only]
        cargo xtask asset fsassets-files
        cargo xtask griduser cross
        cargo xtask griduser service
+       cargo xtask library generate
+       cargo xtask library verify
+       cargo xtask library compare
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
+       cargo xtask groups cross sqlite
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -273,6 +298,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -284,10 +310,12 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify
+       cargo xtask ossl-gate-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask take generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -355,6 +383,12 @@ fn main() -> ExitCode {
         ["script-oracle", "verify"] => {
             access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
         }
+        ["ossl-gate-oracle", "generate"] => {
+            access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", true)
+        }
+        ["ossl-gate-oracle", "verify"] => {
+            access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", false)
+        }
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -363,6 +397,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
+        ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -412,6 +448,18 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["login", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "generate",
+        ),
+        ["login", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -434,6 +482,18 @@ fn main() -> ExitCode {
             "compressed-split",
             "CompressedSplitOracle.csproj",
             &repo_root().join("fixtures/compressed-split"),
+            "verify",
+        ),
+        ["viewer-cache", "generate"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "generate",
+        ),
+        ["viewer-cache", "verify"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
             "verify",
         ),
         ["script-engine", "generate"] => fixture_oracle::run(
@@ -482,6 +542,14 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["estate", "service-generate"] => asset_oracle::estate_service(true),
+        ["estate", "service-verify"] => asset_oracle::estate_service(false),
+        ["experience", "service-generate"] => asset_oracle::experience_service(true),
+        ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["friends", "service-generate"] => friends_oracle::friends_service(true),
+        ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
+        ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -500,6 +568,9 @@ fn main() -> ExitCode {
         ["asset", "fsassets-files"] => asset_oracle::fsassets_files(),
         ["griduser", "cross"] => asset_oracle::griduser_cross(),
         ["griduser", "service"] => asset_oracle::griduser_service(),
+        ["library", "generate"] => asset_oracle::library_generate(),
+        ["library", "verify"] => asset_oracle::library_verify(),
+        ["library", "compare"] => asset_oracle::library_compare(),
         ["avatar", "appearance-generate"] => asset_oracle::avatar_appearance(true),
         ["avatar", "appearance-verify"] => asset_oracle::avatar_appearance(false),
         ["avatar", "bakes-generate"] => asset_oracle::avatar_bakes(true),
@@ -509,6 +580,7 @@ fn main() -> ExitCode {
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
+        ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
@@ -524,6 +596,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["yengine-globals", "generate"] => yengine_globals::generate(),
+        ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
@@ -558,12 +632,17 @@ fn check(docs_only: bool) -> ExitCode {
         || !limit_ids::check(&root)
         || !login_gate::check(&root)
         || !personal_paths::check(&root)
+        || !licence::headers(&root)
     {
         return ExitCode::FAILURE;
     }
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The conformance feature carries the test-only part of the scripting
+    // shim (P4.28a1). It is off by default so an ordinary library consumer
+    // cannot reach it; the check runs clippy and the tests with it on, and
+    // the plain build stays gate-free.
     let steps: [&[&str]; 3] = [
         &["fmt", "--all", "--", "--check"],
         &[
@@ -571,13 +650,24 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--all-targets",
             "--locked",
+            "--features",
+            "ferroan-scripting/conformance",
             "--",
             "-D",
             "warnings",
         ],
-        &["test", "--workspace", "--locked"],
+        &[
+            "test",
+            "--workspace",
+            "--locked",
+            "--features",
+            "ferroan-scripting/conformance",
+        ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    if !licence::dependencies(&root, &cargo) {
+        return ExitCode::FAILURE;
+    }
     for step in steps {
         println!("$ cargo {}", step.join(" "));
         match Command::new(&cargo).args(step).current_dir(&root).status() {

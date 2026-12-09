@@ -31,7 +31,7 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Webkey clear reviewed against KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b (D79).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Password, web-key and web-key-or-password authentication.
 //!
@@ -62,6 +62,10 @@ impl AuthService {
 
     pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
         self.store.pool_occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
     }
 
     pub(crate) async fn set_password(

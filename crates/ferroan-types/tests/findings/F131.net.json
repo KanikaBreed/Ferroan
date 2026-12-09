@@ -1,0 +1,48 @@
+{
+  "runtime": ".NET 10.0.114, OpenMetaverse.dll 1.2.0.0",
+  "package": "NuGet UtopiaSkye.OpenMetaverse 1.2.9, lib/net10.0",
+  "source": "The OpenMetaverse build Tranquillity ships; docs/REFERENCES.md libopenmetaverse row, OpenSim-NGC/libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b",
+  "digest": "9855180b396a496d251e6a947ae67afd6613fd4e92e8b636e9f7551556cf2336",
+  "cases": [
+    {
+      "finding": "F131",
+      "hex": "F131.hex",
+      "construct": "ok",
+      "default": null,
+      "faces": 0,
+      "again_hex": "",
+      "again45_hex": ""
+    },
+    {
+      "finding": "F131-zeros-8",
+      "construct": "ok",
+      "default": null,
+      "faces": 0,
+      "again_hex": "",
+      "again45_hex": ""
+    },
+    {
+      "finding": "F131-zeros-15",
+      "construct": "ok",
+      "default": null,
+      "faces": 0,
+      "again_hex": "",
+      "again45_hex": ""
+    },
+    {
+      "finding": "F131-zeros-16",
+      "construct": "err",
+      "error": "System.IndexOutOfRangeException"
+    },
+    {
+      "finding": "F131-setter-on-null-default",
+      "construct": "err",
+      "error": "System.NullReferenceException"
+    },
+    {
+      "finding": "F131-face-read",
+      "construct": "ok",
+      "face0": "null"
+    }
+  ]
+}

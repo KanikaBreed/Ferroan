@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Scenarios for `cargo xtask live run`. Each check uses a reply from the
 //! region. The caller starts and stops the region and supplies the accounts.
@@ -2746,14 +2746,8 @@ mod tests {
 
     #[test]
     fn a_logout_log_line_counts_only_that_avatar() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-logout-{}-{}.log",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-logout");
+        let path = dir.path().join("logout.log");
         std::fs::write(
             &path,
             "[CLIENT]: Got a logout request for Test User in Ferroan Test\n\
@@ -2764,7 +2758,6 @@ mod tests {
         assert_eq!(logout_requests(&path, "Test User").unwrap(), 2);
         assert_eq!(logout_requests(&path, "Chat Bot").unwrap(), 1);
         assert_eq!(logout_requests(&path, "Other User").unwrap(), 0);
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

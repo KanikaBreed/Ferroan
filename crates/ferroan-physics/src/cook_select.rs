@@ -10,7 +10,7 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -31,6 +31,15 @@ use crate::mesh::{DecodedMesh, decode_mesh_asset};
 
 /// `JoltScene.SmallMeshSide`. A non-physical mesh under this on every side is a box.
 pub const SMALL_MESH_SIDE: f32 = 0.05;
+
+/// `physics.asset-hull-limit` (the ferroan-diag catalog id): the hull count
+/// an asset hull list may carry. Pin9's `JoltScene.MaxAssetHulls`
+/// (`JoltScene.cs` 2054) mirrors the Second Life viewer upload's cap, and
+/// `HullListWithinLimits` (2057–2065) refuses the whole list past it. The
+/// shape store's hull compound cook (`native/shapes.rs`) bounds its hull
+/// list at this same value, so the limit the refusal reports and the bound
+/// that refuses can never drift apart.
+pub(crate) const ASSET_HULL_LIMIT: usize = 256;
 
 /// One backend call, in the order `CookMeshShapeCore` makes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,11 +181,11 @@ fn hull_list_choice(
     let extent = hulls
         .len()
         .max(hulls.iter().map(Vec::len).max().unwrap_or(0));
-    if extent > 256 {
+    if extent > ASSET_HULL_LIMIT {
         ferroan_diag::refuse(
             ferroan_diag::PHYSICS_ASSET_HULL_LIMIT,
             ferroan_diag::Kind::Hard,
-            256,
+            ASSET_HULL_LIMIT as u64,
             extent as u64,
             "physics.mesh",
         );
@@ -329,6 +338,10 @@ mod tests {
 
     #[test]
     fn cook_selection_matches_the_pinned_backend_calls() {
+        // The 257-hulls case reports `physics.asset-hull-limit`, an id the
+        // shape store's bound test counts with equality assertions under the
+        // crate-wide lock; every test that counts a shared id runs under it.
+        let _guard = crate::terrain::test_refusal_lock();
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/jolt-file/cook-select/calls.txt");
         let text = std::fs::read_to_string(&path).expect("cook-select fixture");

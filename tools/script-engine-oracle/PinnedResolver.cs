@@ -55,7 +55,7 @@
 // replacement); Program.cs's raw-byte cases decode through it, so the
 // decoding is the pinned runtime's.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
-// SPDX-License-Identifier: GPL-3.0-or-later AND BSD-3-Clause
+// SPDX-License-Identifier: MIT AND BSD-3-Clause
 
 using System.Collections.Generic;
 using System.Linq;
