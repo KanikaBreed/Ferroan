@@ -1,0 +1,371 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Replay the pinned `POST /mutelist` observations.
+//!
+//! [tools/friends-oracle](../../../tools/friends-oracle/README.md) runs the
+//! pin's `MuteListService` and `MuteListServerPostHandler` on a real HTTP
+//! server over SQLite, MySQL and PostgreSQL, and records every reply, every
+//! row and the stamp the handler chose for itself. These tests send the same
+//! bodies to Ferroan and compare. The expected bytes and rows come from C#.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, header};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use ferroan_config::Config;
+use ferroan_db::{Backend, Pool};
+use ferroan_services::MuteListHttp;
+use ferroan_services::account::Clock;
+use serde_json::Value;
+use sqlx::Row;
+use tower::ServiceExt;
+
+/// The stamp a step records is the one C# stored, because the handler reads
+/// `Util.UnixTimeSinceEpoch()` itself. The replay sets its clock to that value
+/// before sending the step, so the row carries the same number.
+struct StepClock(AtomicI32);
+
+impl Clock for StepClock {
+    fn unix_time(&self) -> i32 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// Ferroan refuses `Pooling` and `Maximum Pool Size`; the C# oracle keeps them.
+fn ferroan_connection(ado: &str) -> String {
+    ado.split(';')
+        .filter(|part| {
+            let key = part
+                .split_once('=')
+                .map(|(name, _)| name)
+                .unwrap_or(part)
+                .trim()
+                .to_ascii_lowercase()
+                .replace(' ', "");
+            key != "pooling" && key != "maximumpoolsize" && !part.trim().is_empty()
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// `MuteListService` reads its storage the way the pin does: `[DatabaseService]`
+/// first, then `[MuteListStore]`.
+fn config(provider: &str, connection: &str) -> Config {
+    let mut config = Config::default();
+    config.set(
+        "MuteListService",
+        "LocalServiceModule",
+        "OpenSim.Services.MuteListService.dll:MuteListService",
+    );
+    config.set("DatabaseService", "StorageProvider", provider);
+    config.set("DatabaseService", "ConnectionString", connection);
+    config
+}
+
+fn fixture(file: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/mutelist")
+        .join(file);
+    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["pin"], ferroan_http::REFERENCE_TRANQUILLITY_REVISION);
+    assert_eq!(value["suite"].as_str(), Some("mutelist"));
+    value
+}
+
+#[tokio::test]
+async fn sqlite_mutelist_http_matches_the_pin() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-mutelist");
+    let path = dir.path().join("MuteListStore.db");
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/MuteListStore.db");
+    std::fs::copy(&source, &path).unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let clock = Arc::new(StepClock(AtomicI32::new(0)));
+    let http = MuteListHttp::open_with_clock(
+        &config("OpenSim.Data.SQLite.dll", &connection),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .await
+    .unwrap();
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    replay(&http, &pool, "sqlite", &fixture("service.json"), &clock).await;
+    // The service opened the pool from configuration; close it before the
+    // guard removes the folder, and fail on a leftover (docs/TESTING.md).
+    pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+#[tokio::test]
+async fn mysql_mutelist_http_matches_the_pin() {
+    let Ok(ado) = std::env::var("FERROAN_FRIENDS_ADO_MYSQL") else {
+        eprintln!("FERROAN_FRIENDS_ADO_MYSQL unset; MySQL HTTP comparison skipped");
+        return;
+    };
+    let connection = ferroan_connection(&ado);
+    let clock = Arc::new(StepClock(AtomicI32::new(0)));
+    let http = MuteListHttp::open_with_clock(
+        &config("OpenSim.Data.MySQL.dll", &connection),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .await
+    .unwrap();
+    let pool = Pool::connect(Backend::Mysql, &connection).await.unwrap();
+    replay(
+        &http,
+        &pool,
+        "mysql",
+        &fixture("service-mysql.json"),
+        &clock,
+    )
+    .await;
+    pool.close().await;
+    http.closer().close().await;
+}
+
+#[tokio::test]
+async fn postgres_mutelist_http_matches_the_pin() {
+    let Ok(ado) = std::env::var("FERROAN_FRIENDS_ADO_POSTGRES") else {
+        eprintln!("FERROAN_FRIENDS_ADO_POSTGRES unset; PostgreSQL HTTP comparison skipped");
+        return;
+    };
+    let connection = ferroan_connection(&ado);
+    let clock = Arc::new(StepClock(AtomicI32::new(0)));
+    let http = MuteListHttp::open_with_clock(
+        &config("OpenSim.Data.PGSQL.dll", &connection),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .await
+    .unwrap();
+    let pool = Pool::connect(Backend::Postgres, &connection).await.unwrap();
+    replay(
+        &http,
+        &pool,
+        "postgres",
+        &fixture("service-postgres.json"),
+        &clock,
+    )
+    .await;
+    pool.close().await;
+    http.closer().close().await;
+}
+
+/// The fixture's lowercase hex, back to bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("a hex pair")
+        })
+        .collect()
+}
+
+/// A reply with the lines of its mute list sorted, so that only their order can
+/// differ between two runs that hold the same rows. `MuteListRequest` appends one
+/// line per row in the order `Get` returned them, and none of the three mute-list
+/// queries has an `ORDER BY`: SQLite reads in rowid order and MySQL in primary-key
+/// order, both fixed by the insert sequence, but PostgreSQL reads its heap, and
+/// where a row lands there depends on the space the runs before it left. The order
+/// of the lines is therefore not part of what the pin promises.
+///
+/// Each line is compared exactly, the `result` element and the rest of the document
+/// stay byte for byte, and the table snapshot after every recorded step is read
+/// with an `ORDER BY`.
+fn canonical(reply: &[u8]) -> String {
+    let whole = String::from_utf8_lossy(reply).into_owned();
+    let open = whole.find("<result>");
+    let Some(start) = open else { return whole };
+    let close = whole[start..].find("</result>");
+    let Some(end) = close else { return whole };
+    let payload = &whole[start + "<result>".len()..start + end];
+    let decoded = STANDARD.decode(payload);
+    let Ok(decoded) = decoded else { return whole };
+    let mut lines: Vec<String> = String::from_utf8_lossy(&decoded)
+        .split('\n')
+        .map(str::to_string)
+        .collect();
+    lines.sort();
+    let mut out = whole[..start + "<result>".len()].to_string();
+    out.push_str(&lines.join("\n"));
+    out.push_str(&whole[start + end..]);
+    out
+}
+
+/// Every recorded step, in order: the rows the fixture clears, then each POST
+/// with its reply and the stamp it used, then the table a step recorded. The
+/// last comparison is the rows the whole run leaves behind.
+async fn replay(
+    http: &MuteListHttp,
+    pool: &Pool,
+    backend: &str,
+    fixture: &Value,
+    clock: &StepClock,
+) {
+    let router = http.clone().into_router();
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("label");
+        if let Some(unix) = step.get("unix") {
+            clock.0.store(
+                i32::try_from(unix.as_i64().expect("a recorded stamp")).expect("a unix stamp"),
+                Ordering::Relaxed,
+            );
+        }
+        match step["kind"].as_str().expect("kind") {
+            "sql" => execute(pool, backend, step["sql"].as_str().expect("sql")).await,
+            "post" => {
+                let mut request = Request::post("/mutelist")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+                if step["shard"].as_bool().expect("shard") {
+                    request = request.header("X-SecondLife-Shard", "fixture");
+                }
+                let response = router
+                    .clone()
+                    .oneshot(
+                        request
+                            .body(Body::from(step["body"].as_str().expect("body").to_owned()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status().as_u16() as u64,
+                    step["status"].as_u64().expect("status"),
+                    "{label}"
+                );
+                assert_eq!(
+                    response.headers()[header::CONTENT_TYPE],
+                    step["contentType"].as_str().expect("contentType"),
+                    "{label}"
+                );
+                let body = to_bytes(response.into_body(), ferroan_http::MAX_QUERY_BYTES)
+                    .await
+                    .unwrap();
+                let expected = unhex(step["reply"].as_str().expect("reply"));
+                assert_eq!(canonical(&body), canonical(&expected), "{label}");
+            }
+            other => panic!("{label}: unknown step kind {other}"),
+        }
+        if let Some(table) = step.get("table") {
+            assert_eq!(table_rows(pool, backend).await, *table, "{label}");
+        }
+    }
+    assert_eq!(
+        table_rows(pool, backend).await,
+        fixture["rows"],
+        "the rows the run leaves behind"
+    );
+}
+
+async fn execute(pool: &Pool, backend: &str, sql: &str) {
+    // A block per arm: the three query-result types share nothing but `sqlx::Error`.
+    match backend {
+        "sqlite" => {
+            sqlx::query(sql)
+                .execute(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .expect("the recorded statement");
+        }
+        "mysql" => {
+            sqlx::query(sql)
+                .execute(pool.mysql().expect("a MySQL pool"))
+                .await
+                .expect("the recorded statement");
+        }
+        _ => {
+            sqlx::query(sql)
+                .execute(pool.postgres().expect("a PostgreSQL pool"))
+                .await
+                .expect("the recorded statement");
+        }
+    }
+}
+
+/// The rows as JSON, every column read by name as the text the oracle reads. A
+/// macro rather than a function, because the three pools hand back three row
+/// types that share no trait but [`sqlx::Row`]: `String: Type<Database>` holds
+/// only for each concrete one, and `columns()` is `&[&str]` on SQLite and MySQL
+/// but `&[PgColumn]` on PostgreSQL. The names are the statement's own aliases,
+/// in the order the statement selects them.
+macro_rules! snapshot {
+    ($rows:expr, [$($name:literal),*]) => {{
+        let rows = $rows;
+        Value::Array(
+            rows.iter()
+                .map(|row| {
+                    let mut object = serde_json::Map::new();
+                    $(
+                        let text: String = row.try_get($name).expect("a text column");
+                        object.insert($name.to_string(), Value::String(text));
+                    )*
+                    Value::Object(object)
+                })
+                .collect(),
+        )
+    }};
+}
+
+/// The `MuteList` table as text, read the way the oracle reads it: the same
+/// statement, every column cast. A backend whose key is the agent rather than
+/// the mute shows one row where the others show two.
+async fn table_rows(pool: &Pool, backend: &str) -> Value {
+    let sql = match backend {
+        "mysql" => {
+            "select cast(AgentID as char) as AgentID, cast(MuteID as char) as MuteID, cast(MuteName as char) as MuteName, cast(MuteType as char) as MuteType, cast(MuteFlags as char) as MuteFlags, cast(Stamp as char) as Stamp from MuteList order by AgentID, MuteID, MuteName"
+        }
+        "postgres" => {
+            "select \"AgentID\"::text as \"AgentID\", \"MuteID\"::text as \"MuteID\", \"MuteName\"::text as \"MuteName\", \"MuteType\"::text as \"MuteType\", \"MuteFlags\"::text as \"MuteFlags\", \"Stamp\"::text as \"Stamp\" from MuteList order by \"AgentID\", \"MuteID\", \"MuteName\""
+        }
+        _ => {
+            "select cast(AgentID as text) as AgentID, cast(MuteID as text) as MuteID, cast(MuteName as text) as MuteName, cast(MuteType as text) as MuteType, cast(MuteFlags as text) as MuteFlags, cast(Stamp as text) as Stamp from MuteList order by AgentID, MuteID, MuteName"
+        }
+    };
+    match backend {
+        "sqlite" => snapshot!(
+            sqlx::query(sql)
+                .fetch_all(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .expect("the snapshot"),
+            [
+                "AgentID",
+                "MuteID",
+                "MuteName",
+                "MuteType",
+                "MuteFlags",
+                "Stamp"
+            ]
+        ),
+        "mysql" => snapshot!(
+            sqlx::query(sql)
+                .fetch_all(pool.mysql().expect("a MySQL pool"))
+                .await
+                .expect("the snapshot"),
+            [
+                "AgentID",
+                "MuteID",
+                "MuteName",
+                "MuteType",
+                "MuteFlags",
+                "Stamp"
+            ]
+        ),
+        _ => snapshot!(
+            sqlx::query(sql)
+                .fetch_all(pool.postgres().expect("a PostgreSQL pool"))
+                .await
+                .expect("the snapshot"),
+            [
+                "AgentID",
+                "MuteID",
+                "MuteName",
+                "MuteType",
+                "MuteFlags",
+                "Stamp"
+            ]
+        ),
+    }
+}
