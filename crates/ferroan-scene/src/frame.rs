@@ -11593,6 +11593,103 @@ mod tests {
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
     }
 
+    /// `AdjustChildPrimPermissions` on the take path (`SceneObjectGroup.cs`
+    /// 5478–5503, run from `Scene.Inventory.cs` 2924): the root always
+    /// schedules its full update, and a child schedules only when one of the
+    /// four masks `ClonePermissions` (`SceneObjectPart.cs` 4883–4900) writes
+    /// changes. The fixture pair's child already holds the cloned masks, so
+    /// only the root's update reaches the viewers; a child the clone changes
+    /// gets one of its own beside the root's. The oracle's `adjust-*` cases
+    /// pin the same arm against the pinned C#.
+    #[test]
+    fn the_adjust_schedules_the_root_and_only_a_child_whose_masks_change() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        // The fixture pair: the child's masks already equal the clone's.
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let link_root = take_local(&frame, 0x21);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![link_root])
+            .unwrap();
+        let _ = frames(&frame);
+        for feed in &feeds {
+            assert_eq!(full_parts(feed), vec![link_root], "only the root schedules");
+        }
+        let job = inbox.try_recv().expect("the admitted copy rides out");
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts.len(), 2);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x21));
+        assert_eq!(job.groups[0].parts[1].uuid, Uuid::from_u128(0x22));
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A pair whose child the clone changes: its masks start clear and its
+        // base lacks Transfer, so the clone writes new masks and the child
+        // schedules beside the root.
+        let owner2 = Uuid::from_u128(1);
+        let watcher2 = Uuid::from_u128(2);
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x61);
+        root.owner_id = owner2;
+        root.last_owner_id = owner2;
+        root.name = "Pair Root".into();
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.shape.pcode = 9;
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x62);
+        child.owner_id = owner2;
+        child.last_owner_id = owner2;
+        child.name = "Pair Child".into();
+        child.link_num = 2;
+        child.base_mask = PERM_ALL_AND_EXPORT & !PERM_TRANSFER;
+        child.shape.pcode = 9;
+        let frame2 = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+        )
+        .unwrap();
+        let feeds2 = [attach(&frame2, owner2).1, attach(&frame2, watcher2).1];
+        for agent in [owner2, watcher2] {
+            login(&frame2, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox2 = frame2.take_inbox().unwrap();
+        for feed in &feeds2 {
+            drain_feed(feed);
+        }
+        let pair_root = take_local(&frame2, 0x61);
+        let pair_child = take_local(&frame2, 0x62);
+        frame2
+            .derez_take(owner2, true, Uuid::nil(), vec![pair_root])
+            .unwrap();
+        let _ = frames(&frame2);
+        for feed in &feeds2 {
+            let parts = full_parts(feed);
+            assert_eq!(
+                parts.len(),
+                2,
+                "the root and the changed child each schedule"
+            );
+            assert!(parts.contains(&pair_root) && parts.contains(&pair_child));
+        }
+        let job = inbox2.try_recv().expect("the admitted copy rides out");
+        assert_eq!(job.groups[0].parts.len(), 2);
+        assert!(inbox2.try_recv().is_err());
+    }
+
     /// The pending full update's wire CRC of one part.
     fn take_wire_crc(frame: &TerrainFrame, local_id: u32) -> u32 {
         frame
@@ -11604,6 +11701,23 @@ mod tests {
             .as_ref()
             .expect("update")
             .wire_crc()
+    }
+
+    /// The local ids of the full updates a feed delivers, in order.
+    fn full_parts(feed: &crate::terse::ViewerFeed) -> Vec<u32> {
+        use crate::terse::ViewerUpdate;
+        let mut ids = Vec::new();
+        feed.drain_pass(
+            false,
+            &mut ids,
+            |_: &Vec<u32>, _| true,
+            |ids, update| {
+                if let ViewerUpdate::Full { part, .. } = update {
+                    ids.push(part.local_id);
+                }
+            },
+        );
+        ids
     }
 
     fn armed_gate(position: [f32; 3], draw: f32, view: f32) -> ChildGate {
