@@ -448,11 +448,13 @@ fn refused(id: &str) -> bool {
 /// `http.query-bytes`: a request body past the cap is refused before the handler
 /// reads a field of it, on SQLite, which needs no container. The pin's handler
 /// has no cap and answers Failure for a body it cannot parse, so this bound is
-/// Ferroan's own and `docs/LIMITS.md` lists it. The status alone would not show
-/// the refusal, because a body the parser refuses also answers Failure, so the
-/// readout is checked too; raising the cap or dropping the refusal call turns
-/// this test red, and before it nothing in the workspace posted more than the
-/// cap to either route.
+/// Ferroan's own and `docs/LIMITS.md` lists it. The two assertions cover two
+/// different defects: with no cap the body is read and the parser refuses it,
+/// which answers Failure with 200, and with the cap and no refusal the status is
+/// 413 while no limit id reports, which `docs/LIMITS.md` promises for every
+/// bound. Raising the cap turns this test red on the status and dropping the
+/// refusal call turns it red on the readout; before it, nothing in the workspace
+/// posted more than the cap to either route.
 #[tokio::test]
 async fn a_friends_body_past_the_query_limit_is_refused() {
     let dir = ferroan_testkit::TempDir::new("ferroan-friends-query-bytes");

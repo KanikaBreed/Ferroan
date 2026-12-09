@@ -47,15 +47,15 @@ use uuid::Uuid;
 /// characters with hyphens at indexes 8, 13, 18 and 23, or 32 hex digits. Only
 /// ASCII spaces may follow. Braces, a URN prefix and any other whitespace fail.
 ///
-/// Both halves are recorded, not measured by hand. The friends fixture asks the
-/// pin's own handler about a leading space, a trailing space, a space at each
-/// end, two spaces at each end, a tab at either end, a space then a letter and
-/// the flat 32 hex spelling with a trailing space, each against a row that
-/// exists, on SQLite, MySQL and PostgreSQL; the Rust replay sends the same
-/// bodies and compares the replies. The rule itself is `UUID.TryParse` of
-/// UtopiaSkye.OpenMetaverse.Types 1.2.9 — the package the pin's
-/// `Directory.Build.props` line 31 names, and the assembly `UUID` is in, not
-/// `OpenMetaverse.dll`.
+/// Every spelling the test below names is recorded, not measured by hand. The
+/// friends fixture asks the pin's own handler about a leading space, a trailing
+/// space, a space at each end, two spaces at each end, a tab at either end, a
+/// space then a letter and the flat 32 hex spelling with a trailing space, each
+/// against a row that exists, on SQLite, MySQL and PostgreSQL; the Rust replay
+/// sends the same bodies and compares the replies. The rule itself is
+/// `UUID.TryParse` of UtopiaSkye.OpenMetaverse.Types 1.2.9 — the package the
+/// pin's `Directory.Build.props` line 31 names, and the assembly `UUID` is in,
+/// not `OpenMetaverse.dll`.
 pub fn parse_uuid(raw: &str) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
@@ -189,8 +189,8 @@ mod tests {
         // crates/ferroan-services/tests/friends_service.rs sends the same body
         // to this function's caller and compares the reply. The braced, the
         // uppercase and the two 32 hex spellings are recorded too. The last two
-        // lines are lengths no step asks about, both under the 32 characters the
-        // parser needs.
+        // lines are lengths no step asks about: 35 characters, which is under the
+        // 36 the hyphenated form needs, and the empty string.
         assert!(parse_uuid(" 11111111-1111-4111-8111-111111111111").is_some());
         assert!(parse_uuid("11111111-1111-4111-8111-111111111111 ").is_some());
         assert!(parse_uuid(" 11111111-1111-4111-8111-111111111111 ").is_some());
