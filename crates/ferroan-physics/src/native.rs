@@ -10069,4 +10069,85 @@ mod tests {
             1
         );
     }
+
+    /// A part a frame places into a linkset the scene already holds.
+    /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
+    /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for
+    /// `DrainDirtyLinksets` (`JoltScene.cs` 2743–2746), so the part is still a
+    /// part with a body of its own until the next heartbeat. The recording shows
+    /// the same deferral through the `link` command — its beat 1 reads
+    /// `body 1 welded 0` for both parts at `shapes 3`, and only beat 2 reads
+    /// `body 0 welded 1`, `bodymass` 10.0 → 15.0, `com` x → 129.0 and
+    /// `shapes 4` — but it places both parts unlinked (`linkset.txt` 11–12 each
+    /// carry their own local), so the placement path is this test's.
+    #[test]
+    fn a_part_placed_into_a_linkset_waits_for_the_drain() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxBodies = 64\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let part = |local: u32, at: f32, root: u32, density: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        // The recording's two densities: a one-metre cube at 1000 is 10 kg and
+        // one at 500 is 5 kg, two metres apart in the recording's arrangement.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(700, 128.0, 700, 1000.0), part(701, 130.0, 700, 500.0)]
+                )
+                .expect("sync"),
+            2
+        );
+        // Before the drain the new part still has a body of its own and the root
+        // is not yet a compound: its mass is its own and its centre is its own
+        // origin, not the two parts' weighted one.
+        let before = physics.scene_counts().expect("counts");
+        let child = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(child.body && !child.welded, "{child:?}");
+        let root = physics.scene_prim_state(700).expect("read").expect("held");
+        assert!((root.body_mass - 10.0).abs() < 1e-3, "{root:?}");
+        assert!((root.center_of_mass[0] - 128.0).abs() < 1e-3, "{root:?}");
+
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+
+        // The drain welded it: the child's body is released and the compound is
+        // one more registered shape, as the recording's beats 1 and 2 read.
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            (after.bodies, after.shapes),
+            (before.bodies - 1, before.shapes + 1),
+            "{before:?} then {after:?}"
+        );
+        let child = physics.scene_prim_state(701).expect("read").expect("held");
+        assert!(!child.body && child.welded, "{child:?}");
+        let root = physics.scene_prim_state(700).expect("read").expect("held");
+        // Fifteen kilograms for the linkset, and its centre the mass-weighted
+        // one: (10 × 128 + 5 × 130) / 15.
+        assert!((root.body_mass - 15.0).abs() < 1e-3, "{root:?}");
+        assert!(
+            (root.center_of_mass[0] - (1280.0 + 650.0) / 15.0).abs() < 1e-3,
+            "{root:?}"
+        );
+    }
 }
