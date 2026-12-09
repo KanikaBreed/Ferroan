@@ -10138,10 +10138,23 @@ mod tests {
                     );
                     assert_eq!(bits3(&gather.state).1, want.vel, "{at}: velocity");
                     // The flags byte: the Active bit is the body's awake
-                    // state; the ball never sleeps in either run, so the
-                    // fold's other two bits stay clear.
-                    assert_eq!(want.flags & 2, 0, "{at}: the recorded ball slept");
+                    // state, compared against the body's own; JustDeactivated
+                    // stays clear on every beat; and the fold's JustActivated
+                    // bit is beat 0 alone — the recording's 5 there is the
+                    // fold waking the ball during that step, and the pose and
+                    // velocity compares above pin its effect: the ball is
+                    // integrated from beat 0.
+                    assert_eq!(
+                        want.flags & 2,
+                        0,
+                        "{at}: the recording marks the ball JustDeactivated"
+                    );
                     assert_eq!(gather.state.active, want.flags & 1 == 1, "{at}: awake");
+                    assert_eq!(
+                        want.flags & 4 != 0,
+                        beat == 0,
+                        "{at}: the fold's JustActivated bit"
+                    );
                     assert_eq!(
                         gather.reports.len(),
                         want.reports.len(),
