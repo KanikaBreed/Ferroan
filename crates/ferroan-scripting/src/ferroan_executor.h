@@ -348,7 +348,10 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * instantiated and its staged main runs under the Resident policy. The
  * test-only part of the shim registers integer, collectgarbage, give_uuid and
  * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
+ * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * which the Executor's safe subset withholds (getfenv and setfenv, the
+ * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
+ * stay with the Executor.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
@@ -365,6 +368,21 @@ void ferroan_executor_perms_close(FerroanPerms *session);
 #ifdef FERROAN_CONFORMANCE
 int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
                                  size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+
+/*
+ * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host
+ * (P4.28a3). The pinned suite runs dangerouslyexecuterequiredmodule.lua
+ * under both values of the flag (tests/SLConformance.test.cpp 1038-1045):
+ * the flag selects the finish path the yield rejection takes and the
+ * coroutine table's shape at VM open. The flag is a process-wide VM global
+ * the engine never sets itself, so the second configuration runs in its own
+ * test process, which sets the flag before the script thread starts.
+ * Nonzero sets, zero clears.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+void ferroan_executor_conformance_coroutine_finally(int set);
 #endif
 
 #ifdef __cplusplus

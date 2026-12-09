@@ -116,8 +116,9 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
-//! of these starts a server or the live harness.
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
+//! tables on SQLite. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -270,6 +271,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar service-generate|service-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
+       cargo xtask groups cross sqlite
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -546,6 +548,7 @@ fn main() -> ExitCode {
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
+        ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
