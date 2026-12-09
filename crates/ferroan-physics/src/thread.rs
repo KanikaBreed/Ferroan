@@ -672,10 +672,12 @@ impl Physics {
     ///
     /// The request goes on the P3.3 queue and is answered on the physics
     /// thread, as the C# cast takes `_simLock`. A cast the simulator's ray
-    /// budget refuses or cuts short, and a worker with no region scene,
+    /// budget refuses or cuts short, and a worker with no region scene, both
     /// answer no hits, as the five-argument entry gives those callers no
-    /// hits. What the hits become is the caller's: `GetNewRezLocation`'s
-    /// selection lives in `crates/ferroan-scene/src/rez.rs`.
+    /// hits. What the hits become is the caller's: the selection
+    /// `GetNewRezLocation` does with them is `rez_placement` in this crate,
+    /// and the terrain rule a miss keeps is P2.8a's `rez_position` in
+    /// `ferroan-scene`.
     pub fn rez_ray(
         &self,
         origin: [f32; 3],
