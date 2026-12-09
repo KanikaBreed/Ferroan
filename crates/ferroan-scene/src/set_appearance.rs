@@ -34,8 +34,11 @@
 //     (HandlerAgentSetAppearance 9332, SendAppearance 4605)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (SendAppearanceToAllOtherAgents 4529, SendAppearanceToAgentNF 4560)
-//   OpenMetaverse/Primitives/TextureEntry.cs (GetBakesBytes, which equals
-//     GetBytes here) at OpenSim-NGC/libopenmetaverse
+//   OpenMetaverse/Primitives/TextureEntry.cs (GetBakesBytes, which is NOT the
+//     GetBytes serialisation Ferroan writes: the two agree only while the faces
+//     carry distinct ids, 136/136 on the fixture's shipped entry and 287/141 and
+//     287/87 on the absent-face cases, measured in docs/found/Q52.md) at
+//     OpenSim-NGC/libopenmetaverse
 //     a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 //     (AvatarFactoryModule.cs and AvatarAppearance.cs are byte-identical at
