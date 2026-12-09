@@ -2645,19 +2645,112 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        // The bound this test waits for is the one docs/LIMITS.md publishes for
+        // script.lane-join. Pinning the literal is what stops the constant and
+        // the row drifting apart, which an assertion written against the
+        // constant itself could not do.
+        assert_eq!(LANE_JOIN_WAIT, Duration::from_millis(5_000));
         let before = limit_hits("script.lane-join", "drop");
         let started = Instant::now();
         thread.stop().unwrap();
         let elapsed = started.elapsed();
         released.store(true, Ordering::SeqCst);
+        // The slack is scheduling jitter only — the wait is deadline-based, so
+        // it returns at the bound — and is small enough that a budget doubled
+        // or tripled here fails rather than staying green.
         assert!(
-            elapsed < LANE_JOIN_WAIT + Duration::from_secs(5),
-            "the stop waited {elapsed:?} for a worker stuck in a body; the bound is {LANE_JOIN_WAIT:?}"
+            elapsed < LANE_JOIN_WAIT + Duration::from_secs(2),
+            "the stop waited {elapsed:?} for a worker stuck in a body; the published bound for script.lane-join is 5,000 ms"
         );
         assert!(
             limit_hits("script.lane-join", "drop") > before,
             "the abandoned worker must report on script.lane-join"
         );
+    }
+
+    /// A body that panics must not strand the lane (P4.21). The pin catches the
+    /// exception and posts it as the call's fault (`RunServiceCall` 1183-1187,
+    /// 1195); a body that unwound instead would take its worker with it before
+    /// the worker gives its slot back, so four panicking service bodies would
+    /// leave `service_workers` at the cap of four and every later call would
+    /// queue with no worker to take it. Five calls, one past that cap, are the
+    /// probe: all five must fault their session, and the fifth is the one that
+    /// proves the slot came back.
+    #[test]
+    fn a_panicking_lane_body_faults_the_session_and_releases_its_worker() {
+        use crate::lane::{LaneAnswer, LaneFault, LaneKind, LaneOutcome, LaneRegistration};
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(|_args| -> Result<LaneOutcome, LaneFault> {
+                        panic!("the lane body is broken")
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+            }\
+        }";
+        let faults = Arc::new(Mutex::new(Vec::<String>::new()));
+        let collect = {
+            let faults = Arc::clone(&faults);
+            move || -> RegionSink {
+                let faults = Arc::clone(&faults);
+                Box::new(move |note: RegionNote| {
+                    if let RegionNote::Fault(message) = note {
+                        if let Ok(mut guard) = faults.lock() {
+                            guard.push(message);
+                        }
+                    }
+                })
+            }
+        };
+        for index in 0..5u128 {
+            thread
+                .region_start(
+                    item(200 + index),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    collect(),
+                )
+                .unwrap();
+        }
+        let until = Instant::now() + NOTE_WAIT;
+        let seen = loop {
+            let count = match faults.lock() {
+                Ok(guard) => guard.len(),
+                Err(poison) => poison.into_inner().len(),
+            };
+            if count >= 5 {
+                break count;
+            }
+            assert!(
+                Instant::now() < until,
+                "only {count} of the five panicking bodies faulted their session; a \
+                 body that unwound strands its worker's slot and the fifth call \
+                 waits for a worker the cap will not start"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(seen, 5, "every panicking body must fault its session");
+        let messages = match faults.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poison) => poison.into_inner().clone(),
+        };
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.contains("the lane body is broken")),
+            "every fault must carry the panic's text: {messages:?}"
+        );
+        thread.stop().unwrap();
     }
 
     /// Drives one lane call whose body answers with `value` and posts an event

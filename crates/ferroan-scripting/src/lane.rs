@@ -105,7 +105,9 @@
 //! value, an event's key and an event's data — before the shim copies it, and
 //! reports a refusal on `script.lane-answer-bytes`.
 
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
+use std::panic;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -124,6 +126,44 @@ fn lane_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poison) => poison.into_inner(),
+    }
+}
+
+/// Runs one call's body and turns a panic into the fault the pin's `catch`
+/// produces: `RunServiceCall` 1183-1187 is `try { result = call.Body(); }
+/// catch (Exception e) { fault = e; }`, and the worker posts that fault as the
+/// call's answer (`:1195`).
+///
+/// A body that unwound instead would take its worker thread with it before
+/// `service_worker`/`async_worker` give their slot back, so the live counters
+/// stay elevated for the life of the process: four panicking service bodies or
+/// six panicking async ones and `ensure_service_thread`/`ensure_async_worker`
+/// could never spawn again, while the parked session waits for an answer no
+/// worker will produce — and the async lane has no deadline to rescue it.
+fn run_body(body: &LaneBody, args: &[LaneArg]) -> Result<LaneOutcome, LaneFault> {
+    // `AssertUnwindSafe` is sound here and is not an unsafe block: the closure
+    // borrows the body and the parsed arguments and mutates nothing either of
+    // them owns, so a panic inside the body leaves no invariant half-updated
+    // for this side to read. The fault carries the panic's own text when its
+    // payload is a string, so the session's fault names what broke.
+    let outcome = panic::catch_unwind(panic::AssertUnwindSafe(move || (body)(args)));
+    match outcome {
+        Ok(result) => result,
+        Err(payload) => Err(LaneFault {
+            message: panic_text(payload),
+        }),
+    }
+}
+
+/// A panic's text for the fault when its payload is a string, and the fallback
+/// that names the lane when it is not.
+fn panic_text(payload: Box<dyn Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_owned()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "the lane body panicked".to_owned()
     }
 }
 
@@ -568,7 +608,7 @@ impl LaneCore {
         if call.is_finished() {
             return;
         }
-        let result = (call.body)(&call.args);
+        let result = run_body(&call.body, &call.args);
         // The sweep may have answered the script while the body ran. The one
         // caller that flips `done` delivers; a late answer is dropped, as the
         // pin logs and returns.
@@ -600,7 +640,7 @@ impl LaneCore {
     /// no sweep, so the wrapper always posts exactly one return, as the pin's
     /// `RunAsync` `CompleteSyscall` does (`SyscallShim.cs` 1086-1106).
     fn run_async_call(&self, call: &LaneCall) {
-        let result = (call.body)(&call.args);
+        let result = run_body(&call.body, &call.args);
         self.post(match result {
             Ok(outcome) => LaneReturn {
                 item: call.item,
