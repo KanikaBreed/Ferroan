@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Structure of `fixtures/jolt-record`, the in-process harness `drop`
 //! and the analytic-shape mass and ray recording.

@@ -3,8 +3,8 @@
 ## The local check
 
 ```sh
-cargo xtask check              # links, formatting, clippy, tests
-cargo xtask check --docs-only  # Markdown links, limit ids, login gate, personal paths
+cargo xtask check              # links, licences, dependency licences, formatting, clippy, tests
+cargo xtask check --docs-only  # Markdown links, limit ids, login gate, personal paths, licences
 ```
 
 The command is the same on every platform. Workspace Clippy lints deny `unwrap_used`, `expect_used` and `panic` outside tests. A test crate may allow them. An internal invariant that stays has a narrow `#[allow]` and an `// INFALLIBLE:` comment. [Ordinary CI](../.github/workflows/ci.yml) runs it on Linux, Windows and macOS, using committed fixtures without the C# references or .NET SDK. The separate [Linux live workflow](../.github/workflows/live.yml) installs .NET, checks out the pinned references, verifies the C# oracles and runs real servers, except on a documentation-only pull request. That pull request runs `cargo xtask ci scope` and `cargo xtask ci gate` and does not build Tranquillity or start a server. It does not rerun the whole Rust test suite with those references present.

@@ -35,7 +35,7 @@
 //   (null mesh 1608-1613, box half extents 1223 and 1271-1275)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The mesher remains available under BSD-3-Clause. The Jolt scene file remains
-// available under MPL-2.0. Both form part of Ferroan's GPL-3.0-or-later work.
+// available under MPL-2.0. Both form part of Ferroan's MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 

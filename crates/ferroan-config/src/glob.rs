@@ -41,7 +41,7 @@
 //   (Split with RemoveEmptyEntries)
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `OpenSim.Framework.Util.Glob` (Tranquillity Pin9 `41f18f983b`
 //! `Source/OpenSim.Framework/Util.cs:2733`, unchanged at Pin10 `7dbaf74d`),

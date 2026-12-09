@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Hull and mesh cooks on the deterministic linux-x64 joltc the pin records:
 // JoltPhysicsBackend.CreateConvexHullShape (1743-1756), CreateMeshShape

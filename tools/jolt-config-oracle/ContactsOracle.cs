@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Q392 (P3.3f): the native backend's contact reports. Each case drives one
 // JoltPhysicsBackend directly - Initialize, the platform box, the scenario

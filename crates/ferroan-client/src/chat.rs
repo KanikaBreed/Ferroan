@@ -37,7 +37,7 @@
 // uses this same seat queue and the 20 m say range. Distances are the
 // ChatModule defaults (whisper 10 m, say 20 m, shout 100 m), not INI keys.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Public and debug chat from avatars connected to one region.
 //!

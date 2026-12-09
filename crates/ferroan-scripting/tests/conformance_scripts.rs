@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.28a1: the four conformance cases of the Phase 4 plan's conformance
 //! paragraph, run as shipped on Ferroan's `Executor` host through the shim.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pin8 object properties, the physics event and the two root kills.
 //! Each datagram is re-encoded before any identifier is replaced. The

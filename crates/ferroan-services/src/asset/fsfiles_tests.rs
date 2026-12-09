@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! File layout and spool writer. The C# cross-read runs when
 //! `cargo xtask asset fsassets-files` sets `FERROAN_FSASSET_FILES`.
