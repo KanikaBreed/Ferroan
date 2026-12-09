@@ -23,7 +23,9 @@
 // cases are Build-only, the cells fixture's competing shapes: the circle
 // with a square hole, whose fine pair wins at once, and the torus, whose
 // 144-cell fine split is past MaxCells, so six coarse candidates compete
-// on volume and every pair is counted. The mesh is one unit cube.
+// on volume and every pair is counted. All five of those cases mesh at
+// the 2 x 3 x 4 size and LOD the cells fixture records; the mesh case,
+// which the mesher does not touch, is one unit cube.
 // The linkset compound is two tetrahedron hulls, the root at the origin
 // with child user data 1001 and the child two metres away with 1002, the
 // shape a linkset's compound holds (JoltPrim.cs 2127); a rotated variant
