@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! P4.28a1 and P4.28a2: the conformance cases of the Phase 4 plan's
-//! conformance paragraph, run as shipped on Ferroan's `Executor` host
-//! through the shim.
+//! P4.28a1, P4.28a2 and P4.28a3: the conformance cases of the Phase 4
+//! plan's conformance paragraph, run as shipped on Ferroan's `Executor`
+//! host through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -28,6 +28,20 @@
 //! environment already opens — `bit32`, `buffer`, `lljson`, `llbase64`,
 //! `ll` and `llcompat` (`Executor/src/Executor.cpp` kSafeLuaLibs and
 //! `luaopen_ll`) — beside the `integer` helper the test-only part carries.
+//!
+//! The four P4.28a3 cases (dangerouslyexecuterequiredmodule, Fake require(),
+//! SL Ares and Ares Scavenger, `tests/SLConformance.test.cpp` 1035, 1056,
+//! 1061 and 1066) copy no C function either: `dangerouslyexecuterequiredmodule`
+//! comes from the coroutine library the `Executor` opens, and `vector`,
+//! `quaternion`, `uuid` and `lljson` are already there. The two the safe
+//! subset withholds — `getfenv` and the global `ares` — the test-only part
+//! re-opens with the engine's own `luaopen_base` and `luaopen_eris`, the
+//! same pull `runConformance`'s `luaL_openlibs` makes, and the re-open keeps
+//! the Executor's per-script `gcinfo` binding. The require case runs under
+//! both values of `FFlag::LuauCoroutineFinally` the pinned suite runs it:
+//! the engine's default here, and the flag's true value in
+//! `conformance_coroutine_finally.rs`, its own test process. The with-breaks
+//! companion of 1035 and the interrupt-count cases stay on P4.28b.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,10 +54,10 @@ use ferroan_scripting::ScriptThread;
 use sha2::{Digest, Sha256};
 
 /// The scripts the conformance cases run, in the order the digest file lists
-/// them: the four P4.28a1 cases, then the four P4.28a2 cases. `uuid.lua` and
-/// `quaternion.lua` call the test-only `give_uuid` and `give_quaternion`; the
-/// other six copy no C function.
-const SCRIPTS: [&str; 8] = [
+/// them: the four P4.28a1 cases, then the four P4.28a2 cases, then the four
+/// P4.28a3 cases. `uuid.lua` and `quaternion.lua` call the test-only
+/// `give_uuid` and `give_quaternion`; the other ten copy no C function.
+const SCRIPTS: [&str; 12] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
@@ -52,6 +66,10 @@ const SCRIPTS: [&str; 8] = [
     "bit32_s32.lua",
     "llbase64.lua",
     "llcompat.lua",
+    "dangerouslyexecuterequiredmodule.lua",
+    "fake_require.lua",
+    "sl_ares.lua",
+    "ares_scavenger.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -93,7 +111,7 @@ fn the_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a script beyond the eight"
+        "the digest file lists a script beyond the twelve"
     );
 }
 
@@ -185,7 +203,109 @@ fn llcompat_passes_with_ok() {
     runs_ok("llcompat.lua");
 }
 
-// The review fixes below are regression tests for the pinned rules the eight
+// The four P4.28a3 cases below run the same host. They copy no C function:
+// dangerouslyexecuterequiredmodule is the coroutine library's own (lcorolib.cpp
+// 556, opened by kSafeLuaLibs), and vector, quaternion, uuid and lljson come
+// from the Executor's environment. The test-only part re-opens the base
+// library, which restores the getfenv the Executor nils (Executor.cpp
+// kGlobalsToRemove) while keeping the Executor's per-script gcinfo, and the
+// ares library, whose kSafeLuaLibs entry is commented out — the pull
+// runConformance's luaL_openlibs makes on the bare VM. The bare VM runs
+// dangerouslyexecuterequiredmodule.lua under both values of
+// FFlag::LuauCoroutineFinally (1038-1045); this suite runs the engine's
+// default, the flag this build never sets (lapi.cpp 27), and
+// conformance_coroutine_finally.rs runs the flag's true value in its own
+// process, because the flag is a process-wide VM global and the suite runs
+// its tests in parallel threads of one process. Its with-breaks companion
+// (1048) stays on P4.28b.
+
+/// dangerouslyexecuterequiredmodule (tests/SLConformance.test.cpp 1035).
+#[test]
+fn dangerouslyexecuterequiredmodule_passes_with_ok() {
+    runs_ok("dangerouslyexecuterequiredmodule.lua");
+}
+
+/// The control for the coroutine-finally configuration: this suite's process
+/// runs the flag's default, and the VM opens the coroutine library with the
+/// deprecated table when the flag is false (lcorolib.cpp 800-814), so the
+/// table carries no `finally`. The dedicated process's probe asserts the
+/// opposite; together the two probes prove the two checks run in the two
+/// configurations the pinned suite's subcase pair names, and a check that
+/// silently ran the wrong one goes red here.
+#[test]
+fn the_default_configuration_has_no_coroutine_finally() {
+    let mut worker = ScriptThread::start().unwrap();
+    let probe = worker
+        .run_conformance(b"return tostring(type(coroutine.finally))\n")
+        .expect("the coroutine table probe runs");
+    assert_eq!(
+        probe.value(),
+        b"nil",
+        "the default configuration must not carry the finally table"
+    );
+    worker.stop().unwrap();
+}
+
+/// Fake require() (tests/SLConformance.test.cpp 1056).
+#[test]
+fn fake_require_passes_with_ok() {
+    runs_ok("fake_require.lua");
+}
+
+/// SL Ares (tests/SLConformance.test.cpp 1061).
+#[test]
+fn sl_ares_passes_with_ok() {
+    runs_ok("sl_ares.lua");
+}
+
+/// Ares Scavenger (tests/SLConformance.test.cpp 1066).
+#[test]
+fn ares_scavenger_passes_with_ok() {
+    runs_ok("ares_scavenger.lua");
+}
+
+/// The host keeps the Executor's per-script `gcinfo` when it re-opens the
+/// base library (the review's second finding). The Ares Scavenger walks the
+/// globals and round-trips every function it finds, `g/gcinfo` included
+/// (ares_scavenger.lua 69 and 146), so the binding the host carries is part
+/// of what the case proves. The two functions are observably different: the
+/// Executor's replacement reports the calling script's used memory in
+/// fractional KiB (Executor.cpp 44-54 and 74-75 — the script's own objects
+/// plus its charged bytecode, Script.cpp 1147-1161), while the base
+/// library's VM-wide `luaB_gcinfo` reports the whole VM's GC count in whole
+/// KiB (lbaselib.cpp 192-196). The review measured 2.38 KiB for the
+/// per-script function on this host and 305 for the VM-wide one; this probe
+/// is smaller than the scavenger, and the bound below sits between the two
+/// measurements with room on both sides. A host that let the re-open's base
+/// `gcinfo` replace the Executor's reports the whole VM and fails it.
+#[test]
+fn the_host_keeps_the_executors_per_script_gcinfo() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(b"return gcinfo()\n")
+        .expect("the gcinfo probe runs");
+    assert!(
+        !run.value().is_empty(),
+        "gcinfo() returned no value: the Executor's per-script function \
+         reports the running script's memory, so an empty record means it \
+         did not find one"
+    );
+    let text = std::str::from_utf8(run.value()).expect("the recorded value is utf-8");
+    let kib: f64 = text.trim().parse().expect("gcinfo() returned a number");
+    assert!(
+        kib > 0.0,
+        "gcinfo() reported {kib}, which is not the probe's used memory"
+    );
+    assert!(
+        kib < 64.0,
+        "gcinfo() reported {kib} KiB: the base library's VM-wide function \
+         replaced the Executor's per-script one (the review measured 305 \
+         KiB for the whole VM on this host)"
+    );
+    worker.stop().unwrap();
+}
+
+// The review fixes below are regression tests for the pinned rules the twelve
 // cases above cannot show on their own: each pinned script returns one `OK`,
 // so none of them tells the first value from the last, none reaches the
 // result cap, none carries an embedded NUL, and none reaches the integer
