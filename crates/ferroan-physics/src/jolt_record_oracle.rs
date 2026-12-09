@@ -271,6 +271,36 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&convex, "hulls "), "1");
     assert_eq!(value(&convex, "mass_nonzero "), "1");
     assert_eq!(value(&convex, "asleep_before_deadline "), "1");
+    assert!(manifest.lines().any(|line| line == "complexity"));
+    let complexity = std::fs::read_to_string(root.join("complexity.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!complexity.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&complexity, "format "), "1");
+    assert_eq!(value(&complexity, "scenario "), "complexity");
+    assert_eq!(value(&complexity, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&complexity, "terrain "), "41C80000");
+    // The clamp the setting read carries: a negative limit arrives as the
+    // default 0 with the warning, and the default arrives with none.
+    assert!(complexity.contains("config default raw - value 0 warns 0\n"));
+    assert!(complexity.contains("config set raw 256 value 256 warns 0\n"));
+    assert!(complexity.contains("config negative raw -3 value 0 warns 1\n"));
+    let cx_lines = |prefix: &str| {
+        complexity
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Twelve module cases, eleven framework cases, the eight heard details
+    // and the nine alert lines the cumulative re-reads hold; seven counts
+    // at no limit, and one object total seen from the root and its child.
+    assert_eq!(cx_lines("case "), 12);
+    assert_eq!(cx_lines("fcase "), 11);
+    assert_eq!(cx_lines("heard "), 8);
+    assert_eq!(cx_lines("alert "), 9);
+    assert_eq!(cx_lines("count "), 7);
+    assert_eq!(cx_lines("object "), 1);
+    assert_eq!(cx_lines("object-child "), 1);
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
