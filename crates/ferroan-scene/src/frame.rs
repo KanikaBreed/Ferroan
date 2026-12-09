@@ -4716,8 +4716,10 @@ impl Scene {
 
     /// `SendAppearanceToAllOtherAgents` (4529) for one avatar: its appearance,
     /// carrying the baked texture entry, to every other open viewer that can
-    /// see it. A child broadcasts nothing. The count is the other open viewers,
-    /// as C#'s `AddAgentUpdates` counts every other presence it offers to.
+    /// see it, then `SendAnimPack` — the pair `AvatarFactoryModule.SendAppearance`
+    /// (274-282) runs. A child broadcasts nothing. The count is the other open
+    /// viewers, as C#'s `AddAgentUpdates` counts every other presence it offers
+    /// to; the animation pack is not counted, and `SendAnimPack` does not count.
     fn broadcast_appearance(&mut self, agent: Uuid) {
         if self
             .presences
@@ -4750,6 +4752,38 @@ impl Scene {
             );
         }
         self.count_agent_updates(count);
+        // `SendAppearance` (AvatarFactoryModule.cs 274-282) sends the appearance
+        // and then the animator's pack, so an observer and the setter each get
+        // one more packet than the appearance loop above delivers.
+        self.send_anim_pack(agent);
+    }
+
+    /// `ScenePresence.SendAnimPack`'s fan-out (4652-4665) for one avatar's
+    /// current animation set: every open viewer that is not hidden from it, **the
+    /// setter included** — `SendAnimPackToOthers` is the variant that drops the
+    /// sender, and `SendAppearance` calls the former. The child guard is
+    /// `ScenePresenceAnimator.SendAnimPack`'s own (854-868); `broadcast_appearance`
+    /// has already returned for a child, so it holds again here rather than only
+    /// at the call site.
+    fn send_anim_pack(&self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        if avatar.body.is_child() {
+            return;
+        }
+        let animations = avatar.body.animator().animations().arrays();
+        for (viewer, _) in self.viewer_order() {
+            if self.is_open(&viewer) && !self.hides_from(agent, viewer) {
+                self.send(
+                    &viewer,
+                    AvatarPacket::Animations {
+                        agent,
+                        animations: animations.clone(),
+                    },
+                );
+            }
+        }
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -4757,10 +4791,24 @@ impl Scene {
     /// writes it back through `setavatar`. A full queue refuses the job and
     /// reports (`region.appearance-saves`); the look keeps the change, so a
     /// later edit queues it again.
+    ///
+    /// A child writes nothing here, which is `SaveAppearance`'s authoritative
+    /// write barrier (902-912) and not the queue-time guard `QueueAppearanceSave`
+    /// (387-404) already carries: the timer fires up to 5 s after the change, so
+    /// a root that hopped away inside that window is a child here, and
+    /// `FlushAppearanceSaveOnClose` (144) skips a child on removal as well. Both
+    /// of those paths reach this function, so the guard is here.
     fn queue_save(&self, agent: Uuid) {
         let Some(viewer) = self.viewers.get(&agent) else {
             return;
         };
+        if self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.body.is_child())
+        {
+            return;
+        }
         let Some(tx) = &self.save_tx else {
             return;
         };
@@ -14135,6 +14183,31 @@ mod tests {
             .collect()
     }
 
+    /// The appearance looks and the animation sets a feed holds for one agent,
+    /// from a single drain: `take_avatar_packets` empties the feed, so asking
+    /// for one kind after the other would only ever see the second.
+    fn appearance_and_animations(
+        feed: &ViewerFeed,
+        agent: Uuid,
+    ) -> (Vec<Arc<AvatarLook>>, Vec<Vec<Anim>>) {
+        let mut looks = Vec::new();
+        let mut animations = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::Appearance {
+                    agent: at,
+                    look,
+                } if at == agent => looks.push(look),
+                AvatarPacket::Animations {
+                    agent: at,
+                    animations: set,
+                } if at == agent => animations.push(set),
+                _ => {}
+            }
+        }
+        (looks, animations)
+    }
+
     /// `AgentSetAppearance` through the frame. The baked texture entry lands on
     /// the look, the deferred broadcast carries it to every other open viewer at
     /// `APPEARANCE_SEND_DELAY` and to nobody else, and the deferred row write
@@ -14213,6 +14286,219 @@ mod tests {
         scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
         assert!(save_rx.try_recv().is_err());
         assert!(appearance_looks(&watcher_feed, root).is_empty());
+    }
+
+    /// `SendAppearance` (AvatarFactoryModule.cs 274-282) runs
+    /// `SendAppearanceToAllOtherAgents()` and then `sp.Animator.SendAnimPack()`,
+    /// so an observer and the setter each get one more packet than the
+    /// appearance alone delivers. `ScenePresence.SendAnimPack` (4652-4665) has
+    /// no self-skip — that is what `SendAnimPackToOthers` adds — so the setter
+    /// receives the pack, and the parcel-hide rule applies to it as it does to
+    /// the appearance. A child sends neither (`ScenePresenceAnimator.SendAnimPack`
+    /// 854-868 returns on `IsChildAgent`).
+    #[test]
+    fn an_appearance_broadcast_carries_the_animation_pack_to_both_feeds() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(71);
+        let watcher = Uuid::from_u128(72);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _root_open) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // Drain whatever the arrival itself put on the two feeds, so only the
+        // packets under test are left to count.
+        appearance_and_animations(&root_feed, root);
+        appearance_and_animations(&watcher_feed, root);
+
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: baked_entry(),
+            },
+            t0,
+        );
+        let current = scene.presences.get(&root).unwrap().body.animator()
+            .animations()
+            .arrays();
+
+        // A tick before the send deadline: neither feed holds a pack.
+        scene.appearance_due(t0 + Duration::from_secs(1));
+        let (root_looks, root_packs) = appearance_and_animations(&root_feed, root);
+        let (watcher_looks, watcher_packs) = appearance_and_animations(&watcher_feed, root);
+        assert!(root_looks.is_empty() && watcher_looks.is_empty());
+        assert!(
+            root_packs.is_empty() && watcher_packs.is_empty(),
+            "no animation pack before the send deadline"
+        );
+
+        // At the send deadline the appearance goes to the watcher alone, and the
+        // pack goes to the watcher and to the setter.
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        let (root_looks, root_packs) = appearance_and_animations(&root_feed, root);
+        let (watcher_looks, watcher_packs) = appearance_and_animations(&watcher_feed, root);
+        assert!(
+            root_looks.is_empty(),
+            "the setter is not an appearance recipient"
+        );
+        assert_eq!(watcher_looks.len(), 1, "one appearance to the watcher");
+        assert_eq!(
+            root_packs.len(),
+            1,
+            "SendAnimPack reaches the setter, which SendAppearanceToAllOtherAgents does not"
+        );
+        assert_eq!(
+            watcher_packs.len(),
+            1,
+            "SendAnimPack reaches the observer too"
+        );
+        assert_eq!(
+            root_packs[0],
+            current,
+            "the pack carries the root's current set"
+        );
+        assert_eq!(watcher_packs[0], current);
+    }
+
+    /// `SaveAppearance`'s authoritative write barrier (AvatarFactoryModule.cs
+    /// 902-912): a child presence's row is never written from this region, and
+    /// the guard has to be at the fire, not only at the queue. A root edits its
+    /// look and hops away inside the 5 s window, so it is a child here when the
+    /// timer fires; C# writes nothing, and Ferroan would write this region's
+    /// copy of the visual parameters and height over whatever the destination
+    /// region now owns. `a_child_queues_no_save_and_broadcasts_nothing` covers
+    /// only the queue-time guard.
+    #[test]
+    fn a_root_that_became_a_child_writes_no_row_when_the_timer_fires() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(77);
+        let watcher = Uuid::from_u128(78);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (_root_feed, _root_open) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some()),
+            "a root arms the save deadline"
+        );
+        // The hop away: the same agent is a child agent now.
+        scene
+            .presences
+            .get_mut(&root)
+            .unwrap()
+            .body
+            .set_child(true);
+
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "the write barrier refuses a child's row"
+        );
+        assert!(
+            appearance_looks(&watcher_feed, root).is_empty(),
+            "and a child broadcasts nothing either"
+        );
+    }
+
+    /// `FlushAppearanceSaveOnClose` (144) skips a child on removal, after its
+    /// `TryRemove` has taken the pending entry — so a child's pending row write
+    /// is dropped, and the timing entry still goes with the presence. This is
+    /// the removal path, which reaches `queue_save` from the other side of the
+    /// timer's.
+    #[test]
+    fn a_child_departure_flushes_no_row_write() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(79);
+        let other = Uuid::from_u128(80);
+        seated_root(&mut scene, root, other);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some()),
+            "a root arms the save deadline"
+        );
+        scene
+            .presences
+            .get_mut(&root)
+            .unwrap()
+            .body
+            .set_child(true);
+
+        // `Request::Remove` raises the flush while the presence is still in the
+        // graph, so the child state is what `queue_save` reads.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a child's pending write is dropped, not written"
+        );
+        assert!(scene.appearance.is_empty(), "the timing entry went with it");
     }
 
     /// An appearance that changes nothing still broadcasts (`QueueAppearanceSend`
