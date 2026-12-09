@@ -128,7 +128,8 @@
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
-//! tables on SQLite. None of these starts a server or the live harness.
+//! tables on SQLite, and `groups cross postgres` over the version 6 schema on
+//! PostgreSQL. None of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -290,6 +291,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
+       cargo xtask groups cross postgres
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
@@ -587,6 +589,7 @@ fn main() -> ExitCode {
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
+        ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),

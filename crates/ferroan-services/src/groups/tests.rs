@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, Timelike, Utc};
+use ferroan_db::{Backend, Pool};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -25,6 +26,7 @@ use super::model::{
     BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
     RoleData, RoleMembershipData, escape_like, omv_uuid, search_pattern,
 };
+use super::postgres::PgGroupsStore;
 use super::store::{GroupsStore, StoreError};
 
 // The id spaces are disjoint: base groups `0000000000NN`, odd spellings
@@ -2894,6 +2896,18 @@ fn csharp_refused(oracle: &str, ado: &str, op: &str, body: Value) {
 }
 
 fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutput {
+    csharp_status_with_backend(oracle, ado, "sqlite", op, body)
+}
+
+/// One oracle process against the named plugin (Q33c): `sqlite` drives
+/// `SQLiteGroupsData`, `postgres` the pinned `PGSQLGroupsData`.
+fn csharp_status_with_backend(
+    oracle: &str,
+    ado: &str,
+    backend: &str,
+    op: &str,
+    body: Value,
+) -> CommandOutput {
     let mut child = std::process::Command::new("dotnet")
         .arg(oracle)
         .arg(op)
@@ -2903,6 +2917,7 @@ fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutpu
         // The invite's `TMStamp` renders through the current culture; the
         // invariant culture keeps the comparison deterministic anywhere.
         .env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+        .env("FERROAN_GROUPS_BACKEND", backend)
         .env("FERROAN_GROUPS_ADO", ado)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -2916,6 +2931,29 @@ fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutpu
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
+}
+
+/// The PostgreSQL phase's oracle call, asserting success (Q33c).
+fn csharp_pg(oracle: &str, ado: &str, op: &str, body: Value) -> Value {
+    let output = csharp_status_with_backend(oracle, ado, "postgres", op, body);
+    assert!(
+        output.status.success(),
+        "csharp-pg {op} failed: {}",
+        scrub(&output.stderr)
+    );
+    parse_json(&output.stdout)
+}
+
+/// The PostgreSQL phase's oracle call, asserting the plugin refused, and
+/// returning the scrubbed stderr for the message check (Q33c).
+fn csharp_pg_refused(oracle: &str, ado: &str, op: &str, body: Value) -> String {
+    let output = csharp_status_with_backend(oracle, ado, "postgres", op, body);
+    assert!(
+        !output.status.success(),
+        "csharp-pg {op} was expected to fail but answered {}",
+        output.stdout
+    );
+    scrub(&output.stderr)
 }
 
 fn parse_json(stdout: &str) -> Value {
@@ -3159,4 +3197,2094 @@ fn parse_notices(value: &Value, key: &str) -> Vec<NoticeData> {
             data: parse_data(&row["data"]),
         })
         .collect()
+}
+
+// ------------------------------------------- the PostgreSQL cross-read (Q33c)
+
+/// The nil rendering of a `uuid` column: the plugin's reader answers the
+/// stored `Guid`, and PostgreSQL's own text of nil is the all-zeros uuid.
+/// A uuid column can never hold the empty text the SQLite store keeps.
+const PG_NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+/// The 2019 invite, seeded raw: the plugin's `Store` cannot write the
+/// invites' `TMStamp` from text at all (`PGSQLManager.cs` 227-234 throws on
+/// the cast), so the delete-old window needs a row neither write path can
+/// produce.
+const INV_OLD: &str = "00000000-0000-4000-8000-00000000300c";
+
+fn pg_probe_id(n: u16) -> Uuid {
+    uuid(&format!("00000000-0000-4000-8000-00000000{:04x}", n))
+}
+
+fn apply_overrides(data: &mut BTreeMap<String, String>, overrides: &[(&str, &str)]) {
+    for (key, value) in overrides {
+        data.insert((*key).to_string(), (*value).to_string());
+    }
+}
+
+/// What a read must answer for a group: every column rendered through its
+/// declared type — the uuid columns canonically, the integers as digits,
+/// the text as stored.
+fn pg_group_data(group_id: Uuid, name: &str, overrides: &[(&str, &str)]) -> GroupData {
+    let mut data = data_map(&[
+        ("Location", ""),
+        ("Name", name),
+        ("Charter", ""),
+        ("InsigniaID", PG_NIL),
+        ("FounderID", PG_NIL),
+        ("MembershipFee", "0"),
+        ("OpenEnrollment", ""),
+        ("ShowInList", "0"),
+        ("AllowPublish", "0"),
+        ("MaturePublish", "0"),
+        ("OwnerRoleID", PG_NIL),
+    ]);
+    apply_overrides(&mut data, overrides);
+    GroupData { group_id, data }
+}
+
+/// What a caller hands `store_group`: the raw texts, converted per column
+/// by the store exactly as `PGSQLManager.CreateParameterValue` converts
+/// them for the plugin.
+fn pg_group_row(group_id: Uuid, writes: &[(&str, &str)]) -> GroupData {
+    pg_group_data(group_id, "", writes)
+}
+
+fn pg_membership_data(
+    group_id: Uuid,
+    principal_id: &str,
+    overrides: &[(&str, &str)],
+) -> MembershipData {
+    let mut data = data_map(&[
+        ("SelectedRoleID", PG_NIL),
+        ("Contribution", "0"),
+        ("ListInProfile", "1"),
+        ("AcceptNotices", "1"),
+        ("AccessToken", PG_NIL),
+    ]);
+    apply_overrides(&mut data, overrides);
+    MembershipData {
+        group_id,
+        principal_id: principal_id.to_string(),
+        data,
+    }
+}
+
+/// What a read must answer for a role: `Powers` is the version 6
+/// `varchar(36)` column, text through, and its default is the empty text
+/// where the SQLite store's `bigint` answers `0`.
+fn pg_role_data(group_id: Uuid, role_id: Uuid, pairs: &[(&str, &str)]) -> RoleData {
+    let mut data = data_map(&[
+        ("Name", ""),
+        ("Description", ""),
+        ("Title", ""),
+        ("Powers", ""),
+    ]);
+    apply_overrides(&mut data, pairs);
+    RoleData {
+        group_id,
+        role_id,
+        data,
+    }
+}
+
+fn pg_role_row(group_id: Uuid, role_id: Uuid, writes: &[(&str, &str)]) -> RoleData {
+    pg_role_data(group_id, role_id, writes)
+}
+
+fn pg_ban_data(group_id: Uuid, principal_id: &str, overrides: &[(&str, &str)]) -> BanData {
+    let mut data = data_map(&[("BanTime", "0")]);
+    apply_overrides(&mut data, overrides);
+    BanData {
+        group_id,
+        principal_id: principal_id.to_string(),
+        data,
+    }
+}
+
+fn pg_notice_data(group_id: Uuid, notice_id: Uuid, from_name: &str, tmstamp: &str) -> NoticeData {
+    NoticeData {
+        group_id,
+        notice_id,
+        data: data_map(&[
+            ("TMStamp", tmstamp),
+            ("FromName", from_name),
+            ("Subject", "subject %text"),
+            ("Message", "body with 'quotes'"),
+            ("HasAttachment", "0"),
+            ("AttachmentType", "0"),
+            ("AttachmentName", ""),
+            ("AttachmentItemID", PG_NIL),
+            ("AttachmentOwnerID", ""),
+        ]),
+    }
+}
+
+/// An invite as the store writes it: no `TMStamp`, the column's `now()`
+/// default, because neither write path can carry the text (the plugin
+/// throws on the cast, the store refuses the key).
+fn pg_invitation_data(
+    invite_id: Uuid,
+    group_id: Uuid,
+    role_id: Uuid,
+    principal_id: &str,
+) -> InvitationData {
+    InvitationData {
+        invite_id,
+        group_id,
+        role_id,
+        principal_id: principal_id.to_string(),
+        data: BTreeMap::new(),
+    }
+}
+
+/// What the base rows hold, as the reads must answer: the exact rows for
+/// the literal columns, and a `TMStamp` window for the invites that left
+/// the column's `now()` default in place.
+struct PgBase {
+    groups: Vec<GroupData>,
+    members: Vec<MembershipData>,
+    roles: Vec<RoleData>,
+    memberships: Vec<RoleMembershipData>,
+    principal: PrincipalData,
+    invites: Vec<InvitationData>,
+    invite_window: (NaiveDateTime, NaiveDateTime),
+    notices: Vec<NoticeData>,
+    bans: Vec<BanData>,
+}
+
+/// PostgreSQL's own text of the invites' `TMStamp`, fractional seconds
+/// included; the plugin answers the invariant culture rendering without
+/// them. Both spellings parse to the same instant.
+fn parse_pg_stamp(text: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S"))
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%m/%d/%Y %H:%M:%S"))
+        .unwrap_or_else(|error| panic!("TMStamp {text:?} is not a timestamp: {error}"))
+}
+
+/// The plugin's rendering and the store's text are the same instant: the
+/// culture rendering truncates the fraction, the store's text keeps it.
+fn assert_same_instant(csharp_text: &str, rust_text: &str, label: &str) {
+    let plugin = parse_stamp(csharp_text);
+    let store = parse_pg_stamp(rust_text);
+    let truncated = store.with_nanosecond(0).unwrap_or(store);
+    assert_eq!(
+        truncated, plugin,
+        "{label}: the plugin answered {csharp_text:?} and the store {rust_text:?}"
+    );
+}
+
+/// The version 6 schema gives `Charter`, `InsigniaID`, `FounderID` and
+/// `OwnerRoleID` no default, so a first group insert carries them; the
+/// merge never overrides a value the body already set.
+fn with_required(mut body: Value) -> Value {
+    let required = json!({
+        "Charter": "c",
+        "InsigniaID": PG_NIL,
+        "FounderID": PG_NIL,
+        "OwnerRoleID": PG_NIL,
+    });
+    if let (Some(fields), Some(required)) = (
+        body.get_mut("data").and_then(Value::as_object_mut),
+        required.as_object(),
+    ) {
+        for (key, value) in required {
+            fields.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    body
+}
+
+/// The base rows every PostgreSQL check reads, stored through the store:
+/// the nine groups of the SQLite base under the same names, three roles,
+/// two members, three role memberships, one principal, three invites on
+/// the engine's `now()` default, three notices and two bans.
+async fn pg_write_base_rows(store: &PgGroupsStore) -> PgBase {
+    let stamps = stamps();
+    let g1 = uuid(G1);
+    let g2 = uuid(G2);
+    let g3 = uuid(G3);
+    let g4 = uuid(G4);
+    let g5 = uuid(G5);
+    let g6 = uuid(G6);
+    let g7 = uuid(G7);
+    let g8 = uuid(G8);
+    let g9 = uuid(G9);
+    let r1 = uuid(R1);
+    let r2 = uuid(R2);
+    let r3 = uuid(R3);
+
+    let groups = vec![
+        pg_group_data(
+            g1,
+            "50%_off deal",
+            &[
+                ("ShowInList", "1"),
+                ("MembershipFee", "100"),
+                ("OwnerRoleID", R1),
+            ],
+        ),
+        pg_group_data(g2, "50XZoff deal", &[("ShowInList", "1")]),
+        pg_group_data(g3, "under_score deal", &[("ShowInList", "1")]),
+        pg_group_data(g4, "underXscore deal", &[("ShowInList", "1")]),
+        pg_group_data(g5, "off limits", &[]),
+        pg_group_data(
+            g6,
+            "café group",
+            &[
+                ("ShowInList", "1"),
+                ("Charter", "a charter with 'quotes' and %text"),
+            ],
+        ),
+        pg_group_data(g7, r"back\slash", &[("ShowInList", "1")]),
+        pg_group_data(g8, "O'Clock", &[("ShowInList", "1")]),
+        pg_group_data(
+            g9,
+            "listed elsewhere",
+            &[("ShowInList", "1"), ("Location", "here")],
+        ),
+    ];
+    for row in &groups {
+        assert!(store.store_group(row).await.expect("store group"));
+    }
+
+    let roles = vec![
+        pg_role_data(
+            g1,
+            r1,
+            &[
+                ("Name", "Owner"),
+                ("Description", "the owner"),
+                ("Title", "Boss"),
+                ("Powers", "1127"),
+            ],
+        ),
+        pg_role_data(g1, r2, &[("Name", "Member"), ("Powers", "7")]),
+        pg_role_data(g2, r3, &[("Name", "Guest"), ("Powers", "1")]),
+    ];
+    for row in &roles {
+        assert!(store.store_role(row).await.expect("store role"));
+    }
+
+    let members = vec![
+        pg_membership_data(
+            g1,
+            AGENT,
+            &[
+                ("SelectedRoleID", R1),
+                ("Contribution", "10"),
+                ("AcceptNotices", "0"),
+            ],
+        ),
+        pg_membership_data(g1, OTHER, &[("SelectedRoleID", R2)]),
+    ];
+    for row in &members {
+        assert!(store.store_member(row).await.expect("store member"));
+    }
+
+    let memberships = vec![
+        role_membership(g1, r1, AGENT),
+        role_membership(g1, r2, OTHER),
+        role_membership(g2, r3, AGENT),
+    ];
+    for row in &memberships {
+        assert!(
+            store
+                .store_role_member(row)
+                .await
+                .expect("store role member")
+        );
+    }
+
+    let principal = PrincipalData {
+        principal_id: AGENT.to_string(),
+        active_group_id: g1,
+    };
+    assert!(
+        store
+            .store_principal(&principal)
+            .await
+            .expect("store principal")
+    );
+
+    let invite_window = {
+        let start = Utc::now().naive_utc() - chrono::Duration::seconds(2);
+        let invites = vec![
+            pg_invitation_data(uuid(INV1), g1, r1, INVITEE),
+            pg_invitation_data(uuid(INV2), g1, r1, SECOND),
+            pg_invitation_data(uuid(INV3), g2, r3, INVITEE),
+        ];
+        for row in &invites {
+            assert!(store.store_invitation(row).await.expect("store invitation"));
+        }
+        let end = Utc::now().naive_utc() + chrono::Duration::seconds(2);
+        (invites, (start, end))
+    };
+
+    let notices = vec![
+        pg_notice_data(g1, uuid(NOT1), "sender", &stamps.hour_ago),
+        pg_notice_data(g1, uuid(NOT2), "old", &stamps.twenty_days),
+        pg_notice_data(g1, uuid(NOT3), "recent", &stamps.day_ago),
+    ];
+    for row in &notices {
+        assert!(store.store_notice(row).await.expect("store notice"));
+    }
+
+    let bans = vec![
+        pg_ban_data(g1, BANNED, &[("BanTime", "1700000000")]),
+        pg_ban_data(g1, BANNED2, &[]),
+    ];
+    for row in &bans {
+        assert!(store.store_ban(row).await.expect("store ban"));
+    }
+
+    PgBase {
+        groups,
+        members,
+        roles,
+        memberships,
+        principal,
+        invites: invite_window.0,
+        invite_window: invite_window.1,
+        notices,
+        bans,
+    }
+}
+
+/// The rows neither write path can produce: the 2019 invite for the
+/// delete-old window, inserted directly.
+async fn pg_seed_raw_rows(store: &PgGroupsStore) {
+    let pool = store.pool().postgres().expect("postgres pool");
+    sqlx::query(
+        r#"INSERT INTO os_groups_invites ("InviteID", "GroupID", "RoleID", "PrincipalID", "TMStamp")
+           VALUES ($1, $2, $3, $4, '2019-01-01 00:00:00'::timestamp)"#,
+    )
+    .bind(uuid(INV_OLD))
+    .bind(uuid(G1))
+    .bind(uuid(R1))
+    .bind(OLD_AGENT)
+    .execute(pool)
+    .await
+    .expect("old invite seed");
+}
+
+/// The bulk groups in one transaction: the chunked batch *read* is what the
+/// boundary checks exercise, and the version 6 schema gives the four uuid
+/// columns and `Charter` no default, so every insert carries them.
+async fn pg_seed_bulk_groups(store: &PgGroupsStore, count: usize) {
+    let pool = store.pool().postgres().expect("postgres pool");
+    let mut tx = pool.begin().await.expect("bulk begin");
+    for i in 1..=count {
+        sqlx::query(
+            r#"INSERT INTO os_groups_groups ("GroupID", "Name", "Charter", "InsigniaID", "FounderID", "OwnerRoleID")
+               VALUES ($1, $2, '', $3, $3, $3)"#,
+        )
+        .bind(bulk_id(i))
+        .bind(format!("bulk-{i}"))
+        .bind(Uuid::nil())
+        .execute(&mut *tx)
+        .await
+        .expect("bulk insert");
+    }
+    tx.commit().await.expect("bulk commit");
+}
+
+/// The two-way PostgreSQL cross-read (Q33c): `cargo xtask groups cross
+/// postgres` builds `tools/groups-oracle` at the pin, sets
+/// `FERROAN_GROUPS_PG_CROSS` and the oracle path, and the operator points
+/// `FERROAN_GROUPS_ADO_POSTGRES` at a disposable PostgreSQL database — the
+/// pinned plugin's constructor runs the `os_groups_Store` migration, so a
+/// fresh database is migrated by the first call. The database is
+/// single-run: the test wipes the eight tables at both ends.
+#[tokio::test]
+async fn postgres_groups_plugins_cross_read() {
+    if std::env::var_os("FERROAN_GROUPS_PG_CROSS").is_none() {
+        eprintln!(
+            "FERROAN_GROUPS_PG_CROSS is unset; run cargo xtask groups cross postgres for the Pin10 comparison"
+        );
+        return;
+    }
+    let oracle =
+        std::env::var("FERROAN_GROUPS_ORACLE").expect("the xtask entry sets the oracle path");
+    if oracle.is_empty() {
+        eprintln!("FERROAN_GROUPS_ORACLE is empty; groups PostgreSQL cross-read was not run");
+        return;
+    }
+    let ado = std::env::var("FERROAN_GROUPS_ADO_POSTGRES")
+        .expect("set FERROAN_GROUPS_ADO_POSTGRES for a disposable PostgreSQL database");
+    // The oracle's first construction runs `Migration.Update()` for
+    // `os_groups_Store` (`PGSQLGenericTableHandler.cs` 67-76; only the
+    // groups handler passes a non-empty store name), so this first call
+    // migrates a fresh database and proves it answers null for a group that
+    // is not there. The operator needs only an empty PostgreSQL 16; loading
+    // `fixtures/db/postgres/schema.sql` as the Linux CI job does also works.
+    // The ADO string carries no `Pooling` key, because Ferroan runs its own
+    // pool and `Pool::connect` refuses one.
+    let first = csharp_pg(
+        &oracle,
+        &ado,
+        "retrieve-group",
+        json!({"group_id": MISSING}),
+    );
+    assert!(first["group"].is_null(), "the first call answered {first}");
+    let pool = Pool::connect(Backend::Postgres, &ado)
+        .await
+        .expect("connect");
+    pool.require_stores(&["os_groups_Store"])
+        .await
+        .expect("the migrated store version");
+    let store = PgGroupsStore::open(pool).expect("store");
+    store.wipe().await.expect("wipe");
+    let base = pg_write_base_rows(&store).await;
+    pg_seed_raw_rows(&store).await;
+
+    // The pinned plugin reads every table's rows this store wrote.
+    pg_csharp_reads_rust(&oracle, &ado, &store, &base).await;
+    // The plugin writes; this store reads what it wrote.
+    pg_csharp_writes(&oracle, &ado, &store).await;
+    // The batch boundary at GroupsBatch.Size, both directions.
+    pg_batch(&oracle, &ado, &store).await;
+    // The search answers the same rows, in the same order, on both sides.
+    pg_search_equivalence(&oracle, &ado, &store).await;
+    // Deletes on both sides leave the same rows.
+    pg_deletes(&oracle, &ado, &store).await;
+    // The refusals the pin makes and the failures it swallows.
+    pg_refusals(&oracle, &ado, &store, &base).await;
+    // The write-side conversions, per column type, in both directions.
+    pg_write_conversions(&oracle, &ado, &store).await;
+    // The UPDATE-then-INSERT store keeps what a later write omits.
+    pg_update_keeps(&oracle, &ado, &store).await;
+
+    store.wipe().await.expect("wipe");
+    store.close().await;
+}
+
+/// The plugin reads the rows Rust wrote, over all eight tables.
+async fn pg_csharp_reads_rust(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBase) {
+    for expected in &base.groups {
+        let got = csharp_pg(
+            oracle,
+            ado,
+            "retrieve-group",
+            json!({"group_id": expected.group_id.to_string()}),
+        );
+        assert_eq!(parse_group(&got, "group"), Some(expected.clone()));
+    }
+    let got = csharp_pg(oracle, ado, "retrieve-group", json!({"group_id": MISSING}));
+    assert!(got["group"].is_null(), "a missing group answered {got}");
+
+    // The exact name lookup, case-sensitive as PostgreSQL's `=` on varchar.
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group-name",
+        json!({"name": "50%_off deal"}),
+    );
+    assert_eq!(parse_group(&got, "group"), Some(base.groups[0].clone()));
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group-name",
+        json!({"name": "50%_OFF DEAL"}),
+    );
+    assert!(got["group"].is_null(), "a cased name answered {got}");
+
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G1, "principal_id": AGENT}),
+    );
+    assert_eq!(parse_member(&got, "member"), Some(base.members[0].clone()));
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G1, "principal_id": "AGENT@grid.test"}),
+    );
+    assert!(got["member"].is_null(), "a cased principal answered {got}");
+    let got = csharp_pg(oracle, ado, "retrieve-members", json!({"group_id": G1}));
+    let members = parse_members(&got, "members");
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&base.members[0]) && members.contains(&base.members[1]));
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-memberships",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_members(&got, "memberships"),
+        vec![base.members[0].clone()]
+    );
+    let got = csharp_pg(oracle, ado, "member-count", json!({"group_id": G1}));
+    assert_eq!(got["count"], 2, "member-count answered {got}");
+    assert_eq!(store.member_count(uuid(G1)).await.expect("rust count"), 2);
+
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role",
+        json!({"group_id": G1, "role_id": R1}),
+    );
+    assert_eq!(parse_role(&got, "role"), Some(base.roles[0].clone()));
+    let got = csharp_pg(oracle, ado, "retrieve-roles", json!({"group_id": G1}));
+    let roles = parse_roles(&got, "roles");
+    assert_eq!(roles.len(), 2);
+    assert!(roles.contains(&base.roles[0]) && roles.contains(&base.roles[1]));
+    let got = csharp_pg(oracle, ado, "role-count", json!({"group_id": G1}));
+    assert_eq!(got["count"], 2, "role-count answered {got}");
+    assert_eq!(store.role_count(uuid(G1)).await.expect("rust count"), 2);
+
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-roles-members",
+        json!({"group_id": G1}),
+    );
+    let memberships = parse_role_members(&got, "roles");
+    assert_eq!(memberships.len(), 2);
+    assert!(
+        memberships.contains(&base.memberships[0]) && memberships.contains(&base.memberships[1])
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role-members",
+        json!({"group_id": G1, "role_id": R1}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        vec![base.memberships[0].clone()]
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member-roles",
+        json!({"group_id": G1, "principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        vec![base.memberships[0].clone()]
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role-member",
+        json!({"group_id": G1, "role_id": R1, "principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_role_member(&got, "role"),
+        Some(base.memberships[0].clone())
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "role-member-count",
+        json!({"group_id": G1, "role_id": R1}),
+    );
+    assert_eq!(got["count"], 1, "role-member-count answered {got}");
+
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_principal(&got, "principal"),
+        Some(base.principal.clone())
+    );
+
+    // The invites: the plugin renders the `now()` default through the
+    // invariant culture, the store answers PostgreSQL's text; both are the
+    // seeded instant.
+    for (id, expected) in [INV1, INV2, INV3].into_iter().zip(&base.invites) {
+        let got = csharp_pg(oracle, ado, "retrieve-invitation", json!({"invite_id": id}));
+        let plugin = parse_invitation(&got, "invitation").expect(id);
+        let plugin_stamp = parse_stamp(plugin.data.get("TMStamp").expect("TMStamp"));
+        assert!(
+            (base.invite_window.0..=base.invite_window.1).contains(&plugin_stamp),
+            "{id}: the plugin's {plugin_stamp} is outside the seed window"
+        );
+        assert_eq!(without_tmstamp(&plugin), expected.clone());
+        let rust = store
+            .retrieve_invitation(uuid(id))
+            .await
+            .expect("rust invite")
+            .expect("row");
+        let rust_stamp = parse_pg_stamp(rust.data.get("TMStamp").expect("TMStamp"));
+        assert!(
+            (base.invite_window.0..=base.invite_window.1).contains(&rust_stamp),
+            "{id}: the store's {rust_stamp} is outside the seed window"
+        );
+        assert_same_instant(
+            plugin.data.get("TMStamp").expect("TMStamp"),
+            rust.data.get("TMStamp").expect("TMStamp"),
+            id,
+        );
+        assert_eq!(without_tmstamp(&rust), expected.clone());
+    }
+
+    // The 2019 invite the raw seed left: the plugin renders it as a
+    // current-culture DateTime, the store as PostgreSQL's text.
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV_OLD}),
+    );
+    let old = parse_invitation(&got, "invitation").expect("old invite");
+    assert_eq!(
+        parse_stamp(old.data.get("TMStamp").expect("TMStamp")),
+        NaiveDateTime::parse_from_str("2019-01-01 00:00:00", "%Y-%m-%d %H:%M:%S")
+            .expect("the fixed stamp")
+    );
+    let rust_old = store
+        .retrieve_invitation(uuid(INV_OLD))
+        .await
+        .expect("rust old invite")
+        .expect("row");
+    assert_eq!(rust_old.data["TMStamp"], "2019-01-01 00:00:00");
+    assert_eq!(without_tmstamp(&rust_old), without_tmstamp(&old));
+    assert_eq!(rust_old.principal_id, OLD_AGENT);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-invitation-of",
+        json!({"group_id": G1, "principal_id": OLD_AGENT}),
+    );
+    let of_group = parse_invitation(&got, "invitation").expect("of group");
+    assert_eq!(of_group.invite_id, uuid(INV_OLD));
+
+    let got = csharp_pg(oracle, ado, "retrieve-notice", json!({"notice_id": NOT1}));
+    assert_eq!(parse_notice(&got, "notice"), Some(base.notices[0].clone()));
+    let got = csharp_pg(oracle, ado, "retrieve-notices", json!({"group_id": G1}));
+    let notices = parse_notices(&got, "notices");
+    assert_eq!(notices.len(), 3);
+    assert!(
+        notices.contains(&base.notices[0])
+            && notices.contains(&base.notices[1])
+            && notices.contains(&base.notices[2])
+    );
+
+    let got = csharp_pg(oracle, ado, "retrieve-bans", json!({"group_id": G1}));
+    let bans = parse_bans(&got, "bans");
+    assert_eq!(bans.len(), 2);
+    assert!(bans.contains(&base.bans[0]) && bans.contains(&base.bans[1]));
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-ban",
+        json!({"group_id": G1, "principal_id": BANNED}),
+    );
+    assert_eq!(parse_ban(&got, "ban"), Some(base.bans[0].clone()));
+
+    // The batch lookups answer the same rows; the exact engine order is
+    // compared in the batch phase.
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": [G1, G1, G2, MISSING]}),
+    );
+    let batch = parse_groups(&got, "groups");
+    assert_eq!(batch.len(), 2);
+    assert!(batch.contains(&base.groups[0]) && batch.contains(&base.groups[1]));
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-roles-of-groups",
+        json!({"group_ids": [G1, G1, G2]}),
+    );
+    let roles_batch = parse_roles(&got, "roles");
+    assert_eq!(roles_batch.len(), 3);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
+    let principal_roles = parse_role_members(&got, "roles");
+    assert_eq!(principal_roles.len(), 2);
+    assert!(
+        principal_roles.contains(&base.memberships[0])
+            && principal_roles.contains(&base.memberships[2])
+    );
+
+    // The combinations the PostgreSQL plugin answers null (its TODO).
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal-group-membership",
+        json!({"principal_id": AGENT, "group_id": G1}),
+    );
+    assert!(got["membership"].is_null(), "{got}");
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal-group-memberships",
+        json!({"principal_id": AGENT}),
+    );
+    assert!(got["memberships"].is_null(), "{got}");
+    assert!(
+        store
+            .retrieve_principal_group_membership(AGENT, uuid(G1))
+            .await
+            .expect("combination")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_principal_group_memberships(AGENT)
+            .await
+            .expect("combinations")
+            .is_none()
+    );
+}
+
+/// The plugin writes over all eight tables; Rust reads the rows back,
+/// including the uppercase id the `uuid` column normalizes.
+async fn pg_csharp_writes(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let h1 = uuid(H1);
+    let h2 = uuid(H2);
+    let g2 = uuid(G2);
+    let r4 = uuid(R4);
+
+    // The uppercase id in the request is stored as a uuid: both sides read
+    // the lowercase canonical text back.
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-group",
+        with_required(json!({"group_id": H1_UPPER, "data": {"Name": H1_NAME, "ShowInList": "1"}})),
+    );
+    assert_eq!(stored["stored"], true, "store-group answered {stored}");
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-group",
+        with_required(json!({"group_id": H2, "data": {"Name": H2_NAME, "ShowInList": "1"}})),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store.retrieve_group(h1).await.expect("h1"),
+        Some(pg_group_data(
+            h1,
+            H1_NAME,
+            &[("ShowInList", "1"), ("Charter", "c")]
+        ))
+    );
+    assert_eq!(
+        store.retrieve_group(h2).await.expect("h2"),
+        Some(pg_group_data(
+            h2,
+            H2_NAME,
+            &[("ShowInList", "1"), ("Charter", "c")]
+        ))
+    );
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-role",
+        json!({"group_id": G2, "role_id": R4, "data": {"Name": "Oracle", "Powers": "3"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store.retrieve_role(g2, r4).await.expect("r4"),
+        Some(pg_role_data(g2, r4, &[("Name", "Oracle"), ("Powers", "3")]))
+    );
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-member",
+        json!({"group_id": G2, "principal_id": ORACLE_AGENT, "data": {"SelectedRoleID": R4, "AccessToken": PG_NIL}}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store
+            .retrieve_member(g2, ORACLE_AGENT)
+            .await
+            .expect("oracle member"),
+        Some(pg_membership_data(
+            g2,
+            ORACLE_AGENT,
+            &[("SelectedRoleID", R4)]
+        ))
+    );
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-role-member",
+        json!({"group_id": G2, "role_id": R4, "principal_id": ORACLE_AGENT}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store
+            .retrieve_role_member(g2, r4, ORACLE_AGENT)
+            .await
+            .expect("oracle rm"),
+        Some(role_membership(g2, r4, ORACLE_AGENT))
+    );
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-principal",
+        json!({"principal_id": ORACLE_AGENT, "active_group_id": H1}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store
+            .retrieve_principal(ORACLE_AGENT)
+            .await
+            .expect("oracle principal"),
+        Some(PrincipalData {
+            principal_id: ORACLE_AGENT.to_string(),
+            active_group_id: h1,
+        })
+    );
+
+    // The invite carries no `TMStamp`: the plugin cannot write the column
+    // from text, and the row takes the `now()` default both sides read as
+    // the same instant.
+    let start = Utc::now().naive_utc();
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-invitation",
+        json!({"invite_id": INV5, "group_id": H2, "role_id": R4, "principal_id": ORACLE_INVITEE, "data": {}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let end = Utc::now().naive_utc() + chrono::Duration::seconds(2);
+    let inv5 = store
+        .retrieve_invitation(uuid(INV5))
+        .await
+        .expect("inv5")
+        .expect("row");
+    let rust_stamp = parse_pg_stamp(inv5.data.get("TMStamp").expect("TMStamp"));
+    assert!(
+        ((start - chrono::Duration::seconds(2))..=end).contains(&rust_stamp),
+        "INV5's {} is outside the write window",
+        inv5.data["TMStamp"]
+    );
+    assert_eq!(inv5.group_id, h2);
+    assert_eq!(inv5.role_id, r4);
+    assert_eq!(inv5.principal_id, ORACLE_INVITEE);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV5}),
+    );
+    let plugin_inv5 = parse_invitation(&got, "invitation").expect("plugin inv5");
+    assert_same_instant(
+        plugin_inv5.data.get("TMStamp").expect("TMStamp"),
+        inv5.data.get("TMStamp").expect("TMStamp"),
+        INV5,
+    );
+
+    // The notice: `Message` is the NOT NULL column the schema gives no
+    // default, and the integer `TMStamp` is Unix seconds through.
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-notice",
+        json!({"group_id": H2, "notice_id": NOT4, "data": {"Message": "m", "TMStamp": "1700000000", "FromName": "oracle"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let not4 = store
+        .retrieve_notice(uuid(NOT4))
+        .await
+        .expect("not4")
+        .expect("row");
+    assert_eq!(not4.group_id, h2);
+    assert_eq!(not4.data["TMStamp"], "1700000000");
+    assert_eq!(not4.data["FromName"], "oracle");
+    assert_eq!(not4.data["Message"], "m");
+    assert_eq!(
+        not4.data["Subject"], "",
+        "an omitted column takes its default"
+    );
+    assert_eq!(not4.data["AttachmentItemID"], PG_NIL);
+    assert_eq!(
+        store.retrieve_ban(h2, ORBAN).await.expect("ban3"),
+        None,
+        "the ban below is stored next"
+    );
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-ban",
+        json!({"group_id": H2, "principal_id": ORBAN, "data": {"BanTime": "1700000001"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert_eq!(
+        store.retrieve_ban(h2, ORBAN).await.expect("ban3"),
+        Some(pg_ban_data(h2, ORBAN, &[("BanTime", "1700000001")]))
+    );
+    assert_eq!(store.member_count(g2).await.expect("g2 members"), 1);
+    assert_eq!(store.role_count(g2).await.expect("g2 roles"), 2);
+    let got = csharp_pg(oracle, ado, "member-count", json!({"group_id": G2}));
+    assert_eq!(got["count"], 1, "member-count answered {got}");
+    let got = csharp_pg(oracle, ado, "role-count", json!({"group_id": G2}));
+    assert_eq!(got["count"], 2, "role-count answered {got}");
+}
+
+/// 501 ids span two `GroupsBatch.Size` statements; both sides answer the
+/// same rows in the same order, duplicates collapsed once.
+async fn pg_batch(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let bulk_count = BATCH_SIZE + 1;
+    pg_seed_bulk_groups(store, bulk_count).await;
+    for i in 1..=3 {
+        assert!(
+            store
+                .store_role(&pg_role_row(
+                    bulk_id(i),
+                    bulk_role_id(i),
+                    &[("Name", "Bulk"), ("Powers", "1")]
+                ))
+                .await
+                .expect("bulk role")
+        );
+    }
+    let mut asked: Vec<String> = vec![MISSING.to_string()];
+    let mut asked_ids = vec![uuid(MISSING)];
+    for i in 1..=bulk_count {
+        asked.push(bulk_id(i).to_string());
+        asked.push(bulk_id(i).to_string());
+        asked_ids.push(bulk_id(i));
+        asked_ids.push(bulk_id(i));
+    }
+    let rust_rows = store
+        .retrieve_groups_by_id(&asked_ids)
+        .await
+        .expect("rust batch");
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": asked}),
+    );
+    let csharp_rows = parse_groups(&got, "groups");
+    assert_eq!(rust_rows, csharp_rows, "the 501-id batch diverged");
+    // One more key than `GroupsBatch.Size`: two statements, every id found.
+    assert_eq!(csharp_rows.len(), BATCH_SIZE + 1);
+
+    let mut role_asked = asked.clone();
+    let mut role_ids = asked_ids.clone();
+    for extra in [G1, G2, H1, H2] {
+        role_asked.push(extra.to_string());
+        role_ids.push(uuid(extra));
+    }
+    let rust_roles = store
+        .retrieve_roles_of_groups(&role_ids)
+        .await
+        .expect("rust roles batch");
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-roles-of-groups",
+        json!({"group_ids": role_asked}),
+    );
+    let csharp_roles = parse_roles(&got, "roles");
+    assert_eq!(rust_roles, csharp_roles, "the roles batch diverged");
+    // The three bulk roles, R1 and R2 of G1, R3 and R4 of G2.
+    assert_eq!(csharp_roles.len(), 7);
+
+    let rust_principal = store
+        .retrieve_principal_roles(AGENT)
+        .await
+        .expect("principal roles");
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(parse_role_members(&got, "roles"), rust_principal);
+}
+
+/// For every search text, the plugin and the store answer the same rows in
+/// the same order. PostgreSQL's `lower()` folds beyond ASCII, so `CAFÉ`
+/// matches `café` here where the SQLite store's ASCII-only `lower()` does
+/// not — the engine answers, on both sides alike.
+async fn pg_search_equivalence(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let patterns = SEARCH_PATTERNS.iter().copied().chain([
+        "oracle",
+        "oracle group",
+        "bulk-",
+        "50",
+        "DEAL",
+        "listed",
+        "slash",
+        "second group",
+        "%\\_",
+        "\\\\",
+        "''",
+    ]);
+    for pattern in patterns {
+        let rust_rows = store.retrieve_groups(pattern).await.expect("rust search");
+        let got = csharp_pg(oracle, ado, "retrieve-groups", json!({"pattern": pattern}));
+        let csharp_rows = parse_groups(&got, "groups");
+        assert_eq!(rust_rows, csharp_rows, "search {pattern:?} diverged");
+    }
+    // The empty pattern answers every listed group: the nine minus the
+    // unlisted, plus the two the plugin wrote, the bulk rows unlisted.
+    let rust_rows = store.retrieve_groups("").await.expect("empty search");
+    assert_eq!(
+        rust_rows.len(),
+        10,
+        "the empty pattern answered {}",
+        rust_rows.len()
+    );
+}
+
+/// Deletes on both sides leave the same rows behind.
+async fn pg_deletes(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let deleted = csharp_pg(oracle, ado, "delete-group", json!({"group_id": G8}));
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(oracle, ado, "delete-group", json!({"group_id": G8}));
+    assert_eq!(deleted["deleted"], false);
+    assert!(
+        store
+            .retrieve_group(uuid(G8))
+            .await
+            .expect("g8 gone")
+            .is_none()
+    );
+    let got = csharp_pg(oracle, ado, "retrieve-group", json!({"group_id": G8}));
+    assert!(got["group"].is_null());
+
+    assert!(store.delete_group(uuid(H2)).await.expect("rust deletes h2"));
+    let got = csharp_pg(oracle, ado, "retrieve-group", json!({"group_id": H2}));
+    assert!(got["group"].is_null());
+
+    assert!(
+        store
+            .delete_member(uuid(G2), ORACLE_AGENT)
+            .await
+            .expect("rust deletes member")
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G2, "principal_id": ORACLE_AGENT}),
+    );
+    assert!(got["member"].is_null());
+    let got = csharp_pg(oracle, ado, "member-count", json!({"group_id": G2}));
+    assert_eq!(got["count"], 0);
+    assert_eq!(store.member_count(uuid(G2)).await.expect("rust count"), 0);
+
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-role",
+        json!({"group_id": G1, "role_id": R2}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        store
+            .retrieve_role(uuid(G1), uuid(R2))
+            .await
+            .expect("r2 gone")
+            .is_none()
+    );
+    let got = csharp_pg(oracle, ado, "role-count", json!({"group_id": G1}));
+    assert_eq!(got["count"], 1);
+    assert_eq!(store.role_count(uuid(G1)).await.expect("rust count"), 1);
+
+    assert!(
+        store
+            .delete_ban(uuid(G1), BANNED)
+            .await
+            .expect("rust deletes ban")
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-ban",
+        json!({"group_id": G1, "principal_id": BANNED}),
+    );
+    assert!(got["ban"].is_null());
+    let got = csharp_pg(oracle, ado, "retrieve-bans", json!({"group_id": G1}));
+    let bans = parse_bans(&got, "bans");
+    // The ban list answers in engine order, which the two reads need not
+    // share, so the rows compare by membership, not position.
+    assert_eq!(bans, vec![pg_ban_data(uuid(G1), BANNED2, &[])]);
+    assert_eq!(
+        store.retrieve_bans(uuid(G1)).await.expect("rust bans"),
+        bans
+    );
+
+    assert!(
+        store
+            .delete_principal(ORACLE_AGENT)
+            .await
+            .expect("rust deletes principal")
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": ORACLE_AGENT}),
+    );
+    assert!(got["principal"].is_null());
+
+    assert!(
+        store
+            .delete_invite(uuid(INV5))
+            .await
+            .expect("rust deletes invite")
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV5}),
+    );
+    assert!(got["invitation"].is_null());
+
+    assert!(
+        store
+            .delete_notice(uuid(NOT4))
+            .await
+            .expect("rust deletes notice")
+    );
+    let got = csharp_pg(oracle, ado, "retrieve-notice", json!({"notice_id": NOT4}));
+    assert!(got["notice"].is_null());
+
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-role-member",
+        json!({"group_id": G2, "role_id": R4, "principal_id": ORACLE_AGENT}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        store
+            .retrieve_role_member(uuid(G2), uuid(R4), ORACLE_AGENT)
+            .await
+            .expect("rm gone")
+            .is_none()
+    );
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-role-member",
+        json!({"group_id": G1, "role_id": R1, "principal_id": AGENT}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        store
+            .delete_member_all_roles(uuid(G1), OTHER)
+            .await
+            .expect("rust deletes all roles")
+    );
+    let rust_rm = store
+        .retrieve_roles_members(uuid(G1))
+        .await
+        .expect("rust rm");
+    assert!(
+        rust_rm.is_empty(),
+        "G1 keeps no role member after AGENT's Owner row and all of OTHER's roles are deleted"
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-roles-members",
+        json!({"group_id": G1}),
+    );
+    assert_eq!(parse_role_members(&got, "roles"), rust_rm);
+    // The base fixture's AGENT membership in G2 survives the deletes above:
+    // the principal roles answer exactly that row, and the plugin agrees.
+    let rust_principal = store
+        .retrieve_principal_roles(AGENT)
+        .await
+        .expect("principal roles");
+    assert_eq!(
+        rust_principal,
+        vec![role_membership(uuid(G2), uuid(R3), AGENT)]
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(parse_role_members(&got, "roles"), rust_principal);
+
+    // The six deletes the plugin runs on its own side only: each removes a
+    // throwaway row the plugin stored, answers true, answers false once the
+    // row is gone, and Rust reads the same absence. The member and the ban
+    // carry the columns the version 6 schema gives no default.
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL, "data": {"SelectedRoleID": PG_NIL, "AccessToken": PG_NIL}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["member"].is_null());
+    assert!(
+        store
+            .retrieve_member(uuid(G1), DEL_PRINCIPAL)
+            .await
+            .expect("del member gone")
+            .is_none()
+    );
+
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-role-member",
+        json!({"group_id": G1, "role_id": R1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-member-all-roles",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-member-all-roles",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    assert!(
+        store
+            .retrieve_role_member(uuid(G1), uuid(R1), DEL_PRINCIPAL)
+            .await
+            .expect("del role member gone")
+            .is_none()
+    );
+
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-principal",
+        json!({"principal_id": DEL_PRINCIPAL, "active_group_id": G1}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["principal"].is_null());
+    assert!(
+        store
+            .retrieve_principal(DEL_PRINCIPAL)
+            .await
+            .expect("del principal gone")
+            .is_none()
+    );
+
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-invitation",
+        json!({"invite_id": INV10, "group_id": G1, "role_id": R1, "principal_id": DEL_PRINCIPAL, "data": {}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(oracle, ado, "delete-invite", json!({"invite_id": INV10}));
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(oracle, ado, "delete-invite", json!({"invite_id": INV10}));
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-invitation",
+        json!({"invite_id": INV10}),
+    );
+    assert!(got["invitation"].is_null());
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV10))
+            .await
+            .expect("inv10 gone")
+            .is_none()
+    );
+
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-notice",
+        json!({"group_id": G1, "notice_id": NOT9, "data": {"Message": "m", "TMStamp": "1700000000"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(oracle, ado, "delete-notice", json!({"notice_id": NOT9}));
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(oracle, ado, "delete-notice", json!({"notice_id": NOT9}));
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp_pg(oracle, ado, "retrieve-notice", json!({"notice_id": NOT9}));
+    assert!(got["notice"].is_null());
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT9))
+            .await
+            .expect("not9 gone")
+            .is_none()
+    );
+
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL, "data": {"BanTime": "1700000001"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], true);
+    let deleted = csharp_pg(
+        oracle,
+        ado,
+        "delete-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert_eq!(deleted["deleted"], false);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-ban",
+        json!({"group_id": G1, "principal_id": DEL_PRINCIPAL}),
+    );
+    assert!(got["ban"].is_null());
+    assert!(
+        store
+            .retrieve_ban(uuid(G1), DEL_PRINCIPAL)
+            .await
+            .expect("del ban gone")
+            .is_none()
+    );
+}
+
+/// The refusals the pin makes and the failures it swallows, plus the empty
+/// pair no groups caller passes: `PGSQLGenericTableHandler.Get` tests only
+/// that the field and key counts are equal, so an empty pair builds
+/// `WHERE ` with nothing after it and PostgreSQL rejects the statement;
+/// the store refuses the pair before the statement (`StoreError::EmptyPair`
+/// is pinned by the unit test on `pair`, which no public method can reach
+/// with an empty list).
+async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBase) {
+    // A `Data` key outside the schema: the plugin's UPDATE names a column
+    // the table does not carry; the store refuses the key before the
+    // statement.
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": G1, "data": {"Bogus": "1"}}),
+    );
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-member",
+        json!({"group_id": G1, "principal_id": AGENT, "data": {"NoSuch": "1"}}),
+    );
+    let mut bogus = base.groups[0].clone();
+    bogus.data.insert("Bogus".to_string(), "1".to_string());
+    assert!(matches!(
+        store.store_group(&bogus).await,
+        Err(StoreError::Column(name)) if name == "Bogus"
+    ));
+    let mut bogus_member = base.members[0].clone();
+    bogus_member
+        .data
+        .insert("NoSuch".to_string(), "1".to_string());
+    assert!(matches!(
+        store.store_member(&bogus_member).await,
+        Err(StoreError::Column(_))
+    ));
+
+    // A `Data` key naming a declared column: on PostgreSQL the plugin's
+    // UPDATE assigns the column twice and the statement fails, where the
+    // SQLite store's REPLACE runs and stores a row keyed by the `Data`
+    // value (docs/found/Q33a.md). The store refuses the key earlier here,
+    // so both sides refuse and the row stays untouched.
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-group",
+        with_required(json!({"group_id": G1, "data": {"GroupID": MISSING}})),
+    );
+    let mut declared = base.groups[0].clone();
+    declared
+        .data
+        .insert("GroupID".to_string(), MISSING.to_string());
+    assert!(matches!(
+        store.store_group(&declared).await,
+        Err(StoreError::Column(name)) if name == "GroupID"
+    ));
+
+    // The refused rows are untouched on both sides.
+    assert_eq!(
+        store
+            .retrieve_group(base.groups[0].group_id)
+            .await
+            .expect("intact"),
+        Some(base.groups[0].clone())
+    );
+    let got = csharp_pg(oracle, ado, "retrieve-group", json!({"group_id": G1}));
+    assert_eq!(parse_group(&got, "group"), Some(base.groups[0].clone()));
+
+    // The invites' `TMStamp`: the plugin casts the text to a `DateTime`
+    // and throws; the store refuses the key with `StoreError::Stamp`.
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-invitation",
+        json!({"invite_id": INV10, "group_id": G1, "role_id": R1, "principal_id": DEL_PRINCIPAL, "data": {"TMStamp": "2021-06-01 00:00:00"}}),
+    );
+    let mut stamped = pg_invitation_data(uuid(INV10), uuid(G1), uuid(R1), DEL_PRINCIPAL);
+    stamped
+        .data
+        .insert("TMStamp".to_string(), "2021-06-01 00:00:00".to_string());
+    assert!(matches!(
+        store.store_invitation(&stamped).await,
+        Err(StoreError::Stamp(key)) if key == "TMStamp"
+    ));
+
+    // A first insert without the NOT NULL columns the version 6 schema
+    // gives no default: PostgreSQL refuses on both sides and no row
+    // appears.
+    let no_charter = pg_probe_id(0x9201);
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": no_charter.to_string(), "data": {"Name": "no charter"}}),
+    );
+    let mut missing = pg_group_row(no_charter, &[("Name", "no charter")]);
+    missing.data.remove("Charter");
+    assert!(matches!(
+        store.store_group(&missing).await,
+        Err(StoreError::Db(_))
+    ));
+    assert!(
+        store
+            .retrieve_group(no_charter)
+            .await
+            .expect("refused insert")
+            .is_none()
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group",
+        json!({"group_id": no_charter.to_string()}),
+    );
+    assert!(got["group"].is_null());
+
+    // `Powers` longer than the version 6 `varchar(36)`: PostgreSQL refuses
+    // on both sides and the stored role is intact.
+    let overlong = "1234567890123456789012345678901234567";
+    csharp_pg_refused(
+        oracle,
+        ado,
+        "store-role",
+        json!({"group_id": G1, "role_id": R1, "data": {"Name": "Owner", "Description": "the owner", "Title": "Boss", "Powers": overlong}}),
+    );
+    let mut long = base.roles[0].clone();
+    long.data.insert("Powers".to_string(), overlong.to_string());
+    assert!(matches!(
+        store.store_role(&long).await,
+        Err(StoreError::Db(_))
+    ));
+    assert_eq!(
+        store
+            .retrieve_role(uuid(G1), uuid(R1))
+            .await
+            .expect("intact"),
+        Some(base.roles[0].clone())
+    );
+
+    // `GroupsCount`: the plugin's `"Location" = ""` is a zero-length
+    // delimited identifier on every PostgreSQL, and the statement fails on
+    // both sides (TB row in docs/TRANQUILLITY_BUGS.md). The store issues
+    // the plugin's statement unchanged, so the refusal is the engine's.
+    let stderr = csharp_pg_refused(oracle, ado, "groups-count", json!({}));
+    assert!(
+        stderr.contains("zero-length delimited identifier"),
+        "groups-count refused with {stderr}"
+    );
+    let count = store.groups_count().await;
+    assert!(
+        matches!(count, Err(StoreError::Db(_))),
+        "the store answered {count:?}"
+    );
+    if let Err(StoreError::Db(error)) = count {
+        assert!(
+            error
+                .to_string()
+                .contains("zero-length delimited identifier"),
+            "the store's refusal was {error}"
+        );
+    }
+
+    // The delete-old statements: PostgreSQL 16 removed `abstime`, the
+    // plugin's framework swallows the statement's failure and answers
+    // success having removed nothing, and the port reproduces the split —
+    // a statement error is swallowed, a connection error propagates.
+    // Whatever the engine does, both sides do the same.
+    let done = csharp_pg(oracle, ado, "delete-old-invites", json!({}));
+    assert_eq!(
+        done["done"], true,
+        "the plugin's failure still answers done"
+    );
+    let csharp_left_old = store
+        .retrieve_invitation(uuid(INV_OLD))
+        .await
+        .expect("old invite read")
+        .is_some();
+    store
+        .delete_old_invites()
+        .await
+        .expect("rust delete old invites");
+    let rust_left_old = store
+        .retrieve_invitation(uuid(INV_OLD))
+        .await
+        .expect("old invite read")
+        .is_some();
+    assert_eq!(
+        csharp_left_old, rust_left_old,
+        "the two delete-old runs disagree on the 2019 invite"
+    );
+
+    let done = csharp_pg(oracle, ado, "delete-old-notices", json!({}));
+    assert_eq!(done["done"], true);
+    let csharp_left = store
+        .retrieve_notice(uuid(NOT2))
+        .await
+        .expect("old notice read")
+        .is_some();
+    store
+        .delete_old_notices()
+        .await
+        .expect("rust delete old notices");
+    let rust_left = store
+        .retrieve_notice(uuid(NOT2))
+        .await
+        .expect("old notice read")
+        .is_some();
+    assert_eq!(
+        csharp_left, rust_left,
+        "the two delete-old runs disagree on the 20-day notice"
+    );
+    // The recent notice survives either way.
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT3))
+            .await
+            .expect("recent notice")
+            .is_some()
+    );
+
+    // An empty batch: neither side runs a statement.
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": []}),
+    );
+    assert_eq!(parse_groups(&got, "groups"), Vec::new());
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-roles-of-groups",
+        json!({"group_ids": []}),
+    );
+    assert_eq!(parse_roles(&got, "roles"), Vec::new());
+    assert_eq!(
+        store.retrieve_groups_by_id(&[]).await.expect("empty batch"),
+        Vec::new()
+    );
+    assert_eq!(
+        store
+            .retrieve_roles_of_groups(&[])
+            .await
+            .expect("empty roles batch"),
+        Vec::new()
+    );
+}
+
+/// A `(label, write body, expected data overrides)` write-conversion case.
+/// The alias keeps the case arrays in `pg_write_conversions` under
+/// clippy's type-complexity bound, as the sibling stores' test helpers do.
+type ConversionCase = (&'static str, Value, &'static [(&'static str, &'static str)]);
+
+/// The write-side conversions `PGSQLManager.CreateParameterValue`
+/// (`PGSQLManager.cs` 200-243) makes per column type, probed through the
+/// pinned oracle and compared on both sides in both directions: an
+/// `integer` column takes `int.TryParse` and 0 when the text does not
+/// parse — no wrap, no numeric prefix, no truncation, where the SQLite
+/// store's integer read answers differently on every one of these — a
+/// `uuid` column takes `UUID.TryParse` and nil when the text does not
+/// parse, and a text column takes the string itself.
+async fn pg_write_conversions(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let integer_cases: [ConversionCase; 9] = [
+        (
+            "abc",
+            json!({"MembershipFee": "abc"}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "out of range",
+            json!({"MembershipFee": "3000000000"}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "numeric prefix",
+            json!({"MembershipFee": "12abc"}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "decimal",
+            json!({"MembershipFee": "1.5"}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "truncation",
+            json!({"MembershipFee": "2.9"}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "padded",
+            json!({"MembershipFee": " 42 "}),
+            &[("MembershipFee", "42")],
+        ),
+        (
+            "signed",
+            json!({"MembershipFee": "+7"}),
+            &[("MembershipFee", "7")],
+        ),
+        (
+            "empty",
+            json!({"MembershipFee": ""}),
+            &[("MembershipFee", "0")],
+        ),
+        (
+            "unicode digits",
+            json!({"MembershipFee": "١٢٣"}),
+            &[("MembershipFee", "0")],
+        ),
+    ];
+    for (n, (label, extra, expected)) in integer_cases.iter().enumerate() {
+        let id = pg_probe_id(0x9001 + n as u16);
+        let mut body = json!({"group_id": id.to_string(), "data": {}});
+        merge_data(&mut body, extra);
+        let body = with_required(body);
+        let stored = csharp_pg(oracle, ado, "store-group", body);
+        assert_eq!(stored["stored"], true, "{label}: {stored}");
+        let mut exp: Vec<(&str, &str)> = (*expected).to_vec();
+        exp.push(("Charter", "c"));
+        let expected_row = pg_group_data(id, "", &exp);
+        let got = csharp_pg(
+            oracle,
+            ado,
+            "retrieve-group",
+            json!({"group_id": id.to_string()}),
+        );
+        assert_eq!(
+            parse_group(&got, "group"),
+            Some(expected_row.clone()),
+            "the plugin diverged on the integer text {label:?}"
+        );
+        let rust_row = store.retrieve_group(id).await.expect("rust read");
+        assert_eq!(
+            rust_row,
+            Some(expected_row),
+            "the store diverged on {label:?}"
+        );
+    }
+
+    let uuid_cases: [ConversionCase; 3] = [
+        (
+            "garbage",
+            json!({"InsigniaID": "garbage"}),
+            &[("InsigniaID", PG_NIL)],
+        ),
+        (
+            "compact upper",
+            json!({"InsigniaID": "AABBCCDDEEFF00112233445566778899"}),
+            &[("InsigniaID", "aabbccdd-eeff-0011-2233-445566778899")],
+        ),
+        (
+            "space padded",
+            json!({"FounderID": " 00000000-0000-4000-8000-00000000000a "}),
+            &[("FounderID", "00000000-0000-4000-8000-00000000000a")],
+        ),
+    ];
+    for (n, (label, extra, expected)) in uuid_cases.iter().enumerate() {
+        let id = pg_probe_id(0x9020 + n as u16);
+        let mut body = json!({"group_id": id.to_string(), "data": {}});
+        merge_data(&mut body, extra);
+        let body = with_required(body);
+        let stored = csharp_pg(oracle, ado, "store-group", body);
+        assert_eq!(stored["stored"], true, "{label}: {stored}");
+        let mut exp: Vec<(&str, &str)> = (*expected).to_vec();
+        exp.push(("Charter", "c"));
+        let expected_row = pg_group_data(id, "", &exp);
+        let got = csharp_pg(
+            oracle,
+            ado,
+            "retrieve-group",
+            json!({"group_id": id.to_string()}),
+        );
+        assert_eq!(
+            parse_group(&got, "group"),
+            Some(expected_row.clone()),
+            "the plugin diverged on the uuid text {label:?}"
+        );
+        let rust_row = store.retrieve_group(id).await.expect("rust read");
+        assert_eq!(
+            rust_row,
+            Some(expected_row),
+            "the store diverged on {label:?}"
+        );
+    }
+
+    // `Powers` is text: the value passes through, where the SQLite store's
+    // `bigint` read saturates.
+    let role_case = pg_probe_id(0x9030);
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-role",
+        json!({"group_id": role_case.to_string(), "role_id": role_case.to_string(), "data": {"Name": "r", "Powers": "9223372036854775808"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let expected_role = pg_role_data(
+        role_case,
+        role_case,
+        &[("Name", "r"), ("Powers", "9223372036854775808")],
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role",
+        json!({"group_id": role_case.to_string(), "role_id": role_case.to_string()}),
+    );
+    assert_eq!(parse_role(&got, "role"), Some(expected_role.clone()));
+    assert_eq!(
+        store
+            .retrieve_role(role_case, role_case)
+            .await
+            .expect("role read"),
+        Some(expected_role)
+    );
+
+    // The ban's integer `BanTime` and the member's `Contribution` take the
+    // same rule, and the notice's integer `TMStamp` too.
+    let ban_case = pg_probe_id(0x9040);
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-ban",
+        json!({"group_id": ban_case.to_string(), "principal_id": "conv-ban@grid.test", "data": {"BanTime": "99999999999999"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let expected_ban = pg_ban_data(ban_case, "conv-ban@grid.test", &[("BanTime", "0")]);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-ban",
+        json!({"group_id": ban_case.to_string(), "principal_id": "conv-ban@grid.test"}),
+    );
+    assert_eq!(parse_ban(&got, "ban"), Some(expected_ban.clone()));
+    assert_eq!(
+        store
+            .retrieve_ban(ban_case, "conv-ban@grid.test")
+            .await
+            .expect("ban read"),
+        Some(expected_ban)
+    );
+
+    let member_case = pg_probe_id(0x9041);
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-member",
+        json!({"group_id": member_case.to_string(), "principal_id": "conv-member@grid.test", "data": {"SelectedRoleID": PG_NIL, "AccessToken": PG_NIL, "Contribution": "2.9"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let expected_member = pg_membership_data(
+        member_case,
+        "conv-member@grid.test",
+        &[("Contribution", "0")],
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": member_case.to_string(), "principal_id": "conv-member@grid.test"}),
+    );
+    assert_eq!(parse_member(&got, "member"), Some(expected_member.clone()));
+    assert_eq!(
+        store
+            .retrieve_member(member_case, "conv-member@grid.test")
+            .await
+            .expect("member read"),
+        Some(expected_member)
+    );
+
+    let notice_case = pg_probe_id(0x9042);
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-notice",
+        json!({"group_id": notice_case.to_string(), "notice_id": notice_case.to_string(), "data": {"Message": "m", "TMStamp": "abc"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let expected_notice = {
+        let mut row = pg_notice_data(notice_case, notice_case, "", "0");
+        row.data.insert("Message".to_string(), "m".to_string());
+        row.data.insert("Subject".to_string(), "".to_string());
+        row
+    };
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-notice",
+        json!({"notice_id": notice_case.to_string()}),
+    );
+    assert_eq!(parse_notice(&got, "notice"), Some(expected_notice.clone()));
+    assert_eq!(
+        store
+            .retrieve_notice(notice_case)
+            .await
+            .expect("notice read"),
+        Some(expected_notice)
+    );
+
+    // The same conversions through the store: Rust writes the raw texts,
+    // the plugin reads the normalized answers.
+    let rust_case = pg_probe_id(0x9050);
+    assert!(
+        store
+            .store_group(&pg_group_row(
+                rust_case,
+                &[("MembershipFee", " 42 "), ("InsigniaID", "garbage")]
+            ))
+            .await
+            .expect("rust store")
+    );
+    let expected_rust = pg_group_data(
+        rust_case,
+        "",
+        &[("MembershipFee", "42"), ("InsigniaID", PG_NIL)],
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group",
+        json!({"group_id": rust_case.to_string()}),
+    );
+    assert_eq!(
+        parse_group(&got, "group"),
+        Some(expected_rust.clone()),
+        "the plugin read a different row than the store wrote"
+    );
+    assert_eq!(
+        store.retrieve_group(rust_case).await.expect("rust read"),
+        Some(expected_rust)
+    );
+
+    let rust_role = pg_probe_id(0x9051);
+    assert!(
+        store
+            .store_role(&pg_role_row(
+                rust_role,
+                rust_role,
+                &[("Powers", "9223372036854775808")]
+            ))
+            .await
+            .expect("rust role store")
+    );
+    let expected_rust_role =
+        pg_role_data(rust_role, rust_role, &[("Powers", "9223372036854775808")]);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role",
+        json!({"group_id": rust_role.to_string(), "role_id": rust_role.to_string()}),
+    );
+    assert_eq!(
+        parse_role(&got, "role"),
+        Some(expected_rust_role.clone()),
+        "the plugin read a different role than the store wrote"
+    );
+}
+
+/// `Store` is an `UPDATE ... WHERE` the primary key, then an `INSERT`
+/// (`PGSQLGenericTableHandler.cs` 366-470), not the SQLite store's
+/// `REPLACE`: the columns a `Data` omits keep their stored values on the
+/// update path, and a re-store of identical values still answers true
+/// because PostgreSQL counts the rows the `UPDATE` matched.
+async fn pg_update_keeps(oracle: &str, ado: &str, store: &PgGroupsStore) {
+    let gid = pg_probe_id(0x9101);
+    assert!(
+        store
+            .store_group(&pg_group_row(
+                gid,
+                &[("Name", "v1"), ("ShowInList", "1"), ("Location", "loc1")]
+            ))
+            .await
+            .expect("first store")
+    );
+    // The second store's `Data` names only `Name`: the plugin's `UPDATE`
+    // assigns just that column and the row's other columns keep their
+    // stored values, where the SQLite store's `REPLACE` would reset every
+    // column the `Data` omits to its default.
+    let keep = GroupData {
+        group_id: gid,
+        data: data_map(&[("Name", "v2")]),
+    };
+    assert!(
+        store.store_group(&keep).await.expect("sparse re-store"),
+        "the update path answers true"
+    );
+    let row = store.retrieve_group(gid).await.expect("read").expect("row");
+    assert_eq!(row.data["Name"], "v2");
+    assert_eq!(
+        row.data["ShowInList"], "1",
+        "the UPDATE path keeps the column the sparse Data omits"
+    );
+    assert_eq!(row.data["Location"], "loc1");
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group",
+        json!({"group_id": gid.to_string()}),
+    );
+    assert_eq!(parse_group(&got, "group"), Some(row.clone()));
+
+    // The plugin's own sparse re-store keeps too, and the store reads the
+    // same row back.
+    let stored = csharp_pg(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": gid.to_string(), "data": {"Name": "v3"}}),
+    );
+    assert_eq!(stored["stored"], true);
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-group",
+        json!({"group_id": gid.to_string()}),
+    );
+    let plugin_row = parse_group(&got, "group").expect("row");
+    assert_eq!(plugin_row.data["Name"], "v3");
+    assert_eq!(plugin_row.data["ShowInList"], "1");
+    let rust_row = store
+        .retrieve_group(gid)
+        .await
+        .expect("rust read")
+        .expect("row");
+    assert_eq!(rust_row, plugin_row);
+
+    // An identical re-store still answers true.
+    let again = pg_probe_id(0x9104);
+    let row_a = pg_group_row(again, &[("Name", "same")]);
+    assert!(store.store_group(&row_a).await.expect("store once"));
+    assert!(
+        store.store_group(&row_a).await.expect("re-store"),
+        "an identical re-store still answers true"
+    );
+
+    // A role keeps its `Powers` when a later store omits them.
+    let rgid = pg_probe_id(0x9102);
+    let rid = pg_probe_id(0x9103);
+    assert!(
+        store
+            .store_role(&pg_role_row(rgid, rid, &[("Name", "n1"), ("Powers", "7")]))
+            .await
+            .expect("role store")
+    );
+    let keep_role = RoleData {
+        group_id: rgid,
+        role_id: rid,
+        data: data_map(&[("Name", "n2")]),
+    };
+    assert!(
+        store
+            .store_role(&keep_role)
+            .await
+            .expect("role sparse re-store")
+    );
+    let role = store
+        .retrieve_role(rgid, rid)
+        .await
+        .expect("role read")
+        .expect("row");
+    assert_eq!(role.data["Name"], "n2");
+    assert_eq!(
+        role.data["Powers"], "7",
+        "the UPDATE path keeps the Powers the sparse Data omits"
+    );
+    let got = csharp_pg(
+        oracle,
+        ado,
+        "retrieve-role",
+        json!({"group_id": rgid.to_string(), "role_id": rid.to_string()}),
+    );
+    assert_eq!(parse_role(&got, "role"), Some(role));
+}
+
+/// Merge one JSON object of `Data` keys into a store-group body.
+fn merge_data(body: &mut Value, extra: &Value) {
+    if let (Some(fields), Some(extra)) = (
+        body.get_mut("data").and_then(Value::as_object_mut),
+        extra.as_object(),
+    ) {
+        for (key, value) in extra {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
 }
