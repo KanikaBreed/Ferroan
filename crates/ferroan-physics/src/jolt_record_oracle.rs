@@ -195,6 +195,16 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "resize"));
     assert!(manifest.lines().any(|line| line == "pose"));
     assert!(manifest.lines().any(|line| line == "camera-cast"));
+    assert!(manifest.lines().any(|line| line == "landing-ray"));
+    let landing = std::fs::read_to_string(root.join("landing-ray.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!landing.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&landing, "format "), "1");
+    assert_eq!(value(&landing, "scenario "), "landing-ray");
+    assert_eq!(value(&landing, "baseline "), "det-886e0886-linux-x64");
+    assert!(landing.contains("case box ground "));
+    assert!(landing.contains("cast box origin "));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
