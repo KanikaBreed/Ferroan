@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.9 hash cases (Q343) against the Phlox recordings. The recording
 //! is `fixtures/script-oracle/hash.txt`, written by `tools/script-oracle`
