@@ -4161,10 +4161,14 @@ fn quat_of(q: [f32; 4]) -> JPH_Quat {
 /// takes the density, and a hull compound — the cells compound the pin's
 /// `HullHandles` record names, and what a welded cut child's cells are
 /// re-cooked into at the weld (`JoltPrim.cs` 2092–2125, `CookPrimCellsCopy`
-/// `JoltScene.cs` 1463–1497) — gives every hull the density, as the pin's
+/// `JoltScene.cs` 1463–1495) — gives every hull the density, as the pin's
 /// hull-list path does. Any other shape is left at Jolt's default: the pin
 /// leaves a scaled record, a decorated shape or a mesh shape alone, and a
-/// scaled cells compound lands in the same no-op arm here.
+/// scaled cells compound lands in the same no-op arm here. A part's own
+/// shape is all this sees: the weld writes the parts' densities before it
+/// builds the linkset's compound (2106, 2125, 2127), and that compound — the
+/// one that carries the child user data — is the one the pin leaves alone
+/// too (no hull list, and its type is not convex).
 ///
 /// # Safety
 /// The caller holds `system_lock` on the physics thread and owns a

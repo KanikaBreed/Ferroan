@@ -8,24 +8,27 @@
 // each holds its place and every number below is static. The child joins as
 // a part of its own and is linked in Setup; the first Simulate's
 // DrainDirtyLinksets welds it (RebuildCompoundNow, JoltPrim.cs 2070-2131):
-// its body is dropped, MakeShapePrivate re-cooks its cells as a compound of
-// its own (373-399, CookPrimCellsCopy JoltScene.cs 1463-1497, because the
-// densities differ), and the weld writes each cell hull's density
-// (2106 and 2125 through SetShapeDensity's hull-list path,
+// its body is dropped, MakeShapePrivate (389-397) re-cooks its cells as a
+// compound of its own (CookPrimCellsCopy JoltScene.cs 1463-1495, the branch a
+// part that may not share takes at 1304-1309: the densities differ, so
+// MayShareShape 378-380 is false), and the weld writes each cell hull's
+// density (2106 and 2125 through SetShapeDensity's hull-list path,
 // JoltPhysicsBackend.cs 2721-2742) before the compound is built.
 //
 // The recording carries the row's three closes.
 //
 // - The cells inside the compound: the post-weld state and counts (the
-//   child's body is gone, the root's body is one dynamic compound, one
-//   shape more than its parts), the mass bits before and after the weld
-//   (_massVolume, _massFactor, the hull count and the cells' volume, which
-//   the re-cook keeps), and the shape density each part's shape carries
-//   (GetShapeDensity, JoltPhysicsBackend.cs 2744-2756): the default 1000
-//   before the weld and, after it, the weld's own value for the child —
-//   JoltShapeDensity (1000f, JoltPrim.cs 2061) times the child's physical
-//   density over the root's times its _massFactor, the pin's own formula at
-//   2125 evaluated with the pin's own fields. The root's stays 1000.
+//   child's body is gone, the root's body is one dynamic compound, and the
+//   scene holds one more live shape than the lone one did — the compound
+//   CreateCompoundShape registers at 2127), the mass bits before and after
+//   the weld (_massVolume, _massFactor, the hull count and the cells'
+//   volume, which the re-cook keeps), and the shape density each part's
+//   shape carries (GetShapeDensity, JoltPhysicsBackend.cs 2744-2756): the
+//   default 1000 before the weld and, after it, the weld's own value for
+//   the child — JoltShapeDensity (1000f, JoltPrim.cs 2061) times the
+//   child's physical density over the root's times its _massFactor, the
+//   pin's own formula at 2125 evaluated with the pin's own fields. The
+//   root's stays 1000.
 // - Scalar mass as distinct from whether the cut hole still obstructs: the
 //   root's BodyMass after the weld is the LinksetMass sum (1346-1352) — the
 //   two parts' own volumes times their own densities, which the oracle
