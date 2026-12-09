@@ -19,13 +19,14 @@
 // gaps advances by the covered time of each heartbeat that steps (JoltScene.cs 260-273). Nothing
 // rests on the platform here: support and riders are P3.75.
 //
-// Six runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
+// Seven runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
 // the gap; plain sets 0.05 s apart, which are followed at the mean speed; the same with one set
 // ten times the others, which the follow band holds; a series that ends in a jump; a half turn
 // about Z, past MoveJumpAngle, that lands on the running series and puts the body at the pose
-// with the new orientation and no velocity; and a series with a heartbeat that takes no step
-// injected while a pose waits. Every beat line carries the private state the branch decision
-// reads, so a port that takes the other branch cannot produce it.
+// with the new orientation and no velocity; a series with a heartbeat that takes no step injected
+// while a pose waits; and a second burst of sets after the quiet time has ended the first series
+// on a fixed body, which begins another one. Every beat line carries the private state the branch
+// decision reads, so a port that takes the other branch cannot produce it.
 //
 // The first set of a run lands while the region is still loading, when JoltPrim.WatchesMoves is off
 // and the set only repositions the body, so a series needs three sets before its second one begins
@@ -98,10 +99,13 @@ static partial class RecordOracle
         return text.ToString();
     }
 
-    // TurnAt is the index of the set after which the turn lands on the running series; -1 is no turn.
+    // TurnAt is the index of the set after which the turn lands on the running series; -1 is no
+    // turn. Rest is the quiet time between the first burst of sets and Steps2, the second burst:
+    // longer than MoveQuietSeconds, so the first series has ended on a fixed body before it.
     private readonly record struct KeySeriesRun(
         string Name, double Interval, float[] Steps, bool ZeroStep,
-        int TurnAt = -1, Quaternion Turn = default);
+        int TurnAt = -1, Quaternion Turn = default,
+        double Rest = 0.0, float[] Steps2 = null);
 
     private static KeySeriesRun[] KeyRuns() => new[]
     {
@@ -136,6 +140,16 @@ static partial class RecordOracle
         // A series with one heartbeat that takes no step, injected on the heartbeat whose sets began
         // the series, while its first pose is still waiting.
         new KeySeriesRun("zero", 0.2, new[] { 0.25f, 0.25f, 0.25f, 0.25f }, true),
+        // The quiet time ends the first series on a fixed body (EndMove clears _moveKinematic and
+        // SyncKinematicBody makes the body static again), and a second burst of sets arrives 0.8 s
+        // after the last one: its first set is only a reposition, its gap being past the quiet
+        // time, its second begins a new series on a body of its own, and that series ends on a
+        // fixed body too. A move state that outlived the first series would leave every beat after
+        // the end fixed where this run moves.
+        new KeySeriesRun(
+            "restart", 0.2,
+            new[] { 0.25f, 0.25f, 0.25f, 0.25f }, false, -1, default,
+            0.8, new[] { 0.3f, 0.3f, 0.3f, 0.3f }),
     };
 
     // One recording run. A beat is written before the heartbeat's sets and its step, so the beat
@@ -285,7 +299,9 @@ static partial class RecordOracle
         double nextSet = 0;
         int made = 0;
         bool injected = false;
-        float duration = (float)(run.Steps.Length * run.Interval + KeyTail);
+        bool rested = false;
+        int total = run.Steps.Length + (run.Steps2?.Length ?? 0);
+        float duration = (float)(total * run.Interval + run.Rest + KeyTail);
 
         var scenario = new Scenario
         {
@@ -322,6 +338,23 @@ static partial class RecordOracle
                     nextSet += run.Interval;
                     made++;
                 }
+                if (made >= run.Steps.Length && run.Steps2 != null)
+                {
+                    if (!rested)
+                    {
+                        // The quiet time of the second burst is inserted once, when the first
+                        // burst is spent, so its sets are scheduled from there on.
+                        rested = true;
+                        nextSet += run.Rest;
+                    }
+                    while (nextSet < until - 1e-9 && made < total)
+                    {
+                        next += new Vector3(run.Steps2[made - run.Steps.Length], 0f, 0f);
+                        platform.Position = next;
+                        nextSet += run.Interval;
+                        made++;
+                    }
+                }
                 if (run.ZeroStep && !injected && Key.Bool(platform, "_moveKinematic"))
                 {
                     // A heartbeat whose accumulator takes no step: SimulateSubsteps returns 1f before
@@ -344,8 +377,8 @@ static partial class RecordOracle
         RunResult result = Harness.Run(scenario, options);
         if (result.PhysicsRateHz != KeyPhysicsRate)
             throw new InvalidOperationException(run.Name + " physics rate was " + result.PhysicsRateHz);
-        if (made != run.Steps.Length)
-            throw new InvalidOperationException(run.Name + " made " + made + " sets, wanted " + run.Steps.Length);
+        if (made != total)
+            throw new InvalidOperationException(run.Name + " made " + made + " sets, wanted " + total);
         RequireKeySeries(recorded);
         return recorded;
     }
@@ -401,6 +434,8 @@ static partial class RecordOracle
             RequireTurn(beats, recorded.Turn);
         if (recorded.ZeroBeat >= 0)
             RequireZeroStep(beats, recorded.ZeroBeat);
+        if (name == "restart")
+            RequireRestart(beats);
     }
 
     // A set across the platform is not a motion: the body is put at the pose with no velocity, so
@@ -490,6 +525,56 @@ static partial class RecordOracle
             throw new InvalidOperationException("the next heartbeat left the body where it was");
         if (KeyFloatBits(KeyToken(after, "covered")) <= KeyFloatBits(KeyToken(held, "covered")))
             throw new InvalidOperationException("the next heartbeat covered no more time");
+    }
+
+    // The quiet time ended the first series on a fixed body (EndMove clears _moveKinematic and
+    // SyncKinematicBody makes the body static again), and the second burst of sets begins another
+    // one: the first kinematic beat after the end is the new series on a body of its own, a handle
+    // the end did not have, the body moves on it, and the quiet time ends it again. A move state
+    // that outlived the first series would route the burst's sets to a pose nobody steps and leave
+    // every beat after the end fixed.
+    static void RequireRestart(string[] beats)
+    {
+        int end = -1;
+        for (int i = 1; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i - 1], "kinematic") == "1" && KeyToken(beats[i], "kinematic") == "0")
+            {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0)
+            throw new InvalidOperationException("the first series never ended on a fixed body");
+        int restart = -1;
+        for (int i = end + 1; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i], "kinematic") == "1")
+            {
+                restart = i;
+                break;
+            }
+        }
+        if (restart < 0)
+            throw new InvalidOperationException("no second series began after the end at beat " + end);
+        if (KeyToken(beats[restart], "handle") == KeyToken(beats[end], "handle"))
+            throw new InvalidOperationException("the second series did not remake the body " + beats[restart]);
+        bool moved = false;
+        bool reended = false;
+        for (int i = restart; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i], "kinematic") == "0")
+            {
+                reended = true;
+                break;
+            }
+            if (KeyFloatBits(KeyToken(beats[i], "px")) != KeyFloatBits(KeyToken(beats[restart], "px")))
+                moved = true;
+        }
+        if (!moved)
+            throw new InvalidOperationException("the second series never moved the body");
+        if (!reended)
+            throw new InvalidOperationException("the second series never ended on a fixed body");
     }
 
     static string[] KeyBeats(List<string> lines, string name) =>

@@ -14,8 +14,9 @@
 //! `seg`, `series`, `coasted`, `window`, `gap`); that state is C# private, and
 //! the trace it explains is what is compared here. A glide, a followed pose, a
 //! pose held `KinematicFollowBand` from the object, a jump, a turn past
-//! `MoveJumpAngle` that lands on the running series and a waiting pose each
-//! leave a different body position and velocity behind.
+//! `MoveJumpAngle` that lands on the running series, a waiting pose and a
+//! second series that begins after the first ended on a fixed body each leave
+//! a different body position and velocity behind.
 
 use crate::{BodyEdit, BodyMotion, FlagBody, Physics, PlacedBody, StepView};
 use ferroan_config::Config;
@@ -25,22 +26,28 @@ const TRACE: &str = include_str!("../../../fixtures/jolt-record/keyframed.txt");
 /// One recorded run: the sets a script makes, the time apart, whether a
 /// heartbeat that takes no step is injected into it, and a turn past
 /// `MoveJumpAngle` that lands on the running series right after the set at
-/// this index.
+/// this index. `rest` is the quiet time after the first burst of sets, and
+/// `steps2` the second burst it lets in: the first series has ended on a
+/// fixed body by then, and the burst begins another one.
 struct Run {
     name: &'static str,
     interval: f64,
     steps: &'static [f32],
+    rest: f64,
+    steps2: &'static [f32],
     zero: bool,
     turn: Option<(usize, [f32; 4])>,
 }
 
-const RUNS: [Run; 6] = [
+const RUNS: [Run; 7] = [
     // llSetPos costs 0.2 s a call, so the mean gap is over KinematicTrackGapBeats
     // heartbeats and the body glides to each pose over it.
     Run {
         name: "glide",
         interval: 0.2,
         steps: &[0.25, 0.25, 0.25, 0.25],
+        rest: 0.0,
+        steps2: &[],
         zero: false,
         turn: None,
     },
@@ -50,6 +57,8 @@ const RUNS: [Run; 6] = [
         name: "track",
         interval: 0.05,
         steps: &[0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
+        rest: 0.0,
+        steps2: &[],
         zero: false,
         turn: None,
     },
@@ -60,6 +69,8 @@ const RUNS: [Run; 6] = [
         name: "band",
         interval: 0.05,
         steps: &[0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.5, 0.05, 0.05, 0.05],
+        rest: 0.0,
+        steps2: &[],
         zero: false,
         turn: None,
     },
@@ -69,6 +80,8 @@ const RUNS: [Run; 6] = [
         name: "jump",
         interval: 0.2,
         steps: &[0.25, 0.25, 0.25, 6.0],
+        rest: 0.0,
+        steps2: &[],
         zero: false,
         turn: None,
     },
@@ -82,6 +95,8 @@ const RUNS: [Run; 6] = [
         name: "turn",
         interval: 0.05,
         steps: &[0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.5, 0.05],
+        rest: 0.0,
+        steps2: &[],
         zero: false,
         turn: Some((7, [0.0, 0.0, 1.0, 0.0])),
     },
@@ -91,7 +106,24 @@ const RUNS: [Run; 6] = [
         name: "zero",
         interval: 0.2,
         steps: &[0.25, 0.25, 0.25, 0.25],
+        rest: 0.0,
+        steps2: &[],
         zero: true,
+        turn: None,
+    },
+    // The quiet time ends the first series on a fixed body, and a second burst
+    // of sets 0.8 s after the last one begins another: its first set is only a
+    // reposition, its gap being past the quiet time, its second begins the new
+    // series on a body of its own, and that series ends on a fixed body too. A
+    // move state that outlived the first series would leave every beat after
+    // the end fixed where the recording moves.
+    Run {
+        name: "restart",
+        interval: 0.2,
+        steps: &[0.25, 0.25, 0.25, 0.25],
+        rest: 0.8,
+        steps2: &[0.3, 0.3, 0.3, 0.3],
+        zero: false,
         turn: None,
     },
 ];
@@ -301,8 +333,11 @@ fn replay(run: Run) {
 
     // The harness runs a whole number of heartbeats over the run's duration and
     // writes a beat before each one's sets and step, one after the region loads,
-    // and one more for the zero-step run's injected heartbeat.
-    let duration = (run.steps.len() as f64 * run.interval + 1.0) as f32 as f64;
+    // and one more for the zero-step run's injected heartbeat. The duration adds
+    // up the two bursts of sets, the quiet time between them and the tail, in
+    // the same order the recorder does and rounded to f32 as it rounds it.
+    let duration =
+        ((run.steps.len() + run.steps2.len()) as f64 * run.interval + run.rest + 1.0) as f32 as f64;
     let frames = (duration / dt - 1e-9).ceil() as usize;
     assert_eq!(lines.left(), frames + 1 + usize::from(run.zero));
     let mut handles = check(&worker, lines.take(), START, step_seconds, None);
@@ -312,6 +347,7 @@ fn replay(run: Run) {
     let mut made = 0usize;
     let mut reached = START;
     let mut injected = false;
+    let mut rested = false;
     for k in 0..frames {
         handles = check(&worker, lines.take(), reached, step_seconds, Some(handles));
         // Inputs land half a heartbeat before the step, and a set falls in the
@@ -340,6 +376,27 @@ fn replay(run: Run) {
             next_set += run.interval;
             made += 1;
         }
+        if made >= run.steps.len() && !run.steps2.is_empty() {
+            // The quiet time of the second burst is inserted once, when the
+            // first burst is spent, so its sets are scheduled from there on.
+            if !rested {
+                rested = true;
+                next_set += run.rest;
+            }
+            while next_set < until - 1e-9 && made < run.steps.len() + run.steps2.len() {
+                actor[0] += run.steps2[made - run.steps.len()];
+                assert!(
+                    worker
+                        .edit_body(0, BodyEdit::Position(actor))
+                        .unwrap()
+                        .applied,
+                    "{} set {made}",
+                    run.name
+                );
+                next_set += run.interval;
+                made += 1;
+            }
+        }
         if run.zero && !injected && waiting(&worker) {
             // The series has begun and its first pose is waiting. This heartbeat
             // takes no step, so SimulateSubsteps returns before StepKinematics
@@ -353,7 +410,12 @@ fn replay(run: Run) {
         let step = worker.heartbeat(dt).unwrap();
         reached = after(step.count, step.total_steps, reached, step_seconds);
     }
-    assert_eq!(made, run.steps.len(), "{} sets", run.name);
+    assert_eq!(
+        made,
+        run.steps.len() + run.steps2.len(),
+        "{} sets",
+        run.name
+    );
     assert!(!run.zero || injected, "{} never took a step", run.name);
     assert_eq!(lines.left(), 0, "{} has beats left over", run.name);
 }
