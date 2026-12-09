@@ -652,6 +652,14 @@ struct FerroanJsonListValue {
     size_t str_len;
 };
 
+// The entries charge in Rust (JSON_ENTRY_BYTES, src/json.rs) mirrors the two
+// block sizes below plus the per-element `Option<String>` key slot and
+// specifier the Rust side copies (24 bytes each); the unit test
+// `the_entry_charge_mirrors_the_copies` in src/executor.rs holds the sizes
+// and the sum.
+static_assert(sizeof(FerroanJsonSpecifier) == 48, "the entries charge mirrors the block size");
+static_assert(sizeof(FerroanJsonListValue) == 48, "the entries charge mirrors the block size");
+
 extern "C" {
 /// One getter call. The Rust side reads the text and the specifier blocks for
 /// the duration of the call and writes at most one result. A string result is
@@ -686,6 +694,17 @@ int32_t ferroan_json_list2json(const uint8_t *kind, size_t kind_len,
 void ferroan_json_free_string(uint8_t *ptr, size_t len, size_t cap);
 /// Frees an element block a list call wrote. A null pointer does nothing.
 void ferroan_json_list_free(FerroanJsonList *list);
+/// The entries charge check for a specifier or value list (docs/LIMITS.md,
+/// script.json-bytes): returns 1 when `entries` elements carrying `text`
+/// bytes of texts between them stay inside the budget, 0 when they do not —
+/// the `script.json-bytes` refusal is reported before the 0 comes back, so
+/// the marshalling's readout exists at the site that would allocate.
+int32_t ferroan_json_entries_ok(uint64_t entries, uint64_t text_bytes);
+/// Writes the JSON_INVALID result block the setters answer a refused list
+/// with. Returns FERROAN_JSON_OK_STR; the block is a heap block the caller
+/// frees with `ferroan_json_free_string` as always. A null slot writes
+/// nothing and answers FERROAN_JSON_INTERNAL.
+int32_t ferroan_json_invalid(uint8_t **out, size_t *out_len, size_t *out_cap);
 }
 
 // Render the stack top through the engine's own element-to-string cast: push
@@ -716,21 +735,31 @@ const char *cast_to_string(lua_State *L, size_t *len) {
 // whose deque keeps the bytes alive: the cast's text is a new string the
 // stack no longer references, and a slot may point into it for the whole
 // call. A deque reference stays valid when later elements are added.
-void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out,
+//
+// Returns false when the list's entries charge passes the budget (docs/LIMITS.md,
+// script.json-bytes): the refusal is reported by ferroan_json_entries_ok before
+// the false comes back, and `out` stays ignored — the caller answers the
+// refusal (a raise for a getter, JSON_INVALID for a setter) without handing
+// the list to Rust. The engine's 128 KiB script memory budget usually refuses
+// a script-built LSL list past the charge first (the probe numbers are in
+// docs/found/Q361.md), but the boundary does not rely on that.
+bool marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifier> &out,
                         std::deque<std::string> &rendered) {
     if (lua_isnoneornil(L, index)) {
-        return;
+        return true;
     }
     luaL_checktype(L, index, LUA_TTABLE);
     int len = lua_objlen(L, index);
     if (len <= 0) {
-        return;
+        return true;
     }
-    // The length names a list the engine already holds: every element is
-    // charged against the script's 128 KiB memory budget (SLua's
-    // kDefaultMemoryLimit, enforced by its allocation hook), so this resize
-    // stays proportional to the committed memory (docs/LIMITS.md,
-    // script.json-bytes).
+    // The charge bounds the resize before it happens: every element is
+    // charged its block against the budget, and each element's text joins
+    // the charge as the loop reads it.
+    uint64_t text = 0;
+    if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
     out.resize(static_cast<size_t>(len));
     luaL_checkstack(L, 3, "llJsonSetValue specifiers");
     for (int i = 0; i < len; i++) {
@@ -793,8 +822,15 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
             slot.kind = FERROAN_JSON_SPEC_OTHER;
         }
         lua_pop(L, 1);
+        if (slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
         out[static_cast<size_t>(i)] = slot;
     }
+    return true;
 }
 
 // One getter call: read the arguments, run the Rust getter, push the result.
@@ -810,7 +846,15 @@ int json_get_invoke(lua_State *L, int32_t func) {
     const char *json = lua_tolstring(L, 1, &json_len);
     std::vector<FerroanJsonSpecifier> specs;
     std::deque<std::string> rendered;
-    marshal_specifiers(L, 2, specs, rendered);
+    if (!marshal_specifiers(L, 2, specs, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling (ferroan_json_entries_ok). A getter stops the
+        // script on a refusal, as it stops on a document it cannot transcode.
+        luaL_error(L, "%s",
+                   func == FERROAN_JSON_GET_VALUE_TYPE
+                       ? "llJsonValueType: the specifier list is past the budget"
+                       : "llJsonGetValue: the specifier list is past the budget");
+    }
     uint8_t *out = nullptr;
     size_t out_len = 0;
     size_t out_cap = 0;
@@ -907,23 +951,33 @@ int ll_json_2_list(lua_State *L) {
 // cast answers nil and the engine's helper defaults it to "" (lll.cpp
 // 187-190), as this does. The cast texts live in `rendered`, whose deque
 // keeps them alive for the call.
-void marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &out, int *has_list,
+//
+// Returns false when the list's entries charge passes the budget (docs/LIMITS.md,
+// script.json-bytes), exactly as `marshal_specifiers` does: the refusal is
+// reported by ferroan_json_entries_ok before the false comes back, and the
+// caller answers it without handing the list to Rust. The engine's 128 KiB
+// script memory budget usually refuses a script-built LSL list past the charge
+// first (the probe numbers are in docs/found/Q361.md), but the boundary does
+// not rely on that.
+bool marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &out, int *has_list,
                     std::deque<std::string> &rendered) {
     *has_list = 0;
     if (lua_isnoneornil(L, index)) {
-        return;
+        return true;
     }
     *has_list = 1;
     luaL_checktype(L, index, LUA_TTABLE);
     int len = lua_objlen(L, index);
     if (len <= 0) {
-        return;
+        return true;
     }
-    // The length names a list the engine already holds: every element is
-    // charged against the script's 128 KiB memory budget (SLua's
-    // kDefaultMemoryLimit, enforced by its allocation hook), so this resize
-    // stays proportional to the committed memory (docs/LIMITS.md,
-    // script.json-bytes).
+    // The charge bounds the resize before it happens: every element is
+    // charged its block against the budget, and each element's text joins
+    // the charge as the loop reads it.
+    uint64_t text = 0;
+    if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+        return false;
+    }
     out.resize(static_cast<size_t>(len));
     luaL_checkstack(L, 4, "llList2Json values");
     for (int i = 0; i < len; i++) {
@@ -996,8 +1050,15 @@ void marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &
             break;
         }
         lua_pop(L, 1);
+        if (slot.str_len != 0) {
+            text += slot.str_len;
+            if (!ferroan_json_entries_ok(static_cast<uint64_t>(len), text)) {
+                return false;
+            }
+        }
         out[static_cast<size_t>(i)] = slot;
     }
+    return true;
 }
 
 // llJsonSetValue: read the document, the specifier list and the value, run
@@ -1014,7 +1075,22 @@ int ll_json_set_value(lua_State *L) {
     const char *json = lua_tolstring(L, 1, &json_len);
     std::vector<FerroanJsonSpecifier> specs;
     std::deque<std::string> rendered;
-    marshal_specifiers(L, 2, specs, rendered);
+    if (!marshal_specifiers(L, 2, specs, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling. The setter answers the pin's JSON_INVALID for a
+        // refusal, as it answers a value past the budget (17904).
+        uint8_t *refused = nullptr;
+        size_t refused_len = 0;
+        size_t refused_cap = 0;
+        if (ferroan_json_invalid(&refused, &refused_len, &refused_cap) == FERROAN_JSON_OK_STR) {
+            // `lua_pushlstring` returns void in this build; the push cannot
+            // fail here because the block is the fixed JSON_INVALID text.
+            lua_pushlstring(L, reinterpret_cast<const char *>(refused), refused_len);
+            ferroan_json_free_string(refused, refused_len, refused_cap);
+            return 1;
+        }
+        luaL_error(L, "%s", "llJsonSetValue failed");
+    }
     int32_t has_value = 0;
     const char *value = nullptr;
     size_t value_len = 0;
@@ -1059,7 +1135,20 @@ int ll_list2_json(lua_State *L) {
     std::vector<FerroanJsonListValue> values;
     std::deque<std::string> rendered;
     int has_list = 0;
-    marshal_values(L, 2, values, &has_list, rendered);
+    if (!marshal_values(L, 2, values, &has_list, rendered)) {
+        // The entries budget refused the list; the refusal is reported in
+        // the marshalling. The builder answers the pin's JSON_INVALID for a
+        // refusal, as it answers an element text past the budget (18166).
+        uint8_t *refused = nullptr;
+        size_t refused_len = 0;
+        size_t refused_cap = 0;
+        if (ferroan_json_invalid(&refused, &refused_len, &refused_cap) == FERROAN_JSON_OK_STR) {
+            lua_pushlstring(L, reinterpret_cast<const char *>(refused), refused_len);
+            ferroan_json_free_string(refused, refused_len, refused_cap);
+            return 1;
+        }
+        luaL_error(L, "%s", "llList2Json failed");
+    }
     uint8_t *out = nullptr;
     size_t out_len = 0;
     size_t out_cap = 0;

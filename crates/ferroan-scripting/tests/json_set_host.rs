@@ -260,6 +260,72 @@ fn a_value_with_a_lone_unit_is_refused() {
     assert_eq!(say.message, [0xEF, 0xB7, 0x90]);
 }
 
+/// The refusal readouts of one limit id, counted from the diag metrics.
+fn refuse_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The entries charge does not refuse a list the engine lets a script build:
+/// 200 elements cross the shim's marshalling twice — the build writes the
+/// array the pin's rules write, the getter's walk misses and answers
+/// JSON_INVALID — and no `script.json-bytes` refusal is recorded. The
+/// engine's own memory budget refuses a script-built list past a few thousand
+/// elements (the probe numbers are in docs/found/Q361.md), so the charge —
+/// which a list past 10,922 elements would cross — bounds the boundary layer
+/// itself; this test holds the other side, that a legal list stays legal
+/// through it.
+#[test]
+fn a_vm_legal_list_is_not_refused_by_the_entries_charge() {
+    let source = r#"list zeros(integer n)
+{
+    list s = [];
+    integer i;
+    for (i = 0; i < n; i++)
+    {
+        s += 0;
+    }
+    return s;
+}
+
+default
+{
+    state_entry()
+    {
+        list g = zeros(200);
+        llSay(0, "L " + llList2Json(JSON_ARRAY, g) + " G " + llJsonGetValue("[1,2]", g));
+    }
+}"#;
+    let id = ferroan_diag::SCRIPT_JSON_BYTES;
+    let before = refuse_hits(id);
+    let mut thread = ScriptThread::start().unwrap();
+    let (say, _) = thread.run_script(source.as_bytes(), true).unwrap();
+    thread.stop().unwrap();
+    // The array is 200 zeros joined, and the getter's path misses at the
+    // second index into the scalar, answering JSON_INVALID (U+FDD0, its UTF-8
+    // as in the lone-unit test above) — the point here is that both answers
+    // arrive and no refusal is recorded, rather than the entries charge
+    // answering either.
+    let expected = format!(
+        "L [{}] G \u{FDD0}",
+        (0..200).map(|_| "0").collect::<Vec<_>>().join(",")
+    );
+    assert_eq!(
+        say.message,
+        expected.as_bytes(),
+        "the 200-element list builds and reads through the charge"
+    );
+    assert_eq!(
+        refuse_hits(id),
+        before,
+        "a VM-legal list records no entries refusal"
+    );
+}
+
 /// The install check: every script environment installs both setters, and
 /// each entry point is exercised. The kind arguments are the constants
 /// `ll.JsonValueType` answers — U+FDD2 and U+FDD1 — so the check also reads

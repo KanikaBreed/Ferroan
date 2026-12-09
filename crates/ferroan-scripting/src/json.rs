@@ -116,6 +116,11 @@
 //! of [`list_2_json`] all parse through [`parse_root`], and the boundary
 //! bounds the setter's value and its specifier keys at the same budget before
 //! it copies them — a larger value is [`JSON_INVALID`] with the same refusal.
+//! The boundary also charges the lists themselves: every element of a
+//! specifier or value list is charged its block and the text it carries
+//! against the same budget ([`JSON_ENTRY_BYTES`]), and a list past it is
+//! refused before the shim resizes or the call copies, with the same
+//! readout.
 //!
 //! The script boundary hands the functions what a script can actually build:
 //! an LSL string arrives as the bytes the engine holds, and a string a script
@@ -180,6 +185,24 @@ pub const JSON_DEPTH: usize = 64;
 /// the getters and a one-item list of the source from `llJson2List` — the same
 /// shape as the depth crossing. This is a Ferroan guard, not a .NET refusal.
 pub const JSON_BUDGET: u64 = 1_048_576;
+
+/// The charge one boundary element of a specifier or value list carries
+/// against [`JSON_BUDGET`]: its 48-byte block across the shim and this crate
+/// (`FerroanJsonSpecifier`, `FerroanJsonListValue` — the sizes
+/// `the_entry_charge_mirrors_the_copies` holds), the 24-byte `Option<String>`
+/// key slot and the 24-byte specifier the call builds per element. The
+/// element's own text is charged on top, as its bytes. A list whose
+/// cumulative charge — blocks and texts alike — passes [`JSON_BUDGET`] is
+/// refused with `script.json-bytes` before the boundary copies any of it
+/// (docs/LIMITS.md): the setters answer [`JSON_INVALID`] and the getters stop
+/// the script, and the shim's marshalling runs the same arithmetic through
+/// `ferroan_json_entries_ok` before it resizes, so the refusal leaves a
+/// readout at the layer that would allocate. This is a Ferroan guard, not a
+/// .NET refusal: the pin caps no list. The engine's own memory budget
+/// refuses a script-built LSL list past a few thousand elements long before
+/// this charge (the probe numbers are in docs/found/Q361.md), so the charge
+/// bounds the boundary layer itself rather than a path a script reaches.
+pub const JSON_ENTRY_BYTES: u64 = 96;
 
 /// One element of the LSL specifier list. C# matches `seg is int` for an
 /// array index and `seg is string` for an object member (17808–17818);
@@ -1881,6 +1904,19 @@ impl Parser<'_> {
     }
 }
 
+/// Serializes the tests that read the `script.json-bytes` refusal counters:
+/// the diag counters are process-wide, so a refusal another test in this
+/// binary records between a read and its re-read would count as this test's.
+/// The byte-budget test below and the entries-charge tests in `executor.rs`
+/// hold it across their counter spans.
+#[cfg(test)]
+pub(crate) fn json_limit_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2284,6 +2320,9 @@ mod tests {
     /// reports `script.json-bytes`. The bound and the bound plus one.
     #[test]
     fn the_byte_budget_bounds_the_document() {
+        // The refusals below are read by the entries-charge tests in
+        // executor.rs through the same counters; the lock serializes them.
+        let _lock = json_limit_test_lock();
         let at = format!("\"{}\"", "x".repeat(JSON_BUDGET as usize - 2));
         assert_eq!(at.len(), JSON_BUDGET as usize);
         let got = json_get_value(&at, &[]).unwrap();
@@ -3042,6 +3081,10 @@ mod tests {
 
     #[test]
     fn set_value_failed_parse_is_invalid() {
+        // The budget-guard case below reports script.json-bytes; the lock
+        // keeps it out of the counter spans the entries-charge tests in
+        // executor.rs read.
+        let _lock = json_limit_test_lock();
         for text in ["not json", "{", "[1,]", "1 2", "  ", "\u{FEFF}  "] {
             assert_eq!(
                 json_set_value(text, &[sidx(0)], Some("x")),
