@@ -25,7 +25,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Framework/ViewerEnvironment.cs (FromOSD, FromWLOSD)
-//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs (RegionLoaded)
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs
+//     (RegionLoaded, StoreOnRegion)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -70,6 +71,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::objects::ObjectStoreKind;
+use crate::viewer_environment::ViewerEnvironment;
 
 /// What `RegionLoaded` installs for one stored document.
 ///
@@ -158,7 +160,9 @@ pub async fn open_region_environment(
     result
 }
 
-enum Osd {
+/// One parsed LLSD document. [`Osd::Map`] keeps the document's key order,
+/// the order `OSDMap` enumerates.
+pub(crate) enum Osd {
     Undef,
     Bool(bool),
     Int(i32),
@@ -169,7 +173,7 @@ enum Osd {
     Map(Vec<(String, Osd)>),
 }
 
-fn deserialize_document(text: &str) -> Result<Osd, ()> {
+pub(crate) fn deserialize_document(text: &str) -> Result<Osd, ()> {
     let bytes = text.as_bytes();
     let starts = |prefix: &[u8]| {
         bytes
@@ -293,7 +297,7 @@ fn from_osd(environment: &mut AppliedRegionEnvironment, body: &Osd) {
 
 /// `OSD.AsInteger`. A real uses `Math.Round` (midpoint to even). A string
 /// uses `Math.Floor` of a parsed double.
-fn as_integer(value: &Osd) -> i32 {
+pub(crate) fn as_integer(value: &Osd) -> i32 {
     match value {
         Osd::Bool(bit) => i32::from(*bit),
         Osd::Int(number) => *number,
@@ -334,7 +338,9 @@ fn integer_from_text(text: &str) -> i32 {
     floored as i32
 }
 
-fn as_real(value: &Osd) -> f64 {
+/// `OSD.AsReal`. A string parses as a double; anything else that is not a
+/// number is 0.
+pub(crate) fn as_real(value: &Osd) -> f64 {
     match value {
         Osd::Bool(bit) => {
             if *bit {
@@ -377,6 +383,11 @@ pub enum EnvironmentError {
     /// `llsd_settings` is longer than [`ENVIRONMENT_BYTES`].
     #[error("region environment settings exceed {ENVIRONMENT_BYTES} bytes")]
     TooLarge,
+    /// `SerializeLLSDNotationFull` threw on the environment: a null
+    /// day-cycle name reaches the notation writer, whose `EscapeCharacter`
+    /// dereferences it (`EnvironmentModule.StoreOnRegion` catches and logs).
+    #[error("region environment serialization failed")]
+    Serialize,
 }
 
 fn refuse_settings(observed: u64) {
@@ -513,6 +524,82 @@ pub async fn store_region_environment(
     Err(EnvironmentError::Store(
         "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
     ))
+}
+
+/// What [`store_on_region`] did with one environment.
+///
+/// `version` is the `EnvironmentModule` counter after the call: incremented
+/// before a write is attempted and kept when serialization or the store
+/// throws, and -1 only when the row removal succeeded. `stored` is the
+/// notation text written, `removed` the row removal, and `error` the caught
+/// failure the C# logs and moves past.
+#[derive(Debug)]
+pub struct StoreOnRegionOutcome {
+    /// The module counter after the call.
+    pub version: i32,
+    /// The notation text that was written.
+    pub stored: Option<String>,
+    /// The row was removed.
+    pub removed: bool,
+    /// The caught failure: [`EnvironmentError::Serialize`] or a store error.
+    pub error: Option<EnvironmentError>,
+}
+
+/// `EnvironmentModule.StoreOnRegion` (222): the whole body runs inside one
+/// `try`, and every failure is caught, logged and moved past — the counter
+/// keeps whatever it reached before the throw. A null environment removes
+/// the row and resets the counter to -1, but only once the removal
+/// succeeded. A stored environment increments the counter first, writes the
+/// environment's `version` into it, and serializes to notation; a null
+/// day-cycle name fails there, before any write.
+pub async fn store_on_region(
+    pool: &Pool,
+    region: Uuid,
+    environment: Option<&mut ViewerEnvironment>,
+    version: i32,
+) -> StoreOnRegionOutcome {
+    let Some(environment) = environment else {
+        return match remove_region_environment(pool, region).await {
+            Ok(()) => StoreOnRegionOutcome {
+                version: -1,
+                stored: None,
+                removed: true,
+                error: None,
+            },
+            Err(error) => StoreOnRegionOutcome {
+                version,
+                stored: None,
+                removed: false,
+                error: Some(error),
+            },
+        };
+    };
+    // The counter increments before the write is attempted, and C# ints
+    // wrap rather than throw.
+    let version = version.wrapping_add(1);
+    environment.version = version;
+    match environment.to_osd_string() {
+        None => StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(EnvironmentError::Serialize),
+        },
+        Some(text) => match store_region_environment(pool, region, &text).await {
+            Ok(()) => StoreOnRegionOutcome {
+                version,
+                stored: Some(text),
+                removed: false,
+                error: None,
+            },
+            Err(error) => StoreOnRegionOutcome {
+                version,
+                stored: None,
+                removed: false,
+                error: Some(error),
+            },
+        },
+    }
 }
 
 /// `RemoveRegionEnvironmentSettings`. A missing row stays missing.

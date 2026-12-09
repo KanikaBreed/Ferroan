@@ -124,6 +124,7 @@ mod sim_stats;
 mod store;
 mod stored_scene;
 mod viewer_cache;
+mod viewer_environment;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
 pub mod take;
 pub mod terse;
@@ -144,8 +145,9 @@ pub use entity_queue::{
     QueuedUpdate, ROTATION, SCALE, SEND_IN_TRANSIT, TERSE_UPDATE, UPDATE_PROBE, VELOCITY, classify,
 };
 pub use environment::{
-    AppliedRegionEnvironment, EnvironmentError, apply_region_environment, load_region_environment,
-    open_region_environment, remove_region_environment, store_region_environment,
+    AppliedRegionEnvironment, EnvironmentError, StoreOnRegionOutcome, apply_region_environment,
+    load_region_environment, open_region_environment, remove_region_environment, store_on_region,
+    store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
@@ -202,6 +204,7 @@ pub use take::{
     ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
     TakeInbox, TakeJob, plan_bundles,
 };
+pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;
 pub use xml::{
