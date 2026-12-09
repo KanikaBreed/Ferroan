@@ -179,11 +179,12 @@ pub struct StockBox {
     pub velocity_bits: [u32; 3],
 }
 
-/// A ray answered on the physics thread.
+/// A script ray answered on the physics thread.
 ///
-/// Pin8 `RayCast` returns no hit when `_system` is null
-/// (`JoltPhysicsBackend.cs` 4604–4605). This thread has no system until a later
-/// row creates bodies, so both rays miss.
+/// The script `llCastRay` cast is a later row, so this misses. Pin8 `RayCast`
+/// returns no hit when `_system` is null (`JoltPhysicsBackend.cs`
+/// 4604–4605). The arrival landing ray answers [`crate::LandingHit`]s through
+/// [`Physics::arrival_ray`] instead (Q154).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RayReply {
     pub hit: bool,
@@ -281,8 +282,13 @@ enum Job {
     ScriptRay {
         reply: Sender<Result<RayReply, Refusal>>,
     },
+    /// One arrival landing ray, answered by the crate's landing cast (Q154):
+    /// the start, the length and the hit count `MakeRootAgent` asks for.
     ArrivalRay {
-        reply: Sender<Result<RayReply, Refusal>>,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+        reply: Sender<Result<Vec<crate::LandingHit>, Refusal>>,
     },
     CreateBody {
         placed: Option<crate::body_flags::PlacedBody>,
@@ -440,8 +446,8 @@ struct Engine {
     stopping: Arc<AtomicBool>,
     camera_budget_ms: f64,
     /// `RayCastMaxHits`, `RayCastMaxTestedHits` and `RayCastSimulatorBudgetMs`
-    /// for the camera's `CastAll`.
-    camera_limits: CastLimits,
+    /// for the camera's and the arrival ray's `CastAll`.
+    ray_limits: CastLimits,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -615,14 +621,32 @@ impl Physics {
         self.share.sample()
     }
 
-    /// A script ray. Misses until a later row has a system.
+    /// A script ray. The `llCastRay` cast is a later row, so this misses.
     pub fn script_ray(&self) -> Result<RayReply, Refusal> {
-        self.share.ray(true)
+        self.share.script_ray()
     }
 
-    /// The arrival ray. Misses until a later row has a system.
-    pub fn arrival_ray(&self) -> Result<RayReply, Refusal> {
-        self.share.ray(false)
+    /// The arrival landing ray (P3.16): `ScenePresence.MakeRootAgent`'s
+    /// `RayCastFiltered` (`Scene.cs` 2488–2493) through
+    /// `JoltScene.RaycastWorld`'s five-argument entry (`JoltScene.cs`
+    /// 2283–2284) and `CastAll` (2415–2448). The direction is the fixed
+    /// `(0, 0, -1)` `MakeRootAgent` casts, the filter is
+    /// `ToQueryFilter(BackFaceCull | PrimsNonPhantomAgents)`, and `count` is
+    /// what the caller passes (`PHYS_NUMBER_COLLISIONS` in production),
+    /// clamped to `[Jolt] RayCastMaxHits`.
+    ///
+    /// The request goes on the P3.3 queue and is answered on the physics
+    /// thread, as the C# cast takes `_simLock`. A cast the simulator's ray
+    /// budget refuses or cuts short, and a worker with no region scene,
+    /// answer no hits, as the five-argument entry gives those callers no
+    /// hits. [`crate::arrival_landing`] turns the hits into a landing height.
+    pub fn arrival_ray(
+        &self,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::LandingHit>, Refusal> {
+        self.share.arrival_ray(origin, length, count)
     }
 
     /// Body create with no descriptor. Nothing is stored.
@@ -1114,7 +1138,7 @@ impl Engine {
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
             camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
-            camera_limits: CastLimits::from_config(&loaded.config),
+            ray_limits: CastLimits::from_config(&loaded.config),
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -1340,12 +1364,22 @@ impl Share {
         self.call(|reply| Job::Sample { reply })
     }
 
-    fn ray(&self, script: bool) -> Result<RayReply, Refusal> {
-        if script {
-            self.call(|reply| Job::ScriptRay { reply })
-        } else {
-            self.call(|reply| Job::ArrivalRay { reply })
-        }
+    fn script_ray(&self) -> Result<RayReply, Refusal> {
+        self.call(|reply| Job::ScriptRay { reply })
+    }
+
+    fn arrival_ray(
+        &self,
+        origin: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::LandingHit>, Refusal> {
+        self.call(|reply| Job::ArrivalRay {
+            origin,
+            length,
+            count,
+            reply,
+        })
     }
 
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
@@ -1498,7 +1532,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // the region scene as the last heartbeat left it.
             let start = Instant::now();
             let budget_ms = engine.camera_budget_ms;
-            let limits = engine.camera_limits;
+            let limits = engine.ray_limits;
             let scene = &mut engine.scene;
             crate::camera_ray::drain(
                 || camera.try_recv().ok(),
@@ -1557,9 +1591,28 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // dispatches one job at a time, and a sample waits behind it.
             let _ = reply.send(Ok(engine.pose()));
         }
-        Job::ScriptRay { reply } | Job::ArrivalRay { reply } => {
+        Job::ScriptRay { reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(RayReply { hit: false }));
+        }
+        Job::ArrivalRay {
+            origin,
+            length,
+            count,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            // The gone region scene and a cast the budget refuses or cuts
+            // short both answer no hits, as the five-argument entry gives
+            // them (`JoltScene.cs` 2283–2284, `RayCasts.cs` 320–330).
+            let hits = crate::landing_ray::landing_cast(
+                engine.scene.as_mut(),
+                origin,
+                length,
+                count,
+                engine.ray_limits,
+            );
+            let _ = reply.send(Ok(hits));
         }
         Job::CreateBody { placed, reply } => {
             debug_assert!(on_physics_thread());
@@ -2025,7 +2078,11 @@ mod tests {
     fn rays_and_body_requests_are_answered_on_the_thread() {
         let physics = Physics::for_frame(0.0909).expect("thread");
         assert_eq!(physics.script_ray(), Ok(RayReply { hit: false }));
-        assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
+        // The worker has no region scene yet: the arrival ray answers no hits.
+        assert_eq!(
+            physics.arrival_ray([128.0, 128.0, 300.0], 275.0, 30),
+            Ok(Vec::new())
+        );
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
         let placed = crate::PlacedBody {

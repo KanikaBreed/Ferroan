@@ -211,6 +211,7 @@ static partial class RecordOracle
         manifest.Append("cut-ray").Append('\n');
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
+        manifest.Append("landing-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -306,6 +307,9 @@ static partial class RecordOracle
         string materials = MaterialsText();
         RejectMachinePaths(materials, reference);
         File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string landingRay = LandingRayText();
+        RejectMachinePaths(landingRay, reference);
+        File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
     }
 
 
