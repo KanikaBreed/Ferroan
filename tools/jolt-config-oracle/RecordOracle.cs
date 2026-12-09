@@ -27,8 +27,8 @@
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
 // It also writes keyframed.txt: repeated position sets moved over the covered
-// time of a substepping heartbeat, a heartbeat that takes no step, and the
-// series that ends in a jump (KeyframedOracle.cs).
+// time of a substepping heartbeat, a heartbeat that takes no step, a jump, a
+// follow-band hold and a turn past the jump angle (KeyframedOracle.cs).
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
 // mesh, and a two-hull linkset compound (HullCellsOracle.cs).

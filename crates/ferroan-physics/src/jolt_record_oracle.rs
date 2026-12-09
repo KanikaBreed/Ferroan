@@ -296,7 +296,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     // Each run starts on a fixed body, the series makes it kinematic, one
     // heartbeat covers more than one step, and the quiet time ends it. The zero
     // run also records a heartbeat that takes no step while a pose waits.
-    for run in ["glide", "track", "band", "jump", "zero"] {
+    for run in ["glide", "track", "band", "jump", "turn", "zero"] {
         let beats: Vec<&str> = keyframed
             .lines()
             .filter(|line| line.starts_with(&format!("{run} beat ")))
@@ -337,6 +337,39 @@ fn drop_recording_keeps_the_pinned_structure() {
         held = held.max(gap.abs());
     }
     assert!(held > 0.03, "the band run never held the body off the pose");
+    // The turn run's half turn about Z lands on the running series: the body is
+    // put at the pose with the new orientation and no velocity, the speeds are
+    // forgotten, and the series goes on. A port that dropped the angle branch
+    // would follow the turn instead and leave a velocity behind, so the beat
+    // that takes it is pinned here and not only in the replay.
+    let turn_beats: Vec<&str> = keyframed
+        .lines()
+        .filter(|l| l.starts_with("turn beat "))
+        .collect();
+    let turned = turn_beats
+        .iter()
+        .position(|line| {
+            bits_of(line, "kinematic") == 1
+                && bits_of(line, "qz") == 0x3F80_0000
+                && bits_of(line, "qx") == 0
+                && bits_of(line, "qy") == 0
+                && bits_of(line, "qw") == 0
+        })
+        .unwrap_or_else(|| panic!("the turn run never turned the body"));
+    let line = turn_beats[turned];
+    assert_eq!(bits_of(line, "vx"), 0, "{line}");
+    assert_eq!(bits_of(line, "vy"), 0, "{line}");
+    assert_eq!(bits_of(line, "vz"), 0, "{line}");
+    assert_eq!(bits_of(line, "px"), bits_of(line, "ax"), "{line}");
+    assert_eq!(bits_of(line, "window"), 0, "{line}");
+    assert_eq!(bits_of(line, "moving"), 0, "{line}");
+    assert_eq!(bits_of(line, "series"), 1, "{line}");
+    assert!(
+        turn_beats[turned + 1..]
+            .iter()
+            .any(|line| bits_of(line, "kinematic") == 1 && bits_of(line, "window") != 0),
+        "the series never went on after the turn"
+    );
     assert!(keyframed.contains("zero beat 6 step0 n 0 steps 16 "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {

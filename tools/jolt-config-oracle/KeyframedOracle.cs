@@ -19,11 +19,13 @@
 // gaps advances by the covered time of each heartbeat that steps (JoltScene.cs 260-273). Nothing
 // rests on the platform here: support and riders are P3.75.
 //
-// Four runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
-// the gap; plain sets 0.05 s apart, which are followed at the mean speed; a series that ends in a
-// jump; and a series with a heartbeat that takes no step injected while a pose waits. Every beat
-// line carries the private state the branch decision reads, so a port that takes the other branch
-// cannot produce it.
+// Six runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
+// the gap; plain sets 0.05 s apart, which are followed at the mean speed; the same with one set
+// ten times the others, which the follow band holds; a series that ends in a jump; a half turn
+// about Z, past MoveJumpAngle, that lands on the running series and puts the body at the pose
+// with the new orientation and no velocity; and a series with a heartbeat that takes no step
+// injected while a pose waits. Every beat line carries the private state the branch decision
+// reads, so a port that takes the other branch cannot produce it.
 //
 // The first set of a run lands while the region is still loading, when JoltPrim.WatchesMoves is off
 // and the set only repositions the body, so a series needs three sets before its second one begins
@@ -96,7 +98,10 @@ static partial class RecordOracle
         return text.ToString();
     }
 
-    private readonly record struct KeySeriesRun(string Name, double Interval, float[] Steps, bool ZeroStep);
+    // TurnAt is the index of the set after which the turn lands on the running series; -1 is no turn.
+    private readonly record struct KeySeriesRun(
+        string Name, double Interval, float[] Steps, bool ZeroStep,
+        int TurnAt = -1, Quaternion Turn = default);
 
     private static KeySeriesRun[] KeyRuns() => new[]
     {
@@ -119,6 +124,15 @@ static partial class RecordOracle
             new[] { 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.5f, 0.05f, 0.05f, 0.05f }, false),
         // The last set is across the platform, not a motion: the body is put there with no velocity.
         new KeySeriesRun("jump", 0.2, new[] { 0.25f, 0.25f, 0.25f, 6f }, false),
+        // A half turn about Z, exactly representable so both sides hand Jolt the same bits, lands
+        // on the running series right after its eighth set: the body is put at the pose with the
+        // new orientation and no velocity, and the speeds are forgotten. The ninth set is ten times
+        // the others, so the tracking that resumes shows the forgetting: a mean that still held the
+        // pre-turn speeds would move the body somewhere else. The series goes on after the turn.
+        new KeySeriesRun(
+            "turn", 0.05,
+            new[] { 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.5f, 0.05f },
+            false, 7, new Quaternion(0f, 0f, 1f, 0f)),
         // A series with one heartbeat that takes no step, injected on the heartbeat whose sets began
         // the series, while its first pose is still waiting.
         new KeySeriesRun("zero", 0.2, new[] { 0.25f, 0.25f, 0.25f, 0.25f }, true),
@@ -131,6 +145,8 @@ static partial class RecordOracle
     private sealed class KeyRun
     {
         public string Name;
+        public int TurnAt = -1;
+        public Quaternion Turn;
         public JoltScene Scene;
         public PhysicsActor Platform;
         public float Gravity = float.NaN;
@@ -263,7 +279,7 @@ static partial class RecordOracle
 
     static KeyRun KeySeries(KeySeriesRun run)
     {
-        var recorded = new KeyRun { Name = run.Name };
+        var recorded = new KeyRun { Name = run.Name, TurnAt = run.TurnAt, Turn = run.Turn };
         PhysicsActor platform = null;
         Vector3 next = Vector3.Zero;
         double nextSet = 0;
@@ -301,6 +317,8 @@ static partial class RecordOracle
                 {
                     next += new Vector3(run.Steps[made], 0f, 0f);
                     platform.Position = next;
+                    if (made == run.TurnAt)
+                        platform.Orientation = run.Turn;
                     nextSet += run.Interval;
                     made++;
                 }
@@ -379,6 +397,8 @@ static partial class RecordOracle
                 + " is not the sum of the covered times " + sum.ToString("R", CultureInfo.InvariantCulture));
         if (name == "jump")
             RequireJump(beats);
+        if (recorded.TurnAt >= 0)
+            RequireTurn(beats, recorded.Turn);
         if (recorded.ZeroBeat >= 0)
             RequireZeroStep(beats, recorded.ZeroBeat);
     }
@@ -402,6 +422,47 @@ static partial class RecordOracle
             return;
         }
         throw new InvalidOperationException("jump run never jumped further than KinematicJumpDistance");
+    }
+
+    // A turn past MoveJumpAngle onto the running series is not a motion either: the body is put
+    // at the pose with the new orientation and no velocity, and the speeds are forgotten. The
+    // beat that takes it carries the turn on the body, the pose exactly, zero velocity, an empty
+    // speed window and the series still on, on the handle the series began; the beat before it
+    // was following at speeds the turn forgets; and the series goes on after it.
+    static void RequireTurn(string[] beats, Quaternion turn)
+    {
+        string qx = F(turn.X), qy = F(turn.Y), qz = F(turn.Z), qw = F(turn.W);
+        for (int i = 1; i < beats.Length; i++)
+        {
+            string beat = beats[i];
+            if (KeyToken(beat, "kinematic") != "1")
+                continue;
+            if (KeyToken(beat, "qx") != qx || KeyToken(beat, "qy") != qy
+                || KeyToken(beat, "qz") != qz || KeyToken(beat, "qw") != qw)
+                continue;
+            if (KeyToken(beat, "vx") != "00000000" || KeyToken(beat, "vy") != "00000000"
+                || KeyToken(beat, "vz") != "00000000")
+                throw new InvalidOperationException("the turn left the body moving " + beat);
+            if (KeyToken(beat, "px") != KeyToken(beat, "ax"))
+                throw new InvalidOperationException("the turn did not put the body at the pose " + beat);
+            if (KeyToken(beat, "window") != "0")
+                throw new InvalidOperationException("the turn did not forget the speeds " + beat);
+            if (KeyToken(beat, "moving") != "0")
+                throw new InvalidOperationException("the turn left the body following " + beat);
+            if (KeyToken(beat, "series") != "1")
+                throw new InvalidOperationException("the turn ended the series " + beat);
+            if (KeyToken(beat, "handle") != KeyToken(beats[i - 1], "handle"))
+                throw new InvalidOperationException("the turn remade the body " + beat);
+            if (KeyToken(beats[i - 1], "window") == "0")
+                throw new InvalidOperationException("the body was not following before the turn " + beats[i - 1]);
+            for (int j = i + 1; j < beats.Length; j++)
+            {
+                if (KeyToken(beats[j], "kinematic") == "1" && KeyToken(beats[j], "window") != "0")
+                    return;   // the series goes on at new speeds
+            }
+            throw new InvalidOperationException("the series never went on after the turn");
+        }
+        throw new InvalidOperationException("turn run never turned the body past MoveJumpAngle");
     }
 
     // The heartbeat that takes no step leaves the body, the scene clock and the waiting pose alone;
