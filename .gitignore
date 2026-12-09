@@ -63,3 +63,5 @@ tools/region-trace-oracle/bin/
 tools/region-trace-oracle/obj/
 tools/culture-oracle/bin/
 tools/culture-oracle/obj/
+tools/nini-oracle/bin/
+tools/nini-oracle/obj/

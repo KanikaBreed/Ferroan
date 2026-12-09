@@ -48,6 +48,12 @@ pub const TIMER_SECONDS: &str = "timer.seconds";
 pub const LIBRARY_FILES: &str = "library.files";
 pub const LIBRARY_FILE_BYTES: &str = "library.file-bytes";
 pub const LIBRARY_TOTAL_BYTES: &str = "library.total-bytes";
+pub const LIBRARY_ENTITIES: &str = "library.entities";
+pub const LIBRARY_ENTITY_DEPTH: &str = "library.entity-depth";
+pub const LIBRARY_ENTITY_BYTES: &str = "library.entity-bytes";
+pub const LIBRARY_ELEMENT_DEPTH: &str = "library.element-depth";
+pub const LIBRARY_ELEMENT_ATTRS: &str = "library.element-attrs";
+pub const LIBRARY_NS_DECLS: &str = "library.ns-decls";
 pub const OAR_MEMBERS: &str = "oar.members";
 pub const OAR_MEMBER_BYTES: &str = "oar.member-bytes";
 pub const OAR_ASSET_BYTES: &str = "oar.asset-bytes";
@@ -247,6 +253,8 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
+/// Handle slots in the shape table: the 24-bit handle format's slot space.
+pub const PHYSICS_SHAPE_SLOTS: &str = "physics.shape-slots";
 /// Distinct assets with prims waiting on their mesh (`JoltScene._meshAssetWaiting`).
 pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
 

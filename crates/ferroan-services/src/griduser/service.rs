@@ -334,6 +334,10 @@ impl GridUserService<GridUserStore, SystemClock> {
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.data.pool_occupancy()
     }
+
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.data.closer()
+    }
 }
 
 fn lookup_key(user_id: &str) -> String {
