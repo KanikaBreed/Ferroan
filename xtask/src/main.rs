@@ -58,6 +58,10 @@
 //! `session-zone` checks MySQL and PostgreSQL session zones against Pin8 on
 //! throwaway servers.
 //!
+//! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
+//! inventory store read each other's `inventoryfolders` and `inventoryitems`
+//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
 //!
@@ -263,6 +267,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask mutelist service-generate|service-verify
+       cargo xtask inventory cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -550,6 +555,7 @@ fn main() -> ExitCode {
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
+        ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
