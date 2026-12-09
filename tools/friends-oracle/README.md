@@ -52,6 +52,12 @@ The fixture keeps them apart rather than picking one:
   PostgreSQL refuses a principal that is not a uuid, so only MySQL answers it.
 - MySQL escapes `%` and `_` in that prefix (TB47); the fixture stores both a percent and an
   underscore principal and asks for each prefix.
+- `getfriends_string` skips a row whose principal is not a uuid or a Hypergrid id before it
+  reads any column (TB46). The fixture stores a junk principal whose first 36 characters are no
+  uuid, seeds its `Flags` to text that does not convert, and asks for it: the empty list answers
+  on all three — SQLite and MySQL because the service skipped the row their lookup returned,
+  PostgreSQL because its store answered no rows for a principal that is not a uuid. A port that
+  reads the flags before the skip answers Failure on the first two.
 - `Store` is `REPLACE` on SQLite and MySQL and an `UPDATE` then an `INSERT` on PostgreSQL, so
   storing over a seeded `Offered` resets it on two backends and keeps it on the third.
 - MySQL's `Friends` primary key covers the first 36 characters of each column, and a Hypergrid
