@@ -366,8 +366,9 @@ pub enum SceneCall {
     /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
-    /// (`Client_OnSetAppearance`). One inbound slot, no answer. A full inbound
-    /// queue drops it, as it drops an `ObjectAdd`.
+    /// (`Client_OnSetAppearance`). One inbound slot, no answer. A refused post
+    /// waits on the circuit (the latest only) and is posted again, because a
+    /// viewer sends its bake once and does not resend.
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
