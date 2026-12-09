@@ -925,7 +925,8 @@ fn copy_part(
 /// `SceneObjectPartInventory.ResetInventoryIDs` through
 /// `TaskInventoryItem.ResetIDs`: every item takes a fresh id with the new part
 /// as its parent, and the inventory serial steps. The `OldItemID` and
-/// `LoadedItemID` shuffle Ferroan's item record does not keep.
+/// `LoadedItemID` shuffle Ferroan's item record does not keep. The step wraps
+/// at the type's maximum, as the pin's unchecked `uint` `++` does (Q71).
 fn reset_item_ids(part: &mut ObjectPart, uuid: &mut impl FnMut() -> Uuid) {
     if part.items.is_empty() {
         return;
@@ -936,11 +937,12 @@ fn reset_item_ids(part: &mut ObjectPart, uuid: &mut impl FnMut() -> Uuid) {
         item.parent_part_id = part_id;
         item.parent_id = part_id;
     }
-    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0) + 1);
+    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
 }
 
 /// `SceneObjectPartInventory.ChangeInventoryOwner`: every item takes the new
-/// owner, keeping the previous one, and the inventory serial steps.
+/// owner, keeping the previous one, and the inventory serial steps, wrapping
+/// as the pin's unchecked increment does (Q71).
 fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
     if part.items.is_empty() {
         return;
@@ -951,7 +953,7 @@ fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
         }
         item.owner_id = owner;
     }
-    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0) + 1);
+    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
 }
 
 /// `SceneObjectPart.TrimPermissions` on the copied root: the masks keep only
@@ -1558,6 +1560,25 @@ mod tests {
         // The owner is the agent: no SetOwner, two steps.
         assert_eq!(plan.schedules[0].steps, 2);
         assert_eq!(plan.schedules[0].local_id, root.local_id);
+    }
+
+    /// The serial step wraps at the type's maximum, as the pin's unchecked
+    /// `uint` `++` does. The frame's callers hand these functions a copy
+    /// whose serial was just reset, so the wrap is a guard for the next
+    /// caller rather than a path a stored row reaches today (Q71).
+    #[test]
+    fn the_inventory_serial_steps_wrap_as_the_pins_unchecked_increment() {
+        let mut part = group(&[5], owner()).remove(0);
+        let item = crate::xml::blank_item(0);
+        part.items = vec![item];
+
+        part.inventory_serial = Some(u32::MAX);
+        reset_item_ids(&mut part, &mut || Uuid::from_u128(9));
+        assert_eq!(part.inventory_serial, Some(0));
+
+        part.inventory_serial = Some(u32::MAX);
+        change_inventory_owner(&mut part, stranger());
+        assert_eq!(part.inventory_serial, Some(0));
     }
 
     #[test]
