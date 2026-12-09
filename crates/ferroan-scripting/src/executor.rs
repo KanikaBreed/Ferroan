@@ -198,8 +198,10 @@ pub struct RegionStart {
     /// The `llSetTimerEvent` request this drive recorded (P4.6): the raw LSL
     /// seconds of its last request. The thread applies it after the drive, as
     /// the pin's `SetTimer` runs on the scheduler's state
-    /// (`PhloxExecutionScheduler.cs` 1231-1256); `None` when the drive made
-    /// no request.
+    /// (`PhloxExecutionScheduler.cs` 1231-1256) — the region start applies
+    /// the first drive's request itself, because the next drive's
+    /// `begin_drive` clears the recorded request in the shim; `None` when
+    /// the drive made no request.
     pub timer_request: Option<f64>,
 }
 

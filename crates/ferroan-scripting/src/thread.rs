@@ -2264,13 +2264,39 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                     hand_says(&mut sink, &state);
                                     hand_ran(&mut sink, &state);
                                     // A fresh session's posted queue is
-                                    // empty: nothing waits to deliver.
+                                    // empty: nothing waits to deliver, and
+                                    // its timer state is the default.
+                                    let mut posted = PostedQueue::new();
+                                    let mut timer = TimerState::default();
+                                    let now = current_clock(clock_override, epoch);
+                                    // The first drive's request applies here,
+                                    // as the pin's SetTimer runs inside the
+                                    // call during state_entry
+                                    // (PhloxExecutionScheduler.cs
+                                    // 1231-1256, reached from
+                                    // LSLSystemAPI's llSetTimerEvent
+                                    // 2802-2819): the next drive's
+                                    // begin_drive clears the recorded request
+                                    // in the shim, so a start that arms its
+                                    // timer in state_entry never gets a
+                                    // second chance. The fresh posted queue
+                                    // holds no timer event to remove, and no
+                                    // head was delivered.
+                                    apply_timer_request(
+                                        &mut timer,
+                                        &mut region_host,
+                                        held_id,
+                                        &mut posted,
+                                        state.timer_request,
+                                        false,
+                                        now,
+                                    );
                                     schedule_held(
                                         &mut region_host,
                                         held_id,
                                         !run,
                                         &state,
-                                        current_clock(clock_override, epoch),
+                                        now,
                                         false,
                                     );
                                     started.insert(
@@ -2282,8 +2308,8 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             asset,
                                             sink,
                                             state: state.clone(),
-                                            posted: PostedQueue::new(),
-                                            timer: TimerState::default(),
+                                            posted,
+                                            timer,
                                         },
                                     );
                                     Ok(state)
@@ -3205,6 +3231,66 @@ mod tests {
         assert!(!state.finished, "the capped drain finished the start");
         thread.stop().unwrap();
         assert_quiet(&notes);
+    }
+
+    /// The most common timer script: `state_entry` arms the timer, and the
+    /// pin arms it inside the call — `llSetTimerEvent` reaches `SetTimer`
+    /// on every invocation (`LSLSystemAPI.cs` 2802-2819,
+    /// `PhloxExecutionScheduler.cs` 1231-1256). The region start applies
+    /// the first drive's request itself: the next drive's `begin_drive`
+    /// clears the recorded request in the shim, so a start that lost it
+    /// would never tick (P4.6's review fix).
+    #[test]
+    fn a_timer_armed_in_state_entry_fires() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        let start = thread
+            .region_start(
+                item(242),
+                asset(242),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert_eq!(start.timer_request, Some(1.0));
+        assert!(start.finished);
+        // The start armed the timer at its own clock reading: the applied
+        // interval, the handle, the armed-at reading and the heap's wake.
+        let state = thread
+            .session_state(item(242))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.interval_ms, 1000);
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.armed_at, Some(t0));
+        assert_eq!(state.wake, Some(t0 + 1000));
+        // The fire: the frozen clock past the wake delivers the timer
+        // event, the handler says, and the delivery re-arms at its reading.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        let state = thread
+            .session_state(item(242))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.armed_at, Some(t0 + 1000));
+        assert_eq!(state.wake, Some(t0 + 2000));
+        // The re-armed timer ticks again at its next wake: the fire
+        // consumed the handle and the wake, and the delivery re-armed at
+        // its own reading.
+        thread.set_region_clock(Some(t0 + 2000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
     }
 
     /// A parcel-paused session stays paused for its lifetime: the scheduler
