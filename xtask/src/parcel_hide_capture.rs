@@ -55,9 +55,19 @@ const FERROAN_KILLS: usize = 3;
 /// `STAND` and `WALK`: holding AT_POS or AT_NEG on the ground is the Walk
 /// movement state (`DetermineMovementAnimation`), and the stop pack returns
 /// to Stand. The walk packs are the only animation traffic the border walk
-/// adds; their count and sequences follow each side's timing.
+/// adds; their count follows each side's frame timing within the bound below.
 const STAND: Uuid = Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f);
 const WALK: Uuid = Uuid::from_u128(0x6ed24bd8_91aa_4b12_ccc7_c97c857ab4e0);
+/// The walk traffic's stated bound. The scenario's movement states are fixed
+/// — `WALK` on the outbound start, `STAND` on the final stop, the return leg
+/// keeping the Walk state — and each pack reaches both open viewer circuits,
+/// so the observed traffic is the `WALK` 2 and `STAND` 3 pairs: four walk
+/// lists per side in the fixture and every parcel-hide run. The bound allows
+/// one more state pair (a `STAND` then `WALK` from a movement hitch under
+/// load); an unbounded flood, a per-frame resend or a wrong count fails the
+/// run, and the sequences must run 1..=n with no gaps
+/// ([`contiguous_animation_sequences`]).
+const WALK_LISTS_MAX: usize = 8;
 
 struct Seen {
     flags: u8,
@@ -351,6 +361,12 @@ fn movement_traffic(side: &str, lists: &[Vec<(Uuid, i32)>]) -> Result<(), String
             "{side} walked the border without a movement animation pack"
         ));
     }
+    if lists.len() > WALK_LISTS_MAX {
+        return Err(format!(
+            "{side}'s walk traffic has {} animation lists, past the stated bound of {WALK_LISTS_MAX}",
+            lists.len()
+        ));
+    }
     if !lists.iter().flatten().any(|(id, _)| *id == WALK) {
         return Err(format!(
             "{side} has no WALK animation pack in the walk traffic {lists:?}"
@@ -365,6 +381,34 @@ fn movement_traffic(side: &str, lists: &[Vec<(Uuid, i32)>]) -> Result<(), String
         return Err(format!(
             "{side}'s walk animation is not STAND or WALK: {lists:?}"
         ));
+    }
+    Ok(())
+}
+
+/// The west avatar's animation sequences run 1..=n with no gaps. The
+/// normalization maps each side's smallest non-1 sequence to 2 and every new
+/// movement state increments it, so a gap means dropped or duplicated packs
+/// rather than timing.
+fn contiguous_animation_sequences(side: &str, lists: &[Vec<(Uuid, i32)>]) -> Result<(), String> {
+    let mut sequences: Vec<i32> = lists
+        .iter()
+        .flatten()
+        .map(|(_, sequence)| *sequence)
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    for (position, sequence) in sequences.iter().enumerate() {
+        let Ok(want) = i32::try_from(position + 1) else {
+            return Err(format!(
+                "{side}'s west animation sequences {sequences:?} are too long to check"
+            ));
+        };
+        if *sequence != want {
+            return Err(format!(
+                "{side}'s west animation sequences {sequences:?} have gaps; they must run 1..={} with no gaps",
+                sequences.len()
+            ));
+        }
     }
     Ok(())
 }
@@ -524,6 +568,8 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
         "the C# capture",
         &csharp.west.lists[WEST_LOGIN_ANIMATIONS..],
     )?;
+    contiguous_animation_sequences("Ferroan", &redacted.west.lists)?;
+    contiguous_animation_sequences("the C# capture", &csharp.west.lists)?;
     if redacted.east_kills.len() != FERROAN_KILLS {
         return Err(format!(
             "Ferroan sent {} KillObject(s) for the east avatar, not {FERROAN_KILLS}",
@@ -555,8 +601,10 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
             redacted.west_kills
         ));
     }
+    let ferroan_walk = redacted.west.lists.len() - WEST_LOGIN_ANIMATIONS;
+    let csharp_walk = csharp.west.lists.len() - WEST_LOGIN_ANIMATIONS;
     Ok(format!(
-        "parcel-hide bytes: {WEST_FULLS} full ObjectUpdate for the west avatar and {EAST_FULLS} for the east (the login pair and the walk-in show), {WEST_APPEARANCES} AvatarAppearance and {WEST_LOGIN_ANIMATIONS} login AvatarAnimation (STAND 1) plus the walk's movement packs for the west avatar, {EAST_APPEARANCES} AvatarAppearance and {EAST_ANIMATIONS} AvatarAnimation (STAND 1) for the east, and {FERROAN_KILLS} KillObject for the east avatar (the login hide, the walk-out and the logout) match the C# capture with local ids, Z, the collision plane and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture), and the walk packs' number follows each side's frame timing",
+        "parcel-hide bytes: {WEST_FULLS} full ObjectUpdate for the west avatar and {EAST_FULLS} for the east (the login pair and the walk-in show), {WEST_APPEARANCES} AvatarAppearance and {WEST_LOGIN_ANIMATIONS} login AvatarAnimation (STAND 1) plus the walk's movement packs for the west avatar ({ferroan_walk} lists this run, the C# capture {csharp_walk}, inside the stated bound of {WALK_LISTS_MAX} with contiguous sequences), {EAST_APPEARANCES} AvatarAppearance and {EAST_ANIMATIONS} AvatarAnimation (STAND 1) for the east, and {FERROAN_KILLS} KillObject for the east avatar (the login hide, the walk-out and the logout) match the C# capture with local ids, Z, the collision plane and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture), and the walk packs' number follows each side's frame timing within that bound",
         csharp.east_kills.len()
     ))
 }
@@ -615,6 +663,7 @@ mod tests {
                 .all(|list| list == &stand)
         );
         movement_traffic("the C# capture", &found.west.lists[WEST_LOGIN_ANIMATIONS..]).unwrap();
+        contiguous_animation_sequences("the C# capture", &found.west.lists).unwrap();
     }
 
     /// A late heartbeat moves the Jolt ratio off 1. The masked body is the
@@ -640,5 +689,58 @@ mod tests {
         assert_eq!(masked_full(&update(0xfff0, 1)).unwrap(), full);
         assert_eq!(masked_full(&update(0, 1)).unwrap(), full);
         assert_ne!(masked_full(&update(0xfff0, 2)).unwrap(), full);
+    }
+
+    /// The observed walk traffic passes the bound and the contiguity: the
+    /// `WALK` 2 and `STAND` 3 pairs over the login `STAND` 1 pair, and a
+    /// capture cut at the walk pair still passes.
+    #[test]
+    fn the_observed_walk_traffic_passes_the_bound_and_contiguity() {
+        let walk = vec![
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 3)],
+            vec![(STAND, 3)],
+        ];
+        movement_traffic("Ferroan", &walk).unwrap();
+        let mut all = vec![vec![(STAND, 1)], vec![(STAND, 1)]];
+        all.extend(walk.iter().cloned());
+        contiguous_animation_sequences("Ferroan", &all).unwrap();
+        movement_traffic("the C# capture", &walk[..2]).unwrap();
+        contiguous_animation_sequences("the C# capture", &all[..4]).unwrap();
+    }
+
+    /// An unbounded flood, a per-frame resend or a count past the one extra
+    /// state pair fails the bound.
+    #[test]
+    fn a_flood_of_walk_packs_fails_the_bound() {
+        let flood: Vec<Vec<(Uuid, i32)>> = (0..=WALK_LISTS_MAX).map(|_| vec![(WALK, 2)]).collect();
+        let error = movement_traffic("Ferroan", &flood).unwrap_err();
+        assert!(
+            error.contains(&format!("past the stated bound of {WALK_LISTS_MAX}")),
+            "{error}"
+        );
+    }
+
+    /// A skipped sequence fails the contiguity even inside the count bound.
+    #[test]
+    fn skipped_sequences_fail_contiguity() {
+        let gapped = vec![
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 4)],
+            vec![(STAND, 4)],
+        ];
+        movement_traffic("Ferroan", &gapped).unwrap();
+        let all = vec![
+            vec![(STAND, 1)],
+            vec![(STAND, 1)],
+            vec![(WALK, 2)],
+            vec![(WALK, 2)],
+            vec![(STAND, 4)],
+            vec![(STAND, 4)],
+        ];
+        let error = contiguous_animation_sequences("Ferroan", &all).unwrap_err();
+        assert!(error.contains("have gaps"), "{error}");
     }
 }
