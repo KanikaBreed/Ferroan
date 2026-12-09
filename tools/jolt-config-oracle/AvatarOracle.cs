@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Q394 (P3.3h): the avatar-stand, avatar-walk and avatar-stand-up-inside
 // recordings. The first two run the harness scenarios of the same name
