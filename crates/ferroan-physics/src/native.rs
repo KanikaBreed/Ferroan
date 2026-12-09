@@ -9845,17 +9845,22 @@ mod tests {
     /// so a different order fails the compare — wakes the ball as the
     /// pending-activation drain does, and steps the same heartbeats, setting
     /// the speed through the scene's own setter where the recording sets it
-    /// through the backend's. On linux-x64 every recorded bit compares (D150):
-    /// the per-beat counters — the ball's motion quality, the speed-triggered
-    /// cast's own readback — the active count, the crossings raised, the
-    /// ball's pose and every report field. The flags byte's Active bit is the
-    /// body's awake state; its JustActivated/JustDeactivated bits are the C#
-    /// activation fold's bookkeeping (`IPhysicsBackend.cs` 194–203, the fold
-    /// at `JoltPhysicsBackend.cs` 5186–5203), which the region scene performs
-    /// as the explicit drain before the first step, and the ball never sleeps
-    /// in either run. Elsewhere the run still proves the path: the reports
-    /// finite, the wall pair's Begin closing, the sensor crossings raised,
-    /// both detectors' engine begins, and the phantom never reported.
+    /// through the backend's. On every host the shot schedule and the ball's
+    /// motion quality compare against the recording — the quality is the
+    /// speed-triggered cast's own integer readback, and its two travels sit
+    /// far from the cast threshold on either side, so the cast is proved
+    /// everywhere, not only under D150's gate. On linux-x64 every other
+    /// recorded bit compares (D150): the active count, the crossings raised,
+    /// the ball's pose and every report field. The flags byte's Active bit is
+    /// the body's awake state; its JustActivated/JustDeactivated bits are the
+    /// C# activation fold's bookkeeping (`IPhysicsBackend.cs` 194–203, the
+    /// fold at `JoltPhysicsBackend.cs` 5186–5203), which the region scene
+    /// performs as the explicit drain before the first step: JustDeactivated
+    /// stays clear on every beat and JustActivated is pinned to beat 0 alone,
+    /// the fold's proof the ball wakes during that step. Elsewhere the run
+    /// still proves the path: the reports finite, the wall pair's Begin
+    /// closing, the sensor crossings raised, both detectors' engine begins,
+    /// and the phantom never reported.
     #[test]
     fn fast_body_matches_the_recording() {
         let _hold = hold_jolt();
@@ -10065,13 +10070,13 @@ mod tests {
                     ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3])
                 };
             // The parser's own asserts (beat order, beat count, the report
-            // counts against the headers) run on every host; only linux-x64
-            // binds the beats for the bit compare, so the binding is gated
-            // with the compare and the other hosts run the call unbound.
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            // counts against the headers) run on every host, and the beats
+            // bind everywhere: the quality column is the cast pass's integer
+            // classification, its two travels far from the threshold product
+            // on either side, so the shared loop below compares it on every
+            // host. The rest of the compare is the bit compare, gated with
+            // D150's platform.
             let recorded = parse_fast_body_beats(block, case, beats);
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            let _ = parse_fast_body_beats(block, case, beats);
             let (mass, got) = run_scene(move |scene| {
                 scene.add_scenario_static(wall_half, wall_pos, LAYER_STATIC, false)?;
                 if detector {
@@ -10116,18 +10121,27 @@ mod tests {
                 fixture_word(block, "ball_mass"),
                 "{case}: the ball's mass"
             );
-            for (beat, gather) in got.iter().enumerate() {
+            for (beat, (gather, want)) in got.iter().zip(recorded.iter()).enumerate() {
                 assert_eq!(
                     gather.shot,
                     beat == 0 || beat == fast_beat,
                     "{case} beat {beat}: the shot schedule"
+                );
+                // The motion quality is the speed-triggered cast's own
+                // integer readback, and the slow beats' travel and the fast
+                // beats' sit far from the threshold product on either side,
+                // so it is platform-stable and proves the cast on every
+                // host, not only under the D150 gate below.
+                assert_eq!(
+                    gather.quality,
+                    Some(want.quality),
+                    "{case} beat {beat}: motion quality"
                 );
             }
             #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             {
                 for (beat, (want, gather)) in recorded.iter().zip(got.iter()).enumerate() {
                     let at = format!("{case} beat {beat}");
-                    assert_eq!(gather.quality, Some(want.quality), "{at}: motion quality");
                     assert_eq!(gather.active, want.active, "{at}: active count");
                     assert_eq!(gather.crossings, want.crossings, "{at}: crossings");
                     assert_eq!(bits3(&gather.state).0, want.pos, "{at}: position");
