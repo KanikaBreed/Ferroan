@@ -54,13 +54,19 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// The nine `osOldList2ListStrided` cases the recording holds and this
 /// engine does not replay: the review of 9 December dropped the os* half of
-/// the row until the `ossl` routing (Q418) lands, so no declaration is
-/// appended to the builtins text and no handler is registered — a replay of
-/// these cases would not even compile (`E_UNDECLARED`). The skip is by
-/// exact name, every name must be a case the recording holds, and the
-/// replayed count is asserted against the recording's, so a stale or a
-/// widened list here fails the test. The row that registers the body under
-/// `ossl` replays these against the recorded bytes.
+/// the row until the `ossl` routing (Q418) lands — the manager's standing
+/// order of 8 December holds the os* halves of mixed rows until then
+/// (docs/found/Q355.md) — so no declaration is appended to the builtins
+/// text and no handler is registered: a replay of these cases would not
+/// even compile (`E_UNDECLARED`). The skip is by exact name and pinned to
+/// the recording by
+/// [`the_pending_skip_is_pinned_to_the_recorded_os_cases`]: every name
+/// here must be one of the recording's `osOldList2ListStrided` cases,
+/// every recorded case of that function must be here, every installed
+/// function must keep a replayed case, and the replayed count is asserted
+/// against the recording's — so a stale or a widened list fails the suite.
+/// The row that registers the body under `ossl` replays these against the
+/// recorded bytes.
 const PENDING: [&str; 9] = [
     "old_twopass",
     "old_stride_zero_based",
@@ -72,6 +78,22 @@ const PENDING: [&str; 9] = [
     "old_neg_index",
     "old_neg_end",
 ];
+
+/// The six functions `populate_listedit` installs: every one of them must
+/// keep at least one replayed case, so a widened skip list cannot retire a
+/// function's comparisons silently.
+const INSTALLED: [&str; 6] = [
+    "llList2List",
+    "llDeleteSubList",
+    "llList2ListStrided",
+    "llListInsertList",
+    "llList2ListSlice",
+    "llListReplaceList",
+];
+
+/// The one os* name the pending cases record; the skip list is pinned to
+/// the recording's cases of it.
+const PENDING_FUNCTION: &str = "osOldList2ListStrided";
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -219,6 +241,55 @@ fn the_list_cases_match_the_phlox_recording() {
         "the replay did not cover every installed case"
     );
     worker.stop().unwrap();
+}
+
+/// The skip list is pinned to the recording, not free to grow: the
+/// replayed-count assertion above accounts for the skip, so a recorded
+/// case added to [`PENDING`] would leave the replay green — the first-pass
+/// review of 9 December named exactly that hole. This test derives the
+/// os* set from the recording itself, every case whose expression calls
+/// [`PENDING_FUNCTION`], and asserts that [`PENDING`] is exactly that set
+/// in both directions, and that every installed function keeps at least
+/// one replayed case. A widened skip therefore cannot silently retire a
+/// comparison the row owes: a non-os* name fails the first assertion, an
+/// unskipped os* case fails the second, and skipping every case of an
+/// installed function fails the last.
+#[test]
+fn the_pending_skip_is_pinned_to_the_recorded_os_cases() {
+    let recording = list_recording();
+    let os_prefix = format!("{PENDING_FUNCTION}(");
+    let os_cases: Vec<&str> = recording
+        .cases
+        .iter()
+        .filter(|(_, expr, _)| expr.starts_with(&os_prefix))
+        .map(|(name, _, _)| *name)
+        .collect();
+    assert!(
+        !os_cases.is_empty(),
+        "the recording holds no {PENDING_FUNCTION} case for the skip to be pinned to"
+    );
+    for name in PENDING {
+        assert!(
+            os_cases.contains(&name),
+            "PENDING skips {name}, which is not one of the recording's {PENDING_FUNCTION} cases"
+        );
+    }
+    for name in &os_cases {
+        assert!(
+            PENDING.contains(name),
+            "the recording holds the {PENDING_FUNCTION} case {name}, which PENDING does not skip"
+        );
+    }
+    for function in INSTALLED {
+        let prefix = format!("{function}(");
+        assert!(
+            recording
+                .cases
+                .iter()
+                .any(|(name, expr, _)| !PENDING.contains(name) && expr.starts_with(&prefix)),
+            "no replayed case exercises {function}, so the skip retired it"
+        );
+    }
 }
 
 /// The region-start entry sees the family too: `populate_start` installs
