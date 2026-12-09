@@ -123,6 +123,21 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The bytes the pin recorded for one step of a fixture. A test that sends the
+/// same request asserts these exact bytes rather than a substring: every
+/// document this route answers, a served reply and the Failure document alike,
+/// carries `<ServerResponse>`, so a substring check passes for a Failure and
+/// proves nothing about what was served.
+fn recorded_reply(file: &str, label: &str) -> Vec<u8> {
+    let fixture = fixture(file);
+    for step in fixture["steps"].as_array().expect("steps") {
+        if step["label"].as_str() == Some(label) {
+            return unhex(step["reply"].as_str().expect("reply"));
+        }
+    }
+    panic!("the fixture has no step {label:?}");
+}
+
 /// A reply with its `friend<i>` elements sorted, used on the PostgreSQL path
 /// alone: SQLite and MySQL are compared byte for byte, because SQLite reads in
 /// rowid order and MySQL in primary-key order and the seed steps fix both. The
@@ -460,10 +475,14 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
         .unwrap();
     assert_eq!(response.status(), 200);
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    assert!(
-        String::from_utf8_lossy(&body).contains("ServerResponse"),
-        "{}",
-        String::from_utf8_lossy(&body)
+    // The pin's reply to this very request, recorded without the shard header
+    // against the same empty store: serving the header must produce the served
+    // document and not the Failure one, and a substring check cannot tell the
+    // two apart because both carry `<ServerResponse>`.
+    assert_eq!(
+        body,
+        recorded_reply("service.json", "get friends of nobody"),
+        "the allowed shard header is served the pin's reply, not a Failure"
     );
     http.closer().close().await;
     dir.assert_removed();
