@@ -114,10 +114,13 @@ use ferroan_diag::{
 use uuid::Uuid;
 
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
-    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
+    MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
+    RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script, run_script_says,
 };
+#[cfg(feature = "conformance")]
+use crate::executor::{ConformanceRun, run_conformance};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -275,6 +278,12 @@ enum Command {
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
     },
+    /// Like `Script`, but records every say the run made.
+    ScriptSays {
+        source: Receiver<Vec<u8>>,
+        lsl: bool,
+        reply: Sender<Result<HostScriptRun, ExecError>>,
+    },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
     /// `sink` takes every drive's says.
@@ -293,6 +302,8 @@ enum Command {
         reply: Sender<Option<RegionStart>>,
     },
     Grow {
+        /// The grow request the boundary operation admits or refuses.
+        requested: u64,
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryGrow, ExecError>>,
     },
@@ -307,6 +318,11 @@ enum Command {
     Fault {
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryFault, ExecError>>,
+    },
+    #[cfg(feature = "conformance")]
+    Conformance {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<ConformanceRun, ExecError>>,
     },
     Stop,
     Enqueue {
@@ -984,6 +1000,38 @@ impl ScriptThread {
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
+    /// Run one default script on this thread and record every `ll.Say` line.
+    ///
+    /// Like [`Self::run_script`], but a say loop is not cut off at the first
+    /// line: the run keeps every say up to [`crate::executor::SAY_LIST_COUNT`]
+    /// lines and [`crate::executor::SAY_LIST_BYTES`] message bytes, and a
+    /// script that faults keeps the says it made before the fault with the
+    /// fault text. The length is checked before the source is copied onto
+    /// that thread. The copy waits until the command queue accepts the
+    /// request. This call delivers nothing to the host.
+    pub fn run_script_says(&self, source: &[u8], lsl: bool) -> Result<HostScriptRun, ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::ScriptSays {
+            source: body_rx,
+            lsl,
+            reply: reply_tx,
+        })?;
+        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
     fn drive(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1115,11 +1163,25 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread. The source is a fixture
-    /// measurement input from `fixtures/script-memory`, not external text;
-    /// see [`Self::submit_source`] for why a source cannot stall the thread.
-    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
-        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    /// Run the resize source on this thread for a grow request of `requested`
+    /// bytes.
+    ///
+    /// The request is refused here, before a slot is taken and before the
+    /// source is copied, when it is past [`MEMORY_LIMIT_BYTES`][crate::MEMORY_LIMIT_BYTES].
+    /// The request then rides on to the boundary operation, which refuses it
+    /// again before the native memory call, so the native call only ever runs
+    /// for an admitted request.
+    ///
+    /// The source is a fixture measurement input from `fixtures/script-memory`,
+    /// not external text; see [`Self::submit_source`] for why a source cannot
+    /// stall the thread.
+    pub fn memory_grow(&self, requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        admit_memory_grow(requested)?;
+        self.submit_source(source, move |source, reply| Command::Grow {
+            requested,
+            source,
+            reply,
+        })
     }
 
     /// Run the host-function source on this thread. The source is a fixture
@@ -1138,6 +1200,19 @@ impl ScriptThread {
     /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
+    }
+
+    /// Run one conformance script on this thread (P4.28a1). The shim runs it
+    /// on the Executor host and records the script's last returned value, as
+    /// the pinned suite checks the last value on the stack. This is the
+    /// test-only part of the shim: it exists only under the crate's
+    /// `conformance` feature, and the default library does not carry it.
+    #[cfg(feature = "conformance")]
+    pub fn run_conformance(&self, source: &[u8]) -> Result<ConformanceRun, ExecError> {
+        self.submit_source(source, |source, reply| Command::Conformance {
+            source,
+            reply,
+        })
     }
 
     /// Take the mailbox slot, then copy. An overlong source is refused first
@@ -1539,6 +1614,28 @@ fn timed_run(account: &mut ScriptAccount, source: &[u8], lsl: bool) -> Result<Ho
     Ok(say)
 }
 
+/// One dispatched recorded run. Only a run that finished counts for time
+/// and one event. A run that faulted partway and a source the engine
+/// refuses count neither, the same as [`timed_run`] counts a refused
+/// source.
+fn timed_run_says(
+    account: &mut ScriptAccount,
+    source: &[u8],
+    lsl: bool,
+) -> Result<HostScriptRun, ExecError> {
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let started = Instant::now();
+    let run = run_script_says(source, lsl, clock)?;
+    if run.fault.is_none() {
+        let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        account.note_event(ticks);
+    }
+    Ok(run)
+}
+
 fn stopped() -> ExecError {
     ExecError::Engine("script thread stopped".to_owned())
 }
@@ -1617,6 +1714,8 @@ fn is_mailbox(command: &Command) -> bool {
         | Command::Host { .. }
         | Command::Pair { .. }
         | Command::Fault { .. } => true,
+        #[cfg(feature = "conformance")]
+        Command::Conformance { .. } => true,
         #[cfg(test)]
         Command::Hold { .. } => true,
         _ => false,
@@ -1722,6 +1821,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                         }
                         Err(error) => Err(error),
                     },
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
+            }
+            Command::ScriptSays { source, lsl, reply } => {
+                let result = match source.recv() {
+                    Ok(source) => timed_run_says(&mut account, &source, lsl),
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);
@@ -1883,9 +1989,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
-            Command::Grow { source, reply } => {
+            Command::Grow {
+                requested,
+                source,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => memory_grow(&source),
+                    Ok(source) => memory_grow(requested, &source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -1910,6 +2020,15 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::Fault { source, reply } => {
                 let value = match source.recv() {
                     Ok(source) => memory_fault(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            #[cfg(feature = "conformance")]
+            Command::Conformance { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => run_conformance(&source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -2072,6 +2191,92 @@ mod tests {
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = thread.run_quanta(&source, 0.001, 0.005).unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
+    }
+
+    /// The scheduled-script environment installs the P4.F1.7 bindings too
+    /// (the review's fault: a scheduled call to `iw.SubStringIndex`
+    /// faulted because the quanta environment omitted the registration the
+    /// default script's run carries). Both scheduled entries reach them —
+    /// the one-shot run and the kept session — and so does the region
+    /// start, the production path for a loaded prim's scripts (the second
+    /// review's fault: `populate_start` omitted the registration, and a
+    /// region start calling the bindings faulted with "runtime error").
+    #[test]
+    fn a_scheduled_script_calls_the_string_bindings() {
+        // The capture takes strings only, so every result is tostring'ed:
+        // a missing binding would fault the concat or tostring on nil.
+        let source = b"print(tostring(iw.SubStringIndex(\"a\", \"a\", 0, 1)))\n\
+                       print(tostring(ll.ToUpper(\"ab\")))\n\
+                       print(tostring(iw.ReverseString(\"ab\")))\n\
+                       print(tostring(iw.Char2Int(\"A\", 0)))\n\
+                       print(tostring(iw.Int2Char(65)))\n";
+        let want = "0\nAB\nba\n65\nA";
+        let mut thread = ScriptThread::start().unwrap();
+        // An `Ok` return is the run finished (the engine resumes a
+        // preempted first window to completion); the prints are the proof
+        // the bindings ran.
+        let run = thread.run_quanta(source, 0.001, 0.005).unwrap();
+        assert_eq!(run.printed, want, "the one-shot scheduled run");
+        let mut slice = thread.begin_script(1, source, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while slice.status == 1 && steps < 8 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(slice.status, 0, "{}", slice.printed);
+        assert_eq!(slice.printed, want, "the kept scheduled session");
+        // The region-start environment carries the same bindings, and the
+        // values are the pin's: `llStringLength` counts UTF-16 code units
+        // (`LSLSystemAPI.cs` 15568, `str?.Length`), so the astral character
+        // is 2 — the engine's own table counts code points — and
+        // `iwReverseString` reverses the units (15788-15792). The probe the
+        // review ran through `region_start` faulted with "runtime error"
+        // before the registration; a wrong body would say 1 or fault.
+        // The third say is a lone high surrogate, and the outbox carries
+        // the pin's bytes for it: `iwInt2Char(55296)` leaves the engine as
+        // the three-byte lone-surrogate encoding, and the say record
+        // converts it to the one U+FFFD .NET's UTF-8 encoder writes — the
+        // byte the strings recording's `i2c.surro` say pins. Without the
+        // conversion the consumer's lossy read would expand the encoding
+        // into three U+FFFDs, and the scene chat would carry them where
+        // the pin carries one.
+        const REGION_START_STRINGS: &[u8] = b"default {\
+            state_entry() {\
+                llSay(0, (string)llStringLength(\"\xF0\x9F\x98\x80\"));\
+                llSay(0, iwReverseString(\"ab\"));\
+                llSay(0, iwInt2Char(55296));\
+            }\
+        }";
+        let start = thread
+            .region_start(
+                item(341),
+                asset(341),
+                REGION_START_STRINGS,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.finished, "the region start ran to its end");
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"2".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"ba".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"\xEF\xBF\xBD".to_vec(),
+                },
+            ],
+            "the region-start script called the string bindings"
+        );
+        thread.stop().unwrap();
     }
 
     // The region-start sources are test literals. The expected event shape is
@@ -2960,7 +3165,11 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
+        // Admitted request; the overlong source is what the boundary refuses.
+        assert!(matches!(
+            worker.memory_grow(crate::MEMORY_LIMIT_BYTES, &huge),
+            Err(ExecError::Chunk)
+        ));
 
         drop(release_tx);
         assert!(
@@ -2986,6 +3195,37 @@ mod tests {
             }
             other => panic!("expected the engine refusal, got {other:?}"),
         }
+    }
+
+    /// Q255 first-pass review fix: the boundary operation enforces the
+    /// request itself. The public entry refuses an oversize request before a
+    /// slot or a copy, so this test puts the request on the command path
+    /// directly — the way [`Command::Grow`] carries it — and requires the
+    /// boundary operation to refuse it on the script thread, before the
+    /// native call. The `ExecError::Memory` variant is produced only by
+    /// `admit_memory_grow`, so if the boundary operation dropped its
+    /// admission check the pin's probe would run and reply `Ok`, failing
+    /// this test. The grow source is the pin's resize probe from
+    /// `fixtures/script-memory`, written by `tools/memory-oracle` at the pin;
+    /// the refusal itself is the boundary this row adds, with no C#
+    /// counterpart.
+    #[test]
+    fn the_boundary_operation_refuses_an_oversize_request_that_skipped_the_entry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        // Bypass `ScriptThread::memory_grow`'s entry refusal and send the
+        // oversize request the way the command path carries it.
+        let error = thread
+            .submit_source(grow_src, |source, reply| Command::Grow {
+                requested: u64::MAX,
+                source,
+                reply,
+            })
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The refusal happened on the script thread, at the boundary.
+        assert_eq!(thread.ran_on(), thread.id());
+        thread.stop().unwrap();
     }
 
     #[test]

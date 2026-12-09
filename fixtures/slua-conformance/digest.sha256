@@ -1,0 +1,9 @@
+# The four P4.28a1 conformance scripts, secondlife/slua at
+# a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
+# tests/conformance/<name>, read unedited from the tree the build stages under
+# OUT_DIR. The expected result of each is the string OK, which
+# tests/SLConformance.test.cpp requires of the bare VM at that pin.
+d18ca0312bb19ba7a96257c92eedc47dc7cd72f5a6a61f6d98b104b74603424f  uuid_table_keys.lua
+720cde1e2254601d8233d1d3ab0e557659eb4dbfeb69b4459415c5e2707419d9  uuid.lua
+9350fb4354fa87c9fc399004fc3876186af61fe0ae073cf764a59c54ef3a426e  quaternion.lua
+e47eb9f1efd847c2f5c61732c54871c268401946e95f749edcbf23ca09162eab  slfunctions.lua

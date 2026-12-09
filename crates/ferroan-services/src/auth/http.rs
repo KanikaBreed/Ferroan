@@ -78,6 +78,12 @@ impl AuthHttp {
         self.inner.service.pool_occupancy()
     }
 
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.inner.service.closer()
+    }
+
     pub(crate) fn new(
         service: AuthService,
         allow_get_auth_info: bool,
