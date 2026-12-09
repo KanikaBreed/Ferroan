@@ -120,6 +120,7 @@ mod slots;
 mod snapshot;
 mod stats;
 mod thread;
+mod timers;
 mod tokenize;
 mod write;
 
