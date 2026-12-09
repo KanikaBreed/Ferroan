@@ -88,6 +88,7 @@
 //! dictionary keys), so the fields are not modelled.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use ferroan_llsd::{Llsd, Map, format_real, to_notation};
 use uuid::Uuid;
@@ -822,6 +823,20 @@ impl DayCycle {
 
     fn apply_osd(&mut self, map: &[(String, Osd)]) -> Modelled {
         if let Some(Osd::Map(frames)) = field(map, "frames") {
+            // Pin10 assigns every entry into one of two `Dictionary`s
+            // (`ViewerDaycycle.cs` 60-61, assigned at 210 and 216), so finding
+            // a key's place is O(1) and a repeated key keeps the place its
+            // first assignment gave it. Indexing the frames by key keeps that
+            // shape. Rescanning the vector per entry instead made the parse
+            // quadratic in the frame count, and nothing on the parse side
+            // bounds that count: `region.environment-frames` is counted later,
+            // in `store_on_region`, the 4 MiB `oar.settings-bytes` member cap
+            // admits far more frames than that, and `llsd.parsed-bytes` only
+            // refuses past about 60,000. The two indices start empty because
+            // the only caller replaces the cycle with a fresh one first
+            // (`ViewerEnvironment::apply_osd`).
+            let mut water_at: HashMap<&str, usize> = HashMap::new();
+            let mut sky_at: HashMap<&str, usize> = HashMap::new();
             for (key, value) in frames {
                 // A frames entry that is not a map is the C# `NullReference
                 // Exception` on `v.TryGetValue`.
@@ -835,11 +850,11 @@ impl DayCycle {
                 if kind == "water" {
                     let mut water = WaterData::new();
                     water.apply_osd(frame)?;
-                    set_entry(&mut self.water_frames, key, water);
+                    set_entry(&mut self.water_frames, &mut water_at, key, water);
                 } else if kind == "sky" {
                     let mut sky = SkyData::new();
                     sky.apply_osd(frame)?;
-                    set_entry(&mut self.sky_frames, key, sky);
+                    set_entry(&mut self.sky_frames, &mut sky_at, key, sky);
                 }
             }
         }
@@ -1115,11 +1130,27 @@ fn compare_times(left: f32, right: f32) -> Ordering {
 }
 
 /// The C# `Dictionary` indexer assignment: an existing key keeps its place
-/// and takes the new value; a new key is appended.
-fn set_entry<T>(entries: &mut Vec<(String, T)>, key: &str, value: T) {
-    match entries.iter_mut().find(|(name, _)| name == key) {
-        Some(slot) => slot.1 = value,
-        None => entries.push((key.to_owned(), value)),
+/// and takes the new value; a new key is appended. `at` indexes `entries` by
+/// key so neither branch rescans the list, which is what keeps a member with
+/// many frames linear rather than quadratic. Every position `at` holds was
+/// this function's own `entries.len()` taken immediately before the push that
+/// created it, so the index is never out of range and never stale. The repeat
+/// branch is unreachable from a parsed document -- `Llsd::Map` is an
+/// `IndexMap`, so the parsers collapse a repeated key before `Osd::Map` is
+/// built -- and `set_entry_keeps_the_first_place_and_takes_the_last_value`
+/// drives it directly.
+fn set_entry<'a, T>(
+    entries: &mut Vec<(String, T)>,
+    at: &mut HashMap<&'a str, usize>,
+    key: &'a str,
+    value: T,
+) {
+    match at.get(key) {
+        Some(&index) => entries[index].1 = value,
+        None => {
+            at.insert(key, entries.len());
+            entries.push((key.to_owned(), value));
+        }
     }
 }
 
@@ -1311,7 +1342,7 @@ fn default_uuid(text: &str) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::{
-        TrackEntry, ViewerEnvironment, as_string, compare_times, parse_uuid,
+        HashMap, TrackEntry, ViewerEnvironment, as_string, compare_times, parse_uuid,
         parse_uuid_ignoring_tail,
     };
     use uuid::Uuid;
@@ -1730,6 +1761,38 @@ mod tests {
             .map(|(k, _)| k.clone())
             .collect();
         assert_eq!(sky, vec!["s1".to_owned()]);
+    }
+
+    #[test]
+    fn set_entry_keeps_the_first_place_and_takes_the_last_value() {
+        // The C# `Dictionary` indexer (`ViewerDaycycle.cs` 210, 216): a key
+        // seen again keeps the place its first assignment gave it and replaces
+        // the value, so the count does not grow.
+        //
+        // This drives the helper directly, and the reason is worth recording:
+        // no parsed document can reach that branch. `Llsd::Map` is an
+        // `IndexMap`, so all three parsers collapse a repeated key before
+        // `Osd::Map` is built -- pinned by
+        // `repeated_map_keys_give_back_what_they_replace` in `notation.rs` and
+        // `binary.rs`, and by `a_repeated_key_keeps_its_first_position` -- and
+        // a document-level frames test therefore only ever exercises the
+        // append branch. A document carrying one key twice parses to a single
+        // frame whichever way this helper answers: appending instead of
+        // replacing in place was tried as a mutation, left the document-level
+        // frame tests green and turned this one red on its keys.
+        let mut entries: Vec<(String, u32)> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        super::set_entry(&mut entries, &mut at, "a", 1);
+        super::set_entry(&mut entries, &mut at, "b", 2);
+        // The repeat: same place, new value, no growth.
+        super::set_entry(&mut entries, &mut at, "a", 3);
+        super::set_entry(&mut entries, &mut at, "c", 4);
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c"]);
+        // The first place holds the repeat's value, not the first one's, and
+        // the list did not grow.
+        let values: Vec<u32> = entries.iter().map(|(_, value)| *value).collect();
+        assert_eq!(values, [3, 2, 4]);
     }
 
     #[test]
