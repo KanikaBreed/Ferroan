@@ -33,6 +33,9 @@
 //! A successful contact is delivered or held, and a sound is the absolute
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! P3.73 shares one asset request between the prims that need it, skips a prim
+//! removed or changed before the answer, keeps a failed asset's prims boxes
+//! for ten minutes, and counts one warning line per failed asset.
 //! P3.7a extrudes one cut box's profile and path rings and its indexed
 //! triangles. P3.7b extrudes the uncut straight box, prism and cylinder.
 //! P3.68 extrudes a torus, a square tube on that hole, and the sphere.
@@ -97,6 +100,7 @@ mod hull_cells;
 mod jolt_config;
 mod live_flags;
 mod mesh;
+mod mesh_cache;
 #[allow(unsafe_code)]
 mod native;
 mod net_sort;
@@ -111,7 +115,12 @@ mod target_body;
 mod targets;
 mod terrain;
 mod thread;
+mod vehicle_body;
+mod vehicle_laws;
+mod vehicle_math;
 mod vehicle_params;
+mod vehicle_solver;
+mod vehicle_step;
 
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
@@ -169,6 +178,11 @@ pub use live_flags::{
     collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
 };
 pub use mesh::{DecodedMesh, decode_mesh_asset};
+pub use mesh_cache::{
+    MESH_ASSET_FAILED_CAP, MESH_ASSET_RETRY_MS, MESH_ASSET_WAITING_CAP, MeshArrival,
+    MeshAssetCache, MeshReceived, MeshRequest, SCULPT_MESH, is_mesh_prim, is_sculpt_prim,
+    same_asset, wants_mesh_asset,
+};
 pub use native::{
     AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
     NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim,
@@ -200,7 +214,14 @@ pub use thread::{
     BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
     Step, StockBox,
 };
-pub use vehicle_params::{VehicleLimits, VehicleParams};
+pub use vehicle_body::{
+    MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,
+    VehicleStepProvider,
+};
+pub use vehicle_laws::VehicleSettings;
+pub use vehicle_math::{Quat, Vec3};
+pub use vehicle_params::{Kind, VehicleLimits, VehicleParams};
+pub use vehicle_step::{DriverView, Dynamics, VehicleController};
 
 #[cfg(test)]
 mod character_oracle;
