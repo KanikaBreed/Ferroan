@@ -1,0 +1,1048 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "backend": "postgres",
+  "suite": "mutelist",
+  "steps": [
+    {
+      "label": "clear 11111111-1111-4111-8111-111111111111",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002711111111-1111-4111-8111-111111111111\u0027"
+    },
+    {
+      "label": "clear 22222222-2222-4222-8222-222222222222",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002722222222-2222-4222-8222-222222222222\u0027"
+    },
+    {
+      "label": "clear 33333333-3333-4333-8333-333333333333",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002733333333-3333-4333-8333-333333333333\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002744444444-4444-4444-8444-444444444444\u0027"
+    },
+    {
+      "label": "clear 11111111-1111-4111-8111-111111111111;http://grid.example/;Name",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002711111111-1111-4111-8111-111111111111;http://grid.example/;Name\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444%junk",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002744444444-4444-4444-8444-444444444444%junk\u0027"
+    },
+    {
+      "label": "clear 44444444-4444-4444-8444-444444444444_junk",
+      "kind": "sql",
+      "sql": "delete from MuteList where \u0022AgentID\u0022 = \u002744444444-4444-4444-8444-444444444444_junk\u0027"
+    },
+    {
+      "label": "get with no mutes",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with no crc",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with no agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a bad agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=not-a-uuid\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a braced agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid={11111111-1111-4111-8111-111111111111}\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a bad crc",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=abc",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a negative crc",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=-1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a crc past uint32",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=4294967296",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get with a spaced crc",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=%200",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "no method",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "unknown method",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=nope\u0026agentid=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with no mute id",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with a bad mute id",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=zz",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with a bad type",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutetype=abc",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with a bad stamp",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutestamp=abc",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update the first mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Alpha\u0026mutetype=1\u0026muteflags=2\u0026mutestamp=1700000000",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "1",
+          "MuteFlags": "2",
+          "Stamp": "1700000000"
+        }
+      ]
+    },
+    {
+      "label": "get the list",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d676f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the list with its crc",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=604418075",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e41513d3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the list with a crc of one",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d676f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the list with an uppercase agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d676f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get the list with a spaced agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=%2011111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d676f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update the second mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Beta\u0026mutetype=2\u0026muteflags=0\u0026mutestamp=1700000001",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "1",
+          "MuteFlags": "2",
+          "Stamp": "1700000000"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        }
+      ]
+    },
+    {
+      "label": "get both mutes",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d676f7949474a69596d4a69596d4a694c574a69596d49744e474a6959693034596d4a694c574a69596d4a69596d4a69596d4a69596942435a5852686644414b3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update without a stamp",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Alpha",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        }
+      ],
+      "unix": 1796800006
+    },
+    {
+      "label": "get after the default stamp",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d434268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456751577877614746384d416f7949474a69596d4a69596d4a694c574a69596d49744e474a6959693034596d4a694c574a69596d4a69596d4a69596d4a69596942435a5852686644414b3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update a mute for another agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=22222222-2222-4222-8222-222222222222\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Gamma\u0026mutetype=1\u0026muteflags=0\u0026mutestamp=1700000002",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        }
+      ]
+    },
+    {
+      "label": "get the other agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=22222222-2222-4222-8222-222222222222\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534268595746685957466859533168595746684c545268595745744f474668595331685957466859574668595746685957456752324674625746384d416f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with a pipe in the name",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=33333333-3333-4333-8333-333333333333\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Delta|Echo\u0026mutetype=1\u0026muteflags=0\u0026mutestamp=1700000003",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        }
+      ]
+    },
+    {
+      "label": "update with a plus in the name",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=33333333-3333-4333-8333-333333333333\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Fox\u002BTwo\u0026mutetype=1\u0026muteflags=0\u0026mutestamp=1700000004",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        }
+      ]
+    },
+    {
+      "label": "get the names with separators",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=33333333-3333-4333-8333-333333333333\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d534269596d4a69596d4a6959693169596d4a694c545269596d49744f474a6959693169596d4a69596d4a69596d4a69596d4967524756736447463852574e6f62337777436a4567596d4a69596d4a69596d4974596d4a6959693030596d4a694c546869596d4974596d4a69596d4a69596d4a69596d4a6949455a7665434255643239384d416f3d3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "update with a 65 character name",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=33333333-3333-4333-8333-333333333333\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\u0026mutestamp=1700000005",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        }
+      ]
+    },
+    {
+      "label": "update with no type or flags",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=22222222-2222-4222-8222-222222222222\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Zeta\u0026mutestamp=1700000006",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        }
+      ]
+    },
+    {
+      "label": "update a mute for the fourth agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=update\u0026agentid=44444444-4444-4444-8444-444444444444\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Eta\u0026mutetype=1\u0026muteflags=0\u0026mutestamp=1700000007",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "seed a mute id that is not a uuid",
+      "kind": "sql",
+      "sql": "update MuteList set \u0022MuteID\u0022 = \u0027not-a-uuid\u0027 where \u0022AgentID\u0022 = \u002744444444-4444-4444-8444-444444444444\u0027 and \u0022MuteName\u0022 = \u0027Eta\u0027",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Beta",
+          "MuteType": "2",
+          "MuteFlags": "0",
+          "Stamp": "1700000001"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "not-a-uuid",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "get the mute id that is not a uuid",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=44444444-4444-4444-8444-444444444444\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e4d5341774d4441774d4441774d4330774d4441774c5441774d4441744d4441774d4330774d4441774d4441774d4441774d444167525852686644414b3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete a mute that is not there",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Nobody",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete with no name",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete the second mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\u0026mutename=Beta",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "11111111-1111-4111-8111-111111111111",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Alpha",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1796800006"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "not-a-uuid",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "delete the first mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=11111111-1111-4111-8111-111111111111\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Alpha",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "MuteName": "Gamma",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000002"
+        },
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "not-a-uuid",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "get after the deletes",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e3c2f726573756c743e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete with a bad agent",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=not-a-uuid\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete with a bad mute id",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=22222222-2222-4222-8222-222222222222\u0026muteid=zz",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "delete the other agent\u0027s mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=22222222-2222-4222-8222-222222222222\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Gamma",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "not-a-uuid",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "delete the fourth agent\u0027s mute",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=delete\u0026agentid=44444444-4444-4444-8444-444444444444\u0026muteid=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\u0026mutename=Eta",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "table": [
+        {
+          "AgentID": "22222222-2222-4222-8222-222222222222",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Zeta",
+          "MuteType": "0",
+          "MuteFlags": "0",
+          "Stamp": "1700000006"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Delta|Echo",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000003"
+        },
+        {
+          "AgentID": "33333333-3333-4333-8333-333333333333",
+          "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "MuteName": "Fox Two",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000004"
+        },
+        {
+          "AgentID": "44444444-4444-4444-8444-444444444444",
+          "MuteID": "not-a-uuid",
+          "MuteName": "Eta",
+          "MuteType": "1",
+          "MuteFlags": "0",
+          "Stamp": "1700000007"
+        }
+      ]
+    },
+    {
+      "label": "shard refused",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "METHOD=get\u0026agentid=11111111-1111-4111-8111-111111111111\u0026mutecrc=0",
+      "shard": true,
+      "status": 403,
+      "contentType": "text/plain",
+      "reply": ""
+    },
+    {
+      "label": "empty body",
+      "kind": "post",
+      "route": "/mutelist",
+      "body": "",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    }
+  ],
+  "rows": [
+    {
+      "AgentID": "22222222-2222-4222-8222-222222222222",
+      "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "MuteName": "Zeta",
+      "MuteType": "0",
+      "MuteFlags": "0",
+      "Stamp": "1700000006"
+    },
+    {
+      "AgentID": "33333333-3333-4333-8333-333333333333",
+      "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "MuteName": "Delta|Echo",
+      "MuteType": "1",
+      "MuteFlags": "0",
+      "Stamp": "1700000003"
+    },
+    {
+      "AgentID": "33333333-3333-4333-8333-333333333333",
+      "MuteID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "MuteName": "Fox Two",
+      "MuteType": "1",
+      "MuteFlags": "0",
+      "Stamp": "1700000004"
+    },
+    {
+      "AgentID": "44444444-4444-4444-8444-444444444444",
+      "MuteID": "not-a-uuid",
+      "MuteName": "Eta",
+      "MuteType": "1",
+      "MuteFlags": "0",
+      "Stamp": "1700000007"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+# Friends HTTP fixtures
+
+Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` answers `POST /friends`, and these are the bytes it answered.
+
+| File | Backend | `FriendsStore` version |
+| --- | --- | --- |
+| [service.json](service.json) | SQLite, a copy of [FriendsStore.db](../db/sqlite/FriendsStore.db) | 2 |
+| [service-mysql.json](service-mysql.json) | MySQL 8.4 | 4 |
+| [service-postgres.json](service-postgres.json) | PostgreSQL 16 | 3 |
+
+Each file has 67 steps and the rows the run leaves behind: five on SQLite and PostgreSQL, four on MySQL. The first seven steps delete the seven ids this fixture owns, so a replay starts from the same table on a database another run left behind. The other 60 record the request — the form body, whether it carried `X-SecondLife-Shard`, the status, the content type and the reply as lowercase hex — and, where the step matters, the whole `Friends` table afterwards with every column cast to text. A seed step records its own statement, which quotes every column on PostgreSQL and leaves them plain on the other two.
+
+The ids are `11111111-1111-4111-8111-111111111111` through `44444444-4444-4444-8444-444444444444`, a Hypergrid principal `11111111-1111-4111-8111-111111111111;http://grid.example/;Name`, and two that carry a LIKE metacharacter, `44444444-4444-4444-8444-444444444444%junk` and `44444444-4444-4444-8444-444444444444_junk`.
+
+Where the three backends disagree, and the step that shows it:
+
+- MySQL reads `getfriends_string` as a prefix with `%` and `_` escaped (TB47), so one id finds the pair, the Hypergrid row, and — for a `%` or `_` id — only the literal row. SQLite matches the text exactly and PostgreSQL parses the id as a uuid before it looks, so neither finds a Hypergrid row by a uuid and neither treats `%` or `_` as anything. "get the prefix as text", "get the percent prefix as text", "get the underscore prefix as text".
+- MySQL's `Friends` primary key covers the first 36 characters of each column, and a Hypergrid principal shares those with the bare uuid it prefixes, so its `REPLACE` deletes that row (TB260). The snapshot after "store a hypergrid row" holds the Hypergrid row and no bare-uuid pair on MySQL, and both on the other two. That is why MySQL ends with four rows and the other two with five.
+- `getfriends` builds each row's principal with `new UUID(text)` and answers Failure on a row whose text is not a uuid, while `getfriends_string` parses the first 36 characters and keeps the row (TB46). A seeded `Flags` of `abc`, `99999999999` or the empty string makes `Convert.ToInt32` throw, so every read of that principal answers Failure — on SQLite and PostgreSQL, whose `A`→`C` row survives the Hypergrid store, and not on MySQL, where that row is gone.
+- `Store` is a `replace into` on SQLite and MySQL and an `UPDATE` then an `INSERT` on PostgreSQL, so the seeded `Offered` of `1` is reset to `0` by the replace and kept by the update. The snapshots after "seed an offered row" and "store over the offered row" show both.
+- `deletefriend_string` with a principal that is not a uuid runs on SQLite and MySQL and answers Success; PostgreSQL refuses it and answers Failure.
+- A principal written as 32 hex finds the row through `getfriends` on all three, because the store binds the parsed id's canonical text, but only PostgreSQL finds it through `getfriends_string`. "get a 32 hex principal as text".
+- The shard-header step answers 403 `text/plain` with an empty body on all three, and an empty body answers Failure.
+
+One rule is the same on all three and the fixture still pins it, because the port reimplements it: a braced, uppercase, 32-hex, leading-space or trailing-space principal goes through `UUID.TryParse`. The suite asks about it twice, once against the empty table at its head, where every spelling answers the empty list whatever the parser does, and once after the first two pairs are stored, where only the braced spelling finds nothing.
+
+The replay compares each reply with the `friend<i>` element bodies sorted. None of the pin's three friends queries has an `ORDER BY`, so the order of the rows in a reply is the engine's: rowid order on SQLite and primary-key order on MySQL, both fixed by the insert sequence, and heap order on PostgreSQL, which depends on the space the runs before it left. The order is not part of what the pin promises. Every row is still compared exactly, the status, content type and the rest of the document are compared byte for byte, and every table snapshot is read with an `ORDER BY`.
+
+`cargo xtask friends service-verify` checks the bytes and the rows and skips a backend whose ADO string is unset; `cargo xtask friends service-generate` rewrites them. The replay is [crates/ferroan-services/tests/friends_service.rs](../../crates/ferroan-services/tests/friends_service.rs) and the oracle is [tools/friends-oracle](../../tools/friends-oracle/README.md).
