@@ -779,7 +779,9 @@ mod tests {
                 assert_eq!(effect.physics, valid, "{name}");
                 assert!(!effect.root_always && !effect.properties, "{name}");
             }
-            Some("transfer") => {
+            // `AdjustChildPrimPermissions` schedules through `crc_delta`
+            // alone: no root-always offer flag, no physics, no properties.
+            Some("transfer") | Some("adjust") => {
                 assert!(
                     !effect.root_always && !effect.physics && !effect.properties,
                     "{name}"
@@ -981,6 +983,9 @@ mod tests {
         let local_id = json_u32(&value["local_id"]);
         if value["kind"].as_str() == Some("transfer") {
             return PrimFlagEdit::Transfer { local_id };
+        }
+        if value["kind"].as_str() == Some("adjust") {
+            return PrimFlagEdit::Adjust { local_id };
         }
         if value["kind"].as_str() == Some("permissions") {
             return PrimFlagEdit::Permissions {
