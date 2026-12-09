@@ -3033,9 +3033,8 @@ mod tests {
             "the dropped event stayed in the posted queue"
         );
         assert_eq!(state.runstate, RunState::Waiting);
-        match notes.try_recv() {
-            Ok(note) => panic!("the dropped event handed a note over: {note:?}"),
-            Err(_) => {}
+        if let Ok(note) = notes.try_recv() {
+            panic!("the dropped event handed a note over: {note:?}");
         }
         thread.stop().unwrap();
     }
