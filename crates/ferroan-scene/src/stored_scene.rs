@@ -668,6 +668,10 @@ pub(crate) struct StoredScene {
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
+    /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
+    /// take refusal tests read it to prove a refused call copies no group.
+    #[cfg(test)]
+    take_prepared: std::sync::atomic::AtomicUsize,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -902,6 +906,8 @@ impl StoredScene {
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
+            #[cfg(test)]
+            take_prepared: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -1945,9 +1951,13 @@ impl StoredScene {
     /// copy that always runs, and a job a refused take queue never delivers
     /// must leave the live part and its pending update alone. The frame applies
     /// the write with [`Self::take_copy_commit`] once the job is queued. A
-    /// `None` is a missing or hidden root.
+    /// `None` is a missing or hidden root, or a group whose stored parts are
+    /// empty: it has no root to narrow, and the frame skips it whole as it
+    /// skips a vanished one — no copy, and for a Take no kill either.
     pub(crate) fn take_copy_prepare(&self, root: u32) -> Option<TakePrepare> {
         let _recount = PhysicalRecount(&self.physical_parts);
+        #[cfg(test)]
+        self.take_prepared.fetch_add(1, Ordering::AcqRel);
         if root == 0 || self.hidden(root) {
             return None;
         }
@@ -1960,10 +1970,16 @@ impl StoredScene {
             .iter()
             .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
             .collect();
-        let before = parts.clone();
-        crate::take::copy_next_owner_mask(&mut parts[0]);
+        // The split below guards this same list; an empty one would index past
+        // its end on a database-derived id. `admit` prepares no part for an
+        // empty group and a removal only hides, so the list is never empty
+        // today; the guard keeps the function total regardless, as
+        // `group_spans` and `rewrite_attach_state` keep theirs.
+        let (root_part, _) = parts.split_first_mut()?;
+        let before = root_part.clone();
+        crate::take::copy_next_owner_mask(root_part);
         let mut group = self.snapshot_group(root)?;
-        if parts[0] == before[0] {
+        if *root_part == before {
             return Some(TakePrepare {
                 group,
                 commit: None,
@@ -1975,7 +1991,10 @@ impl StoredScene {
             Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
             Err(err) => Err(copy_update_error(err)),
         };
-        group.parts[0] = (*root_part).clone();
+        // The snapshot reads the same stored list the parts above came from,
+        // so it carries the root too; the guard keeps the write total.
+        let group_root = group.parts.first_mut()?;
+        *group_root = (*root_part).clone();
         Some(TakePrepare {
             group,
             commit: Some(TakeCommit {
@@ -3332,6 +3351,27 @@ mod flag_tests {
             .as_ref()
             .expect("update")
             .wire_crc()
+    }
+
+    /// The empty-group guard of `take_copy_prepare`: a stored part whose group
+    /// holds no parts has no root to narrow, and the prepare returns `None`
+    /// instead of indexing past the end of the list the split below it guards.
+    /// `admit` prepares no part for an empty group and a removal only hides,
+    /// so the test empties the admitted group behind the part's back.
+    #[test]
+    fn take_copy_prepare_refuses_a_group_whose_parts_vanished() {
+        let (mut scene, root_id, _child_id) = owned_linkset();
+        let mut groups = (*scene.groups).clone();
+        groups[0].parts.clear();
+        scene.groups = Arc::new(groups);
+        assert!(scene.take_copy_prepare(root_id).is_none());
+        assert_eq!(
+            scene
+                .take_prepared
+                .load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "the call ran and was refused, not skipped before it"
+        );
     }
 }
 
