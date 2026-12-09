@@ -450,6 +450,35 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
         .await
         .unwrap();
 
+    // Two more rows written behind the provider's back, whose `uuid` cell is
+    // not a hyphenated id. The pinned `RunCommand` takes the cell through
+    // `DBGuid.FromDB` (`MySQLRegionData.cs` 233): a string `UUID.TryParse`
+    // rejects is the nil UUID and the row stays in the lists with that id.
+    // The first cell is garbage and its flags bit puts it in the online list;
+    // the second is a 32-hex compact id in upper case, which `UUID.TryParse`
+    // also accepts, so it reads with its real id. Both sit far outside every
+    // box the checks above search, so no position read can reach them.
+    let bad_uuid = format!(
+        "insert into `{realm}` (`uuid`, `regionHandle`, `regionName`, `Token`, `ScopeID`, `locX`, `locY`, `flags`) \
+         values (?, 1, 'Broken Region', 'token', ?, 20000, 20000, 4)"
+    );
+    sqlx::query(&bad_uuid)
+        .bind("not-a-uuid")
+        .bind(Uuid::nil().to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let compact_uuid = format!(
+        "insert into `{realm}` (`uuid`, `regionHandle`, `regionName`, `Token`, `ScopeID`, `locX`, `locY`, `flags`) \
+         values (?, 1, 'Compact Region', 'token', ?, 20000, 20000, 0)"
+    );
+    sqlx::query(&compact_uuid)
+        .bind("6BA7B8109DAD11D180B400C04FD430C8")
+        .bind(Uuid::nil().to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+
     // A caller's map that still carries the nine reserved keys. The pinned
     // Store removes them before it builds either statement (293–301), so the
     // insert does not name `uuid` twice and fail.
@@ -492,6 +521,48 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             Err(RegionStoreError::Row)
         ),
         "a row with no position is not readable"
+    );
+
+    // The bad-uuid rows the plugin answered above: the garbage cell reads as
+    // the nil UUID and stays in the online list the flags bit selects, and
+    // the compact upper-case cell reads with its real id. A reader that
+    // refused either cell would fail the list here the way it refuses the
+    // row with no position above.
+    let online = store.get_online_regions(Uuid::nil()).await.unwrap();
+    assert_eq!(
+        online.len(),
+        3,
+        "the flag list holds the Rust row and the bad-uuid row"
+    );
+    let broken = online
+        .iter()
+        .find(|region| region.region_name() == "Broken Region")
+        .expect("the bad-uuid row is in the online list");
+    assert_eq!(
+        broken.region_id(),
+        Uuid::nil(),
+        "a bad uuid reads as the nil UUID"
+    );
+    assert_eq!(
+        (broken.pos_x(), broken.pos_y()),
+        (20000, 20000),
+        "the bad-uuid row's position still reads"
+    );
+    let by_name = store
+        .get_specific("Broken Region", Uuid::nil())
+        .await
+        .unwrap()
+        .expect("the name search answers the bad-uuid row");
+    assert_eq!(by_name.region_id(), Uuid::nil());
+    let compact = store
+        .get_specific("Compact Region", Uuid::nil())
+        .await
+        .unwrap()
+        .expect("the name search answers the compact row");
+    assert_eq!(
+        compact.region_id(),
+        Uuid::parse_str("6ba7b810-9dad-11d1-80b4-00c04fd430c8").expect("a fixed test id"),
+        "a compact upper-case uuid reads with its real id"
     );
 
     // The plugin deleted the row Rust wrote second.

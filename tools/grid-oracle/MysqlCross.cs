@@ -202,7 +202,25 @@ static class MysqlCross
                 Check(rustAt != null && rustAt.RegionID == Id(10), "a Rust row answers GetAt");
                 var rustRange = store.Get(6900, 4100, 7200, 4700, UUID.Zero);
                 Check(rustRange.Count == 2, "GetRange sees both Rust rows");
-                Check(store.GetOnlineRegions(UUID.Zero).Count == 2, "a Rust row answers a flag list");
+                var online = store.GetOnlineRegions(UUID.Zero);
+                Check(online.Count == 3, "the flag list holds the Rust row and the bad-uuid row");
+                Check(online.Any(r => r.RegionID == Id(10)), "a Rust row answers a flag list");
+                // The row written behind the provider's back whose uuid cell is
+                // garbage. RunCommand reads the cell through DBGuid.FromDB, and
+                // UUID.TryParse rejecting a string answers UUID.Zero (DBGuids.cs
+                // 49-53), so the row stays in the list with a zero id instead of
+                // refusing the whole lookup.
+                var broken = online.Find(r => r.RegionName == "Broken Region");
+                Check(broken != null && broken.RegionID == UUID.Zero,
+                    "a bad uuid reads as zero on the pin");
+                Check(store.GetSpecific("Broken Region", UUID.Zero)?.RegionID == UUID.Zero,
+                    "the name search answers the bad-uuid row on the pin");
+                // A 32-hex compact id in upper case: UUID.TryParse accepts it, so
+                // this row reads with its real id, not zero.
+                var compact = store.GetSpecific("Compact Region", UUID.Zero);
+                Check(compact != null
+                      && compact.RegionID == UUID.Parse("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+                    "a compact upper-case uuid reads with its real id on the pin");
                 // Written with no position at all. RunCommand reads locX with
                 // Convert.ToInt32, and DBNull.ToInt32 throws (TB266).
                 string bare = null;
