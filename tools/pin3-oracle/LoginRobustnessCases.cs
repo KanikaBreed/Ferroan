@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Execute the pinned login, presence and agent-handler code. No implementation is copied here.
 // Sources: Scene.NewUserConnection, PresenceDetector, PresenceServicesConnector,

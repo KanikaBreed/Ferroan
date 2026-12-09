@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Observe a second simulator while keeping the viewer rooted at home.
 //! Reference: EntityTransferModule.EnableChildAgents and ScenePresence.SendInitialData,

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.3 vector length, normalization and distance cases (Q337)
 //! against the Phlox recording. The recording is
@@ -205,12 +205,13 @@ fn the_vec_cases_match_the_phlox_recording() {
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
     let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let text = include_str!("../../../fixtures/script-oracle/vec.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{text}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}"
             )
             .as_bytes()
         ),

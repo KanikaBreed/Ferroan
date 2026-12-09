@@ -37,7 +37,7 @@
 // UpdateCameraCollisionPlane, RayCastCameraCallback) at Pin9
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! What one viewer is told about the other avatars, outside the entity
 //! queue. C# writes these straight onto the viewer's task category:

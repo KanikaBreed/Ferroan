@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One viewer circuit observing a known peer. Pin8 LLClientView sends a full
 //! UUID and local ID in CreateAvatarUpdateBlock, only a local ID in a terse

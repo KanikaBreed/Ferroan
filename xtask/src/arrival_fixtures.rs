@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract login arrival evidence from the pinned local C# test region.
 //! This is a capture selector, not an oracle that generates expected packets.
