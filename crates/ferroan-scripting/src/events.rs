@@ -261,13 +261,14 @@ mod tests {
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let hash = include_str!("../../../fixtures/script-oracle/hash.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{hash}"
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{hash}"
                 )
                 .as_bytes()
             ),
@@ -400,13 +401,14 @@ mod tests {
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let hash = include_str!("../../../fixtures/script-oracle/hash.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{hash}"
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{hash}"
                 )
                 .as_bytes()
             ),
