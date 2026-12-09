@@ -61,6 +61,17 @@ static class ServiceCases
     const string Percent = AgentD + "%junk";
     const string Underscore = AgentD + "_junk";
 
+    /// TB46's junk row: 37 characters whose first 36 are not a uuid, so
+    /// `Util.ParseUniversalUserIdentifier` answers false and
+    /// `FriendsService.GetFriends(string)` skips the row before it reads any
+    /// column. The `Flags` column seeded beside it does not convert, and a
+    /// port that reads the flags before the skip answers Failure for the whole
+    /// lookup instead of the empty list. SQLite matches the text exactly and
+    /// MySQL by prefix, so both store the row and both skip it; PostgreSQL
+    /// parses the principal before it looks, finds nothing, and answers the
+    /// same empty list for a different reason.
+    const string Junk = "not-a-uuid-at-all-junk-principal-head";
+
     public static int Run(string suite, string mode, string action, string pin, uint port, string path)
     {
         string backend = mode == "service-mysql" ? "mysql" : mode == "service-postgres" ? "postgres" : "sqlite";
@@ -290,6 +301,15 @@ static class ServiceCases
         post("get the prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD);
         post("get the percent prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD + "%25");
         post("get the underscore prefix as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentD + "%5F");
+        // TB46's skip, observed. The junk row is stored through the handler
+        // like any other, then its `Flags` is seeded to text that does not
+        // convert, and the string lookup asks for it. The pin skips the row
+        // before it reads any column, so the answer is the empty list and not
+        // Failure; a port that reads the flags first answers Failure here. The
+        // row stays in the table to the end, and the snapshots after it carry it.
+        post("store a junk principal", "METHOD=storefriend&PrincipalID=" + Uri.EscapeDataString(Junk) + "&Friend=" + AgentA + "&MyFlags=9", table: true);
+        sql("seed a junk flag that does not convert", $"update Friends set {quote("Flags")} = 'abc' where {quote("PrincipalID")} = '{Junk}' and {quote("Friend")} = '{AgentA}'");
+        post("get the junk principal as text", "METHOD=getfriends_string&PRINCIPALID=" + Uri.EscapeDataString(Junk));
         post("delete the third pair", "METHOD=deletefriend&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentC, table: true);
         post("delete a pair that is gone", "METHOD=deletefriend&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentC, table: true);
         post("delete by text", "METHOD=deletefriend_string&PRINCIPALID=" + AgentA + "&FRIEND=" + AgentB, table: true);
@@ -630,7 +650,7 @@ static class ServiceCases
         string table = friends ? "Friends" : "MuteList";
         string column = friends ? "PrincipalID" : "AgentID";
         string quoted = backend == "postgres" ? "\"" + column + "\"" : "`" + column + "`";
-        string[] ids = new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore };
+        string[] ids = new[] { AgentA, AgentB, AgentC, AgentD, Hypergrid, Percent, Underscore, Junk };
         foreach (string id in ids)
         {
             string statement = $"delete from {table} where {quoted} = '{Escape(id)}'";
