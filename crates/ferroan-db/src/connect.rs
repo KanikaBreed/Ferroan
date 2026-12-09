@@ -1046,8 +1046,8 @@ mod tests {
 
     #[test]
     fn sqlite_uri_mode_and_absolute_path() {
-        let target = sqlite_target("URI=file:/tmp/region.db?mode=ro").unwrap();
-        assert_eq!(target.filename, PathBuf::from("/tmp/region.db"));
+        let target = sqlite_target("URI=file:/var/db/region.db?mode=ro").unwrap();
+        assert_eq!(target.filename, PathBuf::from("/var/db/region.db"));
         assert!(target.read_only);
         assert!(sqlite_target("URI=file:mem.db?mode=memory").is_err());
         assert!(sqlite_target("URI=file://localhost/mem.db").is_err());

@@ -194,20 +194,11 @@ pub(super) fn write_fixture(
 mod tests {
     use super::*;
 
-    struct StoreDir(std::path::PathBuf);
-
-    impl Drop for StoreDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[tokio::test]
     async fn pin8_full_blocks_match_the_persisted_prim_identities_and_payloads() {
         let fixture = crate::repo_root().join("fixtures/prim-updates");
-        let temp = StoreDir(std::env::temp_dir().join(format!("prim-updates-{}", Uuid::new_v4())));
-        fs::create_dir(&temp.0).unwrap();
-        let db = temp.0.join("scene.db");
+        let temp = ferroan_testkit::TempDir::new("prim-updates");
+        let db = temp.path().join("scene.db");
         fs::copy(fixture.join("scene.db"), &db).unwrap();
         let roots = stored_roots(&db).await.unwrap();
         let map: serde_json::Value =

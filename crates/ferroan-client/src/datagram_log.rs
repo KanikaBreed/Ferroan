@@ -96,14 +96,13 @@ mod tests {
 
     #[test]
     fn a_log_round_trips_one_inbound_datagram() {
-        let path =
-            std::env::temp_dir().join(format!("ferroan-datagram-log-{}", uuid::Uuid::new_v4()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-datagram-log");
+        let path = dir.path().join("datagram.log");
         let log = DatagramLog::create(&path).unwrap();
         log.write(1, &[1, 2, 3, 4]);
         log.write(1, &[]);
         log.write(1, &[0u8; 4097]);
         let records = read_capture(&std::fs::read(&path).unwrap()).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, Kind::UdpIn);
         assert_eq!(records[0].bytes, vec![1, 2, 3, 4]);

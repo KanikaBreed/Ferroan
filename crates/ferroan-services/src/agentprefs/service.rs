@@ -60,6 +60,10 @@ impl AgentPreferencesService {
         self.store.pool_occupancy()
     }
 
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
+    }
+
     pub async fn get(&self, principal_id: Uuid) -> Result<Option<AgentPrefs>, ServiceError> {
         let Some(data) = self.store.get_prefs(&principal_id.to_string()).await? else {
             return Ok(None);

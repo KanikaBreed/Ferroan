@@ -62,6 +62,10 @@ impl AvatarService {
         self.store.pool_occupancy()
     }
 
+    pub(super) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
+    }
+
     fn lock(&self, id: Uuid) -> &Mutex<()> {
         &self.locks[usize::from(id.as_bytes()[15]) % self.locks.len()]
     }
