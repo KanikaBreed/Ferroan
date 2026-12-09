@@ -2652,14 +2652,17 @@ mod tests {
             let mut expected = post["stored"].clone();
             fold_loaded_creation_id(&mut expected);
             assert_same(&settings_json(&stored), &expected, &at("stored"));
+            // The fold the C# records: `CacheID != decoy.CacheID &&
+            // CacheID != UUID.Zero` — the zero exclusion keeps a nil cache
+            // id from passing as "changed".
             assert_eq!(
-                live.cache_id != decoy.cache_id,
+                live.cache_id != decoy.cache_id && live.cache_id != Some(Uuid::nil()),
                 post["memoryCacheIdChanged"].as_bool().unwrap(),
                 "{}: memory cache id",
                 at("cache")
             );
             assert_eq!(
-                stored.cache_id != decoy.cache_id,
+                stored.cache_id != decoy.cache_id && stored.cache_id != Some(Uuid::nil()),
                 post["storedCacheIdChanged"].as_bool().unwrap(),
                 "{}: stored cache id",
                 at("cache")
