@@ -13611,6 +13611,137 @@ mod tests {
         );
     }
 
+    /// Q137: a re-cook of one child rebuilds the root's compound from every part
+    /// the root holds, not from the part that changed. A viewer that resizes one
+    /// child of a three-part linkset hands the worker that child alone —
+    /// `sync_prim_bodies` sends back only the parts whose shape changed — and
+    /// `RebuildCompoundNow` (`JoltPrim.cs` 2070–2142) then replaces the root's
+    /// body with one compound of the root and all of its children. `RecookLinkedShape`
+    /// (494–509) never removes a sibling, so the unchanged parts are the witness:
+    /// a ray across the linkset must still name each of them as its struck child
+    /// after the re-cook, on the one body that answers for all three.
+    #[test]
+    fn a_recooking_one_child_keeps_its_siblings_in_the_compound() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as the resize recording casts: the terrain stays out,
+        // so a ray answers on the linkset and not on the ground under it.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7801;
+        let west = 7802;
+        let east = 7803;
+        let part = |local: u32, link: u32, x: f32, half: [f32; 3]| ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+            position: [x, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at, so the
+            // ray reads the geometry and not a fall.
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: link,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(root, root, 64.5, [0.5; 3]),
+                        part(west, root, 66.5, [0.5; 3]),
+                        part(east, root, 68.5, [0.5; 3]),
+                    ],
+                )
+                .expect("sync"),
+            3,
+            "the linkset's three parts were not all placed"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let named = |hits: &[crate::SceneRayHit]| {
+            let mut ids: Vec<u32> = hits.iter().map(|hit| hit.child_user_data).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        let cast = || {
+            physics
+                .scene_rays([62.5, 64.5, 40.0], [1.0, 0.0, 0.0], 10.0, filter, 8)
+                .expect("rays")
+        };
+        let before = cast();
+        assert_eq!(
+            named(&before),
+            vec![root, west, east],
+            "the placed linkset did not answer for all three parts"
+        );
+
+        // The west child alone is resized a quarter metre narrower in X, which is
+        // what the frame hands back: only the parts whose shape changed.
+        let resized = part(west, root, 66.5, [0.25, 0.5, 0.5]);
+        assert_eq!(
+            physics.recook_scene_prims(vec![resized]).expect("recook"),
+            1,
+            "the resized child was not re-cooked"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = cast();
+        assert_eq!(
+            named(&after),
+            vec![root, west, east],
+            "the re-cook of one child dropped a sibling out of the compound: {:?}",
+            after
+                .iter()
+                .map(|hit| (hit.child_user_data, hit.distance))
+                .collect::<Vec<_>>()
+        );
+        let first = after.first().expect("the rebuilt compound answered nothing");
+        assert!(
+            after.iter().all(|hit| hit.body == first.body),
+            "the rebuilt compound is not one body: {:?}",
+            after.iter().map(|hit| hit.body).collect::<Vec<_>>()
+        );
+        // The resized part is the one that changed, and the two it did not are
+        // where they were: the ray meets the west child's own sub-shape a quarter
+        // metre further east and the untouched sibling's at the same face it met
+        // before, so neither dropped out of the compound nor moved in it.
+        let face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        assert_eq!(
+            face(&before, west),
+            Some(66.0),
+            "the placed west child was not where the ray met it"
+        );
+        assert_eq!(
+            face(&after, west),
+            Some(66.25),
+            "the re-cook did not swap the smaller shape onto the child"
+        );
+        assert_eq!(
+            face(&before, east),
+            face(&after, east),
+            "the untouched sibling moved in the compound"
+        );
+        assert_eq!(face(&after, east), Some(68.0), "the east face moved");
+    }
+
     /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box
     /// welded as a child of a plain box root. A welded part takes
     /// `RecookLinkedShape` (`JoltPrim.cs` 494–509) instead of `Rebuild`: its own
