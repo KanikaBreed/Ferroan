@@ -69,34 +69,47 @@ static class GroupsServiceCases
             ?? throw new InvalidOperationException("empty seed.json");
 
         // A temporary copy of each committed fixture, as the estate and
-        // Experience oracle makes its own. An environment variable overrides
-        // one with a whole connection string, for a run against a database
-        // prepared elsewhere.
+        // Experience oracle makes its own, and removed when this returns or
+        // throws: the run that fails its comparison is the one most likely to
+        // leave the copies behind, and 22 of them had accumulated in
+        // .scratch/tmp before this. An environment variable overrides one with
+        // a whole connection string, for a run against a database prepared
+        // elsewhere, and an override names no file to remove.
+        var copies = new List<string>();
         string ado = Connection(
             Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
-            Path.Combine(directory, "..", "db", "sqlite", "os_groups_Store.db"));
+            Path.Combine(directory, "..", "db", "sqlite", "os_groups_Store.db"),
+            copies);
         string userAdo = Connection(
             Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
-            Path.Combine(directory, "..", "db", "sqlite", "GridUserStore.db"));
+            Path.Combine(directory, "..", "db", "sqlite", "GridUserStore.db"),
+            copies);
 
-        var groups = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
-        var users = new OpenSim.Data.SQLite.SQLiteGridUserData(userAdo, userRealm);
-        WriteSeed(groups, users, seed);
-
-        List<JsonObject> steps = Exchange(port, ado, realm, userAdo, userRealm, Cases());
-
-        var document = new { pin, backend = "sqlite", steps };
-        string json = JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true })
-            .ReplaceLineEndings("\n") + "\n";
-        if (action == "generate")
+        try
         {
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(path, json);
+            var groups = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
+            var users = new OpenSim.Data.SQLite.SQLiteGridUserData(userAdo, userRealm);
+            WriteSeed(groups, users, seed);
+
+            List<JsonObject> steps = Exchange(port, ado, realm, userAdo, userRealm, Cases());
+
+            var document = new { pin, backend = "sqlite", steps };
+            string json = JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true })
+                .ReplaceLineEndings("\n") + "\n";
+            if (action == "generate")
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(path, json);
+            }
+            else if (File.ReadAllText(path).ReplaceLineEndings("\n") != json)
+                throw new InvalidOperationException("groups HTTP observations differ");
+            Console.WriteLine($"groups: {steps.Count} steps match on sqlite");
+            return 0;
         }
-        else if (File.ReadAllText(path).ReplaceLineEndings("\n") != json)
-            throw new InvalidOperationException("groups HTTP observations differ");
-        Console.WriteLine($"groups: {steps.Count} steps match on sqlite");
-        return 0;
+        finally
+        {
+            RemoveCopies(copies);
+        }
     }
 
     /// <summary>
@@ -119,38 +132,50 @@ static class GroupsServiceCases
             ? Path.GetFullPath(directory)
             : Path.GetDirectoryName(Path.GetFullPath(directory))!;
         string sql = File.ReadAllText(Path.Combine(fixture, "seed.sql"));
+        // As in Run: the copies are removed whether the bodies match or not,
+        // and a mismatch throws out of the loop below.
+        var copies = new List<string>();
         string ado = Connection(
             Environment.GetEnvironmentVariable("FERROAN_GROUPS_ADO"),
-            Path.Combine(fixture, "..", "db", "sqlite", "os_groups_Store.db"));
+            Path.Combine(fixture, "..", "db", "sqlite", "os_groups_Store.db"),
+            copies);
         string userAdo = Connection(
             Environment.GetEnvironmentVariable("FERROAN_GROUPS_GRIDUSER_ADO"),
-            Path.Combine(fixture, "..", "db", "sqlite", "GridUserStore.db"));
+            Path.Combine(fixture, "..", "db", "sqlite", "GridUserStore.db"),
+            copies);
 
-        // The constructor runs the os_groups_Store migration, which on the
-        // committed fixture is a no-op. The seed lands after it and the version
-        // must still read 2 on either side, so a column seed.sql names that the
-        // migration dropped or renamed fails here rather than quietly changing
-        // a body.
-        _ = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, Realm());
-        RequireVersion(ado);
-        Execute(ado, sql);
-        RequireVersion(ado);
-        _ = new OpenSim.Data.SQLite.SQLiteGridUserData(userAdo, UserRealm());
-
-        List<JsonObject> steps = Exchange(
-            port, ado, Realm(), userAdo, UserRealm(), MembershipCases());
-        string[] names = ["member", "nonmember", "owner"];
-        for (int i = 0; i < names.Length; i++)
+        try
         {
-            byte[] reply = Convert.FromHexString(steps[i]["reply"].GetValue<string>());
-            string file = Path.Combine(fixture, names[i] + ".xml");
-            if (action == "generate")
-                File.WriteAllBytes(file, reply);
-            else if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(reply))
-                throw new InvalidOperationException(names[i] + ".xml differs from the pin");
+            // The constructor runs the os_groups_Store migration, which on the
+            // committed fixture is a no-op. The seed lands after it and the
+            // version must still read 2 on either side, so a column seed.sql
+            // names that the migration dropped or renamed fails here rather
+            // than quietly changing a body.
+            _ = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, Realm());
+            RequireVersion(ado);
+            Execute(ado, sql);
+            RequireVersion(ado);
+            _ = new OpenSim.Data.SQLite.SQLiteGridUserData(userAdo, UserRealm());
+
+            List<JsonObject> steps = Exchange(
+                port, ado, Realm(), userAdo, UserRealm(), MembershipCases());
+            string[] names = ["member", "nonmember", "owner"];
+            for (int i = 0; i < names.Length; i++)
+            {
+                byte[] reply = Convert.FromHexString(steps[i]["reply"].GetValue<string>());
+                string file = Path.Combine(fixture, names[i] + ".xml");
+                if (action == "generate")
+                    File.WriteAllBytes(file, reply);
+                else if (!File.ReadAllBytes(file).AsSpan().SequenceEqual(reply))
+                    throw new InvalidOperationException(names[i] + ".xml differs from the pin");
+            }
+            Console.WriteLine($"groups: {names.Length} membership bodies match on sqlite at {pin}");
+            return 0;
         }
-        Console.WriteLine($"groups: {names.Length} membership bodies match on sqlite at {pin}");
-        return 0;
+        finally
+        {
+            RemoveCopies(copies);
+        }
     }
 
     /// <summary>Start the pinned handler on a loopback server and send each case.</summary>
@@ -454,16 +479,34 @@ static class GroupsServiceCases
 
     /// The connection string an override names, or a temporary copy of the
     /// committed fixture. The copy is never the fixture itself: the seed writes
-    /// through it, and the fixture stays as it shipped.
-    static string Connection(string connection, string source)
+    /// through it, and the fixture stays as it shipped. Every copy is recorded
+    /// in `copies` so the caller can remove it; the path is recorded before the
+    /// copy is made, so a `File.Copy` that fails still leaves nothing behind.
+    static string Connection(string connection, string source, List<string> copies)
     {
         if (!string.IsNullOrEmpty(connection))
             return connection;
         if (!File.Exists(source))
             throw new InvalidOperationException("missing fixture " + source);
         string file = Path.GetTempFileName();
+        copies.Add(file);
         File.Copy(source, file, true);
         return $"Data Source={file};Version=3;Pooling=False;";
+    }
+
+    /// Remove the temporary copies a run made. The idiom is the estate and
+    /// Experience oracle's, which delete the one copy they make the same way:
+    /// a file another process still holds must not turn a run that has already
+    /// made its comparison into a failing one, so an `IOException` is dropped.
+    /// On Linux an unlinked file a store has not closed yet is gone from the
+    /// directory either way, which is what the run leaves behind to check.
+    static void RemoveCopies(List<string> copies)
+    {
+        foreach (string file in copies)
+        {
+            try { File.Delete(file); } catch (IOException) { }
+        }
+        copies.Clear();
     }
 
     static JsonArray Array(JsonNode node) => node as JsonArray ?? [];

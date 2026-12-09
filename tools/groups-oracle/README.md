@@ -26,11 +26,14 @@ The connection strings stay in the environment. `FERROAN_GROUPS_ADO` is
 required by the store shape and optional for the two HTTP shapes, which each
 make a temporary copy of the committed `os_groups_Store.db` and
 `GridUserStore.db` so neither fixture is seeded in place;
-`FERROAN_GROUPS_GRIDUSER_ADO` overrides the second.
-`FERROAN_GROUPS_BACKEND` selects the plugin the store shape drives, `sqlite`
-(the default) or `postgres`; any other value is a configuration mistake and
-exits 2, and the two HTTP shapes never read it. `FERROAN_GROUPS_REALM` defaults
-to `os_groups` and `FERROAN_GROUPS_GRIDUSER_REALM` to `GridUser`, the
+`FERROAN_GROUPS_GRIDUSER_ADO` overrides the second. Each shape removes the
+copies it made when it returns or throws, as the estate and Experience oracles
+do, so a run whose comparison fails leaves nothing in `$TMPDIR` either; an
+override names no file to remove. `FERROAN_GROUPS_BACKEND` selects the plugin
+the store shape drives, `sqlite` (the default) or `postgres`; any other value
+is a configuration mistake and exits 2, and the two HTTP shapes never read it.
+`FERROAN_GROUPS_REALM` defaults to `os_groups` and
+`FERROAN_GROUPS_GRIDUSER_REALM` to `GridUser`, the
 `[Groups] Realm` and `[GridUserService] Realm` defaults. In the store shape
 stdin is one JSON object (at most 1 MiB) and stdout one JSON object; a failure
 prints a scrubbed message and exits 1.
