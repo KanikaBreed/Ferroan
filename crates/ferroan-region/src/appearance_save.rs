@@ -104,6 +104,13 @@ async fn save(uri: &str, job: &AppearanceSave) -> Result<(), SaveError> {
         fields.insert(name.clone(), Field::Str(value.clone()));
     }
     let reply = service_form(&endpoint, &fields).await?;
+    // The connector's own acceptance (`AvatarServicesConnector.SetAvatar`):
+    // the reply's `result` equals `success` ignoring case. A missing field, an
+    // empty reply or a transport failure returns false there, and each is
+    // `Refused` here for the worker to log. The handler's forms are
+    // `<result>Success</result>` / `<result>Failure</result>`
+    // (`AvatarServerPostHandler`'s `SuccessResult`/`FailureResult`); the tests
+    // below drive both over a stub endpoint.
     match reply.get("result") {
         Some(Field::Str(result)) if result.eq_ignore_ascii_case("success") => Ok(()),
         _ => Err(SaveError::Refused),
@@ -196,5 +203,294 @@ mod tests {
         assert!(matches!(record(&empty), Err(SaveError::Record)));
         let null: FieldMap = FieldMap::from([("result".into(), Field::Null)]);
         assert!(matches!(record(&null), Err(SaveError::Record)));
+    }
+
+    use std::sync::{Arc, Mutex};
+
+    /// The two `setavatar` reply forms the pinned handler writes:
+    /// `AvatarServerPostHandler.SuccessResult` (224) and `FailureResult` (246),
+    /// both `Util.DocToBytes` of a `<ServerResponse><result>…</result>` document
+    /// — the same bytes `ferroan-services`' `griduser::wire` SUCCESS_XML and
+    /// FAILURE_XML carry. The connector accepts only `result` equal to `success`
+    /// ignoring case (AvatarServicesConnector.cs 170), so `Success` passes and
+    /// `Failure` does not.
+    const SUCCESS_XML: &str =
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n</ServerResponse>";
+    const FAILURE_XML: &str =
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>";
+
+    /// The agents the stub answers for: the write succeeds, the write is
+    /// refused, the write carries no `result` field, and the read carries no
+    /// record.
+    const WRITTEN: u128 = 101;
+    const REFUSED: u128 = 102;
+    const RESULTLESS: u128 = 103;
+    const UNREADABLE: u128 = 104;
+
+    /// The stored row the stub reads back, in the wire form the pinned C#
+    /// writes: `AvatarServerPostHandler.GetAvatar` puts `avatar.ToKeyValuePairs()`
+    /// in a `result` element typed `List`, and `ServerUtils.BuildXmlData`
+    /// (441) encodes every element name with `XmlConvert.EncodeLocalName`, so
+    /// the space and colon of `Wearable 0:0` travel as `_x0020_` and `_x003a_`
+    /// — the escaping `parse_xml_response` decodes back. The long
+    /// `VisualParams` is the Robust default the record test above reads.
+    const STORED_XML: &str = concat!(
+        "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">",
+        "<AvatarType>1</AvatarType><Serial>0</Serial><AvatarHeight>1.9</AvatarHeight>",
+        "<VisualParams>128,128,128,64,32,16,8,4,2,1,0,0,0,0,0,0,0,0,0,0,0</VisualParams>",
+        "<Wearable_x0020_0_x003a_0>66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73</Wearable_x0020_0_x003a_0>",
+        "<Wearable_x0020_1_x003a_0>77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb</Wearable_x0020_1_x003a_0>",
+        "</result></ServerResponse>"
+    );
+
+    /// A reply with no `result` field: the connector logs "does not contain
+    /// result field" and returns false (AvatarServicesConnector.cs 168..177).
+    const NO_RESULT_XML: &str =
+        "<?xml version=\"1.0\"?><ServerResponse><note>1</note></ServerResponse>";
+
+    /// The stub `/avatar` endpoint's state.
+    #[derive(Default)]
+    struct Stub {
+        /// The `setavatar` forms received, decoded, in arrival order.
+        posts: Vec<Vec<(String, String)>>,
+        /// The agents whose `setavatar` reply is the failure form.
+        refuse: Vec<String>,
+        /// The agents whose `setavatar` reply carries no `result` field.
+        resultless: Vec<String>,
+        /// The agents whose `getavatar` reply carries no record.
+        unreadable: Vec<String>,
+    }
+
+    /// A stub avatar service on loopback. `getavatar` reads back `STORED_XML`,
+    /// except for an `unreadable` agent. `setavatar` is recorded and answered
+    /// with the pinned reply forms — `SUCCESS_XML`/`FAILURE_XML`, the
+    /// `Util.DocToBytes` of `<result>Success</result>` / `<result>Failure</result>`
+    /// that `AvatarServerPostHandler`'s `SuccessResult` (224) and
+    /// `FailureResult` (246) build, and that the connector accepts at
+    /// `AvatarServicesConnector.cs` 170 (`result.ToString().ToLower() ==
+    /// "success"`). Returns the base uri, the shared state and the serve task.
+    async fn spawn_stub(stub: Stub) -> (String, Arc<Mutex<Stub>>, tokio::task::JoinHandle<()>) {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let stub = Arc::new(Mutex::new(stub));
+        let handler_state = Arc::clone(&stub);
+        let app = axum::Router::new().route(
+            "/avatar",
+            axum::routing::post(move |body: String| {
+                let stub = Arc::clone(&handler_state);
+                async move {
+                    let fields = form_fields(&body);
+                    let value = |name: &str| {
+                        fields
+                            .iter()
+                            .find(|(key, _)| key == name)
+                            .map(|(_, value)| value.clone())
+                            .unwrap_or_default()
+                    };
+                    let mut state = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+                    match value("METHOD").as_str() {
+                        "getavatar" => {
+                            let unreadable = state
+                                .unreadable
+                                .iter()
+                                .any(|agent| *agent == value("UserID"));
+                            drop(state);
+                            if unreadable {
+                                NO_RESULT_XML.to_owned()
+                            } else {
+                                STORED_XML.to_owned()
+                            }
+                        }
+                        "setavatar" => {
+                            let user = value("UserID");
+                            state.posts.push(fields);
+                            let refused = state.refuse.contains(&user);
+                            let resultless = state.resultless.contains(&user);
+                            drop(state);
+                            if refused {
+                                FAILURE_XML.to_owned()
+                            } else if resultless {
+                                NO_RESULT_XML.to_owned()
+                            } else {
+                                SUCCESS_XML.to_owned()
+                            }
+                        }
+                        _ => NO_RESULT_XML.to_owned(),
+                    }
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        (format!("http://127.0.0.1:{port}"), stub, task)
+    }
+
+    /// The percent-decoded form fields of a posted body: `build_query_string`
+    /// writes `+` for a space and `%xx` (lowercase) for every other unsafe byte.
+    fn form_fields(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (decode_form(name), decode_form(value))
+            })
+            .collect()
+    }
+
+    fn decode_form(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'+' => {
+                    out.push(b' ');
+                    index += 1;
+                }
+                b'%' if index + 3 <= bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
+                    out.push(u8::from_str_radix(hex, 16).unwrap());
+                    index += 3;
+                }
+                byte => {
+                    out.push(byte);
+                    index += 1;
+                }
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    /// `save()` posts the `setavatar` form the connector posts
+    /// (`AvatarServicesConnector.cs` 142: VERSIONMIN, VERSIONMAX, METHOD,
+    /// UserID, then the row's key-value pairs): the re-read stored row is kept
+    /// — `Serial`, the two stored wearable rows and the defaults that fill the
+    /// empty slots — while the job's visual parameters and height replace the
+    /// stored ones. A `Success` reply is accepted.
+    #[tokio::test]
+    async fn a_save_posts_the_setavatar_form_and_takes_success() {
+        let (uri, stub, task) = spawn_stub(Stub::default()).await;
+        let agent = uuid::Uuid::from_u128(WRITTEN);
+        let job = AppearanceSave {
+            agent,
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+        };
+        save(&uri, &job).await.unwrap();
+        task.abort();
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(posts.len(), 1, "the read posts nothing; one write arrives");
+        let fields = &posts[0];
+        let value = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("METHOD"), Some("setavatar"));
+        assert_eq!(value("VERSIONMIN"), Some("1"));
+        assert_eq!(value("VERSIONMAX"), Some("1"));
+        assert_eq!(value("UserID"), Some(agent.to_string().as_str()));
+        assert_eq!(value("AvatarType"), Some("1"));
+        assert_eq!(value("Serial"), Some("0"));
+        // The job replaced the stored height and parameters.
+        assert_eq!(value("AvatarHeight"), Some("1.95"));
+        assert_eq!(value("VisualParams"), Some("9,8,7"));
+        // The stored wearable rows survived the round trip, and the defaults
+        // filled the empty slots, exactly as the record read them.
+        assert_eq!(
+            value("Wearable 0:0"),
+            Some("66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73")
+        );
+        assert_eq!(
+            value("Wearable 1:0"),
+            Some("77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb")
+        );
+        assert_eq!(
+            value("Wearable 2:0"),
+            Some("d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66")
+        );
+        assert_eq!(
+            value("Wearable 3:0"),
+            Some("cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7")
+        );
+        assert_eq!(fields.len(), 12, "the form carries no other field");
+    }
+
+    /// A refused write (the `Failure` form) and a write reply with no `result`
+    /// field are both `Refused`: the connector returns false in either case
+    /// (AvatarServicesConnector.cs 168..177) and the worker logs it. The
+    /// acceptance is the connector's own — `result` equal to `success`,
+    /// compared without regard to case, which the pinned `Success` spelling
+    /// passes.
+    #[tokio::test]
+    async fn a_refused_or_resultless_write_is_a_save_error() {
+        let mut stub = Stub::default();
+        stub.refuse = vec![uuid::Uuid::from_u128(REFUSED).to_string()];
+        stub.resultless = vec![uuid::Uuid::from_u128(RESULTLESS).to_string()];
+        let (uri, _stub, task) = spawn_stub(stub).await;
+        let job = |agent: u128| AppearanceSave {
+            agent: uuid::Uuid::from_u128(agent),
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+        };
+        assert!(matches!(
+            save(&uri, &job(REFUSED)).await,
+            Err(SaveError::Refused)
+        ));
+        assert!(matches!(
+            save(&uri, &job(RESULTLESS)).await,
+            Err(SaveError::Refused)
+        ));
+        task.abort();
+    }
+
+    /// The worker keeps draining after a failed read or write: a job whose
+    /// `getavatar` carries no record and a job whose write is refused are both
+    /// logged, and the next job is still written — C# ignores the
+    /// `SetAppearance` result and continues.
+    #[tokio::test]
+    async fn the_worker_keeps_draining_after_a_failed_read_or_write() {
+        let mut stub = Stub::default();
+        stub.unreadable = vec![uuid::Uuid::from_u128(UNREADABLE).to_string()];
+        stub.refuse = vec![uuid::Uuid::from_u128(REFUSED).to_string()];
+        let (uri, stub, task) = spawn_stub(stub).await;
+        let job = |agent: u128| AppearanceSave {
+            agent: uuid::Uuid::from_u128(agent),
+            visual_params: vec![9, 8, 7],
+            height: 1.95,
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(job(UNREADABLE)).await.unwrap();
+        tx.send(job(REFUSED)).await.unwrap();
+        tx.send(job(WRITTEN)).await.unwrap();
+        drop(tx);
+        // `run` returns once the frame's sender is gone.
+        run(rx, uri).await;
+        task.abort();
+
+        let posts = stub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .posts
+            .clone();
+        assert_eq!(
+            posts.len(),
+            2,
+            "the failed read posted nothing; the refused and good writes did"
+        );
+        let user = |fields: &[(String, String)]| {
+            fields
+                .iter()
+                .find(|(key, _)| key == "UserID")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(user(&posts[0]), uuid::Uuid::from_u128(REFUSED).to_string());
+        assert_eq!(user(&posts[1]), uuid::Uuid::from_u128(WRITTEN).to_string());
     }
 }
