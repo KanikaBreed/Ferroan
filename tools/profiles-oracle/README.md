@@ -14,13 +14,19 @@ and the LitJson reader are read here only by running them. That is what
 ## Commands
 
 The build needs the .NET SDK and a task-owned clone of the pin
-(`FERROAN_REF`, prepared by `oracle_reference::prepare`). Build products go
-under `.scratch/profiles-oracle/`, never into the reference checkout.
+(`FERROAN_REF`, prepared by `oracle_reference::prepare`), which
+`cargo xtask profiles cross sqlite` checks out at `.scratch/oracle-sources`
+before it builds. Build products go under `.scratch/profiles-oracle/`, never
+into the reference checkout.
 
 ```sh
+# From the repository root, and both paths absolute: MSBuild resolves a
+# relative `ArtifactsPath` against each project's own directory rather than
+# against the working one, so a relative value scatters products beside every
+# referenced csproj — the pin's included.
 dotnet build tools/profiles-oracle/ProfilesOracle.csproj -c Release \
-  -p:FerroanRef="$FERROAN_REF" -p:UseArtifactsOutput=true \
-  -p:ArtifactsPath=.scratch/profiles-oracle/artifacts \
+  -p:FerroanRef="$PWD/.scratch/oracle-sources" -p:UseArtifactsOutput=true \
+  -p:ArtifactsPath="$PWD/.scratch/profiles-oracle/artifacts" \
   -p:GeneratePackageOnBuild=false -p:ContinuousIntegrationBuild=true \
   -p:UseSharedCompilation=false -p:NBGV_SetCloudBuildVersionVars=false
 ```
