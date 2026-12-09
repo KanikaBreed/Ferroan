@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The script oracle (P4.19, extended by P4.F1.7, the F1.2 family and P4.F1.9).
-// A real Phlox engine on a Tranquillity test scene, through the pin's
+// The script oracle (P4.19, extended by P4.F1.7, the F1.2 family, P4.F1.9,
+// P4.F2.8 and P4.19f). A real Phlox engine on a Tranquillity test scene, through the pin's
 // Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork pumped by hand.
-// It records nine runs:
+// It records eleven runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -49,6 +49,28 @@
 //                    engine's message, the status the pin reads for the dead
 //                    script, and that it is off the run queue. "after" is never
 //                    said. int-kill.lsl is the script.
+//   parsestring2list.txt
+//                    The P4.F2.8 cases (Q362): one LSL script calling
+//                    iwParseString2List once per case in state_entry, saying the
+//                    entry count, and for each element its llGetListEntryType
+//                    code and llList2String text. The `in` lines are the arguments
+//                    the tool passed to the script; the `out` and `elem` lines
+//                    are what the engine said. The run's culture is en-US, the
+//                    culture the pin region runs these under (Culture.cs 84);
+//                    the case list carries the capitalization and infinity cases
+//                    that read it.
+//   mindelay.txt     P4.19f's minimum event delay on a hand-driven engine
+//                    clock: llMinEventDelay(0.5) sets a 500 ms floor, the
+//                    script's own start arms it (the load posts the changed
+//                    bits its state source brings - the region start's - and
+//                    that handler's start is the first after the floor was
+//                    set), and a touch and a scale or position changed
+//                    arriving inside the window stay queued on the script's
+//                    own queue instead of running or dropping, until the
+//                    floor's wake delivers them in order. mindelay.lsl holds
+//                    the script. The floor, the armed wake, the held queue
+//                    and the changed masks are read from the engine's own
+//                    state, not written from the recorder's constants.
 //   hash.txt         P4.F1.9's hash cases (Q343): one llSay line per case, the
 //                    case name and the value the pin writes for (string)(expr) —
 //                    the lowercase hex of the digest, the base64 of llHMAC, and
@@ -62,9 +84,9 @@
 //                    SLua path the engine can run (docs/found/Q343.md).
 //
 // The runs execute under the server's culture, en-US (Culture.cs 84), which
-// llToUpper and llToLower read. digest.txt is SHA-256 of default.txt,
-// flood.txt, strings.txt, overflow.txt, reset.txt, permissions.txt, int.txt,
-// int-kill.txt and hash.txt joined, in that order.
+// llToUpper and llToLower read. digest.txt is SHA-256 of default.txt, flood.txt,
+// strings.txt, overflow.txt, reset.txt, permissions.txt, int.txt, int-kill.txt,
+// parsestring2list.txt, mindelay.txt and hash.txt joined, in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -345,6 +367,33 @@ internal static class Program
         + "        llModPow(1, 0, m);\n"
         + "        llSay(0, \"after\");\n"
         + "    }\n}\n";
+
+    // P4.19f: the minimum event delay script. state_entry sets the floor and
+    // says the entry; the script's start also brings its arrival changed (the
+    // bits the load's state source carries), and the arrival changed's handler
+    // start is the first handler start after the floor was set - it arms the
+    // floor. The touch, the scale change and the position change that follow
+    // inside the window stay queued; the touch counter names the held touch's
+    // run in the says.
+    private const string MinDelayScript =
+        "integer gTouches;\n"
+        + "default\n"
+        + "{\n"
+        + "    state_entry()\n"
+        + "    {\n"
+        + "        llMinEventDelay(0.5);\n"
+        + "        llSay(0, \"entry\");\n"
+        + "    }\n"
+        + "    touch_start(integer number)\n"
+        + "    {\n"
+        + "        gTouches = gTouches + 1;\n"
+        + "        llSay(0, \"touch \" + (string)gTouches);\n"
+        + "    }\n"
+        + "    changed(integer mask)\n"
+        + "    {\n"
+        + "        llSay(0, \"changed \" + (string)mask);\n"
+        + "    }\n"
+        + "}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
@@ -651,6 +700,8 @@ internal static class Program
         string permissions;
         string intValues;
         string intKill;
+        string parseString2List;
+        string minDelay;
         string hashValues;
         try
         {
@@ -662,6 +713,8 @@ internal static class Program
             permissions = RunPermissions(revision, yengine);
             intValues = RunIntValues(revision, yengine);
             intKill = RunIntKill(revision, yengine);
+            parseString2List = RunParseString2List(revision, yengine);
+            minDelay = RunMinDelay(revision, yengine);
             hashValues = RunHashValues(revision, yengine);
         }
         catch (Exception e)
@@ -679,12 +732,15 @@ internal static class Program
         byte[] permissionsBytes = utf8.GetBytes(permissions);
         byte[] intValuesBytes = utf8.GetBytes(intValues);
         byte[] intKillBytes = utf8.GetBytes(intKill);
+        byte[] parseBytes = utf8.GetBytes(parseString2List);
+        byte[] minDelayBytes = utf8.GetBytes(minDelay);
         byte[] hashBytes = utf8.GetBytes(hashValues);
         string digest = Hex(
             SHA256.HashData(
                 defaultBytes.Concat(floodBytes).Concat(stringBytes).Concat(overflowBytes)
                     .Concat(resetBytes).Concat(permissionsBytes).Concat(intValuesBytes)
-                    .Concat(intKillBytes).Concat(hashBytes).ToArray()))
+                    .Concat(intKillBytes).Concat(parseBytes).Concat(minDelayBytes)
+                    .Concat(hashBytes).ToArray()))
             + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
@@ -704,6 +760,9 @@ internal static class Program
             ("int-cases.txt", utf8.GetBytes(IntCasesText())),
             ("int-kill.txt", intKillBytes),
             ("int-kill.lsl", utf8.GetBytes(KillScript)),
+            ("parsestring2list.txt", parseBytes),
+            ("mindelay.txt", minDelayBytes),
+            ("mindelay.lsl", utf8.GetBytes(MinDelayScript)),
             ("hash.txt", hashBytes),
             ("hash.lsl", utf8.GetBytes(HashScript())),
             ("hash-cases.txt", utf8.GetBytes(HashCasesText())),
@@ -1638,6 +1697,538 @@ internal static class Program
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
     }
 
+    // ── The minimum event delay (P4.19f) ──────────────────────────────────────
+
+    /// <summary>
+    /// One delivery step of the min-delay run: the ms elapsed since the arrival
+    /// changed's handler start armed the floor, the events the engine completed
+    /// in the step in completion order, and the queue the step left.
+    /// </summary>
+    private sealed record Step(long Elapsed, List<string> Released, int Queue);
+
+    /// <summary>
+    /// P4.19f's recording: a `touch` inside the llMinEventDelay window stays
+    /// queued, and a scale or position `changed` stays queued too (Phlox's
+    /// MinDelayHolds branch queues instead of dropping - the wiki is the parity
+    /// rule, Q1/D124; YEngine drops both, and its drops are recorded there, not
+    /// here). The engine clock is the pin's test seam, frozen and moved by hand
+    /// as the reset run moves it, so the 500 ms floor of llMinEventDelay(0.5)
+    /// and every step of the delivery are exact. The chat throttle is off for
+    /// the frozen clock's sake, as the reset run turns it off: llSay's 15 ms
+    /// pause would put the script to sleep on a clock that never wakes it.
+    /// <para>
+    /// What arms the floor is the script's own start: the load posts the
+    /// changed bits the load's state source brings (ArrivalChange - the harness
+    /// rezzes with StateSource 0, the region start's, which brings
+    /// CHANGED_REGION_START), to a script that carries a changed handler, and
+    /// that handler's start is the first handler start after state_entry set
+    /// the floor: ArmMinDelay arms it 500 ms out. The recording keeps the
+    /// arming as the offset from the frozen clock, not the raw time - the raw
+    /// value is the machine's uptime.
+    /// </para>
+    /// <para>
+    /// Every stimulus arrives the way the region sends it: the touches through
+    /// the scene's own grab path (EventManager.TriggerObjectGrab into the
+    /// engine's OnObjectGrab), the scale change through the part's Scale setter
+    /// (SceneObjectPart.cs 1252-1273, Changed.SCALE) and the position change
+    /// through the group's AbsolutePosition setter (SceneObjectGroup.cs 991-999,
+    /// Changed.POSITION); each reaches the scheduler through the engine's
+    /// per-prim lane as an event the script's handlers read. The object events
+    /// the scene raises run on a thread pool work item, so every stimulus is
+    /// followed by a wait for the lane to drain (ObjectPostsInFlight, the seam
+    /// the engine exposes for exactly this) before the pump reads the queue: a
+    /// handler must never run before the tap wrapped its Completed.
+    /// </para>
+    /// <para>
+    /// The floor, the armed wake, the held queue and the changed masks are read
+    /// from the engine's own state (RuntimeState.MinEventDelayMs and
+    /// NextEventAllowedOn, the queued PostedEvents' Args, m_MinDelayHandles),
+    /// never written from the recorder's constants. The delivery schedule is
+    /// recorded as data - what each frozen-clock step released and left queued -
+    /// and the run asserts only the row's facts: the three stimuli queue, none
+    /// runs inside the window, the first delivery is at the floor's expiry, all
+    /// three are delivered in post order, none is dropped, and the queue ends
+    /// empty.
+    /// </para>
+    /// </summary>
+    private static string RunMinDelay(string revision, bool yengine)
+    {
+        bool frozen = true;
+        ulong now = (ulong)Environment.TickCount64;
+        InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
+        try
+        {
+            // The chat throttle is off, for the same reason the reset run turns
+            // it off: llSay's 15 ms pause (LSLSystemAPI.cs 260, ChatThrottle at
+            // PhloxEngine.cs 184-185) puts the script to sleep, and a frozen
+            // clock never wakes a sleep, so the entry say would leave the script
+            // Sleeping forever. The pause is orthogonal to the minimum event
+            // delay: no recorded value below depends on it.
+            using var h = new SchedulerHarness(
+                cfg => cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false"),
+                withYEngine: yengine);
+            RequireEngines(h, yengine);
+            RequireMd(h.Engine.Name == "InWorldz.Phlox", "the min-delay run engine is " + h.Engine.Name);
+
+            UUID item = h.RezScript(MinDelayScript);
+            var tap = new EventTap(h, item);
+            var exe = ExeScheduler(h);
+
+            // state_entry sets the floor and says the entry. The load also posts
+            // the script's arrival changed - the bits a script's start brings
+            // from its state source (the harness rezzes with StateSource 0, the
+            // region start's, which brings CHANGED_REGION_START) - and the
+            // arrival changed's handler start is the first handler start after
+            // the floor was set: it arms the floor (ArmMinDelay). Wait for the
+            // trace to settle on those two events before reading the floor.
+            if (!tap.PumpUntil(() => CountSaid(h, "entry") == 1 && h.RunStateOf(item) == "Waiting", Cap))
+                throw new InvalidOperationException("the min-delay script never started: " + h.Diagnose(item));
+            if (!tap.PumpUntil(() => tap.Log.Count() == 2 && h.Engine.ObjectPostsInFlight == 0, Cap))
+                throw new InvalidOperationException("the script's start did not settle on state_entry and its arrival changed: ["
+                    + string.Join("|", tap.Log) + "] " + h.Diagnose(item));
+            // The interpreter's state is read once the script has started: before
+            // the first pump the loader may not have compiled the script yet and
+            // StateOf is null (the permission run guards the same way).
+            RuntimeState state = (RuntimeState)(h.StateOf(item)
+                ?? throw new InvalidOperationException("the min-delay script has no state: " + h.Diagnose(item)));
+            int floor = state.MinEventDelayMs;
+            RequireMd(floor == 500, "the engine holds a floor of " + floor + " ms, not 500");
+            // The arrival changed's handler start armed the floor. The recording
+            // keeps the offset from the frozen clock, not the raw time: the raw
+            // value is the machine's uptime, the offset the engine's 500 ms.
+            ulong armedOffset = state.NextEventAllowedOn - InWorldz.Phlox.Util.Clock.Now;
+            RequireMd(armedOffset == 500, "the arrival changed's handler start armed the floor " + armedOffset + " ms out, not 500");
+            RequireMd(MinDelayWakes(exe) == 0, "a min-delay wake is armed before the window holds an event");
+            // The frozen clock's reading when the floor was armed: every step's
+            // elapsed is measured from here.
+            ulong armedAt = InWorldz.Phlox.Util.Clock.Now;
+
+            // The arrival changed's mask, from the posted event's own argument,
+            // and the script's own reading of it.
+            List<int> changedMasks = tap.ChangedMasks;
+            RequireMd(changedMasks.Count == 1, "the script's start brought " + changedMasks.Count + " changed events, not one");
+            int arrivalMask = changedMasks[0];
+            RequireMd(CountSaid(h, "changed " + arrivalMask.ToString(CultureInfo.InvariantCulture)) == 1,
+                "the script did not say the arrival changed's mask " + arrivalMask);
+
+            // Stimulus 1: a touch, the scene's grab path. The arrival changed's
+            // handler start armed the floor, so this touch is inside the window:
+            // it stays queued (the MinDelayHolds branch), not run.
+            int settled = tap.Log.Count();
+            h.TouchViaScene();
+            LanesDrained(h.Engine);
+            if (!tap.PumpUntil(() => tap.Queue().Count == 1, Cap))
+                throw new InvalidOperationException("the touch inside the window never queued: " + h.Diagnose(item));
+            RequireQueueHolds(tap, 0, SupportedEventList.Events.TOUCH_START, null);
+
+            // Stimulus 2: a scale change, the part's Scale setter (Changed.SCALE,
+            // 8). YEngine drops a scale-only changed inside the window; Phlox
+            // queues it.
+            h.Prim.Scale = new Vector3(2, 1, 1);
+            LanesDrained(h.Engine);
+            if (!tap.PumpUntil(() => tap.Queue().Count == 2, Cap))
+                throw new InvalidOperationException("the scale changed inside the window never queued: " + h.Diagnose(item));
+            RequireQueueHolds(tap, 1, SupportedEventList.Events.CHANGED, 8);
+
+            // Stimulus 3: a position change, the group's AbsolutePosition setter
+            // (Changed.POSITION, 32768), one metre inside the region.
+            SceneObjectGroup group = h.Prim.ParentGroup;
+            Vector3 moved = group.AbsolutePosition + new Vector3(0, 1, 0);
+            RequireMd(h.Scene.PositionIsInCurrentRegion(moved), "the position stimulus leaves the region: " + moved);
+            group.AbsolutePosition = moved;
+            LanesDrained(h.Engine);
+            if (!tap.PumpUntil(() => tap.Queue().Count == 3, Cap))
+                throw new InvalidOperationException("the position changed inside the window never queued: " + h.Diagnose(item));
+            RequireQueueHolds(tap, 2, SupportedEventList.Events.CHANGED, 32768);
+
+            // The held queue as the engine holds it, front first: the types and
+            // the changed masks read from the queued PostedEvents.
+            List<string> heldRows = new();
+            foreach (PostedEvent evt in tap.Queue())
+            {
+                heldRows.Add(evt.EventType == SupportedEventList.Events.CHANGED
+                    ? "queue " + (heldRows.Count + 1) + " " + evt.EventType + " "
+                        + Convert.ToInt32(evt.Args[0], CultureInfo.InvariantCulture)
+                    : "queue " + (heldRows.Count + 1) + " " + evt.EventType);
+            }
+
+            // The window holds all three, and the engine armed one heap wake to
+            // deliver them without a poke (TrackMinDelayWake).
+            int wakes = MinDelayWakes(exe);
+            RequireMd(wakes == 1, "the held window armed " + wakes + " wakes, not one");
+            RequireMd(!AnythingRan(tap, settled), "an event ran inside the window");
+
+            // The window's edge: one ms before the floor expires nothing is
+            // delivered (MinDelayHolds holds while Now is below the armed time).
+            now += 499;
+            tap.PumpFor(TimeSpan.FromMilliseconds(300));
+            RequireMd(tap.Queue().Count == 3, "the held queue left " + tap.Queue().Count + " events one ms before the floor expires");
+            RequireMd(!AnythingRan(tap, settled), "an event ran one ms before the floor expires");
+
+            // The floor's expiry and beyond: each step moves the clock and
+            // records what the engine delivered and what is left queued. The
+            // heap wake delivers the held events (CheckSleepingScripts' MinDelay
+            // case); the schedule below is what the engine did, not a plan.
+            var steps = new List<Step>();
+            string[] seen = tap.Log.ToArray();
+            int guard = 0;
+            while (tap.Queue().Count > 0 && guard < 8)
+            {
+                now += guard == 0 ? 1UL : 500UL;
+                guard++;
+                tap.PumpFor(TimeSpan.FromMilliseconds(300));
+                string[] log = tap.Log.ToArray();
+                var released = new List<string>();
+                foreach (string e in log.Skip(seen.Length))
+                {
+                    RequireMd(e.EndsWith(" ran"), "the delivery did not run an event: " + e);
+                    released.Add(e.Split(' ')[0]);
+                }
+                seen = log;
+                steps.Add(new Step((long)(InWorldz.Phlox.Util.Clock.Now - armedAt), released, tap.Queue().Count));
+            }
+
+            RequireMd(tap.Queue().Count == 0, "the held queue still holds " + tap.Queue().Count + " events after the steps");
+            RequireMd(steps.Count >= 1 && steps[0].Elapsed == 500 && steps[0].Released.Count > 0,
+                "the first delivery was not at the floor's expiry: " + Describe(steps));
+            RequireMd(steps.Sum(s => s.Released.Count) == 3,
+                "the delivery released " + steps.Sum(s => s.Released.Count) + " events, not the three held: " + Describe(steps));
+            RequireMd(h.RunStateOf(item) == "Waiting", "the script ended " + h.RunStateOf(item));
+
+            string[] log2 = tap.Log.ToArray();
+            RequireMd(!log2.Any(e => e.EndsWith(" dropped")), "an event was dropped: " + string.Join(",", log2));
+            RequireMd(log2.SequenceEqual(new[] { "STATE_ENTRY ran", "CHANGED ran", "TOUCH_START ran", "CHANGED ran", "CHANGED ran" }),
+                "the event trace is " + string.Join(",", log2));
+            string[] said = ScriptLines(h);
+            RequireMd(said.SequenceEqual(new[] { "entry", "changed " + arrivalMask.ToString(CultureInfo.InvariantCulture), "touch 1", "changed 8", "changed 32768" }),
+                "the script said [" + string.Join(",", said) + "]");
+
+            // The recorded lines, from the values observed above.
+            var sb = new StringBuilder();
+            Line(sb, "pin " + revision);
+            Line(sb, "engine " + h.Engine.Name);
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(MinDelayScript))));
+            Line(sb, "floor " + floor);
+            Line(sb, "floor armed " + armedOffset);
+            Line(sb, "arrival changed " + arrivalMask);
+            Line(sb, "stimulus 1 touch queued");
+            Line(sb, "stimulus 2 scale queued");
+            Line(sb, "stimulus 3 position queued");
+            foreach (string row in heldRows) Line(sb, row);
+            Line(sb, "wake armed " + wakes);
+            Line(sb, "held 499 queued 3");
+            Line(sb, "held 499 ran 0");
+            foreach (Step step in steps)
+                Line(sb, "step " + step.Elapsed + " released " + (step.Released.Count == 0 ? "none" : string.Join(" ", step.Released))
+                    + " queue " + step.Queue);
+            foreach (string e in tap.Log) Line(sb, "event " + e);
+            foreach (var (channel, message) in h.SaidOn) Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+            Line(sb, "queue " + tap.Queue().Count);
+            Line(sb, "runstate " + h.RunStateOf(item));
+            return sb.ToString();
+        }
+        finally
+        {
+            InWorldz.Phlox.Util.Clock.SetSourceForTesting(null);
+        }
+    }
+
+    /// <summary>True when any of the three held events has run: the engine's
+    /// trace grew past the script's start (state_entry and its arrival changed).</summary>
+    private static bool AnythingRan(EventTap tap, int settled)
+        => tap.Log.Count() > settled;
+
+    /// <summary>
+    /// The queue's event <paramref name="index"/> (0-based, front first) is the
+    /// type given, and for a changed event the mask the engine posted in it -
+    /// read from the queued PostedEvent, not from the recorder.
+    /// </summary>
+    private static void RequireQueueHolds(EventTap tap, int index, SupportedEventList.Events type, int? mask)
+    {
+        List<PostedEvent> queue = tap.Queue();
+        RequireMd(index < queue.Count, "the queue holds " + queue.Count + " events, not one at " + (index + 1));
+        PostedEvent evt = queue[index];
+        RequireMd(evt.EventType == type, "queue " + (index + 1) + " is " + evt.EventType + ", not " + type);
+        if (mask is not null)
+        {
+            RequireMd(evt.Args != null && evt.Args.Length == 1,
+                "the changed event carries " + (evt.Args?.Length ?? 0) + " args, not one");
+            int got = Convert.ToInt32(evt.Args[0], CultureInfo.InvariantCulture);
+            RequireMd(got == mask, "the changed event's mask is " + got + ", not " + mask);
+        }
+    }
+
+    /// <summary>The min-delay run's assertion failure, named for the run.</summary>
+    private static void RequireMd(bool ok, string problem)
+    {
+        if (!ok) throw new InvalidOperationException("script oracle min-delay run: " + problem);
+    }
+
+    private static string Describe(List<Step> steps)
+        => string.Join(";", steps.Select(s => s.Elapsed + ":" + string.Join(",", s.Released) + ":q" + s.Queue));
+
+    // ── The iwParseString2List cases (P4.F2.8, Q362) ─────────────────────────
+
+    /// One element of a list the case passes to the engine: an LSL string,
+    /// an LSL integer, an LSL float, a float an LSL expression makes at run
+    /// time, or an LSL vector. The float, expression and vector items are the
+    /// typed delimiters the Q362 review's cases carry.
+    private readonly record struct IwItem(string Kind, string Text, int Number, float[] Components)
+    {
+        public static IwItem Str(string text) => new("str", text, 0, Array.Empty<float>());
+
+        public static IwItem Int(int number) => new("int", "", number, Array.Empty<float>());
+
+        public static IwItem Float(float value) => new("float", "", 0, new[] { value });
+
+        /// A float the LSL expression <paramref name="expr"/> answers at run
+        /// time; <paramref name="value"/> is the f32 it answers, the number
+        /// the recorded token carries.
+        public static IwItem FloatExpr(string expr, float value) => new("float-expr", expr, 0, new[] { value });
+
+        public static IwItem Vector(float x, float y, float z) =>
+            new("vector", "", 0, new[] { x, y, z });
+    }
+
+    private sealed record IwCase(int N, string Name, string Src, IwItem[] Seps, IwItem[] Spacers, IwItem[] Args);
+
+    private const string AutocastSrc = "5|1.5|<1, 2, 3>|<1, 0, 0, 0>|11f8aa9c-b071-4242-836b-13b7abe0d489|7";
+
+    // The plan's oracle list for P4.F2.8, one case each. Case 7 carries a real
+    // U+200B: the pin's ICU search finds "ab" at index 0 where the ordinal
+    // search finds nothing, and the raw length arithmetic then leaves "b".
+    private static readonly IwCase[] ParseString2ListCases =
+    {
+        new(1, "empty-source", "", new[] { IwItem.Str("a") }, new[] { IwItem.Str("b") }, Array.Empty<IwItem>()),
+        new(2, "both-delimiter-lists-empty", "hello,world", Array.Empty<IwItem>(), Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(3, "leading-separator-keepnulls-0", ",,a,b", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("keepnulls"), IwItem.Int(0) }),
+        new(4, "spacer-equals-separator", "a,b|c", new[] { IwItem.Str(",") },
+            new[] { IwItem.Str(","), IwItem.Str("|") }, Array.Empty<IwItem>()),
+        new(5, "maxsplits-1", "a,b,c", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("maxsplits"), IwItem.Int(1) }),
+        new(6, "trim-capitalize", " a , b ", new[] { IwItem.Str(",") }, new[] { IwItem.Str(" ") },
+            new[] { IwItem.Str("trimstrings"), IwItem.Int(3), IwItem.Str("capitalize"), IwItem.Int(1) }),
+        new(7, "zwsp-separator", "a\u200bb", new[] { IwItem.Str("ab") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(8, "autocast-1", AutocastSrc, new[] { IwItem.Str("|") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("autocast"), IwItem.Int(1) }),
+        new(9, "autocast-2-tail", AutocastSrc, new[] { IwItem.Str("|") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("autocast"), IwItem.Int(2) }),
+        new(10, "autocast-2-spacer", "x2.5y|7", new[] { IwItem.Str("|") }, new[] { IwItem.Str("2.5") },
+            new[] { IwItem.Str("autocast"), IwItem.Int(2) }),
+        new(11, "autocast-unparseable",
+            "abc|1.2.3|<1, 2|zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz|99999999999999999999",
+            new[] { IwItem.Str("|") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("autocast"), IwItem.Int(2) }),
+        // The Q362 review cases (the fix round): the decomposed match of the
+        // review's case A and its reverse A2, the ignorable tag letter of
+        // case B, the astral delimiter of case C, the typed delimiters D and
+        // E, the typed spacer dedup F, and the capitalization G and H under
+        // the run's en-US culture. The engine's answers are the fixtures; the
+        // probes recorded the same shapes (docs/found/Q362.md).
+        new(12, "decomposed-separator", "a\u00E9z", new[] { IwItem.Str("e\u0301") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(13, "decomposed-source", "ae\u0301z", new[] { IwItem.Str("\u00E9") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(14, "tag-separator", "abZY", new[] { IwItem.Str("a\U000E0001b") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(15, "astral-separator", "a\U0001F600b", new[] { IwItem.Str("\U0001F600") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(16, "vector-separator", "A<1, 2, 3>B", new[] { IwItem.Vector(1f, 2f, 3f) }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(17, "float-separator", "A1E+10B", new[] { IwItem.Float(1e10f) }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(18, "typed-spacer-dedup", "a<1, 2, 3>b", new[] { IwItem.Vector(1f, 2f, 3f) },
+            new[] { IwItem.Vector(1f, 2f, 3f) }, Array.Empty<IwItem>()),
+        new(19, "capitalize-sharp-s", "stra\u00DFe", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("capitalize"), IwItem.Int(1) }),
+        new(20, "capitalize-dotted-I", "\u0130stanbul", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("capitalize"), IwItem.Int(2) }),
+        // The FIX 3 case: under the run's en-US culture an infinite float
+        // delimiter reads "\u221e" and matches inside the source, so the case
+        // splits into two. The LSL grammar has no float literal that saturates
+        // to an infinity \u2014 the compiler writes the word "Infinity", which the
+        // assembler reads as text \u2014 so the delimiter is the runtime cast
+        // (float)"1e999": the pin's ConvToFloat parses with invariant
+        // NumberStyles.Float and answers +inf without throwing (probed at
+        // Q362, docs/found/Q362.md).
+        new(21, "infinity-float-separator", "A\u221eB",
+            new[] { IwItem.FloatExpr("(float)\"1e999\"", float.PositiveInfinity) },
+            Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+    };
+
+    private static string RunParseString2List(string revision, bool yengine)
+    {
+        string script = BuildParseString2ListScript();
+        // The pin region runs these cases under en-US — the culture its
+        // process sets (Culture.cs 84; ProcessSetupService.ApplyDefaults puts
+        // it on the current thread and on the default for new threads) — and
+        // so does this run: Main sets that culture before every run, so the
+        // harness and the script threads it starts see en-US, and the case
+        // mapping and the float text read it.
+        return RecordParseString2List(script, revision, yengine);
+    }
+
+    private static string RecordParseString2List(string script, string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID item = h.RezScript(script);
+        var tap = new EventTap(h, item);
+        if (!tap.PumpUntil(
+                () => tap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.Said.Contains("ps2l done"), Cap))
+            throw new InvalidOperationException("the parse cases did not finish state_entry: " + h.Diagnose(item));
+        if (h.RunStateOf(item) != "Waiting")
+            throw new InvalidOperationException("the parse script is " + h.RunStateOf(item));
+
+        // The engine said one count line per case, its elem lines between, and
+        // the sentinel last. Anything else stops the run.
+        (int Channel, string Message)[] said = h.SaidOn.ToArray();
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        int cursor = 0;
+        foreach (IwCase c in ParseString2ListCases)
+        {
+            int index = Next(said, ref cursor);
+            string[] head = Part(said[index].Message, 4);
+            if (said[index].Channel != 0 || head[0] != "case" || head[1] != c.N.ToString(CultureInfo.InvariantCulture)
+                || head[2] != "count" || !int.TryParse(head[3], out int count) || count < 0)
+                throw new InvalidOperationException($"case {c.N} has no count line: '{said[index].Message}'");
+            Line(sb, $"case {c.N} {c.Name}");
+            Line(sb, $"case {c.N} in src {HexOrDash(c.Src)} seps {Items(c.Seps)} spacers {Items(c.Spacers)} args {Items(c.Args)}");
+            Line(sb, $"case {c.N} out {count}");
+            for (int e = 0; e < count; e++)
+            {
+                int at = Next(said, ref cursor);
+                string[] fields = Part(said[at].Message, 5);
+                if (said[at].Channel != 0 || fields[0] != "elem" || fields[1] != c.N.ToString(CultureInfo.InvariantCulture)
+                    || fields[2] != e.ToString(CultureInfo.InvariantCulture)
+                    || fields[3].Length != 1 || fields[3][0] < '0' || fields[3][0] > '6')
+                    throw new InvalidOperationException(
+                        $"case {c.N} elem {e} is not an elem line: '{said[at].Message}'");
+                Line(sb, $"case {c.N} elem {e} {fields[3]} {HexOrDash(fields[4])}");
+            }
+        }
+        int last = Next(said, ref cursor);
+        if (said[last].Channel != 0 || said[last].Message != "ps2l done" || cursor != said.Length)
+            throw new InvalidOperationException(
+                $"the run ends with '{said[last].Message}' and {said.Length - cursor} lines left, not the sentinel");
+        return sb.ToString();
+    }
+
+    /// <summary>The index of the next said line, and the cursor past it.</summary>
+    private static int Next((int Channel, string Message)[] said, ref int cursor)
+    {
+        if (cursor >= said.Length)
+            throw new InvalidOperationException("the script stopped saying lines early");
+        return cursor++;
+    }
+
+    /// <summary>Split into at most <paramref name="parts"/> pieces; the last keeps the rest.</summary>
+    private static string[] Part(string message, int parts)
+    {
+        var outp = new string[parts];
+        int index = 0;
+        int start = 0;
+        while (index < parts - 1)
+        {
+            int at = message.IndexOf(' ', start);
+            if (at < 0)
+                break;
+            outp[index++] = message.Substring(start, at - start);
+            start = at + 1;
+        }
+        outp[parts - 1] = message.Substring(start);
+        return outp;
+    }
+
+    private static string HexOrDash(string text) => text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(text));
+
+    /// <summary>
+    /// The fixture tokens: <c>i&lt;decimal&gt;</c>, <c>s&lt;hex UTF-8&gt;</c>,
+    /// <c>f&lt;8 hex digits of the f32 bits&gt;</c> and
+    /// <c>v&lt;three 8-digit bit groups&gt;</c>.
+    /// </summary>
+    private static string Items(IwItem[] items)
+        => items.Length == 0
+            ? "-"
+            : string.Join(",", items.Select(i => i.Kind switch
+            {
+                "int" => "i" + i.Number.ToString(CultureInfo.InvariantCulture),
+                "float" or "float-expr" => "f" + Bits(i.Components[0]),
+                "vector" => "v" + string.Concat(i.Components.Select(Bits)),
+                _ => "s" + (i.Text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(i.Text))),
+            }));
+
+    private static string Bits(float value)
+        => BitConverter.SingleToUInt32Bits(value).ToString("x8", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// One LSL script that calls <c>iwParseString2List</c> once per case and
+    /// says the result: the count, then every element's entry type and its
+    /// <c>llList2String</c> text. The script is generated from the case data,
+    /// so the recorded <c>in</c> lines are exactly what the engine was passed.
+    /// </summary>
+    private static string BuildParseString2ListScript()
+    {
+        var sb = new StringBuilder();
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        sb.Append("        list r;\n        integer i;\n");
+        foreach (IwCase c in ParseString2ListCases)
+        {
+            sb.Append("        r = iwParseString2List(")
+              .Append(LslString(c.Src)).Append(", ")
+              .Append(LslList(c.Seps)).Append(", ")
+              .Append(LslList(c.Spacers)).Append(", ")
+              .Append(LslList(c.Args)).Append(");\n");
+            sb.Append("        llSay(0, \"case ").Append(c.N.ToString(CultureInfo.InvariantCulture))
+              .Append(" count \" + (string)llGetListLength(r));\n");
+            sb.Append("        for (i = 0; i < llGetListLength(r); i++)\n        {\n");
+            sb.Append("            llSay(0, \"elem ").Append(c.N.ToString(CultureInfo.InvariantCulture))
+              .Append(" \" + (string)i + \" \" + (string)llGetListEntryType(r, i) + \" \" + llList2String(r, i));\n");
+            sb.Append("        }\n");
+        }
+        sb.Append("        llSay(0, \"ps2l done\");\n");
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+
+    /// <summary>An LSL string literal. Only the quote and the backslash are escaped; every other character, U+200B included, is written as it is.</summary>
+    private static string LslString(string s)
+    {
+        var sb = new StringBuilder("\"");
+        foreach (char c in s)
+        {
+            if (c == '"' || c == '\\')
+                sb.Append('\\');
+            sb.Append(c);
+        }
+        return sb.Append('"').ToString();
+    }
+
+    private static string LslList(IwItem[] items)
+        => items.Length == 0
+            ? "[]"
+            : "[" + string.Join(", ", items.Select(LslItem)) + "]";
+
+    /// <summary>
+    /// One item as an LSL literal: a string, an integer, a float in the
+    /// round-trip form the grammar's FLOAT_LITERAL takes, a vector in the
+    /// grammar's vecLiteral form, or the expression that makes a float at run
+    /// time (the grammar's cast).
+    /// </summary>
+    private static string LslItem(IwItem i) => i.Kind switch
+    {
+        "int" => i.Number.ToString(CultureInfo.InvariantCulture),
+        "float" => LslFloat(i.Components[0]),
+        "float-expr" => i.Text,
+        "vector" => "<" + string.Join(", ", i.Components.Select(LslFloat)) + ">",
+        _ => LslString(i.Text),
+    };
+
+    /// <summary>
+    /// A float literal that parses back to the same f32. The round-trip form
+    /// of 1e10 is "1E+10", which the grammar's EXPONENT rule takes.
+    /// </summary>
+    private static string LslFloat(float value)
+        => value.ToString("R", CultureInfo.InvariantCulture);
+
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
@@ -1675,6 +2266,34 @@ internal static class Program
         var handles = exe.GetType().GetField("m_TimerHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(exe);
         return ((System.Collections.ICollection)handles).Count;
+    }
+
+    /// <summary>The min-delay wakes the scheduler has armed, one per script at most (TrackMinDelayWake).</summary>
+    private static int MinDelayWakes(PhloxExecutionScheduler exe)
+    {
+        var handles = exe.GetType().GetField("m_MinDelayHandles", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(exe);
+        return ((System.Collections.ICollection)handles).Count;
+    }
+
+    /// <summary>
+    /// Waits for the engine's per-prim delivery lanes to empty. The object events
+    /// the scene raises (a grab, a changed event) reach the scheduler through a
+    /// thread pool work item per prim (PhloxEngine.PostObjectEvent), counted in
+    /// ObjectPostsInFlight - the seam the engine exposes so a test does not read
+    /// a queue while a post is still on its way. A pump that ran a handler before
+    /// the lane had posted it would run it before the tap wrapped its Completed,
+    /// so every stimulus is followed by this wait.
+    /// </summary>
+    private static void LanesDrained(PhloxEngine engine)
+    {
+        var until = DateTime.UtcNow + Cap;
+        while (engine.ObjectPostsInFlight > 0)
+        {
+            if (DateTime.UtcNow >= until)
+                throw new InvalidOperationException("script oracle min-delay run: an object event is still in flight after the wait");
+            Thread.Sleep(1);
+        }
     }
 
     private static int ResetSleeps(SchedulerHarness h, UUID item) => h.ApiFor(item).ResetSleepCount;
@@ -1728,6 +2347,7 @@ internal sealed class EventTap
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
     private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
+    private readonly List<int> m_changedMasks = new();
 
     public EventTap(SchedulerHarness h, UUID item)
     {
@@ -1765,6 +2385,13 @@ internal sealed class EventTap
     public IEnumerable<string> Log
     {
         get { lock (m_done) return m_done.Select(d => d.Type + (d.Ran ? " ran" : " dropped")).ToArray(); }
+    }
+
+    /// <summary>The masks of the changed events the tap saw, in post order — each
+    /// read from the posted event's own argument, not from the recorder.</summary>
+    public List<int> ChangedMasks
+    {
+        get { lock (m_changedMasks) return m_changedMasks.ToList(); }
     }
 
     public bool Finished(SupportedEventList.Events type)
@@ -1816,6 +2443,11 @@ internal sealed class EventTap
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
                 if (item != m_item || !m_seen.Add(evt)) continue;
+                if (evt.EventType == SupportedEventList.Events.CHANGED && evt.Args is { Length: > 0 })
+                {
+                    int mask = Convert.ToInt32(evt.Args[0], CultureInfo.InvariantCulture);
+                    lock (m_changedMasks) m_changedMasks.Add(mask);
+                }
                 Action earlier = evt.Completed;
                 evt.Completed = () =>
                 {

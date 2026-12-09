@@ -1,0 +1,14 @@
+# The conformance scripts of P4.28a1 and P4.28a2, secondlife/slua at
+# a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
+# tests/conformance/<name>, read unedited from the tree the build stages under
+# OUT_DIR. The expected result of each is the string OK, which
+# tests/SLConformance.test.cpp requires of the bare VM at that pin. The first
+# four are the P4.28a1 cases; the last four are the P4.28a2 cases.
+d18ca0312bb19ba7a96257c92eedc47dc7cd72f5a6a61f6d98b104b74603424f  uuid_table_keys.lua
+720cde1e2254601d8233d1d3ab0e557659eb4dbfeb69b4459415c5e2707419d9  uuid.lua
+9350fb4354fa87c9fc399004fc3876186af61fe0ae073cf764a59c54ef3a426e  quaternion.lua
+e47eb9f1efd847c2f5c61732c54871c268401946e95f749edcbf23ca09162eab  slfunctions.lua
+aee5be447cc267366ffac03a5602d27ca0f285eb9f3e0d46f11004982f512aa5  integer_bitwise.lua
+4bc77a2e48959fefcabff1d9eaf90afac5a737a34e2ecc6d4c20798773b2b43c  bit32_s32.lua
+ce66829a191845d5c60109d512c1b5e991d37ad6b56e5ef78e1c03eefc5045d1  llbase64.lua
+7a9ab565280fadb9634cb6b61f8f971703a069d22c5e6014beaecab75ede991d  llcompat.lua
