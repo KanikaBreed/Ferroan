@@ -39,9 +39,11 @@
 //! requires the version this build expects. A write is a `REPLACE` of every
 //! column of the row, so storing a folder or an item that is already there
 //! replaces the whole row and then adds one to the parent folder's version. A
-//! read is `select *` with one term per field-list entry, in the order the
-//! caller named them, and has no `ORDER BY`: the rows come back in whatever
-//! order the engine returns.
+//! read projects the table's columns in the table's order, the measured ones
+//! under a `CASE WHEN` that answers NULL once the row's own text passes the
+//! bound so a refused row's cells are never copied, with one term per
+//! field-list entry, in the order the caller named them, and has no
+//! `ORDER BY`: the rows come back in whatever order the engine returns.
 //!
 //! `SQLiteXInventoryData` ignores the realm it is given and names
 //! `inventoryfolders` and `inventoryitems` itself, so there is nothing here to
