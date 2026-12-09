@@ -18,7 +18,8 @@
 //    GetBodyMass 2520-2523, ApplyForce 2800-2808, CombineMaterials and
 //    PartMaterial 1447-1458 and 1564-1580, CreateCompoundShape 1792-1831,
 //    SetBodyMass 2405-2425, ResolveChildUserData 2273-2284,
-//    SetBodyPartMaterial 2661-2690, SetShapeDensity 2721-2745)
+//    SetBodyPartMaterial 2661-2690, SetShapeDensity 2721-2745,
+//    SetBodyGravityFactor 2782-2795)
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
 //   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
@@ -26,11 +27,15 @@
 //    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf
 //    and LinksetMass 1320-1352, WakeBody 1370-1374, Friction, Restitution
 //    and SetContactMaterial 1382-1432, ScriptGravityFactor 1813-1820,
-//    link 1993-1996, JoltShapeDensity and RebuildCompoundNow 2061-2131)
+//    link 1993-1996, JoltShapeDensity and RebuildCompoundNow 2061-2131,
+//    the Density setter 1292-1309, ApplyMass 1356-1365, WakeWhatRestsOn and
+//    WakeAfterSupportMoved 1126-1140, SetMaterial 1402-1410, the GravModifier
+//    setter and ApplyScriptGravity 1433-1447 and 1802-1808)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
 //    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445,
+//    SupportWakeMargin and WakePrimsAround 3434-3465,
 //    SetTerrain 3552-3615 and SetWaterLevel 3691-3695)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
@@ -147,6 +152,9 @@ use oxijolt_sys::{
     JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
     JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
+
+use crate::jolt_config::BasicForces;
+use crate::materials::PrimSet;
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
 ///
@@ -424,8 +432,8 @@ const TERRAIN_FRICTION: f32 = 0.4;
 const TERRAIN_RESTITUTION: f32 = 0.05;
 const BOX_FRICTION: f32 = 0.6;
 const BOX_RESTITUTION: f32 = 0.5;
-/// `JoltPrim.MaxFriction` (`JoltPrim.cs` 75).
-const PRIM_MAX_FRICTION: f32 = 255.0;
+/// `JoltPrim.MaxFriction` (`JoltPrim.cs` 75), via [`crate::materials`].
+const PRIM_MAX_FRICTION: f32 = crate::materials::MAX_FRICTION;
 /// `JoltPrim.JoltShapeDensity`: Jolt's default convex shape density, which a
 /// welded linkset's part densities are relative to (`JoltPrim.cs` 2061).
 const JOLT_SHAPE_DENSITY: f32 = 1000.0;
@@ -435,12 +443,14 @@ const MAX_LINEAR_SPEED: f32 = 500.0;
 const DENSITY_SCALE: f32 = 0.01;
 const SIM_DENSITY: f32 = 1000.0;
 const MIN_DYNAMIC_MASS: f32 = 1.0e-3;
-/// `JoltPrim.MinDensity` and `MaxDensity` (`JoltPrim.cs` 78–79).
-const PRIM_MIN_DENSITY: f32 = 1.0;
-const PRIM_MAX_DENSITY: f32 = 22587.0;
-/// `JoltPrim.MinGravityModifier` and `MaxGravityModifier` (`JoltPrim.cs` 76–77).
-const PRIM_MIN_GRAVITY_MODIFIER: f32 = -1.0;
-const PRIM_MAX_GRAVITY_MODIFIER: f32 = 28.0;
+/// `JoltPrim.MinDensity` and `MaxDensity` (`JoltPrim.cs` 78–79), via
+/// [`crate::materials`].
+const PRIM_MIN_DENSITY: f32 = crate::materials::MIN_DENSITY;
+const PRIM_MAX_DENSITY: f32 = crate::materials::MAX_DENSITY;
+/// `JoltPrim.MinGravityModifier` and `MaxGravityModifier` (`JoltPrim.cs`
+/// 76–77), via [`crate::materials`].
+const PRIM_MIN_GRAVITY_MODIFIER: f32 = crate::materials::MIN_GRAVITY_MODIFIER;
+const PRIM_MAX_GRAVITY_MODIFIER: f32 = crate::materials::MAX_GRAVITY_MODIFIER;
 /// `BodyDesc.Default.Density` (`IPhysicsBackend.cs` 299).
 const BODY_DEFAULT_DENSITY: f32 = 1000.0;
 /// The density an own-mass reading takes for a part the region scene holds
@@ -514,6 +524,10 @@ pub(crate) struct SceneSettings {
     /// `[Jolt] TwoSidedMeshCollision`: a triangle mesh adds each triangle's
     /// reverse (`JoltPhysicsBackend.cs` 1775–1777, `JoltConfig.cs` 439).
     pub(crate) two_sided_meshes: bool,
+    /// `[Jolt] BasicForcesBehaviour` (`JoltConfig.cs` 814–818), which
+    /// `JoltPrim.MaterialTableFor` (`JoltPrim.cs` 113–114) selects the
+    /// preset table with. InWorldz is the default.
+    pub(crate) basic_forces: BasicForces,
 }
 
 impl SceneSettings {
@@ -523,6 +537,7 @@ impl SceneSettings {
         gravity_z: GRAVITY_Z,
         max_bodies: REGION_MAX_BODIES,
         two_sided_meshes: false,
+        basic_forces: BasicForces::InWorldz,
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -540,6 +555,7 @@ impl SceneSettings {
             gravity_z,
             max_bodies,
             two_sided_meshes: false,
+            basic_forces: BasicForces::InWorldz,
         })
     }
 
@@ -547,6 +563,14 @@ impl SceneSettings {
     pub(crate) fn with_two_sided_meshes(self, two_sided_meshes: bool) -> Self {
         Self {
             two_sided_meshes,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] BasicForcesBehaviour` as given.
+    pub(crate) fn with_basic_forces(self, basic_forces: BasicForces) -> Self {
+        Self {
+            basic_forces,
             ..self
         }
     }
@@ -640,6 +664,56 @@ struct HeldPrim {
     weld: Option<WeldPart>,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
+    /// The actor's stored material and gravity fields, which the live setters
+    /// read and write (`JoltPrim.cs` 1292–1309, 1382–1400 and 1436–1447).
+    actor: ActorFields,
+    /// Where the part sits, which `WakeWhatRestsOn` queries around
+    /// (`JoltPrim.cs` 1129–1137). Only a non-physical part reads it, and such
+    /// a part never steps here, so the placed pose stays the live one.
+    place: PlacedBox,
+}
+
+/// The `JoltPrim` fields a live setter stores and re-reads: the actor's
+/// managed state beside the body (`JoltPrim.cs` 66–73, 1292–1309,
+/// 1382–1400 and 1436–1447).
+#[derive(Clone, Copy, Debug)]
+struct ActorFields {
+    /// `_friction`: the part's value the create stored, wood by default.
+    friction: f32,
+    /// `_restitution`.
+    restitution: f32,
+    /// `_simDensity`, in simulator units. `0` is "never set": the getter then
+    /// reads `BodyDesc.Default.Density` (`JoltPrim.cs` 1294). A refused
+    /// non-finite set leaves it (`JoltPrim.cs` 1297).
+    sim_density: f32,
+    /// `_gravityModifier`, 1 until a set changes it.
+    gravity_modifier: f32,
+    /// `_buoyancy`, 0 until a set changes it.
+    buoyancy: f32,
+}
+
+impl ActorFields {
+    /// `PhysicalDensity` (`JoltPrim.cs` 1311): the stored density times the
+    /// scale, or `BodyDesc.Default.Density` when none is stored.
+    fn physical_density(&self) -> f32 {
+        if self.sim_density > 0.0 {
+            self.sim_density * DENSITY_SCALE
+        } else {
+            BODY_DEFAULT_DENSITY
+        }
+    }
+}
+
+/// Where a part sits, the box `WakeWhatRestsOn` grows and queries
+/// (`JoltPrim.cs` 1129–1137, `JoltScene.cs` 3440–3465).
+#[derive(Clone, Copy, Debug)]
+struct PlacedBox {
+    /// `_position`.
+    center: [f32; 3],
+    /// `_size * 0.5`.
+    half: [f32; 3],
+    /// `_orientation`.
+    rotation: [f32; 4],
 }
 
 /// A welded child: its own shape, which the root's compound also holds,
@@ -650,6 +724,10 @@ struct WeldedChild {
     local: u32,
     shape: *mut JPH_Shape,
     part: WeldPart,
+    /// The child actor's stored fields (`JoltPrim` of the child), which its
+    /// own setters read and write.
+    actor: ActorFields,
+    place: PlacedBox,
     offset: [f32; 3],
     relative: [f32; 4],
 }
@@ -957,6 +1035,57 @@ pub struct SceneBodyState {
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
     pub rotation: [f32; 4],
+}
+
+/// One placed part's state for the recording replay, read beside the body
+/// the part's actor names. See [`RegionScene::prim_read`].
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PrimRead {
+    /// `IsBodyAwake` of that body.
+    pub active: bool,
+    /// The mass the backend holds (`JoltBodyRecord.Mass`'s counterpart).
+    /// `None` for a welded child, which has no body record of its own.
+    pub mass: Option<f32>,
+    /// The gravity factor the body last reads.
+    pub gravity_factor: f32,
+    /// The stored `_friction` and `_restitution`.
+    pub friction: f32,
+    pub restitution: f32,
+    /// The stored `_simDensity` and `_gravityModifier`.
+    pub sim_density: f32,
+    pub gravity_modifier: f32,
+    /// The stored `_buoyancy`.
+    pub buoyancy: f32,
+    /// The part's entry in the root's part-material table, for a welded
+    /// linkset's part; `None` for a lone body, whose material is the body's.
+    pub part: Option<(f32, f32)>,
+}
+
+/// What a placed prim's cook produced, the test read-out
+/// [`RegionScene::prim_cook`] returns: the Rust-side mirror of the
+/// recorder's reads off the live part — `GetShapeVolume` and `GetBodyMass`
+/// (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) and `JoltPrim.ShapeKind`
+/// and `HullCount` (`JoltPrim.cs` 178, 264–267). The kind is the joltc
+/// shape subtype: `hull(mesher)` is the one convex hull,
+/// `JPH_ShapeSubType_ConvexHull`, and the cells compound is a compound
+/// subtype whose count `hulls` carries.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PrimCook {
+    /// The cooked shape's volume, `JPH_Shape_GetVolume`.
+    pub volume: f32,
+    /// The mass the dynamic body was created with; the zero a static or
+    /// kinematic part was created with.
+    pub mass: f32,
+    /// The joltc subtype of the part's own cooked shape
+    /// (`JPH_Shape_GetSubType`), what Ferroan actually built.
+    pub sub_type: oxijolt_sys::JPH_ShapeSubType,
+    /// How many convex hulls the shape is made of, `HullCount`'s law
+    /// (`JoltPrim.cs` 264–267): the compound's sub-shape count for a
+    /// compound, else one — `_hullCount`'s initial value, which every
+    /// non-cells, non-hull-list cook leaves.
+    pub hulls: u32,
 }
 
 /// One part of the region scene as its `JoltPrim` reads it (`JoltPrim.cs`
@@ -1303,6 +1432,18 @@ impl ContactLaw {
             .unwrap_or(fallback)
     }
 
+    /// The compound's entry for one child user data, by local id: the
+    /// recording replay's counterpart of reading `JoltBodyRecord.PartFriction`
+    /// at the child's index (`JoltPhysicsBackend.cs` 5507–5508). `None` when
+    /// the body is not welded or does not hold the id.
+    #[cfg(test)]
+    fn part_entry(&self, body: JPH_BodyID, local: u32) -> Option<(f32, f32)> {
+        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
+        let found = parts.get(&body)?;
+        let index = found.users.iter().position(|user| *user == local)?;
+        found.materials.get(index).copied()
+    }
+
     fn set_step_seconds(&self, seconds: f32) {
         self.step_seconds
             .store(seconds.to_bits(), Ordering::Release);
@@ -1629,6 +1770,15 @@ pub(crate) struct RegionScene {
     /// Each welded child's root, by the child's local id. One entry per
     /// child in a root's `children`.
     linked_to: std::collections::BTreeMap<u32, u32>,
+    /// Roots a live setter marked dirty (`MarkLinksetDirty`, `JoltScene.cs`
+    /// 2743–2746), in mark order. [`Self::advance`] drains them
+    /// (`DrainDirtyLinksets`, 2768–2783) before it activates pending bodies.
+    dirty_roots: Vec<u32>,
+    /// The same roots for the O(1) duplicate check, as C#'s
+    /// `HashSet<JoltPrim>` gives `MarkLinksetDirty`: a linear scan of the
+    /// order-keeping vector would make one density batch over distinct roots
+    /// quadratic on the physics thread. Drained with `dirty_roots`.
+    dirty_seen: std::collections::BTreeSet<u32>,
     /// The roots a link or a delink marked since the last
     /// [`Self::drain_dirty_links`], in the order each was first marked.
     dirty_links: Vec<DirtyLink>,
@@ -1678,6 +1828,8 @@ impl RegionScene {
             active_ids: Vec::new(),
             prims: std::collections::BTreeMap::new(),
             linked_to: std::collections::BTreeMap::new(),
+            dirty_roots: Vec::new(),
+            dirty_seen: std::collections::BTreeSet::new(),
             dirty_links: Vec::new(),
             slots: HandleSlots::default(),
             settings,
@@ -1924,11 +2076,26 @@ impl RegionScene {
         dt: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
+        self.drain_dirty_linksets();
         self.activate_more();
         for _ in 0..steps {
             self.update(dt, collision_steps)?;
         }
         Ok(())
+    }
+
+    /// `DrainDirtyLinksets` (`JoltScene.cs` 2768–2783): rebuild each root a
+    /// live setter marked, in mark order, at the top of the simulate and
+    /// before the pending activations. A root that left the scene is dropped.
+    fn drain_dirty_linksets(&mut self) {
+        if self.dirty_roots.is_empty() {
+            return;
+        }
+        let roots = std::mem::take(&mut self.dirty_roots);
+        self.dirty_seen.clear();
+        for root in roots {
+            self.rebuild(root, &[]);
+        }
     }
 
     fn update(&mut self, delta_time: f32, collision_steps: i32) -> Result<(), NativeError> {
@@ -2381,6 +2548,27 @@ impl RegionScene {
         Ok(())
     }
 
+    /// Refuses a material-setter batch past the scene's box slots before any
+    /// setter runs. Every entry of the batch APIs does native work — a
+    /// non-physical part's entry runs the `WakeWhatRestsOn` collide query
+    /// (`JoltScene.cs` 3439–3465) — and a batch larger than the table could
+    /// never have all of its entries find their prim, so the scene's own
+    /// capacity is the admission bound. `physics.material-batch`.
+    pub(crate) fn admit_batch(&self, entries: usize) -> Result<(), NativeError> {
+        let slots = self.settings.box_slots();
+        if entries > slots as usize {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_MATERIAL_BATCH,
+                ferroan_diag::Kind::Hard,
+                u64::from(slots),
+                entries as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        Ok(())
+    }
+
     /// Remove the restored prims in `remove`, then place each of `place`.
     /// A local already placed is replaced. A prim with a non-finite pose or
     /// size is skipped. Placement stops at the first prim past
@@ -2463,8 +2651,12 @@ impl RegionScene {
     /// rebuild releases the compound and gives it a body of its own shape.
     pub(crate) fn drain_dirty_links(&mut self) {
         for entry in std::mem::take(&mut self.dirty_links) {
+            if self.dirty_seen.remove(&entry.root) {
+                self.dirty_roots.retain(|root| *root != entry.root);
+            }
             self.rebuild(entry.root, &entry.weld);
         }
+        self.drain_dirty_linksets();
     }
 
     /// `RebuildCompoundNow` for a root (`JoltPrim.cs` 2070–2131), then
@@ -2602,6 +2794,8 @@ impl RegionScene {
                 local,
                 shape: held.shape,
                 part,
+                actor: held.actor,
+                place: held.place,
                 offset,
                 relative,
             });
@@ -2850,6 +3044,39 @@ impl RegionScene {
         };
         let gravity_z = self.settings.gravity_z;
         let (friction, restitution) = prim.material();
+        // The actor's stored fields, as `AddToPhysics` hands them
+        // (`SceneObjectPart.cs` 5070–5076): the setters clamp a finite value
+        // and refuse a non-finite one, leaving the start (`JoltPrim.cs`
+        // 1297, 1441). A density the create never stored reads as `0`, the
+        // getter's "use `BodyDesc.Default.Density`" (`JoltPrim.cs` 1294).
+        let actor = ActorFields {
+            friction,
+            restitution,
+            sim_density: match prim.dynamics {
+                Some(dynamics) if dynamics.density.is_finite() => {
+                    dynamics.density.clamp(PRIM_MIN_DENSITY, PRIM_MAX_DENSITY)
+                }
+                Some(_) => 0.0,
+                None => SIM_DENSITY,
+            },
+            gravity_modifier: match prim.dynamics {
+                Some(dynamics) if dynamics.gravity_modifier.is_finite() => dynamics
+                    .gravity_modifier
+                    .clamp(PRIM_MIN_GRAVITY_MODIFIER, PRIM_MAX_GRAVITY_MODIFIER),
+                _ => 1.0,
+            },
+            buoyancy: match prim.dynamics {
+                Some(dynamics) if dynamics.buoyancy.is_finite() => dynamics.buoyancy,
+                _ => 0.0,
+            },
+        };
+        // The box `WakeWhatRestsOn` would query around this part: the prim's
+        // own size and orientation, not the body's axis-corrected one.
+        let place = PlacedBox {
+            center: prim.position,
+            half: [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
+            rotation: prim.rotation,
+        };
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the cooked shape and the body id go into `prims` once
@@ -2967,6 +3194,8 @@ impl RegionScene {
                             pending: prim.dynamics.is_some(),
                             weld,
                             link_root: prim.link_root,
+                            actor,
+                            place,
                         },
                     );
                     id
@@ -3003,32 +3232,350 @@ impl RegionScene {
         friction: f32,
         restitution: f32,
     ) -> bool {
+        // The frame's path hands the part's stored pair, and the part's own
+        // setters refuse what the actor's would (`SceneObjectPart.cs`
+        // 2024–2065), so a non-finite value here keeps the create's wood,
+        // the part's default (`SceneObjectPart.cs` 410–411).
         let (friction, restitution) = actor_material(friction, restitution);
-        let Some(law) = self.sink.law() else {
-            return false;
+        self.set_contact_material(local, friction, restitution)
+            .found()
+    }
+
+    /// `JoltPrim.Friction` (`JoltPrim.cs` 1382–1390) on a placed part: a
+    /// non-finite value is refused and the stored one stays, a finite one
+    /// clamps to 0..=255, and the set runs through
+    /// [`Self::set_contact_material`] with the stored restitution. A part
+    /// that is not placed refuses nothing, because no setter ran on it.
+    pub(crate) fn set_prim_friction(&mut self, local: u32, value: f32) -> PrimSet {
+        let Some(stored) = self.stored_actor(local) else {
+            return PrimSet::Missing;
         };
+        let Some(friction) = crate::materials::friction_set(value) else {
+            self.note(format!(
+                "Friction refused user={local:X} value={:08X}",
+                value.to_bits()
+            ));
+            return PrimSet::Rejected;
+        };
+        self.set_contact_material(local, friction, stored.restitution)
+    }
+
+    /// `JoltPrim.Restitution` (`JoltPrim.cs` 1392–1400) on a placed part: a
+    /// non-finite value is refused and the stored one stays, a finite one
+    /// clamps to 0..=1, and the set runs through
+    /// [`Self::set_contact_material`] with the stored friction.
+    pub(crate) fn set_prim_restitution(&mut self, local: u32, value: f32) -> PrimSet {
+        let Some(stored) = self.stored_actor(local) else {
+            return PrimSet::Missing;
+        };
+        let Some(restitution) = crate::materials::restitution_set(value) else {
+            self.note(format!(
+                "Restitution refused user={local:X} value={:08X}",
+                value.to_bits()
+            ));
+            return PrimSet::Rejected;
+        };
+        self.set_contact_material(local, stored.friction, restitution)
+    }
+
+    /// `JoltPrim.SetMaterial` (`JoltPrim.cs` 1402–1410) on a placed part:
+    /// the behaviour's table row for `PRIM_MATERIAL`, which
+    /// [`crate::materials::preset_material`] selects. An index outside the
+    /// table is ignored and changes nothing. The row runs through
+    /// [`Self::set_contact_material`], so an equal row wakes nothing.
+    pub(crate) fn set_prim_preset(&mut self, local: u32, material: i32) -> PrimSet {
+        // Placement first, as in the other three setters: an entry that names
+        // no placed part is `Missing` whatever the index is, and the batch
+        // counts must not claim a part that does not exist.
+        if self.stored_actor(local).is_none() {
+            return PrimSet::Missing;
+        }
+        let Some((friction, restitution)) =
+            crate::materials::preset_material(self.settings.basic_forces, material)
+        else {
+            self.note(format!(
+                "SetMaterial ignored user={local:X} material={material}"
+            ));
+            return PrimSet::Ignored;
+        };
+        self.set_contact_material(local, friction, restitution)
+    }
+
+    /// `[Jolt] BasicForcesBehaviour`, the table `SetMaterial` reads. The C#
+    /// scene reads its config field on every call (`MaterialTableFor`,
+    /// `JoltPrim.cs` 113–114 and 1407), so the scene takes a new behaviour
+    /// between calls; the materials recording switches it to replay both
+    /// tables on one run.
+    pub(crate) fn set_basic_forces(&mut self, behaviour: BasicForces) {
+        self.settings.basic_forces = behaviour;
+    }
+
+    /// `JoltPrim.Density` (`JoltPrim.cs` 1292–1309) on a placed part: a
+    /// non-finite value is refused and the stored one stays, a finite one
+    /// clamps to 1..=22587, and an unchanged one runs nothing. A child or a
+    /// compound root marks its root dirty, which [`Self::advance`] rebuilds
+    /// (`MarkLinksetDirty`, `JoltScene.cs` 2743–2746 and 2768–2783); any
+    /// other body takes the new mass now (`ApplyMass`, 1356–1365, through
+    /// `SetBodyDensity`, `JoltPhysicsBackend.cs` 2594–2617) and wakes. A
+    /// non-physical part stores the value and writes nothing.
+    pub(crate) fn set_prim_density(&mut self, local: u32, value: f32) -> PrimSet {
+        let Some(stored) = self.stored_actor(local) else {
+            return PrimSet::Missing;
+        };
+        let Some(clamped) = crate::materials::density_set(value) else {
+            self.note(format!(
+                "Density refused user={local:X} value={:08X}",
+                value.to_bits()
+            ));
+            return PrimSet::Rejected;
+        };
+        if stored.sim_density == clamped {
+            return PrimSet::Unchanged;
+        }
+        // The root a weld marks: the part's own when it is a child, and the
+        // part itself when it is a compound root (`JoltPrim.cs` 1303–1305).
+        let dirty_root = match self.prims.get(&local) {
+            Some(held) if !held.children.is_empty() => Some(local),
+            Some(_) => None,
+            None => self.linked_to.get(&local).copied(),
+        };
+        // `_simDensity` on the part's actor, and the derived `PhysicalDensity`
+        // the rebuild and the mass read (`JoltPrim.cs` 1311).
+        let physical = clamped * DENSITY_SCALE;
+        if let Some(held) = self.prims.get_mut(&local) {
+            held.actor.sim_density = clamped;
+            if let Some(part) = held.weld.as_mut() {
+                part.density = physical;
+            }
+        } else if let Some(root) = self.linked_to.get(&local).copied()
+            && let Some(held) = self.prims.get_mut(&root)
+            && let Some(child) = held.children.iter_mut().find(|c| c.local == local)
+        {
+            child.actor.sim_density = clamped;
+            child.part.density = physical;
+        }
+        if let Some(root) = dirty_root {
+            // `MarkLinksetDirty`: the rebuild runs at the top of the next
+            // simulate, not here (`JoltScene.cs` 2796–2801). C#'s set makes
+            // the duplicate check O(1); `dirty_roots` keeps the mark order.
+            if self.dirty_seen.insert(root) {
+                self.dirty_roots.push(root);
+            }
+            self.note(format!("MarkLinksetDirty root={root:X} user={local:X}"));
+            return PrimSet::Applied;
+        }
+        // `ApplyMass` (1356–1365): a non-physical part writes nothing, and a
+        // lone physical body takes `SetLoneBodyMass` (1325–1331): its mass
+        // volume times the density when the cook gave one, else the shape's
+        // volume, at least `MIN_DYNAMIC_MASS`.
+        let Some(held) = self.prims.get(&local) else {
+            return PrimSet::Applied;
+        };
+        let Some(weld) = held.weld else {
+            return PrimSet::Applied;
+        };
+        let (id, pending, mass_volume) = (held.id, held.pending, weld.mass_volume);
+        let shape = held.shape;
+        let physical_density = held.actor.physical_density();
+        let mass = {
+            let _guard = system_lock();
+            // SAFETY:
+            // Ownership: the calls neither take nor free the body or the
+            // shape.
+            // Lifetime: `id` is a body an entry of `prims` holds and `shape`
+            // is the shape that entry owns; both live until `Drop` or the
+            // next replace.
+            // Threading: the physics thread holds `system_lock`, outside
+            // `Update2`.
+            // Bounds: the id is one this system issued, not an index, and
+            // the mass is finite and positive.
+            let volume = unsafe {
+                if mass_volume > 0.0 {
+                    mass_volume as f32
+                } else {
+                    JPH_Shape_GetVolume(shape)
+                }
+            };
+            let mass = (volume * physical_density).max(MIN_DYNAMIC_MASS);
+            // SAFETY: `write_body_mass` takes the body's write lock itself
+            // and the scene holds the system lock; the mass is finite and
+            // positive, as `SetBodyDensity`'s guard leaves it.
+            unsafe {
+                write_body_mass(self.system, id, shape, mass);
+                // `WakeBody` (1370–1374): the body, when it is not waiting
+                // for its first activation.
+                if !pending {
+                    JPH_BodyInterface_ActivateBody(self.bodies, id);
+                }
+            }
+            mass
+        };
+        if let Some(held) = self.prims.get_mut(&local) {
+            held.body_mass = mass;
+        }
+        self.note(format!(
+            "Density user={local:X} stored={:08X} mass={:08X}",
+            clamped.to_bits(),
+            mass.to_bits()
+        ));
+        PrimSet::Applied
+    }
+
+    /// `JoltPrim.GravModifier` (`JoltPrim.cs` 1436–1447) on a placed part: a
+    /// non-finite value is refused and the stored one stays, a finite one
+    /// clamps to −1..=28, and an unchanged one runs nothing. A child stores
+    /// the value and writes nothing, because the root's applies to the whole
+    /// linkset; a root or a lone body writes `ScriptGravityFactor` to its
+    /// body (`ApplyScriptGravity`, 1802–1808, `SetBodyGravityFactor`,
+    /// `JoltPhysicsBackend.cs` 2782–2795) and wakes. A non-physical part
+    /// stores the value and writes nothing.
+    pub(crate) fn set_prim_gravity_modifier(&mut self, local: u32, value: f32) -> PrimSet {
+        let Some(stored) = self.stored_actor(local) else {
+            return PrimSet::Missing;
+        };
+        let Some(clamped) = crate::materials::modifier_set(value) else {
+            self.note(format!(
+                "GravModifier refused user={local:X} value={:08X}",
+                value.to_bits()
+            ));
+            return PrimSet::Rejected;
+        };
+        if stored.gravity_modifier == clamped {
+            return PrimSet::Unchanged;
+        }
+        // `_gravityModifier` on the part's actor, and the derived factor the
+        // weld and a rebuild read (`JoltPrim.cs` 1813–1819).
+        let scale = crate::gravity::GravityScale {
+            max_linear: MAX_LINEAR_SPEED,
+            step_rate: MAX_PHYSICS_STEP_RATE,
+            gravity_length: self.settings.gravity_z.abs(),
+        };
+        let factor = crate::gravity::script_gravity_factor(stored.buoyancy, clamped, scale);
+        let linked = match self.prims.get_mut(&local) {
+            Some(held) => {
+                held.actor.gravity_modifier = clamped;
+                if let Some(part) = held.weld.as_mut() {
+                    part.gravity_factor = factor;
+                }
+                false
+            }
+            None => {
+                let Some(root) = self.linked_to.get(&local).copied() else {
+                    return PrimSet::Missing;
+                };
+                let Some(held) = self.prims.get_mut(&root) else {
+                    return PrimSet::Missing;
+                };
+                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                    return PrimSet::Missing;
+                };
+                child.actor.gravity_modifier = clamped;
+                child.part.gravity_factor =
+                    crate::gravity::script_gravity_factor(child.actor.buoyancy, clamped, scale);
+                true
+            }
+        };
+        self.note(format!(
+            "GravModifier user={local:X} stored={:08X} factor={:08X}",
+            clamped.to_bits(),
+            factor.to_bits()
+        ));
+        if linked {
+            // The root's applies to the linkset; the child's set writes
+            // nothing (`JoltPrim.cs` 1445–1446).
+            return PrimSet::Applied;
+        }
+        // `ApplyScriptGravity` (1802–1808): a non-physical part writes
+        // nothing. The scene holds no vehicles, so the vehicle clause has no
+        // input here.
+        let Some(held) = self.prims.get(&local) else {
+            return PrimSet::Applied;
+        };
+        if held.weld.is_none() {
+            return PrimSet::Applied;
+        }
+        let id = held.id;
+        let pending = held.pending;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls neither take nor free the body.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index, and the
+        // factor is finite and clamped.
+        unsafe {
+            JPH_BodyInterface_SetGravityFactor(self.bodies, id, factor);
+            // `WakeBody` (1370–1374): a changed gravity wakes the body, as
+            // ubODE's changeBuoyancy does.
+            if !pending {
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
+        PrimSet::Applied
+    }
+
+    /// `SetContactMaterial` (`JoltPrim.cs` 1412–1432) for a placed part: the
+    /// stored pair changes, the struck part's entry on its root's body takes
+    /// it (`SetBodyPartMaterial`, `JoltPhysicsBackend.cs` 2661–2690; a lone
+    /// body takes the material itself), the root wakes (`WakeBody`,
+    /// 1370–1374), and what rests on a non-physical part wakes too
+    /// (`WakeWhatRestsOn`, 1129–1137). An equal pair runs nothing, which is
+    /// the early return at 1413–1415. The scene holds no vehicles, so the
+    /// vehicle branch at 1420–1424 has no input, and selection is not modelled
+    /// in this scene, so `MayWake`'s selected clause (1376) has none either.
+    fn set_contact_material(&mut self, local: u32, friction: f32, restitution: f32) -> PrimSet {
+        // The stored pair, the root that holds the body, and whether the
+        // changed part is physical: a welded child always is.
+        let (current, root, changed_physical) = match self.prims.get(&local) {
+            Some(held) => (
+                (held.actor.friction, held.actor.restitution),
+                local,
+                held.weld.is_some(),
+            ),
+            None => {
+                let Some(root) = self.linked_to.get(&local).copied() else {
+                    return PrimSet::Missing;
+                };
+                let placed = self
+                    .prims
+                    .get(&root)
+                    .and_then(|held| held.children.iter().find(|c| c.local == local));
+                let Some(child) = placed else {
+                    return PrimSet::Missing;
+                };
+                ((child.actor.friction, child.actor.restitution), root, true)
+            }
+        };
+        if current == (friction, restitution) {
+            return PrimSet::Unchanged;
+        }
         // `_friction` and `_restitution` on the part's actor, which a later
         // rebuild reads (`JoltPrim.cs` 2122–2124).
-        let (id, pending) = if let Some(held) = self.prims.get_mut(&local) {
+        if let Some(held) = self.prims.get_mut(&local) {
+            held.actor.friction = friction;
+            held.actor.restitution = restitution;
             if let Some(part) = held.weld.as_mut() {
                 part.friction = friction;
                 part.restitution = restitution;
             }
-            (held.id, held.pending)
-        } else {
-            let Some(held) = self
-                .linked_to
-                .get(&local)
-                .and_then(|root| self.prims.get_mut(root))
-            else {
-                return false;
-            };
-            if let Some(child) = held.children.iter_mut().find(|child| child.local == local) {
-                child.part.friction = friction;
-                child.part.restitution = restitution;
-            }
-            (held.id, held.pending)
+        } else if let Some(held) = self
+            .linked_to
+            .get(&local)
+            .and_then(|root| self.prims.get_mut(root))
+            && let Some(child) = held.children.iter_mut().find(|child| child.local == local)
+        {
+            child.actor.friction = friction;
+            child.actor.restitution = restitution;
+            child.part.friction = friction;
+            child.part.restitution = restitution;
+        }
+        // The root's body, and the placed box a non-physical part wakes around.
+        let Some(held) = self.prims.get(&root) else {
+            return PrimSet::Applied;
         };
+        let (id, pending, root_physical, place) =
+            (held.id, held.pending, held.weld.is_some(), held.place);
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the calls neither take nor free the body.
@@ -3037,14 +3584,63 @@ impl RegionScene {
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
         // Bounds: the id is one this system issued, not an index.
         unsafe {
-            if !law.set_part_material(id, local, (friction, restitution)) {
+            if let Some(law) = self.sink.law()
+                && !law.set_part_material(id, local, (friction, restitution))
+            {
                 JPH_BodyInterface_SetFriction(self.bodies, id, friction);
                 JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
             }
-            if !pending
-                && JPH_BodyInterface_GetMotionType(self.bodies, id) == JPH_MotionType_Dynamic
-            {
+            // `WakeBody` (1370–1374): the root, when it is physical and not
+            // waiting for its first activation. `root_physical` is the
+            // placement-time weld flag, and it is this body's live dynamic
+            // state: the scene never changes a body's motion type after
+            // placement — `rebuild` requires the weld and makes the body
+            // dynamic again, and holds and position sets live on the step
+            // owner's world, a separate native system — so `MayWake`'s
+            // selected clause (1376) has no input here.
+            if root_physical && !pending {
                 JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+            // `WakeWhatRestsOn` (1129–1137): only a non-physical part's new
+            // surface is something else rests on. The query stops at the
+            // scene's body table, which bounds the distinct dynamic bodies it
+            // can return; the part's own body is static, so the layer filter
+            // already leaves it out.
+            if !changed_physical {
+                let limit = self.settings.max_bodies as usize;
+                let found = overlap_dynamic_bodies(
+                    self.system,
+                    place.center,
+                    place.half,
+                    place.rotation,
+                    id,
+                    false,
+                    limit,
+                );
+                for body in found {
+                    // SAFETY: the no-lock interface belongs to this idle
+                    // system; the query above pinned no state the read needs.
+                    let owner = JPH_BodyInterface_GetUserData(self.bodies, body);
+                    let Some(found_local) = u32::try_from(owner).ok() else {
+                        continue;
+                    };
+                    if found_local == local {
+                        continue;
+                    }
+                    // `WakeAfterSupportMoved` (1140): the found prim's root,
+                    // when it is physical and not pending.
+                    let wake_root = self
+                        .linked_to
+                        .get(&found_local)
+                        .copied()
+                        .unwrap_or(found_local);
+                    let Some(held) = self.prims.get(&wake_root) else {
+                        continue;
+                    };
+                    if held.weld.is_some() && !held.pending {
+                        JPH_BodyInterface_ActivateBody(self.bodies, held.id);
+                    }
+                }
             }
         }
         self.note(format!(
@@ -3052,7 +3648,85 @@ impl RegionScene {
             friction.to_bits(),
             restitution.to_bits()
         ));
-        true
+        PrimSet::Applied
+    }
+
+    /// The stored actor fields of a placed part or a welded child, for a
+    /// setter's guard and equality check. `None` when no entry holds it.
+    fn stored_actor(&self, local: u32) -> Option<ActorFields> {
+        if let Some(held) = self.prims.get(&local) {
+            return Some(held.actor);
+        }
+        let root = self.linked_to.get(&local)?;
+        let held = self.prims.get(root)?;
+        held.children
+            .iter()
+            .find(|child| child.local == local)
+            .map(|child| child.actor)
+    }
+
+    /// What the recording replay reads back for one placed part
+    /// (`FlagSnap.Read`'s counterpart, `RecordOracle.cs` 1017–1050): the
+    /// native awake bit and gravity factor of the body the part's actor
+    /// reads, the stored actor fields, the mass the backend holds, and the
+    /// struck part's entry in the root's part-material table. A welded child
+    /// has no body of its own, so its root's body names the awake and
+    /// gravity reads and its mass is `None`.
+    #[cfg(test)]
+    pub(crate) fn prim_read(&self, local: u32) -> Option<PrimRead> {
+        let (root, actor, mass) = if let Some(held) = self.prims.get(&local) {
+            (local, held.actor, Some(held.body_mass))
+        } else {
+            let root = *self.linked_to.get(&local)?;
+            let held = self.prims.get(&root)?;
+            let child = held.children.iter().find(|c| c.local == local)?;
+            (root, child.actor, None)
+        };
+        let id = self.prims.get(&root)?.id;
+        let part = self.part_material(local);
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the reads neither take nor free the body.
+        // Lifetime: `id` is a body the entry holds; `bodies` lives until
+        // `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index. A static
+        // body has no motion properties, and the read answers 0 there, as
+        // the backend's record does.
+        let (active, gravity_factor) = unsafe {
+            (
+                JPH_BodyInterface_IsActive(self.bodies, id),
+                JPH_BodyInterface_GetGravityFactor(self.bodies, id),
+            )
+        };
+        drop(_guard);
+        Some(PrimRead {
+            active,
+            mass,
+            gravity_factor,
+            friction: actor.friction,
+            restitution: actor.restitution,
+            sim_density: actor.sim_density,
+            gravity_modifier: actor.gravity_modifier,
+            buoyancy: actor.buoyancy,
+            part,
+        })
+    }
+
+    /// The struck part's entry in the root's part-material table
+    /// (`JoltBodyRecord.PartFriction` and `PartRestitution`,
+    /// `JoltPhysicsBackend.cs` 5507–5508): the compound's entry for this
+    /// local id. `None` for a lone body, whose material is the body's, and
+    /// for a part that is not placed.
+    #[cfg(test)]
+    fn part_material(&self, local: u32) -> Option<(f32, f32)> {
+        let root = if self.prims.contains_key(&local) {
+            local
+        } else {
+            *self.linked_to.get(&local)?
+        };
+        let id = self.prims.get(&root)?.id;
+        self.sink.law()?.part_entry(id, local)
     }
 
     /// `RemovePrim` for a restored prim (`Destroy`, `JoltPrim.cs` 987–1011).
@@ -3231,24 +3905,27 @@ impl RegionScene {
         };
         // The root's actor fields now and the child's place on the object,
         // copied out before the scene is edited.
-        let (root_part, offset, relative, shape, part) = match self.prims.get(&root) {
-            Some(held) => match self.current_part(held) {
-                Some(root_part) => {
-                    let Some(child) = held.children.iter().find(|c| c.local == local) else {
-                        return false;
-                    };
-                    (
-                        root_part,
-                        child.offset,
-                        child.relative,
-                        child.shape,
-                        child.part,
-                    )
-                }
+        let (root_part, offset, relative, shape, part, actor, mut place) =
+            match self.prims.get(&root) {
+                Some(held) => match self.current_part(held) {
+                    Some(root_part) => {
+                        let Some(child) = held.children.iter().find(|c| c.local == local) else {
+                            return false;
+                        };
+                        (
+                            root_part,
+                            child.offset,
+                            child.relative,
+                            child.shape,
+                            child.part,
+                            child.actor,
+                            child.place,
+                        )
+                    }
+                    None => return false,
+                },
                 None => return false,
-            },
-            None => return false,
-        };
+            };
         // `SyncFromLink` first, so the offset is the one the root carried the
         // part to (2008), then the carry (2010–2011).
         let (position, prim_rotation) = linked_pose(&root_part, offset, relative);
@@ -3325,6 +4002,8 @@ impl RegionScene {
             held.children.retain(|child| child.local != local);
         }
         self.linked_to.remove(&local);
+        place.center = position;
+        place.rotation = prim_rotation;
         self.prims.insert(
             local,
             HeldPrim {
@@ -3338,6 +4017,8 @@ impl RegionScene {
                 pending: true,
                 weld: Some(moved),
                 link_root: local,
+                actor,
+                place,
             },
         );
         self.register_handle(id);
@@ -4012,6 +4693,95 @@ impl RegionScene {
             out.push((sample, active));
         }
         Ok(out)
+    }
+
+    /// Test read-out: every placed prim's body state in local-id order, the
+    /// `read_more` sample for a restored part (`TryGetBodyState`'s reads,
+    /// `JoltPhysicsBackend.cs` 2500–2523).
+    #[cfg(test)]
+    pub(crate) fn read_prims(&self) -> Result<Vec<(u32, SceneBodyState, bool)>, NativeError> {
+        let _guard = system_lock();
+        let mut out = Vec::with_capacity(self.prims.len());
+        for (local, held) in &self.prims {
+            // SAFETY:
+            // Ownership: `held.id` is a body `CreateAndAddBody` returned for a
+            // shape this entry still owns; `remove_prim` and `Drop` are the
+            // only destroys, and neither runs while this holds the lock.
+            // Lifetime: the out-params are locals Jolt fills before returning.
+            // Threading: the physics thread holds `system_lock`, so no
+            // `Update2` runs during the reads.
+            // Bounds: `IsActive` and the getters read that one body of that
+            // one system.
+            let (state, active) = unsafe {
+                let mut position = zero_vec();
+                let mut rotation = identity_quat();
+                let mut velocity = zero_vec();
+                let mut angular = zero_vec();
+                JPH_BodyInterface_GetPosition(self.bodies, held.id, &mut position);
+                JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
+                JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
+                let active = JPH_BodyInterface_IsActive(self.bodies, held.id);
+                (
+                    SceneBodyState {
+                        active,
+                        position: [position.x, position.y, position.z],
+                        velocity: [velocity.x, velocity.y, velocity.z],
+                        angular: [angular.x, angular.y, angular.z],
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                    },
+                    active,
+                )
+            };
+            out.push((*local, state, active));
+        }
+        Ok(out)
+    }
+
+    /// Test read-out: a placed prim's cooked shape volume and the mass its
+    /// dynamic body was created with — the `GetShapeVolume` and
+    /// `GetBodyMass` reads (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) —
+    /// and the Rust-side mirror of `JoltPrim.ShapeKind` and `HullCount`
+    /// (`JoltPrim.cs` 178, 264–267): the joltc subtype of the part's own
+    /// cooked shape and how many convex hulls it is made of, the compound's
+    /// sub-shape count for a compound and one for every other cook, the law
+    /// `_hullCount`'s initial value gives. `None` for a local that is not
+    /// placed. A static or kinematic part's mass is the zero it was created
+    /// with.
+    #[cfg(test)]
+    pub(crate) fn prim_cook(&self, local: u32) -> Option<PrimCook> {
+        let held = self.prims.get(&local)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `held.shape` is live until `remove_prim` or `Drop`
+        // replaces or destroys it; neither runs while this holds the lock.
+        // Lifetime: the reads return copied scalars of the shape's own
+        // fields. The compound cast reads the child count, which the cook
+        // fixed before the shape was stored and nothing changes while the
+        // entry owns it, and it runs only for the two compound subtypes,
+        // where the cast is the shape's true type.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: one shape of one system; `GetNumSubShapes` reads that one
+        // compound's own count.
+        let cooked = unsafe {
+            let sub_type = oxijolt_sys::JPH_Shape_GetSubType(held.shape);
+            let hulls = match sub_type {
+                oxijolt_sys::JPH_ShapeSubType_StaticCompound
+                | oxijolt_sys::JPH_ShapeSubType_MutableCompound => {
+                    oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(
+                        held.shape.cast::<oxijolt_sys::JPH_CompoundShape>(),
+                    )
+                }
+                _ => 1,
+            };
+            (JPH_Shape_GetVolume(held.shape), sub_type, hulls)
+        };
+        Some(PrimCook {
+            volume: cooked.0,
+            mass: held.body_mass,
+            sub_type: cooked.1,
+            hulls: cooked.2,
+        })
     }
 
     /// The motion quality the system holds for one held body — 0 Discrete,
@@ -6536,6 +7306,77 @@ unsafe extern "C" fn support_hit(
     }
 }
 
+/// The `OverlapBox` query `WakePrimsAround` runs (`JoltScene.cs`
+/// 3439–3465): the distinct dynamic bodies — and, with `avatars`, the avatar
+/// markers — overlapping the box at `center` grown by `SupportWakeMargin`
+/// (3436), except the body `except`. `WakePrimsAround` doubles the span until
+/// one comes back with room to spare; a caller whose table bounds the answer
+/// passes the table's size as `limit`, and the collector stops there.
+fn overlap_dynamic_bodies(
+    system: *mut JPH_PhysicsSystem,
+    center: [f32; 3],
+    half: [f32; 3],
+    rotation: [f32; 4],
+    except: u32,
+    avatars: bool,
+    limit: usize,
+) -> std::collections::BTreeSet<u32> {
+    use oxijolt_sys::{
+        JPH_CollideShapeSettings_Init, JPH_NarrowPhaseQuery_CollideShape,
+        JPH_PhysicsSystem_GetBodyInterfaceNoLock, JPH_PhysicsSystem_GetNarrowPhaseQuery,
+        JPH_RMat4_RotationTranslation,
+    };
+    let reach = half.map(|n| n + 0.05);
+    let Some(rotation) = native_rotation(rotation) else {
+        return std::collections::BTreeSet::new();
+    };
+    if limit == 0
+        || !center.iter().all(|n| n.is_finite())
+        || !reach.iter().all(|&n| n.is_finite() && n > 0.0)
+    {
+        return std::collections::BTreeSet::new();
+    }
+    let mut transform = std::mem::MaybeUninit::uninit();
+    let mut settings = std::mem::MaybeUninit::uninit();
+    // SAFETY: this caller holds the system and owns the temporary shape
+    // reference, released after the synchronous query. Jolt initializes both
+    // local outputs. The owner thread runs between updates, and the query and
+    // collector cannot outlive this call. Extents are positive, the quaternion
+    // is unit, and the collector stores at most the caller's bounded body
+    // count or 16 probe hits.
+    unsafe {
+        let shape = JPH_BoxShape_Create(&native_vec(reach), convex_radius(reach));
+        if shape.is_null() {
+            return std::collections::BTreeSet::new();
+        }
+        let mut hits = SupportHits {
+            bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(system),
+            except,
+            avatars,
+            limit,
+            ids: std::collections::BTreeSet::new(),
+        };
+        JPH_RMat4_RotationTranslation(transform.as_mut_ptr(), &rotation, &native_vec(center));
+        JPH_CollideShapeSettings_Init(settings.as_mut_ptr());
+        JPH_NarrowPhaseQuery_CollideShape(
+            JPH_PhysicsSystem_GetNarrowPhaseQuery(system),
+            shape.cast(),
+            &native_vec([1.0; 3]),
+            transform.as_ptr(),
+            settings.as_ptr(),
+            &mut native_vec([0.0; 3]),
+            Some(support_hit),
+            (&raw mut hits).cast(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        JPH_Shape_Destroy(shape.cast());
+        hits.ids
+    }
+}
+
 fn native_vec([x, y, z]: [f32; 3]) -> JPH_Vec3 {
     JPH_Vec3 { x, y, z }
 }
@@ -6578,59 +7419,7 @@ impl FlagWorld {
         avatars: bool,
         limit: usize,
     ) -> std::collections::BTreeSet<u32> {
-        use oxijolt_sys::{
-            JPH_CollideShapeSettings_Init, JPH_NarrowPhaseQuery_CollideShape,
-            JPH_PhysicsSystem_GetBodyInterfaceNoLock, JPH_PhysicsSystem_GetNarrowPhaseQuery,
-            JPH_RMat4_RotationTranslation,
-        };
-        let reach = half.map(|n| n + 0.05);
-        let Some(rotation) = native_rotation(rotation) else {
-            return std::collections::BTreeSet::new();
-        };
-        if limit == 0
-            || !center.iter().all(|n| n.is_finite())
-            || !reach.iter().all(|&n| n.is_finite() && n > 0.0)
-        {
-            return std::collections::BTreeSet::new();
-        }
-        let mut transform = std::mem::MaybeUninit::uninit();
-        let mut settings = std::mem::MaybeUninit::uninit();
-        // SAFETY: this owner holds the system and owns the temporary shape reference,
-        // released after the synchronous query. Jolt initializes both local outputs.
-        // The owner thread runs between updates, and the query and collector cannot
-        // outlive this call. Extents are positive, the quaternion is unit, and the
-        // collector stores at most the caller's bounded body count or 16 probe hits.
-        unsafe {
-            let shape = JPH_BoxShape_Create(&native_vec(reach), convex_radius(reach));
-            if shape.is_null() {
-                return std::collections::BTreeSet::new();
-            }
-            let mut hits = SupportHits {
-                bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system),
-                except,
-                avatars,
-                limit,
-                ids: std::collections::BTreeSet::new(),
-            };
-            JPH_RMat4_RotationTranslation(transform.as_mut_ptr(), &rotation, &native_vec(center));
-            JPH_CollideShapeSettings_Init(settings.as_mut_ptr());
-            JPH_NarrowPhaseQuery_CollideShape(
-                JPH_PhysicsSystem_GetNarrowPhaseQuery(self.system),
-                shape.cast(),
-                &native_vec([1.0; 3]),
-                transform.as_ptr(),
-                settings.as_ptr(),
-                &mut native_vec([0.0; 3]),
-                Some(support_hit),
-                (&raw mut hits).cast(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-            );
-            JPH_Shape_Destroy(shape.cast());
-            hits.ids
-        }
+        overlap_dynamic_bodies(self.system, center, half, rotation, except, avatars, limit)
     }
 
     pub(crate) fn move_kinematic(
@@ -8998,6 +9787,251 @@ mod tests {
             height.to_bits(),
             22.0f32.to_bits(),
             "the recovered height reads the new field"
+        );
+    }
+
+    /// P3.8 (Q134): one explicit convex hull. A physical cut-box part of
+    /// shape type CONVEX is the case `CookAsHull` true and `UseHullList`
+    /// false (`JoltPrim.cs` 247–262) leaves: `CookMeshShapeCore`
+    /// (`JoltScene.cs` 1546–1712) skips the hull list and the cells and
+    /// `CreateConvexHullShape` (`JoltPhysicsBackend.cs` 1743–1756) cooks
+    /// one hull of every mesher point at the scene's `MeshLod` 32. The body
+    /// is dynamic, created inert and woken at the top of the next simulate,
+    /// and its mass is the hull's `GetShapeVolume` times the SOP density
+    /// scaled by 0.01 (`JoltPhysicsBackend.cs` 2192–2199). The recording
+    /// (`ConvexOracle.cs`, `fixtures/jolt-record/convex.txt`) drops it 1 m
+    /// onto the flat 25 m ground the way rest-ground does and reads the
+    /// cook facts, the sleep heartbeat and pose, and the end pose that
+    /// shows the rest holds. The close reads what Ferroan cooked back
+    /// through the test-only `prim_cook` — the joltc shape subtype and the
+    /// hull count, the mirror of `JoltPrim.ShapeKind` and `HullCount` — and
+    /// compares them against the recorded `kind` and `hulls` lines, so a
+    /// compound, a mesh or an analytic cook fails its own assert, not only
+    /// a different volume. The cells of the default type, the triangle
+    /// mesh, the bounding box and the analytic fast path all answer with
+    /// different volume, mass or point bits than this recording holds.
+    #[test]
+    fn a_convex_hull_prim_holds_one_hull_and_rests_where_the_recording_says() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let recording = include_str!("../../../fixtures/jolt-record/convex.txt");
+        let int = |key: &str| fixture_word(recording, key).parse::<i64>().expect(key);
+        assert_eq!(fixture_word(recording, "scenario"), "convex");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "warmup"), "1");
+        // The `kind` line is what the pin's part cooked: `ConvexOracle.cs`
+        // reads `JoltPrim.ShapeKind` and `HullCount` off the live part and
+        // throws on any difference, so it is a C#-measured fact. What
+        // Ferroan cooked is measured below and compared against it and
+        // against the other two criterion lines the oracle writes after its
+        // throws guard them: the joltc subtype and the hull count, the
+        // non-zero created mass, and the measured sleep time inside the
+        // recorded deadline.
+        assert_eq!(fixture_word(recording, "kind"), "hull(mesher)");
+        assert_eq!(int("lod"), 32, "the scene's MeshLod");
+        let volume = hex_f32(fixture_word(recording, "volume"));
+        let mass = hex_f32(fixture_word(recording, "mass"));
+        assert!(volume > 0.0 && mass > 0.0, "the hull has a volume");
+        let beats = int("beats") as usize;
+        let local = int("local") as u32;
+        let position = fixture_bits(recording, "pos").map(f32::from_bits);
+        let size = fixture_bits(recording, "size").map(f32::from_bits);
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        assert_eq!(
+            hex_f32(fixture_word(recording, "gravity_z")),
+            GRAVITY_Z,
+            "the shipped gravity"
+        );
+        let profile = crate::ProfilePrim {
+            profile_begin: int("profile_begin") as u16,
+            profile_end: int("profile_end") as u16,
+            path_begin: int("path_begin") as u16,
+            path_end: int("path_end") as u16,
+            profile_curve: int("profile_curve") as u8,
+            path_curve: int("path_curve") as u8,
+            profile_hollow: int("hollow") as u16,
+            path_scale_x: int("path_scale_x") as u8,
+            path_scale_y: int("path_scale_y") as u8,
+            path_shear_x: int("path_shear_x") as u8,
+            path_shear_y: int("path_shear_y") as u8,
+            path_twist: int("path_twist") as i8,
+            path_twist_begin: int("path_twist_begin") as i8,
+            path_taper_x: int("path_taper_x") as i8,
+            path_taper_y: int("path_taper_y") as i8,
+            path_skew: int("path_skew") as i8,
+            path_radius_offset: int("path_radius_offset") as i8,
+            path_revolutions: int("path_revolutions") as u8,
+            size,
+        };
+        // The cut keeps the part off the analytic fast path, so the scene
+        // cooks it the way `CookPrimShape` sends a mesher shape.
+        let cuts = crate::PrimCuts {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            profile_hollow: profile.profile_hollow,
+            path_twist: profile.path_twist,
+            path_twist_begin: profile.path_twist_begin,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            path_taper_x: profile.path_taper_x,
+            path_taper_y: profile.path_taper_y,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: profile.path_shear_x,
+            path_shear_y: profile.path_shear_y,
+        };
+        assert!(
+            crate::analytic_shape(profile.profile_curve & 0x0F, profile.path_curve, cuts, size)
+                .is_none(),
+            "the cut part is not analytic"
+        );
+        // The hull is cooked from the ring vertices at the recorded lod:
+        // the same point count the mesher gave the recording's cook.
+        let rings = crate::prim_rings::straight_rings(&crate::prim_rings::StraightPrim {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            profile_curve: profile.profile_curve,
+            path_curve: profile.path_curve,
+            profile_hollow: profile.profile_hollow,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: profile.path_shear_x,
+            path_shear_y: profile.path_shear_y,
+            path_twist: profile.path_twist,
+            path_twist_begin: profile.path_twist_begin,
+            size,
+            lod: int("lod") as f32,
+        })
+        .expect("the straight-path rings");
+        assert_eq!(
+            rings.vertices.len(),
+            int("points") as usize,
+            "the hull's point count"
+        );
+        let density = hex_f32(fixture_word(recording, "density"));
+        let gravity_modifier = hex_f32(fixture_word(recording, "gravity_modifier"));
+        let buoyancy = hex_f32(fixture_word(recording, "buoyancy"));
+        let friction = hex_f32(fixture_word(recording, "friction"));
+        let restitution = hex_f32(fixture_word(recording, "restitution"));
+        let mut rotation_words = fixture_word(recording, "rotation").split_whitespace();
+        let rotation = std::array::from_fn(|_| {
+            f32::from_bits(
+                u32::from_str_radix(rotation_words.next().expect("a rotation word"), 16)
+                    .expect("hex float"),
+            )
+        });
+        let (cook, slept, last, awake) = run_scene(move |scene| {
+            scene.set_height_map(&level_map(terrain))?;
+            // The harness's one warm-up simulate before Setup.
+            scene.update(heartbeat, 6)?;
+            let placed = scene.sync_prims(
+                &[],
+                &[crate::ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Profile(profile),
+                    position,
+                    rotation,
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: true,
+                    dynamics: Some(crate::PrimDynamics {
+                        density,
+                        gravity_modifier,
+                        buoyancy,
+                    }),
+                    link_root: local,
+                    friction,
+                    restitution,
+                }],
+            );
+            assert_eq!(placed, 1);
+            let cook = scene.prim_cook(local).expect("the placed convex prim");
+            let mut slept = None;
+            let mut last = None;
+            let mut awake = 0;
+            for beat in 0..beats {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+                let states = scene.read_prims().expect("read prims");
+                assert_eq!(states.len(), 1);
+                let (_local, state, active) = states[0];
+                if active {
+                    awake += 1;
+                } else if slept.is_none() {
+                    slept = Some((beat, state));
+                }
+                last = Some((state, active));
+            }
+            Ok((cook, slept, last, awake))
+        });
+        assert_eq!(cook.volume.to_bits(), volume.to_bits(), "the hull volume");
+        assert_eq!(cook.mass.to_bits(), mass.to_bits(), "the body mass");
+        assert!(cook.mass > 0.0, "the created mass is non-zero");
+        assert_eq!(
+            cook.sub_type,
+            oxijolt_sys::JPH_ShapeSubType_ConvexHull,
+            "the shape Ferroan cooked is the convex hull the kind line names"
+        );
+        assert_eq!(
+            i64::from(cook.hulls),
+            int("hulls"),
+            "one hull, not a list or a compound"
+        );
+        let (sleep_beat, sleep_state) = slept.expect("the hull slept");
+        assert_eq!(
+            sleep_beat,
+            fixture_word(recording, "sleep_sample")
+                .parse::<usize>()
+                .expect("the sleep sample"),
+            "the sleep sample"
+        );
+        assert_eq!(
+            sleep_beat + 1,
+            int("sleep_index") as usize,
+            "the sleep heartbeat"
+        );
+        assert_eq!(awake, sleep_beat, "every beat before the sleep was awake");
+        assert_eq!(
+            ((sleep_beat + 1) as f64 * (1.0 / 11.0)).to_bits(),
+            u64::from_str_radix(fixture_word(recording, "sleep_t"), 16).expect("sleep_t"),
+            "the sleep time"
+        );
+        // "At rest under the rest envelope": the measured sleep time sits
+        // inside the recorded deadline (`deadline_s`, the run's end less the
+        // margin), the fact the recording's `asleep_before_deadline` line
+        // states and the oracle's throw guards.
+        assert!(
+            ((sleep_beat + 1) as f64 * (1.0 / 11.0))
+                <= f64::from(hex_f32(fixture_word(recording, "deadline_s"))),
+            "the hull slept inside the rest envelope"
+        );
+        assert_eq!(
+            bits3(&sleep_state),
+            (
+                fixture_bits(recording, "sleep_pos"),
+                fixture_bits(recording, "sleep_vel")
+            ),
+            "the sleep pose"
+        );
+        assert_eq!(
+            [
+                sleep_state.angular[0].to_bits(),
+                sleep_state.angular[1].to_bits(),
+                sleep_state.angular[2].to_bits()
+            ],
+            fixture_bits(recording, "sleep_ang"),
+            "the sleep angular velocity"
+        );
+        let (end_state, end_active) = last.expect("the last sample");
+        assert!(!end_active, "the hull was awake at the end of the run");
+        assert_eq!(
+            bits3(&end_state).0,
+            fixture_bits(recording, "end_pos"),
+            "the end pose"
         );
     }
 
@@ -12147,6 +13181,71 @@ mod tests {
                 (7302, 0x0300_0000)
             ]
         );
+    }
+
+    /// C#'s `MarkLinksetDirty` dedupes through its `HashSet<JoltPrim>`
+    /// (`JoltScene.cs` 2499, 2743–2746): however many entries one simulate
+    /// marks, the drain rebuilds each root once. Ferroan keeps the mark
+    /// order in a vector and does the O(1) duplicate check with a set
+    /// mirror, so a density batch over distinct roots stays linear on the
+    /// physics thread instead of scanning the growing list per entry.
+    #[test]
+    fn a_root_marked_twice_rebuilds_once_at_the_drain() {
+        let _hold = hold_jolt();
+        let (marks, rebuilds, mass) = run_scene(|scene| {
+            // A welded pair: a dynamic 1 m root and a 0.5 m child beside it,
+            // as the materials recording places them. The sync's own weld
+            // rebuild notes once.
+            let prim = |local: u32, root: u32, half: [f32; 3], pos: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                position: pos,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: root,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    prim(9101, 9101, [0.5; 3], [128.0, 128.0, 40.0]),
+                    prim(9102, 9101, [0.25; 3], [129.0, 128.0, 40.0]),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // `sync_prims` defers the child weld to `drain_dirty_links`;
+            // drain it first so 9101 is already a compound when the density
+            // setters run.
+            scene.drain_dirty_links();
+            // Density on the child and on the compound root: both mark root
+            // 9101, and the second mark must not grow the order list.
+            assert_eq!(scene.set_prim_density(9102, 1500.0), PrimSet::Applied);
+            assert_eq!(scene.set_prim_density(9101, 2000.0), PrimSet::Applied);
+            let marks = (scene.dirty_roots.len(), scene.dirty_seen.len());
+            // The drain at the top of the next simulate rebuilds the root.
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let rebuilds = scene
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("RebuildCompound"))
+                .count();
+            let mass = scene.prim_read(9101).expect("read").mass;
+            Ok((marks, rebuilds, mass))
+        });
+        assert_eq!(marks, (1, 1), "one root, marked twice");
+        assert_eq!(rebuilds, 2, "the sync's weld plus the drain's one rebuild");
+        // `LinksetMass`: the root's 1 m³ at 20.0 kg/m³ plus the child's
+        // 0.125 m³ at 15.0, both exact in f32.
+        assert_eq!(mass, Some(21.875));
     }
 
     /// The linkset recording walked beat by beat

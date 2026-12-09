@@ -195,6 +195,16 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "resize"));
     assert!(manifest.lines().any(|line| line == "pose"));
     assert!(manifest.lines().any(|line| line == "camera-cast"));
+    assert!(manifest.lines().any(|line| line == "landing-ray"));
+    let landing = std::fs::read_to_string(root.join("landing-ray.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!landing.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&landing, "format "), "1");
+    assert_eq!(value(&landing, "scenario "), "landing-ray");
+    assert_eq!(value(&landing, "baseline "), "det-886e0886-linux-x64");
+    assert!(landing.contains("case box ground "));
+    assert!(landing.contains("cast box origin "));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
@@ -250,6 +260,17 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with("span "))
             .all(|line| line == "span 3 1" || line == "span 3 0")
     );
+    assert!(manifest.lines().any(|line| line == "convex"));
+    let convex = std::fs::read_to_string(root.join("convex.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!convex.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&convex, "format "), "1");
+    assert_eq!(value(&convex, "scenario "), "convex");
+    assert_eq!(value(&convex, "kind "), "hull(mesher)");
+    assert_eq!(value(&convex, "hulls "), "1");
+    assert_eq!(value(&convex, "mass_nonzero "), "1");
+    assert_eq!(value(&convex, "asleep_before_deadline "), "1");
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
@@ -741,6 +762,73 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(line_after(&envelope, "ray cylinder-static ").contains(
         "heartbeats 1 start 42F60000 42400000 42340000 dir 3F800000 00000000 00000000 length 41200000 hits 1 consumer 4105 pos 42FF0000 42400000 42340000 normal BF800000 00000000 00000000 depth 40900000"
     ));
+
+    // The P3.50 materials channel: the four live setters, the preset tables
+    // and the sleep-and-wake cases (MaterialsOracle.cs).
+    assert!(manifest.lines().any(|line| line == "materials"));
+    let live = std::fs::read_to_string(root.join("materials.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!live.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&live, "format "), "1");
+    assert_eq!(value(&live, "channel "), "harness");
+    assert_eq!(value(&live, "scenario "), "materials");
+    assert_eq!(value(&live, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&live, "physics_rate_hz "), "0");
+    assert_eq!(value(&live, "reads "), "2");
+    assert!(live.contains("source_setters JoltPrim.cs 1292-1311\n"));
+    assert!(live.contains("source_material JoltPrim.cs 1382-1432\n"));
+    assert!(live.contains("source_wake JoltScene.cs 3434-3465\n"));
+    for prefix in [
+        "prim slab local ",
+        "prim lchild local ",
+        "init slab local ",
+        "init lroot local ",
+        "preset inworldz 0 ",
+        "preset secondlife 7 ",
+        "preset restore 0 ",
+        "preset ignore 8 ",
+        "preset ignore -1 ",
+        "preset clamp friction ",
+        "preset clamp restitution ",
+        "preset pair ",
+        "preset reject friction ",
+        "preset reject restitution ",
+        "preset density ",
+        "preset reject density ",
+        "slab density ",
+        "preset grav ",
+        "preset reject grav ",
+        "lchild grav ",
+        "weld lroot ",
+        "nowake weight density ",
+        "nowake modulus grav ",
+        "wake slab friction ",
+        "nowake slab2 friction ",
+        "child preset 6 ",
+        "weight density ",
+        "modulus grav ",
+        "linkset density ",
+        "linkset rebuilt ",
+    ] {
+        // Per line, not `contains` on the whole text: the `nowake` rows carry
+        // `weight density ` and `modulus grav ` inside them, so a substring
+        // check would pass with either standalone row missing.
+        assert!(
+            live.lines().any(|line| line.starts_with(prefix)),
+            "{prefix}"
+        );
+    }
+    // The sleep beat is measured, and the wake reads follow it.
+    let sleep: usize = value(&live, "sleep_index ")
+        .trim()
+        .parse()
+        .expect("sleep_index");
+    assert!((1..=77).contains(&sleep));
+    assert_eq!(
+        value(&live, "beats "),
+        format!("0 1 {} {} {}", sleep, sleep + 1, sleep + 2)
+    );
 }
 
 fn read(dir: &Path, name: &str) -> String {

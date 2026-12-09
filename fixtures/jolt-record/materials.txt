@@ -1,0 +1,94 @@
+format 1
+channel harness
+scenario materials
+baseline det-886e0886-linux-x64
+source_setters JoltPrim.cs 1292-1311
+source_applymass JoltPrim.cs 1322-1365
+source_material JoltPrim.cs 1382-1432
+source_preset JoltPrim.cs 84-114
+source_grav JoltPrim.cs 1436-1447
+source_scriptgrav JoltPrim.cs 1802-1819
+source_wakebody JoltPrim.cs 1126-1140
+source_restson JoltPrim.cs 1129-1137
+source_wake JoltScene.cs 3434-3465
+source_partmaterial JoltPhysicsBackend.cs 2661-2690
+source_setgrav JoltPhysicsBackend.cs 2782-2795
+source_dirty JoltScene.cs 2743-2787
+source_simulate JoltScene.cs 2798-2829
+source_rebuild JoltPrim.cs 2070-2131
+source_createbody JoltPrim.cs 569-660
+rate_hz 11
+physics_rate_hz 0
+samples 81
+sleep_index 45
+beats 0 1 45 46 47
+terrain 41C80000
+heartbeat 3DBA2E8C
+collision_steps 6
+gravity 00000000 00000000 C11CE80A
+reads 2
+
+prim slab local 5201 size 40800000 40800000 3F000000 pos 42200000 42200000 41DE0000 physical 0 link 5201 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim load local 5202 size 3F000000 3F000000 3F000000 pos 42200000 42200000 41E80000 physical 1 link 5202 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim slab2 local 5203 size 40800000 40800000 3F000000 pos 42A00000 42200000 41DE0000 physical 0 link 5203 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim load2 local 5204 size 3F000000 3F000000 3F000000 pos 42A00000 42200000 41E80000 physical 1 link 5204 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim lroot local 5205 size 3F800000 3F800000 3F800000 pos 42F00000 42200000 41D00000 physical 1 link 5205 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim lchild local 5206 size 3F000000 3F000000 3F000000 pos 42F18000 42200000 41CE0000 physical 1 link 5205 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim preset local 5207 size 3F800000 3F800000 3F800000 pos 43200000 42200000 41F00000 physical 1 link 5207 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim weight local 5208 size 3F000000 3F000000 3F000000 pos 43480000 42200000 41D00000 physical 1 link 5208 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+prim modulus local 5209 size 3F000000 3F000000 3F000000 pos 435C0000 42200000 41D00000 physical 1 link 5209 density 447A0000 friction 3F19999A restitution 3F000000 grav 3F800000 buoy 00000000
+init slab local 5201 physical 0 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 00000000 awake 0
+init load local 5202 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 3FA00000 awake 0
+init slab2 local 5203 physical 0 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 00000000 awake 0
+init load2 local 5204 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 3FA00000 awake 0
+init lroot local 5205 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass - awake 0
+init lchild local 5206 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass - awake 0
+init preset local 5207 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 41200000 awake 0
+init weight local 5208 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 3FA00000 awake 0
+init modulus local 5209 physical 1 friction 3F19999A restitution 3F000000 density 447A0000 grav 3F800000 buoy 00000000 recmass 3FA00000 awake 0
+preset inworldz 0 3F000000 3D4CCCCD
+preset inworldz 1 3E99999A 3ECCCCCD
+preset inworldz 2 3E4CCCCD 3F333333
+preset inworldz 3 3F19999A 3F000000
+preset inworldz 4 3F666666 3E99999A
+preset inworldz 5 3ECCCCCD 3F333333
+preset inworldz 6 3F666666 3F666666
+preset inworldz 7 3F19999A 3F000000
+preset secondlife 0 3F4CCCCD 3ECCCCCD
+preset secondlife 1 3E99999A 3ECCCCCD
+preset secondlife 2 3E4CCCCD 3F333333
+preset secondlife 3 3F19999A 3F000000
+preset secondlife 4 3F666666 3E99999A
+preset secondlife 5 3ECCCCCD 3F333333
+preset secondlife 6 3F666666 3F666666
+preset secondlife 7 3F19999A 3F000000
+preset restore 0 3F000000 3D4CCCCD
+preset ignore 8 3F000000 3D4CCCCD
+preset ignore -1 3F000000 3D4CCCCD
+preset clamp friction 43960000 437F0000 3D4CCCCD
+preset clamp restitution 40000000 437F0000 3F800000
+preset clamp friction C0A00000 00000000 3F800000
+preset clamp restitution BF800000 00000000 00000000
+preset pair 3F333333 3E99999A
+preset reject friction 3F333333 3E99999A
+preset reject restitution 3F333333 3E99999A
+preset density 44FA0000 44FA0000 41A00000
+preset reject density 44FA0000 41A00000
+preset density 46EA6000 46B07600 4361DEB8
+preset density 3F000000 3F800000 3C23D70A
+slab density 43FA0000 43FA0000 00000000
+preset grav 3F000000 3F000000 3F000000
+preset grav 42480000 41E00000 41E00000
+preset grav C0000000 BF800000 BF800000
+preset reject grav BF800000 BF800000
+lchild grav 3E800000 3E800000 3F800000
+weld lroot 41340000 1 child lchild 3F19999A 3F000000 447A0000 3E800000
+nowake weight density 447A0000 3FA00000 0
+nowake modulus grav 3F800000 3F800000 0
+wake slab friction 3F666666 3F666666 3F000000 load 1
+nowake slab2 friction 3F19999A 3F000000 load2 0
+child preset 6 3F666666 3F666666 3F666666 3F666666 3F19999A 3F000000 root 1
+weight density 44BB8000 44BB8000 3FF00000 1
+modulus grav 40000000 40000000 40000000 1
+linkset density 44BB8000 44BB8000 41340000 1
+linkset rebuilt 413E0000 1 3F666666 3F666666
