@@ -250,6 +250,17 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with("span "))
             .all(|line| line == "span 3 1" || line == "span 3 0")
     );
+    assert!(manifest.lines().any(|line| line == "convex"));
+    let convex = std::fs::read_to_string(root.join("convex.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!convex.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&convex, "format "), "1");
+    assert_eq!(value(&convex, "scenario "), "convex");
+    assert_eq!(value(&convex, "kind "), "hull(mesher)");
+    assert_eq!(value(&convex, "hulls "), "1");
+    assert_eq!(value(&convex, "mass_nonzero "), "1");
+    assert_eq!(value(&convex, "asleep_before_deadline "), "1");
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");

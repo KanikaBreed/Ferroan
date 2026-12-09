@@ -146,6 +146,22 @@ pub const PRESENCE_FIELDS: &str = "presence.fields";
 pub const PRESENCE_ROW_BYTES: &str = "presence.row-bytes";
 pub const PRESENCE_RESULTS: &str = "presence.results";
 pub const GRIDUSER_CACHE_ENTRIES: &str = "griduser.cache-entries";
+
+/// Rows one `Friends` read may return. C#'s plugins return every row the query
+/// finds; Ferroan refuses past this, because the reply copies every row.
+pub const FRIENDS_ROWS: &str = "friends.rows";
+
+/// Total column text one `Friends` read may keep.
+pub const FRIENDS_ROW_BYTES: &str = "friends.row-bytes";
+
+/// Rows one `MuteList` read may return, which is also the number of entries one
+/// mute-list reply may carry.
+pub const MUTELIST_ROWS: &str = "mutelist.rows";
+
+/// Total column text one `MuteList` read may keep, and so the bytes one mute
+/// list reply may carry before it is base64-encoded.
+pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
+
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
