@@ -1613,6 +1613,31 @@ impl ConformanceRun {
     }
 }
 
+/// Set the process-wide `FFlag::LuauCoroutineFinally` for the conformance
+/// host (P4.28a3). The pinned suite runs `dangerouslyexecuterequiredmodule.lua`
+/// under both values of the flag (`tests/SLConformance.test.cpp` 1038-1045):
+/// the flag selects the finish path the yield rejection takes
+/// (`VM/src/lcorolib.cpp` 666-669) and the coroutine table's shape at VM
+/// open. The flag is a process-wide VM global that the engine never sets
+/// itself, so the second configuration runs in its own test process, which
+/// sets the flag before the script thread starts and runs that one
+/// configuration alone.
+#[cfg(feature = "conformance")]
+pub fn set_conformance_coroutine_finally(set: bool) {
+    // SAFETY:
+    // Ownership: the entry takes nothing; it assigns the engine library's
+    // own flag variable.
+    // Lifetime: nothing is retained past the call.
+    // Threading: the flag is process-wide. The dedicated test process calls
+    // this before it starts its script thread, so the thread's creation
+    // orders the write before the VM reads the flag at open, and no other
+    // thread in that process reads it.
+    // Bounds: the input is one bool; there is no size to bound.
+    unsafe {
+        ferroan_executor_conformance_coroutine_finally(i32::from(set));
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
@@ -1919,10 +1944,11 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-// SAFETY: this function is the C API in `ferroan_executor.h`. It exists only
-// under the crate's `conformance` feature; the default build declares neither
-// it nor the native implementation. Ownership, lifetime, threading and bounds
-// are stated at the call in `run_conformance`.
+// SAFETY: these functions are the C API in `ferroan_executor.h`. They exist
+// only under the crate's `conformance` feature; the default build declares
+// neither them nor the native implementations. Ownership, lifetime, threading
+// and bounds are stated at the calls in `run_conformance` and
+// `set_conformance_coroutine_finally`.
 #[cfg(feature = "conformance")]
 unsafe extern "C" {
     fn ferroan_executor_conformance(
@@ -1934,6 +1960,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_conformance_coroutine_finally(set: c_int);
 }
 
 // ---------------------------------------------------------------------------
@@ -3046,12 +3073,13 @@ seen = 1
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}"
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}"
                 )
                 .as_bytes()
             ),

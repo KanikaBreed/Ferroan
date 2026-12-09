@@ -55,13 +55,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use ferroan_client::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CapGrantSet, CircuitThrottle, CircuitTiming,
     HandshakeConfig, SCENE_MAX_BPS,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_diag::{self, Kind, TIMER_MILLISECONDS, TIMER_SECONDS};
+use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]

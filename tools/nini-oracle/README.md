@@ -10,7 +10,7 @@ The runtime check refuses any runtime other than .NET 10.0.14, and the package v
 
 What consumes the fixture:
 
-- `crates/ferroan-region/src/library.rs` — the name-table unit test compares `NAME_START_RANGES` and `NAME_CHAR_RANGES` against the round's `nametable start:` / `nametable char:` lines and requires `verify mismatches: 0`, so the two tables are the reader's table, not a transcription. The `candiff` lines record the two look-alike functions the tables are not: `XmlConvert.IsNCNameChar` is the NCName production and refuses the colon the reader's continuation table carries inside `0030-003A`.
+- `crates/ferroan-services/src/library.rs` — the name-table unit test compares `NAME_START_RANGES` and `NAME_CHAR_RANGES` against the round's `nametable start:` / `nametable char:` lines and requires `verify mismatches: 0`, so the two tables are the reader's table, not a transcription. The `candiff` lines record the two look-alike functions the tables are not: `XmlConvert.IsNCNameChar` is the NCName production and refuses the colon the reader's continuation table carries inside `0030-003A`.
 - `crates/ferroan-region/tests/library_review.rs` — the alias-table test walks the round's `alias|<name>|<layout>|<verdict>` lines and requires Ferroan's reader to give the pin's verdict for every name, over both an eight-bit and a wide document; the registry-key section of the round must be covered by the alias lines.
 
 The rounds the second-pass review added:
