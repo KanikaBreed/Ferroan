@@ -253,8 +253,12 @@ impl ProfilesStore {
         pick_id: Uuid,
     ) -> Result<UserProfilePick, StoreError> {
         let pool = self.sqlite()?;
-        // 348-365 materialise ten columns as owned text; the bound is charged
-        // over those before any of them is decoded.
+        // 348-365 materialise ten columns as owned text, and `toppick` and
+        // `enabled` are read through `bool_cell`, which renders any stored class
+        // as text and so copies whichever of the two the row holds. The bound is
+        // charged over all twelve before any of them is decoded. `sortorder` is
+        // not charged: `int_cell` reports a class it cannot cast rather than
+        // copying one.
         let oversize = row_oversize_sql(&[
             "description",
             "pickuuid",
@@ -266,6 +270,8 @@ impl ProfilesStore {
             "user",
             "originalname",
             "simname",
+            "toppick",
+            "enabled",
         ]);
         let sql = format!(
             "SELECT pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, toppick, \
@@ -412,8 +418,12 @@ impl ProfilesStore {
         // 263-276 materialise nine columns as owned text: the three UUID
         // columns through `new UUID(text)`, `category` through `Convert.ToInt32`
         // (a `varchar` the driver gives as text), and the five free-text columns
-        // through `.ToString()`. The five integer columns are numbers and are not
-        // charged. The bound is charged over the nine before any is decoded.
+        // through `.ToString()`. The five integer columns are charged as well:
+        // `any_cell` renders a stored class that is not an integer as text and
+        // copies all of it before `Convert.ToInt32` refuses it, and SQLite's
+        // integer affinity keeps text that is not numeric as text, so a database
+        // written by anything other than the pin can hold a megabyte in one. The
+        // bound is charged over all fourteen before any is decoded.
         let oversize = row_oversize_sql(&[
             "creatoruuid",
             "parceluuid",
@@ -424,6 +434,11 @@ impl ProfilesStore {
             "simname",
             "posglobal",
             "parcelname",
+            "creationdate",
+            "expirationdate",
+            "parentestate",
+            "classifiedflags",
+            "priceforlisting",
         ]);
         let sql = format!(
             "SELECT creatoruuid, parceluuid, snapshotuuid, creationdate, expirationdate, \
@@ -839,9 +854,13 @@ fn list_sql(table: &str, first: &str, second: &str, key: &str) -> String {
 /// `profiles.row-bytes`. SQLite gives a column's declared length no effect, so a
 /// `varchar` or `text` column can hold any size; the flag is computed from the
 /// stored length and checked before a single byte is decoded, the way [`list_sql`]
-/// charges a list row. The columns listed are exactly those the read
-/// materialises as an owned [`String`]; the integer and binary columns are read
-/// as numbers and cannot carry a megabyte of text, so they are not listed.
+/// charges a list row. The columns listed are exactly those a read can decode
+/// into an owned [`String`], which is wider than the columns the pin
+/// materialises as text: [`any_cell`] renders a stored class that is not an
+/// integer as text and copies all of it, so the `int`-declared columns a read
+/// reaches through it or through [`bool_cell`] are listed too. [`int_cell`]
+/// columns are the only ones left out: it reports a class it cannot cast rather
+/// than copying one, as does [`any_cell`] for a BLOB.
 /// Each length is wrapped in `coalesce` because a nullable column (`userdata`'s
 /// two) reads as SQL NULL, and `length(NULL)` is NULL rather than zero.
 fn row_oversize_sql(columns: &[&str]) -> String {

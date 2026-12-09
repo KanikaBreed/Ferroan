@@ -656,6 +656,102 @@ async fn the_profiles_single_row_bounds_refuse_before_decoding() {
     dir.assert_removed();
 }
 
+/// The ids this test seeds its two oversized rows under, distinct from the
+/// single-row bound test's so the reads under test do not meet.
+const RENDERED_PICK_CREATOR: &str = "c1111111-1111-4111-8111-111111111111";
+const RENDERED_PICK_ID: &str = "c2222222-2222-4222-8222-222222222222";
+const RENDERED_AD: &str = "c3333333-3333-4000-8000-000000000000";
+const RENDERED_CREATOR: &str = "c4444444-4444-4111-8111-111111111111";
+
+/// A bound charged only over the columns the pin materialises as text leaves
+/// every column `any_cell` can render as text uncharged, and those are reachable:
+/// `userpicks.toppick` and `userpicks.enabled` are declared `int`, and so are
+/// `classifieds.creationdate` and its four integer peers, SQLite's integer
+/// affinity keeps text that is not a number as text, so a database written by
+/// anything other than the pin can hold a megabyte in one — and `bool_cell` and
+/// `any_cell` copy all of it before a parse refuses it. Both reads therefore
+/// charge those columns. This is the test that says so: each row is refused
+/// before it is decoded and each refusal reports the limit, and the same two
+/// reads on ordinary rows still answer, so the wider charge did not turn every
+/// row into a refusal.
+#[tokio::test]
+async fn the_profiles_bounds_charge_every_column_a_read_renders_as_text() {
+    let _bounds = bounds().await;
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-rendered-columns");
+    let db = dir.path().join("rendered.db");
+    std::fs::copy(fixture_db(), &db).unwrap();
+
+    // One byte past the bound, in a column the pin reads as a number.
+    let over = "x".repeat(DOCUMENTED_MAX_LIST_BYTES + 1);
+    seed_row(
+        &db,
+        "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
+         description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
+         enabled) VALUES (?, ?, ?, ?, '', '', '', '', '', '', '<0,0,0>', 0, 0)",
+        &[RENDERED_PICK_ID, RENDERED_PICK_CREATOR, &over, PARCEL],
+    )
+    .await;
+    seed_row(
+        &db,
+        "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+         expirationdate, category, name, description, parceluuid, parentestate, \
+         snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
+         priceforlisting) VALUES (?, ?, ?, 0, '0', '', '', ?, 0, ?, '', '<0,0,0>', '', 0, 0)",
+        &[RENDERED_AD, RENDERED_CREATOR, &over, PARCEL, SNAPSHOT],
+    )
+    .await;
+
+    let store = open(&db).await;
+    let before = refuse_count("profiles.row-bytes");
+
+    let error = store
+        .get_pick_info(uuid(RENDERED_PICK_CREATOR), uuid(RENDERED_PICK_ID))
+        .await
+        .expect_err("a toppick past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+
+    let mut ad = UserClassifiedAdd::new();
+    ad.classified_id = uuid(RENDERED_AD);
+    let error = store
+        .get_classified_info(&mut ad)
+        .await
+        .expect_err("a creationdate past the bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+
+    store.close().await;
+
+    let after = refuse_count("profiles.row-bytes");
+    assert_eq!(
+        after,
+        before + 2,
+        "both refusals must each report: {before} -> {after}"
+    );
+
+    // The same two reads on rows with ordinary values still answer.
+    let plain = dir.path().join("plain.db");
+    std::fs::copy(fixture_db(), &plain).unwrap();
+    seed_pick(&plain, PICK_CREATOR, PICK_ID, PARCEL, "a plain description").await;
+    seed_classifieds(&plain, 1, "a plain name").await;
+    let store = open(&plain).await;
+    let pick = store
+        .get_pick_info(uuid(PICK_CREATOR), uuid(PICK_ID))
+        .await
+        .expect("an ordinary pick is read");
+    assert_eq!(pick.desc, "a plain description");
+    let mut ordinary = UserClassifiedAdd::new();
+    ordinary.classified_id = uuid(OVERSIZE_AD);
+    assert!(
+        store
+            .get_classified_info(&mut ordinary)
+            .await
+            .expect("an ordinary classified is read"),
+        "the seeded classified must be found"
+    );
+    store.close().await;
+
+    dir.assert_removed();
+}
+
 /// Run one INSERT against a copy of the fixture database and close the pool.
 async fn seed_row(path: &Path, sql: &str, binds: &[&str]) {
     let pool = Pool::open(
