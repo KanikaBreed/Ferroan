@@ -38,9 +38,9 @@
 //   column sets of the eight os_groups_Store tables
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The MPL-2.0 parts remain available under MPL-2.0 as part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later AND MPL-2.0
+// SPDX-License-Identifier: MIT AND MPL-2.0
 
 //! The groups store's rows and constants: the eight `IGroupsData` DTOs, the
 //! column sets of the eight `os_groups_Store` version 2 tables, the `LIKE`
