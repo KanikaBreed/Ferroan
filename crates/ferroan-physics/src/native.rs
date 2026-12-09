@@ -2521,12 +2521,20 @@ impl RegionScene {
             return false;
         };
         // `_friction` and `_restitution` on the part's actor, which a later
-        // rebuild reads (`JoltPrim.cs` 2122–2124).
+        // rebuild reads (`JoltPrim.cs` 2122–2124). The descriptor a toggle
+        // re-cooks from carries them too: the pin keeps one material on the
+        // one actor — its setters write `_friction` and `_restitution`
+        // (1382–1432) and `CreateBodyInternal` reads them off the part
+        // (579–580) — so an entry holding a placement-time pair beside the
+        // actor's would recreate the body at a material the frame has already
+        // replaced. A welded child's descriptor travels with its `delink`.
         let (id, pending) = if let Some(held) = self.prims.get_mut(&local) {
             if let Some(part) = held.weld.as_mut() {
                 part.friction = friction;
                 part.restitution = restitution;
             }
+            held.prim.friction = friction;
+            held.prim.restitution = restitution;
             (held.id, held.pending)
         } else {
             let Some(held) = self
@@ -2539,6 +2547,8 @@ impl RegionScene {
             if let Some(child) = held.children.iter_mut().find(|child| child.local == local) {
                 child.part.friction = friction;
                 child.part.restitution = restitution;
+                child.prim.friction = friction;
+                child.prim.restitution = restitution;
             }
             (held.id, held.pending)
         };
@@ -12713,10 +12723,11 @@ mod tests {
     }
 
     /// A cells cook that won one cell answers the hull it fell back to, and
-    /// the entry says hull. `CookPrimCells` (`JoltScene.cs` 1898–1904) rejects
-    /// a one-cell set and keeps `hull(mesher)`, which weighs no mass volume,
-    /// so the kind the part stores is what the cook made and not what it asked
-    /// for. `hull-cells.txt`'s `box` case is that part at the pin: an uncut
+    /// the entry says hull. `CookPrimCells` (`JoltScene.cs` 1907–1908) rejects
+    /// a one-cell set, `CookMeshShapeCore` (1691–1712) then falls through to
+    /// `hull(mesher)` at 1712 and leaves `massVolume` at the 0.0 it was given
+    /// at 1285, so the kind the part stores is what the cook made and not what
+    /// it asked for. `hull-cells.txt`'s `box` case is that part at the pin: an uncut
     /// square-profile box, 2×3×4 m, whose build won one cell of eight points
     /// (`build winner … pieces 1 spans 1 cells 1`, `hull 0 points 8`,
     /// `failed 0`). The toggle runs it both ways round — a physical box is
@@ -12843,7 +12854,7 @@ mod tests {
         assert_eq!(placed.hulls, 1, "the hull is one shape");
         assert_eq!(
             placed.mass_volume_bits, 0,
-            "a fallback weighs no mass volume, as `CookPrimCells` 1903–1904 leaves it"
+            "a fallback weighs no mass volume, which `JoltScene.cs` 1707–1712 never sets"
         );
         assert_eq!(placed.motion, 2, "a physical part is dynamic");
         assert_eq!(placed.layer, LAYER_DYNAMIC, "on the dynamic layer");
@@ -12876,5 +12887,105 @@ mod tests {
         assert_eq!(on.hulls, 1, "still one shape");
         assert_eq!(on.mass_volume_bits, 0, "still no mass volume");
         assert_eq!(on.motion, 2, "dynamic");
+    }
+
+    /// A material edit reaches the descriptor the toggle re-cooks from. The
+    /// entry holds a part's material three times — the descriptor `place_prim`
+    /// stored, the actor fields a rebuild reads (`JoltPrim.cs` 2122–2124) and
+    /// the body itself — while the pin holds it once: its setters write
+    /// `_friction` and `_restitution` on the actor (1382–1432) and
+    /// `CreateBodyInternal` reads them off the part (579–580). The setter
+    /// wrote the actor fields and the body but not the descriptor, so a part
+    /// the frame edited between placements toggled at the material it was
+    /// placed with. The reading is the entry's own, white-box: the descriptor
+    /// after the edit, and the actor fields the two toggles rebuild at it. A
+    /// welded child's descriptor travels with its `delink`, so the same edit
+    /// reaches the part it gives back.
+    #[test]
+    fn a_material_edit_reaches_the_descriptor_a_toggle_recooks_from() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let part = |local: u32, root: u32| crate::ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [128.0 + (local % 8) as f32, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: root,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part(7511, 7511)]), 1);
+            assert_eq!(
+                scene.prims[&7511].prim.friction, BOX_FRICTION,
+                "the part is placed at the default material"
+            );
+            // The frame's material-only edit, which is what
+            // `Physics::set_scene_prim_materials` forwards.
+            assert!(scene.set_prim_material(7511, 0.9, 0.25));
+            assert_eq!(scene.prims[&7511].prim.friction, 0.9, "the descriptor");
+            assert_eq!(scene.prims[&7511].prim.restitution, 0.25, "the descriptor");
+            assert_eq!(
+                scene.prims[&7511]
+                    .weld
+                    .expect("the part's actor fields")
+                    .friction,
+                0.9,
+                "the actor fields"
+            );
+            // An off toggle then an on toggle rebuilds the actor fields from
+            // the descriptor, so the recreate lands on the edited pair and
+            // not on the placement's.
+            assert!(
+                scene
+                    .set_prim_physical(7511, false, None)
+                    .expect("toggle")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7511, true, None)
+                    .expect("toggle")
+                    .applied
+            );
+            let rebuilt = scene.prims[&7511].weld.expect("the part's actor fields");
+            assert_eq!(
+                rebuilt.friction, 0.9,
+                "the recreate reads the edit, not the placement"
+            );
+            assert_eq!(rebuilt.restitution, 0.25);
+            // The welded child, whose entry leaves `prims` for the root's list
+            // at the drain and whose descriptor the `delink` gives back.
+            assert_eq!(
+                scene.sync_prims(&[], &[part(7521, 7521), part(7522, 7521)]),
+                2
+            );
+            scene.drain_dirty_links();
+            assert!(
+                scene.prims.get(&7522).is_none(),
+                "the child welded into its root"
+            );
+            assert!(scene.set_prim_material(7522, 0.75, 0.35));
+            let child = scene.prims[&7521]
+                .children
+                .iter()
+                .find(|child| child.local == 7522)
+                .expect("the welded child");
+            assert_eq!(child.prim.friction, 0.75, "the child's descriptor");
+            assert_eq!(child.prim.restitution, 0.35, "the child's descriptor");
+            assert_eq!(child.part.friction, 0.75, "the child's actor fields");
+            assert_eq!(child.part.restitution, 0.35, "the child's actor fields");
+            Ok(())
+        });
     }
 }

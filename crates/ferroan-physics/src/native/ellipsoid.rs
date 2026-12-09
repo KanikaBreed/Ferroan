@@ -127,9 +127,9 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// value is `HullCount` (`JoltPrim.cs` 266): the winning candidate's cell
 /// count for a cells cook, else 1, as `CookPrimShape`'s one-shape paths leave
 /// it. The fourth is the kind the winning cook made, not the kind asked
-/// for: `CookPrimShape`'s cells arm falls back to `hull(mesher)` when the
-/// split gives no usable candidate (`JoltScene.cs` 1262–1290), and that
-/// fallback's part is a hull.
+/// for: `CookMeshShapeCore`'s cells arm falls through to `hull(mesher)`
+/// when the split gives no usable candidate (`JoltScene.cs` 1691–1712),
+/// and that fallback's part is a hull.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
@@ -511,7 +511,7 @@ fn physical(
     scale: [f32; 3],
 ) -> Option<(Shape, ShapeCost)> {
     let build = accept(rings, mesh_volume);
-    // `CookPrimCells` (JoltScene.cs 1898-1901): a build that did not
+    // `CookPrimCells` (JoltScene.cs 1902-1905): a build that did not
     // succeed keeps one hull of the mesher's points, which the caller's
     // fallback builds.
     if !build.success {
@@ -522,7 +522,7 @@ fn physical(
         // build succeeded.
         return None;
     };
-    // `CookPrimCells` (JoltScene.cs 1903-1904) rejects a one-cell set: a
+    // `CookPrimCells` (JoltScene.cs 1907-1908) rejects a one-cell set: a
     // convex prim keeps its one hull, which the caller's fallback builds
     // from the mesher's points, and weighs no mass volume.
     if winner.cells.len() < 2 {
@@ -963,7 +963,7 @@ mod tests {
         });
     }
 
-    /// `CookPrimCells`'s one-cell refusal (JoltScene.cs 1903-1904) and the
+    /// `CookPrimCells`'s one-cell refusal (JoltScene.cs 1907-1908) and the
     /// mass rule's gate: the box's winning candidate is the one hull, which a
     /// cells cook refuses and its prim keeps; the cut box and the hollow box
     /// weigh their mesh's signed volume — the hollow box's `MeshVolume` and
