@@ -1172,7 +1172,10 @@ impl Lane {
         // 274); `Auto` and `Always` hand it to the lane, the stub advisor
         // deferring every call.
         if self.mode == LaneMode::Never {
-            return Ok(LanePark::Inline((registration.body)(&args)));
+            // The same guard a worker's body gets, and a stricter need for it:
+            // this path runs the body on the script thread, so an unwind out of
+            // it takes every held session with it rather than one worker's slot.
+            return Ok(LanePark::Inline(run_body(&registration.body, &args)));
         }
         let seq = self.core.next_seq();
         let deadline = self.clock.now().saturating_add(SERVICE_CALL_TIMEOUT_MS);
@@ -1339,5 +1342,40 @@ mod tests {
             workers.len(),
             live
         );
+    }
+
+    /// `Never` mode runs the body on the script thread, so it needs the guard a
+    /// worker's body gets and more: an unwind out of the script thread takes
+    /// every held session with it, not one worker's slot. The fault carries the
+    /// body's own text, as on the workers.
+    #[test]
+    fn a_panicking_body_in_never_mode_faults_instead_of_unwinding() {
+        let core = LaneCore::new(Arc::new(|| {}));
+        let mut lane = Lane::new(
+            Arc::clone(&core),
+            LaneMode::Never,
+            LaneClock::Injected {
+                cell: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        lane.register(
+            "llRequestUsername".to_owned(),
+            LaneRegistration {
+                kind: LaneKind::Service,
+                failure: LaneAnswer::Void,
+                body: Arc::new(|_args| panic!("the body is broken")),
+            },
+        );
+        let park = lane
+            .defer(Uuid::from_u128(1), "llRequestUsername", Vec::new())
+            .expect("the inline call faults rather than unwinding");
+        let fault = match park {
+            LanePark::Inline(Err(fault)) => fault,
+            LanePark::Inline(Ok(_)) => panic!("the inline call answered instead of faulting"),
+            LanePark::Handed => {
+                panic!("the inline call went to the lane instead of running inline")
+            }
+        };
+        assert_eq!(fault.message, "the body is broken");
     }
 }
