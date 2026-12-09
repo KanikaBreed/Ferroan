@@ -19,14 +19,27 @@
 // gaps advances by the covered time of each heartbeat that steps (JoltScene.cs 260-273). Nothing
 // rests on the platform here: support and riders are P3.75.
 //
-// Seven runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
+// Eight runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
 // the gap; plain sets 0.05 s apart, which are followed at the mean speed; the same with one set
 // ten times the others, which the follow band holds; a series that ends in a jump; a half turn
 // about Z, past MoveJumpAngle, that lands on the running series and puts the body at the pose
 // with the new orientation and no velocity; a series with a heartbeat that takes no step injected
-// while a pose waits; and a second burst of sets after the quiet time has ended the first series
-// on a fixed body, which begins another one. Every beat line carries the private state the branch
-// decision reads, so a port that takes the other branch cannot produce it.
+// while a pose waits; a second burst of sets after the quiet time has ended the first series
+// on a fixed body, which begins another one; and a physical toggle inside a running series, which
+// makes the body dynamic and back kinematic on one of its own. Every beat line carries the
+// private state the branch decision reads, so a port that takes the other branch cannot produce it.
+//
+// The toggle run is the pin for JoltPrim.IsPhysical (1168-1187) and RecreateBody (1196-1221)
+// reaching CreateBodyInternal (531-657) mid-series: that recomputes _kinematicBody from
+// KinematicWanted (JoltPrim.Kinematic.cs 137-139) and resets the waiting pose, the glide and the
+// moved flag (560-567), while _moveKinematic, its gap and its speed window survive, their writers
+// being the hint setter, NoteMoveSet and EndMove (112, 250, 254, 354). So the body is made where
+// the object is (571), with the velocity the actor carries (573-574): none here, because no drain
+// ever wrote one for a prim that has never been physical, ApplyStepState returning at once for a
+// kinematic body (682-683) and a static one never being active. The dynamic body therefore holds
+// the pose's x and falls in z. Toggled back, 604-612 makes a kinematic body at rest where the fall
+// left it, and the series goes on: the next set is only a pose, and the body glides to it from
+// there.
 //
 // The first set of a run lands while the region is still loading, when JoltPrim.WatchesMoves is off
 // and the set only repositions the body, so a series needs three sets before its second one begins
@@ -82,6 +95,8 @@ static partial class RecordOracle
         text.Append("source_set JoltPrim.cs 1046-1082\n");
         text.Append("source_series JoltPrim.Kinematic.cs 191-258\n");
         text.Append("source_clock JoltScene.cs 260-273\n");
+        text.Append("source_toggle JoltPrim.cs 1168-1221\n");
+        text.Append("source_create JoltPrim.cs 531-657\n");
         text.Append("carriers 0\n");
         text.Append("rate_hz 11\n");
         text.Append("physics_rate_hz 45\n");
@@ -102,10 +117,13 @@ static partial class RecordOracle
     // TurnAt is the index of the set after which the turn lands on the running series; -1 is no
     // turn. Rest is the quiet time between the first burst of sets and Steps2, the second burst:
     // longer than MoveQuietSeconds, so the first series has ended on a fixed body before it.
+    // PhysicalOn and PhysicalOff are the times at which the prim is made physical and non-physical
+    // again, in the heartbeat whose window the time enters as the sets are; NaN is no toggle.
     private readonly record struct KeySeriesRun(
         string Name, double Interval, float[] Steps, bool ZeroStep,
         int TurnAt = -1, Quaternion Turn = default,
-        double Rest = 0.0, float[] Steps2 = null);
+        double Rest = 0.0, float[] Steps2 = null,
+        double PhysicalOn = double.NaN, double PhysicalOff = double.NaN);
 
     private static KeySeriesRun[] KeyRuns() => new[]
     {
@@ -150,6 +168,23 @@ static partial class RecordOracle
             "restart", 0.2,
             new[] { 0.25f, 0.25f, 0.25f, 0.25f }, false, -1, default,
             0.8, new[] { 0.3f, 0.3f, 0.3f, 0.3f }),
+        // A physical toggle inside the running series, and a set after it. 0.68 s
+        // enters the window of heartbeat 7 and 0.85 s of heartbeat 9, so heartbeats 7
+        // and 8 step a dynamic body. IsPhysical recreates the body
+        // (JoltPrim.cs 1168-1221), which reads KinematicWanted
+        // (JoltPrim.Kinematic.cs 137-139) and keeps _moveKinematic, so the body is a
+        // dynamic one while the prim is physical, made where the object is with the
+        // velocity the actor carries, which is none here because no drain ever wrote
+        // one for a prim that has never been physical, and kinematic again on a body
+        // of its own when the prim is not, at rest and where the fall left it. The
+        // next set is only a pose, and the body glides to it from there. A port that
+        // drops the series across the toggle leaves the body kinematic with no move
+        // to follow: it never ends, and the set only moves it.
+        new KeySeriesRun(
+            "physical", 0.2,
+            new[] { 0.25f, 0.25f, 0.25f, 0.25f }, false, -1, default,
+            0.25, new[] { 0.25f },
+            0.68, 0.85),
     };
 
     // One recording run. A beat is written before the heartbeat's sets and its step, so the beat
@@ -168,6 +203,7 @@ static partial class RecordOracle
         public int CollisionSteps = -1;
         public float StepSeconds = float.NaN;
         public int ZeroBeat = -1;
+        public bool Physical;
         public readonly List<string> Lines = new();
         long lastSteps = -1;
         int beat;
@@ -293,13 +329,21 @@ static partial class RecordOracle
 
     static KeyRun KeySeries(KeySeriesRun run)
     {
-        var recorded = new KeyRun { Name = run.Name, TurnAt = run.TurnAt, Turn = run.Turn };
+        var recorded = new KeyRun
+        {
+            Name = run.Name,
+            TurnAt = run.TurnAt,
+            Turn = run.Turn,
+            Physical = !double.IsNaN(run.PhysicalOn),
+        };
         PhysicsActor platform = null;
         Vector3 next = Vector3.Zero;
         double nextSet = 0;
         int made = 0;
         bool injected = false;
         bool rested = false;
+        bool physical = false;
+        bool released = false;
         int total = run.Steps.Length + (run.Steps2?.Length ?? 0);
         float duration = (float)(total * run.Interval + run.Rest + KeyTail);
 
@@ -354,6 +398,19 @@ static partial class RecordOracle
                         nextSet += run.Interval;
                         made++;
                     }
+                }
+                if (!double.IsNaN(run.PhysicalOn) && !physical && run.PhysicalOn < until - 1e-9)
+                {
+                    // The builder makes the prim physical while the sets are moving it.
+                    // The toggle lands in the heartbeat whose window the time enters, as
+                    // the sets do, and before this heartbeat's step.
+                    platform.IsPhysical = true;
+                    physical = true;
+                }
+                if (physical && !released && run.PhysicalOff < until - 1e-9)
+                {
+                    platform.IsPhysical = false;
+                    released = true;
                 }
                 if (run.ZeroStep && !injected && Key.Bool(platform, "_moveKinematic"))
                 {
@@ -436,6 +493,8 @@ static partial class RecordOracle
             RequireZeroStep(beats, recorded.ZeroBeat);
         if (name == "restart")
             RequireRestart(beats);
+        if (recorded.Physical)
+            RequirePhysicalToggle(beats);
     }
 
     // A set across the platform is not a motion: the body is put at the pose with no velocity, so
@@ -575,6 +634,87 @@ static partial class RecordOracle
             throw new InvalidOperationException("the second series never moved the body");
         if (!reended)
             throw new InvalidOperationException("the second series never ended on a fixed body");
+    }
+
+    // A physical toggle inside a running series, and the set after it. While the prim
+    // is physical the body is a dynamic one and the series is kept: `_moveKinematic`
+    // survives RecreateBody, its writers being the hint setter, NoteMoveSet and
+    // EndMove (JoltPrim.Kinematic.cs 112, 250, 254, 354), so `series 1` is on every
+    // beat of the window and on the beats after it. CreateBodyInternal 571-574 makes
+    // the body where the object is with the velocity the actor carries, which is none
+    // here because no drain ever wrote one for a prim that has never been physical
+    // (ApplyStepState 682-683 returns at once for a kinematic body, and a static one
+    // is never active), so the body holds the pose's x and falls in z with nothing in
+    // x or y. Toggled back, 604-612 makes a kinematic
+    // body at rest on a handle of its own, where the fall left it, and the next set is
+    // only a pose the body glides to from there. A port that drops the series across
+    // the toggle leaves the body kinematic with no move to follow: it never ends, and
+    // the set only moves it. One that recreates where the body trailed puts it a step
+    // behind the object. One that carries the move velocity into the dynamic body
+    // moves it in x, and one that keeps the fall's velocity in the kinematic body
+    // leaves it moving.
+    static void RequirePhysicalToggle(string[] beats)
+    {
+        int on = -1;
+        for (int i = 1; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i - 1], "kinematic") == "1" && KeyToken(beats[i], "kinematic") == "0")
+            {
+                on = i;
+                break;
+            }
+        }
+        int off = -1;
+        for (int i = on + 1; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i - 1], "kinematic") == "0" && KeyToken(beats[i], "kinematic") == "1")
+            {
+                off = i;
+                break;
+            }
+        }
+        if (on < 1 || off < 0)
+            throw new InvalidOperationException("the toggle run never went physical and back inside its series");
+        string before = beats[on - 1];
+        foreach (string beat in beats[on..off])
+        {
+            if (KeyToken(beat, "series") != "1")
+                throw new InvalidOperationException("the physical window ended the series " + beat);
+            if (KeyToken(beat, "handle") == KeyToken(before, "handle"))
+                throw new InvalidOperationException("the toggle did not remake the body " + beat);
+            if (KeyToken(beat, "vx") != "00000000" || KeyToken(beat, "vy") != "00000000")
+                throw new InvalidOperationException("the dynamic body carried the move velocity " + beat);
+            if (KeyToken(beat, "px") != KeyToken(before, "ax"))
+                throw new InvalidOperationException("the body was not made where the object is " + beat);
+            if (KeyToken(beat, "px") != KeyToken(beat, "ax"))
+                throw new InvalidOperationException("the physical actor is not the body " + beat);
+            if (KeyFloatBits(KeyToken(beat, "pz")) >= KeyFloatBits(KeyToken(before, "pz")))
+                throw new InvalidOperationException("the dynamic body did not fall " + beat);
+        }
+        string back = beats[off];
+        if (KeyToken(back, "series") != "1")
+            throw new InvalidOperationException("the series did not survive the toggle " + back);
+        if (KeyToken(back, "handle") == KeyToken(beats[on], "handle"))
+            throw new InvalidOperationException("the toggle back did not remake the body " + back);
+        if (KeyToken(back, "vx") != "00000000" || KeyToken(back, "vy") != "00000000"
+            || KeyToken(back, "vz") != "00000000")
+            throw new InvalidOperationException("the kinematic body was not made at rest " + back);
+        bool moved = false;
+        bool ended = false;
+        for (int i = off + 1; i < beats.Length; i++)
+        {
+            if (KeyToken(beats[i], "kinematic") == "0")
+            {
+                ended = true;
+                break;
+            }
+            if (KeyFloatBits(KeyToken(beats[i], "px")) != KeyFloatBits(KeyToken(back, "px")))
+                moved = true;
+        }
+        if (!moved)
+            throw new InvalidOperationException("the body never moved after the toggle");
+        if (!ended)
+            throw new InvalidOperationException("the series never ended after the toggle");
     }
 
     static string[] KeyBeats(List<string> lines, string name) =>

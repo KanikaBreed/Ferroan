@@ -277,6 +277,8 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(keyframed.contains("source_set JoltPrim.cs 1046-1082\n"));
     assert!(keyframed.contains("source_series JoltPrim.Kinematic.cs 191-258\n"));
     assert!(keyframed.contains("source_clock JoltScene.cs 260-273\n"));
+    assert!(keyframed.contains("source_toggle JoltPrim.cs 1168-1221\n"));
+    assert!(keyframed.contains("source_create JoltPrim.cs 531-657\n"));
     // The mechanism's constants, as Pin9 declares them.
     for (name, bits) in [
         ("jump_distance ", "40800000"),
@@ -296,7 +298,9 @@ fn drop_recording_keeps_the_pinned_structure() {
     // Each run starts on a fixed body, the series makes it kinematic, one
     // heartbeat covers more than one step, and the quiet time ends it. The zero
     // run also records a heartbeat that takes no step while a pose waits.
-    for run in ["glide", "track", "band", "jump", "turn", "zero", "restart"] {
+    for run in [
+        "glide", "track", "band", "jump", "turn", "zero", "restart", "physical",
+    ] {
         let beats: Vec<&str> = keyframed
             .lines()
             .filter(|line| line.starts_with(&format!("{run} beat ")))
@@ -419,6 +423,112 @@ fn drop_recording_keeps_the_pinned_structure() {
             .any(|line| bits_of(line, "kinematic") == 0),
         "the second series never ended on a fixed body"
     );
+    // The physical run toggles the prim inside its series and sets it once more
+    // after. While the prim is physical the body is a dynamic one and the series is
+    // kept, made where the object is with the velocity the actor carries — none here,
+    // because no drain ever wrote one for a prim that has never been physical,
+    // `ApplyStepState` returning at once for a kinematic body and a static one never
+    // being active — so it holds the pose's x and falls in z with nothing in x or y:
+    // beats 9 and 10 are `kinematic 0` on handle `50331649` at `px 43010000`, beat 8's
+    // `ax`, with `pz 41C7A6CD` then `41C6AF3C`. Toggled back on beat 11 it is
+    // kinematic on a body of its own (`67108865`), at rest, where the fall left it,
+    // and the next set is a pose the body glides to, out to `43014000` and up to
+    // `41C80000`. A port that drops the series across the toggle leaves this body
+    // kinematic with no move to follow, so it never ends and the set only moves it;
+    // one that recreates where the body trailed, or carries the move velocity into
+    // the dynamic body, or keeps the fall's velocity in the kinematic one, moves it in
+    // x or in z.
+    let physical_beats: Vec<&str> = keyframed
+        .lines()
+        .filter(|l| l.starts_with("physical beat "))
+        .collect();
+    let window = physical_beats
+        .windows(2)
+        .position(|w| bits_of(w[0], "kinematic") == 1 && bits_of(w[1], "kinematic") == 0)
+        .map(|i| i + 1)
+        .unwrap_or_else(|| panic!("the physical run never went physical inside its series"));
+    let back_at = physical_beats[window..]
+        .windows(2)
+        .position(|w| bits_of(w[0], "kinematic") == 0 && bits_of(w[1], "kinematic") == 1)
+        .map(|i| window + i + 1)
+        .unwrap_or_else(|| panic!("the physical run never came back kinematic"));
+    assert!(window > 0, "the physical window starts the run");
+    let before = physical_beats[window - 1];
+    for beat in &physical_beats[window..back_at] {
+        assert_eq!(
+            bits_of(beat, "series"),
+            1,
+            "{beat} the window ended the series"
+        );
+        assert_ne!(
+            handle_of(beat),
+            handle_of(before),
+            "{beat} the toggle did not remake the body"
+        );
+        assert_eq!(
+            bits_of(beat, "vx"),
+            0,
+            "{beat} the body carried the move velocity"
+        );
+        assert_eq!(
+            bits_of(beat, "vy"),
+            0,
+            "{beat} the body carried the move velocity"
+        );
+        assert_eq!(
+            bits_of(beat, "px"),
+            bits_of(before, "ax"),
+            "{beat} the body was not made where the object is"
+        );
+        assert_eq!(
+            bits_of(beat, "px"),
+            bits_of(beat, "ax"),
+            "{beat} the actor is not the body"
+        );
+        assert!(
+            f32::from_bits(bits_of(beat, "pz")) < f32::from_bits(bits_of(before, "pz")),
+            "{beat} the dynamic body did not fall"
+        );
+    }
+    let back = physical_beats[back_at];
+    assert_eq!(
+        bits_of(back, "series"),
+        1,
+        "{back} the series did not survive the toggle"
+    );
+    assert_ne!(
+        handle_of(back),
+        handle_of(physical_beats[window]),
+        "{back} the toggle back did not remake the body"
+    );
+    assert_eq!(
+        bits_of(back, "vx"),
+        0,
+        "{back} the kinematic body was not made at rest"
+    );
+    assert_eq!(
+        bits_of(back, "vy"),
+        0,
+        "{back} the kinematic body was not made at rest"
+    );
+    assert_eq!(
+        bits_of(back, "vz"),
+        0,
+        "{back} the kinematic body was not made at rest"
+    );
+    let mut moved = false;
+    let mut ended = false;
+    for beat in &physical_beats[back_at + 1..] {
+        if bits_of(beat, "kinematic") == 0 {
+            ended = true;
+            break;
+        }
+        if bits_of(beat, "px") != bits_of(back, "px") {
+            moved = true;
+        }
+    }
+    assert!(moved, "the body never moved after the toggle");
+    assert!(ended, "the series never ended after the toggle");
     assert!(keyframed.contains("zero beat 6 step0 n 0 steps 16 "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {

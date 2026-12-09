@@ -5,7 +5,8 @@
 //! plain position sets moves a fixed support as a kinematic body over the time
 //! the heartbeat's steps cover, and a heartbeat that takes no step leaves the
 //! waiting pose alone (`JoltScene.cs` 3107–3119, `JoltPrim.Kinematic.cs`
-//! 360–434).
+//! 360–434). A physical toggle inside a series is `JoltPrim.cs` 1168–1221
+//! reaching `CreateBodyInternal` 531–657, which keeps the series.
 //!
 //! The comparison keeps every value the recording returns that this crate
 //! exposes: the body's pose and velocity, its handle, the actor position, the
@@ -14,9 +15,10 @@
 //! `seg`, `series`, `coasted`, `window`, `gap`); that state is C# private, and
 //! the trace it explains is what is compared here. A glide, a followed pose, a
 //! pose held `KinematicFollowBand` from the object, a jump, a turn past
-//! `MoveJumpAngle` that lands on the running series, a waiting pose and a
-//! second series that begins after the first ended on a fixed body each leave
-//! a different body position and velocity behind.
+//! `MoveJumpAngle` that lands on the running series, a waiting pose, a second
+//! series that begins after the first ended on a fixed body, and a body made
+//! dynamic and back inside one series each leave a different body position and
+//! velocity behind.
 
 use crate::{BodyEdit, BodyMotion, FlagBody, Physics, PlacedBody, StepView};
 use ferroan_config::Config;
@@ -28,7 +30,9 @@ const TRACE: &str = include_str!("../../../fixtures/jolt-record/keyframed.txt");
 /// `MoveJumpAngle` that lands on the running series right after the set at
 /// this index. `rest` is the quiet time after the first burst of sets, and
 /// `steps2` the second burst it lets in: the first series has ended on a
-/// fixed body by then, and the burst begins another one.
+/// fixed body by then, and the burst begins another one. `physical` is the
+/// pair of times at which the prim is made physical and non-physical again,
+/// each landing in the heartbeat whose window it enters as the sets do.
 struct Run {
     name: &'static str,
     interval: f64,
@@ -37,9 +41,10 @@ struct Run {
     steps2: &'static [f32],
     zero: bool,
     turn: Option<(usize, [f32; 4])>,
+    physical: Option<(f64, f64)>,
 }
 
-const RUNS: [Run; 7] = [
+const RUNS: [Run; 8] = [
     // llSetPos costs 0.2 s a call, so the mean gap is over KinematicTrackGapBeats
     // heartbeats and the body glides to each pose over it.
     Run {
@@ -50,6 +55,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: false,
         turn: None,
+        physical: None,
     },
     // Core's motion timer sets a pose every 50 ms, so the mean gap stays at the
     // heartbeat and the body is followed at the mean of the last speeds.
@@ -61,6 +67,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: false,
         turn: None,
+        physical: None,
     },
     // The same timer with sets of unequal length: the mean of the last speeds
     // under-reads the long one, so the body falls behind and FOLLOW_BAND holds
@@ -73,6 +80,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: false,
         turn: None,
+        physical: None,
     },
     // The last set is across the platform, not a motion: the body is put there
     // with no velocity.
@@ -84,6 +92,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: false,
         turn: None,
+        physical: None,
     },
     // A half turn about Z, exactly representable and past MoveJumpAngle, lands
     // on the running series after its eighth set: the body is put at the pose
@@ -99,6 +108,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: false,
         turn: Some((7, [0.0, 0.0, 1.0, 0.0])),
+        physical: None,
     },
     // The glide series with one heartbeat that takes no step, injected on the
     // heartbeat that began the series while its first pose is still waiting.
@@ -110,6 +120,7 @@ const RUNS: [Run; 7] = [
         steps2: &[],
         zero: true,
         turn: None,
+        physical: None,
     },
     // The quiet time ends the first series on a fixed body, and a second burst
     // of sets 0.8 s after the last one begins another: its first set is only a
@@ -125,6 +136,27 @@ const RUNS: [Run; 7] = [
         steps2: &[0.3, 0.3, 0.3, 0.3],
         zero: false,
         turn: None,
+        physical: None,
+    },
+    // The same series with the prim made physical for two heartbeats and
+    // non-physical again, and one set after it. The body is dynamic across the
+    // window with the series kept, made where the object is and with the velocity
+    // the actor carries — none here, because no drain ever wrote one for a prim
+    // that has never been physical — so it holds the pose's x and falls in z.
+    // Toggled back it is kinematic on a body of its own, at rest, where the fall
+    // left it 0.16 m under the pose, and the next set is only a pose it glides to:
+    // up to the pose's z as well as along x. A port that drops the series
+    // across the toggle leaves this body kinematic with no move to follow: it never
+    // ends and the set only moves it.
+    Run {
+        name: "physical",
+        interval: 0.2,
+        steps: &[0.25, 0.25, 0.25, 0.25],
+        rest: 0.25,
+        steps2: &[0.25],
+        zero: false,
+        turn: None,
+        physical: Some((0.68, 0.85)),
     },
 ];
 
@@ -348,10 +380,12 @@ fn replay(run: Run) {
     let mut reached = START;
     let mut injected = false;
     let mut rested = false;
+    let mut physical = false;
+    let mut released = false;
     for k in 0..frames {
         handles = check(&worker, lines.take(), reached, step_seconds, Some(handles));
         // Inputs land half a heartbeat before the step, and a set falls in the
-        // heartbeat whose window it enters (Harness.cs 1911–1919).
+        // heartbeat whose window it enters (Harness.cs 1910–1918).
         let until = k as f64 * dt + dt;
         while next_set < until - 1e-9 && made < run.steps.len() {
             actor[0] += run.steps[made];
@@ -397,6 +431,32 @@ fn replay(run: Run) {
                 made += 1;
             }
         }
+        if let Some((on, off)) = run.physical {
+            // The toggle lands in the heartbeat whose window the time enters, as the
+            // sets do, and before that heartbeat's step (Harness.cs 1910–1918).
+            if !physical && on < until - 1e-9 {
+                assert!(
+                    worker
+                        .edit_body(0, BodyEdit::Physical(true))
+                        .unwrap()
+                        .applied,
+                    "{} physical on",
+                    run.name
+                );
+                physical = true;
+            }
+            if physical && !released && off < until - 1e-9 {
+                assert!(
+                    worker
+                        .edit_body(0, BodyEdit::Physical(false))
+                        .unwrap()
+                        .applied,
+                    "{} physical off",
+                    run.name
+                );
+                released = true;
+            }
+        }
         if run.zero && !injected && waiting(&worker) {
             // The series has begun and its first pose is waiting. This heartbeat
             // takes no step, so SimulateSubsteps returns before StepKinematics
@@ -417,6 +477,9 @@ fn replay(run: Run) {
         run.name
     );
     assert!(!run.zero || injected, "{} never took a step", run.name);
+    if run.physical.is_some() {
+        assert!(physical && released, "{} never toggled", run.name);
+    }
     assert_eq!(lines.left(), 0, "{} has beats left over", run.name);
 }
 
@@ -485,12 +548,15 @@ fn a_heartbeat_that_takes_no_step_leaves_the_waiting_pose_alone() {
 #[test]
 fn a_body_created_kinematic_is_repositioned_and_starts_no_move() {
     // `JoltPrim.cs` 1059 tests the body's kinematic state before it looks for a
-    // series, and here the two cannot come apart: a body created with `kinematic`
-    // is created `MovingStatic`, not `Static`, and the only set of that flag this
-    // owner makes is the one that records the move and recreates the body under
-    // `MovingStatic` at the same time. So a set on a body that was already
-    // kinematic and has no move to follow only repositions it: the handle does not
-    // change, and no heartbeat moves it towards anything.
+    // series, and the port keeps the state and the stored move together: a body
+    // created with `kinematic` is created `MovingStatic`, not `Static`, and the
+    // only two places that set the flag true both leave a move to follow with it
+    // — `note_move_set` records the move and recreates the body under
+    // `MovingStatic` at the same time, and `set_physical` keeps the stored move
+    // across the recreate. `end_move` is the only place that clears the flag, and
+    // it clears the move with it. So a set on a body that was already kinematic
+    // and has no move to follow only repositions it: the handle does not change,
+    // and no heartbeat moves it towards anything.
     let worker = placed(true);
     for _ in 0..3 {
         worker.heartbeat(1.0 / 11.0).unwrap();
