@@ -118,16 +118,16 @@ static partial class RecordOracle
             line.Append($"state {beat} {name} {local} body {(body ? 1 : 0)} welded {(IsWelded(part) ? 1 : 0)}");
             line.Append($" pos {F(position.X)} {F(position.Y)} {F(position.Z)}");
             line.Append($" rot {F(orientation.X)} {F(orientation.Y)} {F(orientation.Z)} {F(orientation.W)}");
-            if (body)
-            {
-                // A welded child has no body of its own, and the engine never
-                // drains one: its cached velocity is the one it held when it
-                // was welded. The recording carries velocities only for the
-                // parts that have a body, which is what the Rust side reads.
-                Vector3 velocity = part.Velocity;
-                Vector3 spin = part.RotationalVelocity;
-                line.Append($" vel {F(velocity.X)} {F(velocity.Y)} {F(velocity.Z)} ang {F(spin.X)} {F(spin.Y)} {F(spin.Z)}");
-            }
+            // Velocity and spin are read for every part, welded or not: the
+            // getters answer the cache fields themselves (JoltPrim.cs
+            // 1571-1573, 1594-1596), and the drain writes them from a part's
+            // body every frame it has one (ApplyStepState, 720-721). A welded
+            // child's line therefore carries the velocity it held when it was
+            // welded, which is the readout the Rust side answers for the same
+            // part.
+            Vector3 velocity = part.Velocity;
+            Vector3 spin = part.RotationalVelocity;
+            line.Append($" vel {F(velocity.X)} {F(velocity.Y)} {F(velocity.Z)} ang {F(spin.X)} {F(spin.Y)} {F(spin.Z)}");
             line.Append($" mass {F(part.Mass)} bodymass {F(BodyMassOf(part))}");
             Vector3 com = part.CenterOfMass;
             line.Append($" com {F(com.X)} {F(com.Y)} {F(com.Z)}");

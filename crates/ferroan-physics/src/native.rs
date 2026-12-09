@@ -937,8 +937,9 @@ pub struct ScenePrimState {
     /// `_orientation`, XYZW: the prim rotation, a cylinder's axis correction
     /// removed as the drain does (693).
     pub rotation: [f32; 4],
-    /// `_velocity` and `_rotationalVelocity`. Only meaningful for a part that
-    /// has a body; see the type's note.
+    /// `_velocity` and `_rotationalVelocity`, the getters at 1571–1573 and
+    /// 1594–1596: for a welded child the cache the weld took from its body,
+    /// which no drain updates; see the type's note.
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
     /// `Mass`: the mass the body's record holds for a lone dynamic part, the
@@ -9451,16 +9452,18 @@ mod tests {
     /// physics steps per second on `det-886e0886-linux-x64`.
     ///
     /// Every state, count, carry number and ray reply is compared bit for bit,
-    /// and the row's own rules are asserted on the numbers the Rust side read:
-    /// the linkset was spinning, the part was at its offset, the part goes on
-    /// within 0.05 m/s of the root's velocity plus the cross of the spin and
-    /// that offset, and more than 1 m/s away from the root's velocity alone. A
-    /// delink that only took the root's velocity, one made while the linkset
-    /// was still, a weld made inline at the `link`, a centre of mass at the
-    /// root's origin, a mass that summed the compound's own volume, and a shape
-    /// count that forgot the compound or the released one all fail here. The
-    /// corner ray is the child's transform: 0.6 m east of its centre, it meets
-    /// the turned cube's corner and misses an unturned one.
+    /// a welded child's state line carrying the velocity cache the weld took
+    /// from its body, and the row's own rules are asserted on the numbers the
+    /// Rust side read: the linkset was spinning, the part was at its offset,
+    /// the part goes on within 0.05 m/s of the root's velocity plus the cross
+    /// of the spin and that offset, and more than 1 m/s away from the root's
+    /// velocity alone. A delink that only took the root's velocity, one made
+    /// while the linkset was still, a weld made inline at the `link`, a weld
+    /// that cached the wrong velocity, a centre of mass at the root's origin,
+    /// a mass that summed the compound's own volume, and a shape count that
+    /// forgot the compound or the released one all fail here. The corner ray
+    /// is the child's transform: 0.6 m east of its centre, it meets the turned
+    /// cube's corner and misses an unturned one.
     #[test]
     fn a_linkset_replays_its_weld_spin_and_delink() {
         let _hold = hold_jolt();
@@ -9480,8 +9483,8 @@ mod tests {
             welded: bool,
             position: [f32; 3],
             rotation: [f32; 4],
-            velocity: Option<[f32; 3]>,
-            angular: Option<[f32; 3]>,
+            velocity: [f32; 3],
+            angular: [f32; 3],
             mass: f32,
             body_mass: f32,
             center: [f32; 3],
@@ -9590,15 +9593,6 @@ mod tests {
                 }
                 Some("state") => {
                     let beat: usize = line[1].parse().expect("beat");
-                    // A welded child's line carries no velocity: the engine
-                    // never drains one.
-                    let vector = |name: &str| -> Option<[f32; 3]> {
-                        line.iter().position(|word| *word == name).map(|start| {
-                            std::array::from_fn(|index| {
-                                f32::from_bits(hex(line[start + 1 + index]))
-                            })
-                        })
-                    };
                     beats[beat].push(Beat::State(State {
                         beat,
                         name: line[2].to_owned(),
@@ -9607,8 +9601,8 @@ mod tests {
                         welded: line[7] == "1",
                         position: triple(line, "pos"),
                         rotation: quad(line, "rot"),
-                        velocity: vector("vel"),
-                        angular: vector("ang"),
+                        velocity: triple(line, "vel"),
+                        angular: triple(line, "ang"),
                         mass: f32::from_bits(hex(line[field(line, "mass")])),
                         body_mass: f32::from_bits(hex(line[field(line, "bodymass")])),
                         center: triple(line, "com"),
@@ -9799,16 +9793,12 @@ mod tests {
                                 bits(recorded.rotation[3])
                             );
                         }
-                        // A welded child's cache is the one it held when it was
-                        // welded and no drain updates it, so the recording
-                        // carries velocities only for the parts that have a
-                        // body.
-                        if let Some(want) = recorded.velocity {
-                            same!(format!("{label} vel"), state.velocity, want);
-                        }
-                        if let Some(want) = recorded.angular {
-                            same!(format!("{label} ang"), state.angular, want);
-                        }
+                        // A welded child's line carries the cache the weld
+                        // took from its body, as the pin's getters answer the
+                        // same fields (JoltPrim.cs 1571–1573, 1594–1596), so
+                        // every state's velocity and spin is compared.
+                        same!(format!("{label} vel"), state.velocity, recorded.velocity);
+                        same!(format!("{label} ang"), state.angular, recorded.angular);
                         if bits(state.mass) != bits(recorded.mass) {
                             note!(
                                 "{label} mass: got {:08X} ({}) want {:08X} ({})",
