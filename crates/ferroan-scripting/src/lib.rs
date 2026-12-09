@@ -111,6 +111,7 @@ mod events;
 #[allow(unsafe_code)]
 mod executor;
 mod functions;
+mod json;
 mod mindelay;
 mod number;
 mod object;
@@ -138,6 +139,10 @@ pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use json::{
+    Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
+    JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
