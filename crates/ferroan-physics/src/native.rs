@@ -619,7 +619,7 @@ struct HeldPrim {
     /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns: what the body
     /// was created with, or the `LinksetMass` a rebuild wrote over it, or the
     /// `LoneMass` a re-cook of a lone part wrote over it
-    /// (`JoltPhysicsBackend.cs` 2113–2123, 2380, 2405–2425 and 2577). Zero for
+    /// (`JoltPhysicsBackend.cs` 2113–2123, 2413, 2405–2425 and 2610). Zero for
     /// a body that is not dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
@@ -724,6 +724,16 @@ struct WeldPart {
     prim_rotation: [f32; 4],
     /// `_axisCorrection`: a cylinder's turn onto Jolt's Y axis, else identity.
     axis: [f32; 4],
+    /// The correction the current body pose was created with: what
+    /// `CreateBodyInternal` (572) and `RebuildCompoundNow` (2096) baked into
+    /// the body's rotation when it was made. The rebuild unwraps the old body
+    /// into the prim rotation with *this* copy — the pin's `_orientation` is
+    /// still the value the previous drain wrote, with the correction that was
+    /// in effect then, and a re-cook that changed the correction has replaced
+    /// `axis` with the one the new body will carry. A part with no body of its
+    /// own keeps the value from when it was placed; a delink sets it to the
+    /// correction its new body is created with.
+    body_axis: [f32; 4],
     /// `BodyOrientationOf(_orientation)`.
     body_rotation: [f32; 4],
     /// `_velocity` and `_rotationalVelocity`, which `CreateBodyInternal`
@@ -2140,8 +2150,16 @@ impl RegionScene {
             // Bounds: the id is one this system issued, not an index.
             let (position, body, linear, angular) = unsafe { body_state(self.bodies, old_id) };
             root_part.position = position;
+            // The prim rotation the pin holds here is its `_orientation`, the
+            // value the previous drain wrote with the correction then in
+            // effect — which is the one the old body's pose was created with,
+            // `body_axis`, and not necessarily `axis`: a re-cook between the
+            // drain and this rebuild has already replaced `axis` with the
+            // correction the new body will carry. Unwrapping with `body_axis`
+            // recovers the pin's `_orientation`; composing the new pose with
+            // `axis` is `BodyOrientationOf(_orientation)` (236–237, 2096).
             root_part.prim_rotation =
-                crate::physical_limits::quaternion_mul(conjugate(root_part.axis), body);
+                crate::physical_limits::quaternion_mul(conjugate(root_part.body_axis), body);
             root_part.body_rotation =
                 crate::physical_limits::quaternion_mul(root_part.axis, root_part.prim_rotation);
             root_part.linear = linear;
@@ -2392,6 +2410,12 @@ impl RegionScene {
             );
         }
         let count = children.len();
+        // The new body above was created with `root_part.body_rotation` =
+        // `axis × prim_rotation`, so the correction it carries is `axis` from
+        // now on: the next rebuild unwraps this body with it, as the pin's
+        // drain would have written the cache with the correction then in
+        // effect.
+        root_part.body_axis = root_part.axis;
         if let Some(held) = self.prims.get_mut(&root) {
             held.id = id;
             held.compound = compound;
@@ -2617,6 +2641,10 @@ impl RegionScene {
                         position: prim.position,
                         prim_rotation: prim.rotation,
                         axis: axis_correction,
+                        // The body below is created with `rotation` =
+                        // `BodyOrientationOf(prim.rotation)`, so the correction
+                        // it was created with is this one.
+                        body_axis: axis_correction,
                         body_rotation: rotation,
                         linear: [0.0; 3],
                         angular: [0.0; 3],
@@ -2785,6 +2813,15 @@ impl RegionScene {
     /// re-cooked to or from a cylinder a quarter turn off the pin, so the
     /// welded child's `part.axis`, the entry's `axis` and, for a part with a
     /// weld, its `WeldPart.axis` all take the correction this cook returned.
+    /// The rebuild that follows composes a new root body from the prim rotation
+    /// the pin's drain last wrote: [`Self::rebuild`] recovers it by unwrapping
+    /// the old body with the correction then in effect — `WeldPart.body_axis`,
+    /// the one the current body's pose was created with — and not with `axis`,
+    /// which this re-cook has already replaced, and composes the new pose with
+    /// the new one, which is `BodyOrientationOf(_orientation)` (236–237,
+    /// 2096). A root that skipped this would stand its re-cooked cylinder on
+    /// the old body's pose, a quarter turn off, and the recorded `cylroot`
+    /// case witnesses it.
     ///
     /// `Ok(true)` is an applied change, `Ok(false)` is a part the scene does not
     /// hold, and `Err` is a refusal.
@@ -2895,8 +2932,8 @@ impl RegionScene {
                         write_body_mass(self.system, id, shape, mass);
                         // `JoltBodyRecord.Mass`: the backend records what it
                         // wrote, on both paths `SetLoneBodyMass` takes —
-                        // `SetBodyMass` (`JoltPhysicsBackend.cs` 2380) and
-                        // `SetBodyDensity` (2577) — and `GetBodyMass` (2487–2490)
+                        // `SetBodyMass` (`JoltPhysicsBackend.cs` 2413) and
+                        // `SetBodyDensity` (2610) — and `GetBodyMass` (2520–2523)
                         // reads the record, not the engine. The mass this entry
                         // caches therefore follows the swap and not the create,
                         // as a rebuild's `LinksetMass` follows it too.
@@ -3656,6 +3693,9 @@ impl RegionScene {
         moved.position = position;
         moved.prim_rotation = prim_rotation;
         moved.body_rotation = crate::physical_limits::quaternion_mul(part.axis, prim_rotation);
+        // The body below is created with `moved.body_rotation`, so the
+        // correction it carries is the part's own.
+        moved.body_axis = moved.axis;
         moved.linear = linear;
         moved.angular = root_part.angular;
         let pose = PosedStatic {
@@ -12988,12 +13028,13 @@ mod tests {
         }
 
         /// The parts a case places, in the order the harness gave them and
-        /// without the two changes.
+        /// without the changes: `resize` and `reshape` for the first three
+        /// cases, `reshape` and `boxback` for the cylinder case's two.
         fn placed(&self, case: &str) -> Vec<ScenePrim> {
             self.parts
                 .iter()
                 .filter(|(c, w, _)| {
-                    c.as_str() == case && w.as_str() != "resize" && w.as_str() != "reshape"
+                    c.as_str() == case && !["resize", "reshape", "boxback"].contains(&w.as_str())
                 })
                 .map(|(_, _, prim)| *prim)
                 .collect()
@@ -13056,32 +13097,63 @@ mod tests {
                     assert_eq!(words[at("physical")], "1", "{which} is physical");
                     assert_eq!(words[at("buoyancy")], "1", "{which} holds its place");
                     let local: u32 = words[at("local")].parse().expect("local");
+                    let size = triple("size");
+                    // The classification `CookPrimShape`'s fast path makes
+                    // (`JoltScene.cs` 1229–1260), as the region scene makes it
+                    // before the hand-off: the uncut box, sphere or cylinder of
+                    // the fast path, and the mesher's extrusion otherwise. The
+                    // cylinder case's child reads back a Circle profile on a
+                    // straight extrusion, which is the fast path's cylinder and
+                    // the one shape the cook gives an axis correction.
+                    let shape = match crate::analytic_shape(
+                        u8_at("profile") & 0x0F,
+                        u8_at("path"),
+                        crate::PrimCuts {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            profile_hollow: u16_at("hollow"),
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_begin: 0,
+                            path_end: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: words[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                        },
+                        size,
+                    ) {
+                        Some(analytic) => ScenePrimShape::Analytic(analytic),
+                        None => ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: u16_at("begin"),
+                            profile_end: u16_at("end"),
+                            path_begin: 0,
+                            path_end: 0,
+                            profile_curve: u8_at("profile"),
+                            path_curve: u8_at("path"),
+                            profile_hollow: u16_at("hollow"),
+                            path_scale_x: u8_at("scale"),
+                            path_scale_y: words[at("scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_skew: 0,
+                            path_radius_offset: 0,
+                            path_revolutions: 0,
+                            size,
+                        }),
+                    };
                     fixture.parts.push((
                         words[1].to_owned(),
                         which.to_owned(),
                         ScenePrim {
                             local,
-                            shape: ScenePrimShape::Profile(ProfilePrim {
-                                profile_begin: u16_at("begin"),
-                                profile_end: u16_at("end"),
-                                path_begin: 0,
-                                path_end: 0,
-                                profile_curve: u8_at("profile"),
-                                path_curve: u8_at("path"),
-                                profile_hollow: u16_at("hollow"),
-                                path_scale_x: u8_at("scale"),
-                                path_scale_y: words[at("scale") + 1].parse().expect("scale y"),
-                                path_shear_x: 0,
-                                path_shear_y: 0,
-                                path_twist: 0,
-                                path_twist_begin: 0,
-                                path_taper_x: 0,
-                                path_taper_y: 0,
-                                path_skew: 0,
-                                path_radius_offset: 0,
-                                path_revolutions: 0,
-                                size: triple("size"),
-                            }),
+                            shape,
                             position: triple("pos"),
                             rotation: [
                                 f32::from_bits(hex(words[at("rot")])),
@@ -13198,13 +13270,18 @@ mod tests {
         // The link a case gives: a case that places a `root` welds the rest of its
         // parts as that root's children, so every part of it answers to the root's
         // local id, and the root answers to itself.
-        for case in ["link", "linkroot"] {
-            let root = fixture
+        for case in ["link", "linkroot", "cyl", "cylroot"] {
+            let Some(root) = fixture
                 .parts
                 .iter()
                 .find(|(found, which, _)| found == case && which == "root")
                 .map(|(_, _, prim)| prim.local)
-                .unwrap_or_else(|| panic!("the {case} case places a root"));
+            else {
+                // A case the recording does not carry is skipped rather than
+                // panicked on: the test that reads it fails on its own assert
+                // that the case is there, with the case's name in it.
+                continue;
+            };
             for (found, _, prim) in fixture.parts.iter_mut() {
                 if found == case {
                     prim.link_root = root;
@@ -13481,7 +13558,7 @@ mod tests {
         // The mass the worker caches for the part, read the way the pin reads
         // its body record: `SetLoneBodyMass` goes through `SetBodyMass` or
         // `SetBodyDensity`, both of which write `JoltBodyRecord.Mass`
-        // (`JoltPhysicsBackend.cs` 2380 and 2577), and `GetBodyMass` (2487–2490)
+        // (`JoltPhysicsBackend.cs` 2413 and 2610), and `GetBodyMass` (2520–2523)
         // reads that record and not the engine. The recording's own `Mass`
         // column carries the direction — `40F0000A` at `placed` and `resting`,
         // `4070000A` at `shrunk`, `40820005` at `notched` — and the bits the
@@ -14327,6 +14404,466 @@ mod tests {
         assert_eq!(
             named, want,
             "the compound the root's rebuilds make does not carry every part"
+        );
+    }
+
+    /// Q137's fix round (review-l2-20261209-154128): a re-cook carries the new
+    /// axis correction. The recording's fourth case welds a plain 1 x 1 x 2 box
+    /// child under a plain box root and changes the child's `Shape` to a
+    /// cylinder and back to a box. The cylinder is the one shape the pin cooks
+    /// with an axis correction (`JoltScene.cs` 1253–1259: +90 degrees about X,
+    /// because Jolt's cylinder axis is Y while an SL cylinder's is Z), and
+    /// `Rebuild` (972) and `RecookLinkedShape` (502) both run
+    /// `CookOwnShape(out _axisCorrection, ...)`: the next `RebuildCompoundNow`
+    /// places the child with `c.BodyOrientationOf(c._orientation)` (2119), and
+    /// the drain undoes the same correction (693). A re-cook that kept the old
+    /// correction would place the cylinder in the compound along Jolt's Y axis,
+    /// a quarter turn off, and the recording witnesses the difference: `cap`
+    /// and `wall` answer at the box top's height for the upright cylinder and
+    /// half a metre and 0.7 metres under it for a lying one, and `flank`
+    /// answers at the cylinder's round shoulder — 0.2 m inside the box's flat
+    /// face — and a whole metre outside the face for a lying one. The scene
+    /// answers the recording's four rays at every welded phase, both changes
+    /// replace the one compound body, and the child's cook label moves box,
+    /// cylinder, box as the recording read it.
+    #[test]
+    fn a_welded_child_recooking_to_a_cylinder_stands_on_its_own_axis() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("cyl");
+        assert_eq!(placed.len(), 2, "the cyl case places a root and a child");
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body = compare_resize_rays(&physics, &fixture, "cyl", "resting", filter, false);
+        compare_resize_pose(&fixture, "cyl", "child");
+        let resting = fixture.find("cyl", "resting", "root").expect("a read");
+
+        let reshaped = fixture.part("cyl", "reshape").expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cyl_body = compare_resize_rays(&physics, &fixture, "cyl", "cyl", filter, false);
+        let cyl = fixture.find("cyl", "cyl", "root").expect("a read");
+        assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
+
+        let back = fixture.part("cyl", "boxback").expect("the change back");
+        assert_eq!(
+            physics.recook_scene_prims(vec![back]).expect("recook"),
+            1,
+            "the scene holds the child"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let boxed_body = compare_resize_rays(&physics, &fixture, "cyl", "boxed", filter, false);
+        let boxed = fixture.find("cyl", "boxed", "root").expect("a read");
+        assert_ne!(
+            boxed.handle, cyl.handle,
+            "the change back did not rebuild the compound"
+        );
+
+        // One compound body answers every ray at a phase, and each change
+        // replaces it: the scene's handle is the recorded one, which
+        // `compare_resize_rays` compares as a number, and no two phases share
+        // it.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("cyl", &cyl_body),
+            ("boxed", &boxed_body),
+        ] {
+            assert_eq!(body.len(), 1, "cyl {phase}: {body:?}");
+        }
+        assert_ne!(resting_body[0], cyl_body[0], "the compound was not rebuilt");
+        assert_ne!(
+            cyl_body[0], boxed_body[0],
+            "the change back did not rebuild the compound"
+        );
+
+        // The child's own cook moved the way the recording read it: the box,
+        // the cylinder fast path, the box again.
+        assert_eq!(
+            fixture
+                .find("cyl", "resting", "child")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        assert_eq!(
+            fixture.find("cyl", "cyl", "child").expect("a read").kind,
+            "cylinder"
+        );
+        assert_eq!(
+            fixture.find("cyl", "boxed", "child").expect("a read").kind,
+            "box"
+        );
+
+        // The rays that tell the upright cylinder from a lying one are the
+        // recording's own readings: `cap` and `wall` answer where the box's top
+        // answered — a cylinder placed without its correction answers half a
+        // metre and 0.7 metres under it — and `flank` answers at the round
+        // shoulder 0.2 m inside the box's face and comes back to the face with
+        // the box. The comparisons carry the compound's own round trip: the
+        // recording's box top answers one ULP under the cylinder's cap
+        // (distance `41B80001` and point `41D7FFFF` where the cap reads
+        // `41B80000` and `41D80000`), the same engine round trip
+        // `RESIZE_WELDED_ULPS` states, and the differences that tell the two
+        // placements apart are two to four orders of magnitude above it.
+        let distance = |phase: &str, ray: &str| {
+            f32::from_bits(
+                fixture
+                    .rays("cyl", phase)
+                    .into_iter()
+                    .find(|found| found.name == ray)
+                    .expect(ray)
+                    .hits
+                    .first()
+                    .expect("a hit")
+                    .distance_bits,
+            )
+        };
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
+        assert!(
+            near(distance("resting", "cap"), distance("cyl", "cap")),
+            "the re-cooked cylinder's cap did not answer where the box's top did"
+        );
+        assert!(
+            near(distance("cyl", "cap"), distance("boxed", "cap")),
+            "the change back did not restore the box's top"
+        );
+        assert!(
+            near(distance("resting", "cap"), distance("cyl", "wall")),
+            "the wall ray did not answer the cylinder's cap"
+        );
+        assert!(
+            !near(distance("resting", "flank"), distance("cyl", "flank")),
+            "the flank ray did not read the cylinder's round shoulder"
+        );
+        assert!(
+            near(distance("resting", "flank"), distance("boxed", "flank")),
+            "the change back did not restore the box's face"
+        );
+
+        // From `resting` on the compound answers for the child, and each of the
+        // child's three rays names it as the struck child of the one body.
+        let child_local = fixture.part("cyl", "child").expect("a child").local;
+        let struck = fixture.rays("cyl", "cyl").iter().fold(0, |count, ray| {
+            count
+                + ray
+                    .hits
+                    .iter()
+                    .filter(|hit| hit.child_user_data == child_local)
+                    .count()
+        });
+        assert_eq!(
+            struck, 3,
+            "the child's rays did not all name it as the struck child"
+        );
+    }
+
+    /// Q137 fix round: the compound root's branch of the same fix. The case
+    /// above re-cooks a welded child; this one re-cooks the compound root
+    /// itself, whose re-cook is `RecookLinkedShape` on the root's own shape
+    /// (`JoltPrim.cs` 962-984, 494-509) and whose new body
+    /// `CreateBodyInternal` gives `BodyOrientationOf(_orientation)` (572).
+    /// The rebuild's geometry is the only observable there: the readout answers
+    /// the prim rotation whether the correction is new or stale, because the
+    /// rebuild bakes the correction into the body it creates and the drain
+    /// undoes it (693) either way. The recording's root is the same 1 x 1 x 2
+    /// box as the welded case's child, so the same three readings tell the
+    /// upright cylinder from a lying one, and the sibling ray names the
+    /// untouched child the rebuilt compound carries.
+    #[test]
+    fn a_recooking_a_compound_root_to_a_cylinder_stands_it_on_its_own_axis() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("cylroot");
+        assert_eq!(
+            placed.len(),
+            2,
+            "the cylroot case places a root and a child"
+        );
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let resting_body =
+            compare_resize_rays(&physics, &fixture, "cylroot", "resting", filter, false);
+        compare_resize_pose(&fixture, "cylroot", "root");
+        compare_resize_pose(&fixture, "cylroot", "child");
+        let resting = fixture.find("cylroot", "resting", "root").expect("a read");
+
+        let reshaped = fixture
+            .part("cylroot", "reshape")
+            .expect("the reshape input");
+        assert_eq!(
+            physics.recook_scene_prims(vec![reshaped]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cyl_body = compare_resize_rays(&physics, &fixture, "cylroot", "cyl", filter, false);
+        let cyl = fixture.find("cylroot", "cyl", "root").expect("a read");
+        assert_ne!(cyl.handle, resting.handle, "the compound was not rebuilt");
+
+        let back = fixture.part("cylroot", "boxback").expect("the change back");
+        assert_eq!(
+            physics.recook_scene_prims(vec![back]).expect("recook"),
+            1,
+            "the scene holds the root"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let boxed_body = compare_resize_rays(&physics, &fixture, "cylroot", "boxed", filter, false);
+        let boxed = fixture.find("cylroot", "boxed", "root").expect("a read");
+        assert_ne!(
+            boxed.handle, cyl.handle,
+            "the change back did not rebuild the compound"
+        );
+
+        // One compound body answers every ray at a phase, and each change
+        // replaces it, as in the welded case.
+        for (phase, body) in [
+            ("resting", &resting_body),
+            ("cyl", &cyl_body),
+            ("boxed", &boxed_body),
+        ] {
+            assert_eq!(body.len(), 1, "cylroot {phase}: {body:?}");
+        }
+        assert_ne!(resting_body[0], cyl_body[0], "the compound was not rebuilt");
+        assert_ne!(
+            cyl_body[0], boxed_body[0],
+            "the change back did not rebuild the compound"
+        );
+
+        // The root's own cook moved the way the recording read it, and the
+        // witness child's never did.
+        assert_eq!(
+            fixture
+                .find("cylroot", "resting", "root")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        assert_eq!(
+            fixture.find("cylroot", "cyl", "root").expect("a read").kind,
+            "cylinder"
+        );
+        assert_eq!(
+            fixture
+                .find("cylroot", "boxed", "root")
+                .expect("a read")
+                .kind,
+            "box"
+        );
+        for phase in ["placed", "resting", "cyl", "boxed"] {
+            assert_eq!(
+                fixture
+                    .find("cylroot", phase, "child")
+                    .expect("a read")
+                    .kind,
+                "box",
+                "cylroot {phase}: the witness child's cook moved"
+            );
+        }
+
+        // The same readings as the welded case, on the recording's own numbers:
+        // `cap` and `wall` answer where the box's top answered, `flank` reads
+        // the cylinder's round shoulder 0.2 m inside the box's face and comes
+        // back to it, and the compound's own round trip — one ULP, the band
+        // `RESIZE_WELDED_ULPS` states — stays two orders of magnitude under
+        // the differences that tell the placements apart.
+        let distance = |phase: &str, ray: &str| {
+            f32::from_bits(
+                fixture
+                    .rays("cylroot", phase)
+                    .into_iter()
+                    .find(|found| found.name == ray)
+                    .expect(ray)
+                    .hits
+                    .first()
+                    .expect("a hit")
+                    .distance_bits,
+            )
+        };
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-4;
+        assert!(
+            near(distance("resting", "cap"), distance("cyl", "cap")),
+            "the re-cooked root's cylinder did not answer where the box's top did"
+        );
+        assert!(
+            near(distance("cyl", "cap"), distance("boxed", "cap")),
+            "the change back did not restore the box's top"
+        );
+        assert!(
+            near(distance("resting", "cap"), distance("cyl", "wall")),
+            "the wall ray did not answer the cylinder's cap"
+        );
+        assert!(
+            !near(distance("resting", "flank"), distance("cyl", "flank")),
+            "the flank ray did not read the cylinder's round shoulder"
+        );
+        assert!(
+            near(distance("resting", "flank"), distance("boxed", "flank")),
+            "the change back did not restore the box's face"
+        );
+
+        // From `resting` on the compound answers for the root's geometry, and
+        // each of its three rays names the root as the struck child; the
+        // sibling ray names the untouched child instead.
+        let root_local = fixture.part("cylroot", "root").expect("a root").local;
+        let child_local = fixture.part("cylroot", "child").expect("a child").local;
+        let (struck, sibling) = fixture
+            .rays("cylroot", "cyl")
+            .iter()
+            .fold((0, 0), |count, ray| {
+                (
+                    count.0
+                        + ray
+                            .hits
+                            .iter()
+                            .filter(|hit| hit.child_user_data == root_local)
+                            .count(),
+                    count.1
+                        + ray
+                            .hits
+                            .iter()
+                            .filter(|hit| hit.child_user_data == child_local)
+                            .count(),
+                )
+            });
+        assert_eq!(
+            (struck, sibling),
+            (3, 1),
+            "the root's rays did not name it as the struck child and the sibling did not name the child"
+        );
+    }
+
+    /// Q137 fix round: the lone part's branch of the fix. `Rebuild`'s lone
+    /// branch (972-978) swaps the shape on the body with `recomputeMass:
+    /// false`, so the body keeps its transform and the correction moves no
+    /// body here — but the pin's drain then writes
+    /// `_orientation = Conjugate(_axisCorrection) × s.Orientation` (693) from
+    /// the NEW `_axisCorrection`, and the readout undoes it from the entry's
+    /// copy. The recording's state lines carry no rotation, so this witness is
+    /// the pin's own formula on the pin's own bits: the correction
+    /// `CookPrimShape` (1253-1259) stores for a cylinder is
+    /// `3F3504F3 00000000 00000000 3F3504F3` — the word `linkset-cyl.txt`
+    /// records on a placed cylinder's actor — and undoing it from the identity
+    /// body rotation an unwelded box leaves answers
+    /// `BF3504F3 00000000 00000000 3F3504F3`, a quarter turn off the identity
+    /// a stale correction reads. The entry's weld copy carries the same
+    /// correction for the pending readout and the delink carry; the recording's
+    /// cylinder case witnesses the weld path's geometry on a welded part.
+    #[test]
+    fn a_lone_part_recooking_to_a_cylinder_reads_the_correction_undone() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+
+        let part = |shape: crate::AnalyticShape| ScenePrim {
+            local: 7702,
+            shape: crate::ScenePrimShape::Analytic(shape),
+            position: [64.5, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 7702,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(crate::AnalyticShape::Box {
+                        half: [0.5, 0.5, 0.5]
+                    })]
+                )
+                .expect("sync"),
+            1
+        );
+        // One heartbeat activates the body, so the readout answers the body's
+        // own state with the correction undone, as the drain leaves it: the
+        // identity the box was created with.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let before = physics.scene_prim_state(7702).expect("read").expect("held");
+        assert_eq!(
+            before.rotation,
+            [0.0, 0.0, 0.0, 1.0],
+            "the placed box's readout was not the identity it was created with"
+        );
+
+        // The cylinder's own correction: the bits the pin's `CookPrimShape`
+        // (1253-1259) stores and the `linkset-cyl` recording carries.
+        let s = f32::from_bits(0x3F35_04F3);
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![part(crate::AnalyticShape::Cylinder {
+                    half_height: 0.5,
+                    radius: 0.5,
+                    axis: [s, 0.0, 0.0, s],
+                })])
+                .expect("recook"),
+            1,
+            "the lone part was not re-cooked"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = physics.scene_prim_state(7702).expect("read").expect("held");
+        // The body kept its transform, so the readout is the correction undone
+        // on the identity: a quarter turn about X. A stale correction reads
+        // the identity back, seven tenths away on every telling component.
+        assert!(
+            (after.rotation[0] + s).abs() <= 1e-6
+                && after.rotation[1].abs() <= 1e-6
+                && after.rotation[2].abs() <= 1e-6
+                && (after.rotation[3] - s).abs() <= 1e-6,
+            "the lone part's readout did not undo the cylinder's correction: {:?}",
+            after.rotation
         );
     }
 }

@@ -18,7 +18,7 @@
 // what the old geometry was touching is no longer reported: the collision watch
 // is the witness for "old collisions disappear".
 //
-// Three cases, each its own harness run at the rate-0 heartbeat (one step per
+// Five cases, each its own harness run at the rate-0 heartbeat (one step per
 // heartbeat, `Harness.cs` 1861) on flat terrain:
 //   lone - a hollow box (ProfileHollow 25000), physical with buoyancy 1 so it
 //          holds its place, resting on the terrain. Its Size goes from
@@ -36,6 +36,34 @@
 //          compound of the root and *every* part it holds. The second child is
 //          never edited and is the witness that the rebuild carries it: a ray
 //          down its wall names it as its struck child at all four phases.
+//   cyl - a plain box root with a plain 1 x 1 x 2 box child welded to it. The
+//          child's Shape goes to a cylinder (Circle profile on a straight
+//          extrusion, the fast path `CookPrimShape` 1253-1259 cooks with an
+//          axis correction: Jolt's cylinder axis is Y while an SL cylinder's
+//          is Z, so the correction is +90 degrees about X) and then back to a
+//          plain box. This is the case's reason: `Rebuild` (972) and
+//          `RecookLinkedShape` (502) both run `CookOwnShape(out
+//          _axisCorrection, ...)`, the next `RebuildCompoundNow` places the
+//          child with `c.BodyOrientationOf(c._orientation)` (2119), and the
+//          drain undoes the new correction (693). A re-cook that kept the old
+//          correction would build the compound with the cylinder lying along
+//          world Y, a quarter turn off: the rays below answer the upright
+//          cylinder's cap where the box's top was and its round shoulder where
+//          the box's flat face was, and both readings move if the correction
+//          is stale. The root is never edited and its top answers every phase
+//          at the same height.
+//   cylroot - the same linkset with the roles reversed: the *root* is a plain
+//          1 x 1 x 2 box whose Shape goes to a cylinder and back, and a plain
+//          box child is welded under it and never edited. This is the case's
+//          reason: the root's re-cook is `RecookLinkedShape` on the root's own
+//          shape (962-984, 494-509), the entry that holds the part is the
+//          root's, and `RebuildCompoundNow` gives the root's new body
+//          `BodyOrientationOf(_orientation)` (572, 2119), so the rebuild's
+//          geometry — not the readout, which answers the prim rotation either
+//          way — is what tells a corrected root from a stale one. The rays
+//          below answer the upright cylinder's cap where the box's top was and
+//          its round shoulder where the box's flat face was, and the sibling
+//          ray names the untouched child as the compound's carried witness.
 // Every observation is read back from the actor and the backend, never computed
 // here: the body handle, the motion type from the backend's own body record, the
 // InWorldz size hold, `_shapeKind`, `HullCount`, `_massVolume`, `_massFactor`,
@@ -85,6 +113,14 @@ static partial class RecordOracle
     const uint ResizeCellsThreeRootLocal = 7604u;
     const uint ResizeCellsThreeWestLocal = 7605u;
     const uint ResizeCellsThreeEastLocal = 7606u;
+    // The fourth case's linkset: the root that is never edited, and the child
+    // whose Shape goes to a cylinder and back.
+    const uint ResizeCellsCylRootLocal = 7607u;
+    const uint ResizeCellsCylChildLocal = 7608u;
+    // The fifth case's linkset: the root whose Shape goes to a cylinder and
+    // back, and the child that is never edited.
+    const uint ResizeCellsCylrootRootLocal = 7609u;
+    const uint ResizeCellsCylrootChildLocal = 7610u;
 
     static string ResizeCellsText()
     {
@@ -126,6 +162,10 @@ static partial class RecordOracle
         text.Append(CaptureResizeCellsCase("link"));
         text.Append('\n');
         text.Append(CaptureResizeCellsCase("linkroot"));
+        text.Append('\n');
+        text.Append(CaptureResizeCellsCase("cyl"));
+        text.Append('\n');
+        text.Append(CaptureResizeCellsCase("cylroot"));
         return text.ToString().Replace("\r\n", "\n");
     }
 
@@ -135,20 +175,31 @@ static partial class RecordOracle
     /// child, and `linkroot` changes the compound root itself.</summary>
     static string CaptureResizeCellsCase(string name)
     {
-        bool linked = name == "link" || name == "linkroot";
+        // The fourth case welds its edited part as well: its child is a box that
+        // is re-cooked to a cylinder and back, and the root carries the
+        // compound, so its state line reads the root's motion as the link case's
+        // does. The fifth reverses the roles: the root is the edited part and
+        // the child is the welded witness.
+        bool linked = name == "link" || name == "linkroot" || name == "cyl" || name == "cylroot";
+        bool cyl = name == "cyl";
+        bool cylRoot = name == "cylroot";
         // The third case edits the root of a three-part linkset. `Rebuild`
         // (962-984) sends a compound root to `RecookLinkedShape` (494-509)
         // exactly as it sends a welded child, so the root's own shape is
         // re-cooked and the root is marked, and `RebuildCompoundNow`
         // (2070-2142) replaces its body with one compound of the root and
-        // every part it holds. The edited part is `hollow` in all three cases;
-        // in this one it is the root, and the two children are plain boxes that
-        // are never edited.
+        // every part it holds. The edited part is `hollow` in the first three
+        // cases; in the third one it is the root, and the two children are
+        // plain boxes that are never edited. In the fourth it is the child,
+        // under the word `child`, and in the fifth it is the root again, under
+        // the word `root`, with the plain box welded under it as the witness.
         bool rootEdited = name == "linkroot";
         uint hollowLocal = name switch
         {
             "lone" => ResizeCellsLoneLocal,
             "link" => ResizeCellsLinkedHollowLocal,
+            "cyl" => ResizeCellsCylChildLocal,
+            "cylroot" => ResizeCellsCylrootChildLocal,
             _ => ResizeCellsThreeRootLocal,
         };
         uint rootLocal = ResizeCellsRootLocal;
@@ -156,9 +207,20 @@ static partial class RecordOracle
         {
             "lone" => new Vector3(64.5f, 160.5f, Course.Ground + 0.5f),
             "link" => new Vector3(98.5f, 160.5f, Course.Ground + 0.5f),
+            // The cylinder case's child is 2 m tall, so its centre is a metre
+            // up and its base sits on the terrain like the others'. The fifth
+            // case's edited root is the same box, in its own place.
+            "cyl" => new Vector3(140.5f, 160.5f, Course.Ground + 1.0f),
+            "cylroot" => new Vector3(144.5f, 160.5f, Course.Ground + 1.0f),
             _ => new Vector3(128.5f, 160.5f, Course.Ground + 0.5f),
         };
-        Vector3 rootAt = new Vector3(96.5f, 160.5f, Course.Ground + 0.5f);
+        // The place of the part that is never edited: the cylinder case's root,
+        // the fifth case's witness child, and the link cases' root.
+        Vector3 otherAt = cyl
+            ? new Vector3(136.5f, 160.5f, Course.Ground + 0.5f)
+            : cylRoot
+                ? new Vector3(147.5f, 160.5f, Course.Ground + 0.5f)
+                : new Vector3(96.5f, 160.5f, Course.Ground + 0.5f);
         Vector3 westAt = new Vector3(130.5f, 160.5f, Course.Ground + 0.5f);
         Vector3 eastAt = new Vector3(132.5f, 160.5f, Course.Ground + 0.5f);
         var lines = new List<string>();
@@ -168,7 +230,17 @@ static partial class RecordOracle
         PrimitiveBaseShape hollowShape = PrimitiveBaseShape.CreateBox();
         hollowShape.ProfileHollow = 25000;
         PrimitiveBaseShape plainShape = PrimitiveBaseShape.CreateBox();
-        var rays = rootEdited ? ResizeCellsThreeRays(at, eastAt) : ResizeCellsRays(at);
+        // The cylinder cases' edited part: a plain box 1 x 1 x 2, so the
+        // cylinder it is re-cooked to is 1 m across and 2 m tall and the
+        // upright and lying answers below are half a metre apart.
+        PrimitiveBaseShape childBox = cyl || cylRoot ? PrimitiveBaseShape.CreateBox() : plainShape;
+        Vector3 childSize = cyl || cylRoot ? new Vector3(1f, 1f, 2f) : new Vector3(1f);
+        string editedWhich = cyl ? "child" : "hollow";
+        var rays = rootEdited
+            ? ResizeCellsThreeRays(at, eastAt)
+            : cyl || cylRoot
+                ? ResizeCellsCylRays(at, otherAt, cyl ? "rootw" : "sibling")
+                : ResizeCellsRays(at);
         PhysicsActor hollow = null;
         PhysicsActor root = null;
         PhysicsActor west = null;
@@ -267,7 +339,16 @@ static partial class RecordOracle
 
         void Phase(string phase)
         {
-            if (rootEdited)
+            if (cylRoot)
+            {
+                // The edited part is the compound root, so it carries the
+                // motion, and the child is welded and has no body of its own.
+                // Its line is the witness that the compound the root's
+                // rebuilds make carries every part it holds.
+                State(phase, root, "root", true);
+                State(phase, hollow, "child", false);
+            }
+            else if (rootEdited)
             {
                 // The edited part is the compound root, so it carries the motion,
                 // and both children are welded and have no body of their own.
@@ -279,7 +360,7 @@ static partial class RecordOracle
             }
             else
             {
-                State(phase, hollow, "hollow", !linked);
+                State(phase, hollow, editedWhich, !linked);
                 if (root != null)
                     State(phase, root, "root", true);
             }
@@ -313,9 +394,32 @@ static partial class RecordOracle
                     east.Buoyancy = 1f;
                     watched = root;
                 }
+                else if (cyl)
+                {
+                    // The child is the part that changes: a plain 1 x 1 x 2 box
+                    // welded under a plain box root that is never edited. The
+                    // root is added first, because the weld needs it to exist.
+                    root = run.AddPart(plainShape, one, otherAt, rotation, true, ResizeCellsCylRootLocal);
+                    root.Buoyancy = 1f;
+                    hollow = run.AddPart(childBox, childSize, at, rotation, true, hollowLocal, root);
+                    hollow.Buoyancy = 1f;
+                    watched = root;
+                }
+                else if (cylRoot)
+                {
+                    // The root is the part that changes: a plain 1 x 1 x 2 box
+                    // with a plain box child welded under it that is never
+                    // edited. The root is added first, because the weld needs
+                    // it to exist.
+                    root = run.AddPart(childBox, childSize, at, rotation, true, ResizeCellsCylrootRootLocal);
+                    root.Buoyancy = 1f;
+                    hollow = run.AddPart(plainShape, one, otherAt, rotation, true, hollowLocal, root);
+                    hollow.Buoyancy = 1f;
+                    watched = root;
+                }
                 else if (linked)
                 {
-                    root = run.AddPart(plainShape, one, rootAt, rotation, true, rootLocal);
+                    root = run.AddPart(plainShape, one, otherAt, rotation, true, rootLocal);
                     root.Buoyancy = 1f;
                     hollow = run.AddPart(hollowShape, one, at, rotation, true, hollowLocal, root);
                     hollow.Buoyancy = 1f;
@@ -329,8 +433,8 @@ static partial class RecordOracle
                 }
                 run.Watches.Add(watch);
                 watch.Attach(watched, run);
-                run.Actor = hollow;
-                run.ActorSize = one;
+                run.Actor = cylRoot ? root : hollow;
+                run.ActorSize = cyl || cylRoot ? childSize : one;
                 // The lines are in the order the harness added the parts: the
                 // root first, because the weld needs the root to exist already,
                 // and a replay places them in the order the fixture carries.
@@ -339,6 +443,16 @@ static partial class RecordOracle
                     lines.Add(PartLine(name, "root", hollowLocal, hollowShape, hollow));
                     lines.Add(PartLine(name, "west", ResizeCellsThreeWestLocal, plainShape, west));
                     lines.Add(PartLine(name, "east", ResizeCellsThreeEastLocal, plainShape, east));
+                }
+                else if (cyl)
+                {
+                    lines.Add(PartLine(name, "root", ResizeCellsCylRootLocal, plainShape, root));
+                    lines.Add(PartLine(name, "child", hollowLocal, childBox, hollow));
+                }
+                else if (cylRoot)
+                {
+                    lines.Add(PartLine(name, "root", ResizeCellsCylrootRootLocal, childBox, root));
+                    lines.Add(PartLine(name, "child", hollowLocal, plainShape, hollow));
                 }
                 else
                 {
@@ -356,24 +470,63 @@ static partial class RecordOracle
                 {
                     // One step has run, so the part has rested on the terrain
                     // and the watch holds whatever that step reported. Then the
-                    // size change, which lifts its bottom off the ground.
+                    // size change, which lifts its bottom off the ground - or,
+                    // in the cylinder case, the Shape change to a cylinder,
+                    // which is the only shape the pin cooks with an axis
+                    // correction (`CookPrimShape` 1253-1259).
                     Phase("resting");
-                    hollow.Size = new Vector3(1f, 1f, 0.5f);
-                    // The input a replay re-cooks from, read back from the actor
-                    // after the change rather than written here again.
-                    lines.Add(PartLine(name, "resize", hollowLocal, hollowShape, hollow));
+                    if (cylRoot)
+                    {
+                        // The root's Shape goes to the cylinder, and the input
+                        // a replay re-cooks from is read back from the actor.
+                        PrimitiveBaseShape cylinder = CylinderStraight();
+                        root.Shape = cylinder;
+                        lines.Add(PartLine(name, "reshape", ResizeCellsCylrootRootLocal, cylinder, root));
+                    }
+                    else if (cyl)
+                    {
+                        PrimitiveBaseShape cylinder = CylinderStraight();
+                        hollow.Shape = cylinder;
+                        // The input a replay re-cooks from, read back from the
+                        // actor after the change rather than written here again.
+                        lines.Add(PartLine(name, "reshape", hollowLocal, cylinder, hollow));
+                    }
+                    else
+                    {
+                        hollow.Size = new Vector3(1f, 1f, 0.5f);
+                        lines.Add(PartLine(name, "resize", hollowLocal, hollowShape, hollow));
+                    }
                 }
                 else if (run.Heartbeats == 2)
                 {
-                    Phase("shrunk");
-                    PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
-                    cut.ProfileBegin = 9375;
-                    hollow.Shape = cut;
-                    lines.Add(PartLine(name, "reshape", hollowLocal, cut, hollow));
+                    Phase(cyl || cylRoot ? "cyl" : "shrunk");
+                    if (cylRoot)
+                    {
+                        // And back to a plain box, as the fourth case does.
+                        PrimitiveBaseShape back = PrimitiveBaseShape.CreateBox();
+                        root.Shape = back;
+                        lines.Add(PartLine(name, "boxback", ResizeCellsCylrootRootLocal, back, root));
+                    }
+                    else if (cyl)
+                    {
+                        // And back to a plain box: "to or from a cylinder" is
+                        // one correction each way, and the change back is the
+                        // direction a box re-cooked from a cylinder takes.
+                        PrimitiveBaseShape back = PrimitiveBaseShape.CreateBox();
+                        hollow.Shape = back;
+                        lines.Add(PartLine(name, "boxback", hollowLocal, back, hollow));
+                    }
+                    else
+                    {
+                        PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
+                        cut.ProfileBegin = 9375;
+                        hollow.Shape = cut;
+                        lines.Add(PartLine(name, "reshape", hollowLocal, cut, hollow));
+                    }
                 }
                 else if (run.Heartbeats == 3)
                 {
-                    Phase("notched");
+                    Phase(cyl || cylRoot ? "boxed" : "notched");
                 }
             },
         };
@@ -431,6 +584,29 @@ static partial class RecordOracle
             ("notch", new Vector3(at.X - 0.1f, at.Y - 0.35f, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
         };
 
+    /// <summary>The four rays the cylinder cases cast, around the part that
+    /// changes and the one that never does. `cap` runs down through the edited
+    /// part's centre and `wall` down 0.4 m east of it, so an upright 1 m
+    /// cylinder answers both at the heights the 1 x 1 x 2 box's top face gave,
+    /// while one placed without its axis correction lies along world Y and
+    /// answers half a metre and 0.7 m under them. `flank` runs along +Y across
+    /// the edited part at its centre height and 0.4 m east of its centre: the
+    /// box's flat face answers where the upright cylinder's round shoulder
+    /// answers 0.2 m inside it, and the lying cylinder answers a whole metre
+    /// outside the box's face. The fourth runs down through the untouched part's
+    /// own top — `rootw` in the fourth case, where the root never changes, and
+    /// `sibling` in the fifth, where the child never does — the same height at
+    /// every phase, and the witness that the compound carries it.</summary>
+    static List<(string RayName, Vector3 Origin, Vector3 Direction, float Length)> ResizeCellsCylRays(
+        Vector3 edited, Vector3 other, string otherName)
+        => new()
+        {
+            ("cap", new Vector3(edited.X, edited.Y, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+            ("wall", new Vector3(edited.X + 0.4f, edited.Y, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+            ("flank", new Vector3(edited.X + 0.4f, edited.Y - 4f, edited.Z), new Vector3(0f, 1f, 0f), 8f),
+            (otherName, new Vector3(other.X, other.Y, ResizeCellsCeiling), new Vector3(0f, 0f, -1f), ResizeCellsRaySpan),
+        };
+
     /// <summary>The four rays the three-part case casts, all around the root,
     /// which is the part that changes. The side ray is shorter than the other
     /// cases' because its span is three hits: the hollow root answers two of them
@@ -475,6 +651,174 @@ static partial class RecordOracle
             throw new InvalidOperationException(name + ": missing a line for " + prefix);
         }
         string[] Phases = { "placed", "resting", "shrunk", "notched" };
+        if (name == "cyl")
+        {
+            // The phases of this case: `placed` before the first simulate,
+            // `resting` after it, then the cylinder and the box it came back
+            // to, each after the step that ran with the new shape.
+            string[] CylPhases = { "placed", "resting", "cyl", "boxed" };
+            // The root is never edited: its top answers every phase, its size
+            // is the child's untouched 1 x 1 x 2 throughout — the Shape setter
+            // does not move a size — and its handle is replaced once per
+            // rebuild of the compound, four different handles.
+            string previous = null;
+            foreach (string phase in CylPhases)
+            {
+                string handle = Token(Line("state cyl " + phase + " root "), "handle");
+                if (previous != null && handle == previous)
+                    throw new InvalidOperationException("cyl: the compound was not rebuilt at " + phase);
+                previous = handle;
+                if (Token(Line("span cyl " + phase + " rootw "), "3") != "1")
+                    throw new InvalidOperationException("cyl: the root's top stopped answering at " + phase);
+                if (SizeTriple(Line("state cyl " + phase + " child ")) != "3F800000 3F800000 40000000")
+                    throw new InvalidOperationException("cyl: the child's size moved at " + phase);
+            }
+            // The child's own cook: a box where it is placed and resting and
+            // boxed, and the cylinder fast path where the Shape change put it.
+            foreach (string phase in new[] { "placed", "resting", "boxed" })
+            {
+                string cook = Line("cook cyl " + phase + " child ");
+                if (ResizeCellsKind(cook) != "box")
+                    throw new InvalidOperationException("cyl: the child was not a box at " + phase + "\n  " + cook);
+            }
+            string cylCook = Line("cook cyl cyl child ");
+            if (ResizeCellsKind(cylCook) != "cylinder")
+                throw new InvalidOperationException("cyl: the child's re-cook was not the cylinder fast path\n  " + cylCook);
+            // The child stands on its own axis: its cap and its wall answer
+            // where the box's top answered — an uncorrected cylinder would lie
+            // along world Y and answer 0.5 m and 0.7 m under them — and its
+            // shoulder moved to the cylinder's round face and came back with
+            // the box. The band is the compound's own round trip: the box's
+            // top answers one ULP under the cylinder's cap in the recording
+            // (distance `41B80001` and point `41D7FFFF` where the cap reads
+            // `41B80000` and `41D80000`), the same engine round trip the
+            // Rust-side allowance states, and the differences that tell the
+            // upright cylinder from a lying one are two to four orders of
+            // magnitude above it.
+            string[] CapResting = Line("hit cyl resting cap ").Split(' ');
+            string[] CapCyl = Line("hit cyl cyl cap ").Split(' ');
+            string[] CapBoxed = Line("hit cyl boxed cap ").Split(' ');
+            string[] WallCyl = Line("hit cyl cyl wall ").Split(' ');
+            string[] FlankResting = Line("hit cyl resting flank ").Split(' ');
+            string[] FlankCyl = Line("hit cyl cyl flank ").Split(' ');
+            string[] FlankBoxed = Line("hit cyl boxed flank ").Split(' ');
+            float CapRestingM = Bits(CapResting[7]);
+            if (MathF.Abs(Bits(CapCyl[7]) - CapRestingM) > 1e-4f
+                || MathF.Abs(Bits(CapBoxed[7]) - CapRestingM) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cyl: the re-cooked cylinder's cap did not answer where the box's top did\n  "
+                    + string.Join("\n  ", Line("hit cyl resting cap "), Line("hit cyl cyl cap "), Line("hit cyl boxed cap ")));
+            if (MathF.Abs(Bits(WallCyl[7]) - CapRestingM) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cyl: the wall ray did not answer the cylinder's cap\n  "
+                    + string.Join("\n  ", Line("hit cyl resting cap "), Line("hit cyl cyl wall ")));
+            if (MathF.Abs(Bits(FlankCyl[7]) - Bits(FlankResting[7])) < 0.05f
+                || MathF.Abs(Bits(FlankBoxed[7]) - Bits(FlankResting[7])) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cyl: the flank ray did not read the cylinder's round face and its change back\n  "
+                    + string.Join("\n  ", Line("hit cyl resting flank "), Line("hit cyl cyl flank "), Line("hit cyl boxed flank ")));
+            // From `resting` on the compound answers for the child, and every
+            // hit on its geometry names it as the struck child.
+            string child = ResizeCellsCylChildLocal.ToString(CultureInfo.InvariantCulture);
+            foreach (string phase in new[] { "resting", "cyl", "boxed" })
+            {
+                foreach (string ray in new[] { "cap", "wall", "flank" })
+                {
+                    string[] hit = Line("hit cyl " + phase + " " + ray + " ").Split(' ');
+                    if (hit[6] != child)
+                        throw new InvalidOperationException("cyl: the " + ray + " ray did not name the child at " + phase);
+                }
+            }
+            return;
+        }
+        if (name == "cylroot")
+        {
+            // The phases of this case: `placed` before the first simulate,
+            // `resting` after it, then the cylinder and the box it came back
+            // to, each after the step that ran with the new shape. The edited
+            // part is the compound root, and its re-cook is
+            // `RecookLinkedShape` on its own shape, so the root's handle is
+            // replaced once per rebuild — four different handles — and the
+            // rebuild's geometry, not the readout, is what tells a cylinder
+            // placed with the new correction from one placed with the old.
+            string[] CylPhases = { "placed", "resting", "cyl", "boxed" };
+            string previous = null;
+            foreach (string phase in CylPhases)
+            {
+                string handle = Token(Line("state cylroot " + phase + " root "), "handle");
+                if (previous != null && handle == previous)
+                    throw new InvalidOperationException("cylroot: the compound was not rebuilt at " + phase);
+                previous = handle;
+                if (Token(Line("span cylroot " + phase + " sibling "), "3") != "1")
+                    throw new InvalidOperationException("cylroot: the untouched child left the compound at " + phase);
+                // The Shape setter does not move a size: the edited root keeps
+                // the 1 x 1 x 2 it was placed with, and the witness child keeps
+                // its own 1 x 1 x 1.
+                if (SizeTriple(Line("state cylroot " + phase + " root ")) != "3F800000 3F800000 40000000")
+                    throw new InvalidOperationException("cylroot: the root's size moved at " + phase);
+                if (SizeTriple(Line("state cylroot " + phase + " child ")) != "3F800000 3F800000 3F800000")
+                    throw new InvalidOperationException("cylroot: the child's size moved at " + phase);
+            }
+            // The root's own cook: a box where it is placed and resting and
+            // boxed, and the cylinder fast path where the Shape change put it.
+            foreach (string phase in new[] { "placed", "resting", "boxed" })
+            {
+                string cook = Line("cook cylroot " + phase + " root ");
+                if (ResizeCellsKind(cook) != "box")
+                    throw new InvalidOperationException("cylroot: the root was not a box at " + phase + "\n  " + cook);
+            }
+            string cylCook = Line("cook cylroot cyl root ");
+            if (ResizeCellsKind(cylCook) != "cylinder")
+                throw new InvalidOperationException("cylroot: the root's re-cook was not the cylinder fast path\n  " + cylCook);
+            // The root stands on its own axis: its cap and its wall answer where
+            // the box's top answered — an uncorrected cylinder would lie along
+            // world Y and answer 0.5 m and 0.7 m under them — and its shoulder
+            // moved to the cylinder's round face and came back with the box.
+            // The band is the compound's own round trip, one ULP as the fourth
+            // case's is, and the differences that tell the upright cylinder
+            // from a lying one are orders of magnitude above it.
+            string[] CapResting = Line("hit cylroot resting cap ").Split(' ');
+            string[] CapCyl = Line("hit cylroot cyl cap ").Split(' ');
+            string[] CapBoxed = Line("hit cylroot boxed cap ").Split(' ');
+            string[] WallCyl = Line("hit cylroot cyl wall ").Split(' ');
+            string[] FlankResting = Line("hit cylroot resting flank ").Split(' ');
+            string[] FlankCyl = Line("hit cylroot cyl flank ").Split(' ');
+            string[] FlankBoxed = Line("hit cylroot boxed flank ").Split(' ');
+            float CapRestingM = Bits(CapResting[7]);
+            if (MathF.Abs(Bits(CapCyl[7]) - CapRestingM) > 1e-4f
+                || MathF.Abs(Bits(CapBoxed[7]) - CapRestingM) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cylroot: the re-cooked cylinder's cap did not answer where the box's top did\n  "
+                    + string.Join("\n  ", Line("hit cylroot resting cap "), Line("hit cylroot cyl cap "), Line("hit cylroot boxed cap ")));
+            if (MathF.Abs(Bits(WallCyl[7]) - CapRestingM) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cylroot: the wall ray did not answer the cylinder's cap\n  "
+                    + string.Join("\n  ", Line("hit cylroot resting cap "), Line("hit cylroot cyl wall ")));
+            if (MathF.Abs(Bits(FlankCyl[7]) - Bits(FlankResting[7])) < 0.05f
+                || MathF.Abs(Bits(FlankBoxed[7]) - Bits(FlankResting[7])) > 1e-4f)
+                throw new InvalidOperationException(
+                    "cylroot: the flank ray did not read the cylinder's round face and its change back\n  "
+                    + string.Join("\n  ", Line("hit cylroot resting flank "), Line("hit cylroot cyl flank "), Line("hit cylroot boxed flank ")));
+            // From `resting` on the compound answers for the root's geometry,
+            // and every hit on it names the root as the struck child; the
+            // sibling ray names the untouched child instead, at every phase
+            // from `resting` on.
+            string rootLocal = ResizeCellsCylrootRootLocal.ToString(CultureInfo.InvariantCulture);
+            string childLocal = ResizeCellsCylrootChildLocal.ToString(CultureInfo.InvariantCulture);
+            foreach (string phase in new[] { "resting", "cyl", "boxed" })
+            {
+                foreach (string ray in new[] { "cap", "wall", "flank" })
+                {
+                    string[] hit = Line("hit cylroot " + phase + " " + ray + " ").Split(' ');
+                    if (hit[6] != rootLocal)
+                        throw new InvalidOperationException("cylroot: the " + ray + " ray did not name the root at " + phase);
+                }
+                string[] sibling = Line("hit cylroot " + phase + " sibling ").Split(' ');
+                if (sibling[6] != childLocal)
+                    throw new InvalidOperationException("cylroot: the sibling ray did not name the child at " + phase);
+            }
+            return;
+        }
         if (three(name))
         {
             // The compound root is the part that changes. `Rebuild` (962-984)
