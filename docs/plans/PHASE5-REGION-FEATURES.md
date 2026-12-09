@@ -14,7 +14,7 @@ Planning note for the manager. This file is the map. It does not add rows to [TA
 - [D39](../DECISIONS.md), amended 26 November 2026. A Phase 2 OAR load persists parcels, restored objects, and region and estate settings. Saving an archive, and IAR round trips, stay in this phase. Starting scripts after a load stays in Phase 4. [plans/PHASE2-GATE.md](PHASE2-GATE.md) records the same split.
 - [D42](../DECISIONS.md). A region holds 100,000 prims and a linkset holds 10,000. An archive save walks that scene. It does not raise either cap.
 - [D59](../DECISIONS.md) and [TB75](../TRANQUILLITY_BUGS.md). A media element that is not escaped XML must not discard the rest of the part. The object reader already follows that. Prim media in this plan reads the media list the reader kept.
-- [D124](../DECISIONS.md). Phlox is the reference for script results. The region modules the script bodies call are this plan. The function bodies stay on P4.S4, P4.S5, P4.S10, P4.S16, P4.S17, P4.S20 and P4.S26 in [plans/PHASE4-SCRIPTING.md](PHASE4-SCRIPTING.md). D124 records YEngine's per-event queues, its say window and its sleeps. It does not assign `osNpc*`.
+- [D124](../DECISIONS.md). Phlox is the reference for script results. The region modules the script bodies call are this plan. The function bodies are the rows [PHASE4-FUNCTIONS-STAGE2.md](PHASE4-FUNCTIONS-STAGE2.md) split from P4.S4, P4.S5, P4.S10, P4.S16, P4.S17, P4.S20 and P4.S26. D124 records YEngine's per-event queues, its say window and its sleeps. It does not assign `osNpc*`.
 - [COMPATIBILITY.md](../COMPATIBILITY.md). An OAR or IAR matches the C# XML of objects, shapes, inventory and terrain. The check is a load and a save on both servers. Phase 2 is the load. This plan is the save, and the IAR load.
 
 [ARCHITECTURE.md](../../ARCHITECTURE.md) names `ferroan-modules` for land, estates, groups, inventory transfer, map and dynamic textures. NPCs, linkset data, Experiences, archives, media, sound, remote admin and monitoring have no crate named there. Where the code sits is a question (section 5, item 9). The workspace keeps `unsafe_code = "forbid"` outside the crates [D8](../DECISIONS.md) names.
@@ -37,7 +37,7 @@ What another viewer sees is the ordinary avatar path: an `ObjectUpdate` for the 
 
 `MoveToTarget` returns false when the presence is seated or sitting on the ground, and otherwise calls the presence move (`NPCModule.cs` 246–266). Sit calls `HandleAgentRequestSit` with a zero offset (329–340). Say, shout and whisper call the NPC avatar (`NPCModule.cs` 294–360). The avatar trims the text, drops an empty channel-0 message, and returns when `OnChatFromClient` is null (`NPCAvatar.cs` 255–262). Channel 0 then reaches viewers at the normal distances and every channel reaches a script listen. `CheckPermissions` allows a zero caller, an unowned NPC, the owner, or a caller id equal to the NPC id (`NPCModule.cs` 451–486). `Touch` grabs a part that has a touch handler (`NPCAvatar.cs` 168–194). `GiveMoney` posts a money transfer (163–166). `Broadcast` is chat type broadcast on channel 0 (158–160).
 
-YEngine's `osNpc*` calls `INPCModule`. Phlox's `osNpc*` and `bot*` call `IBotManager`, which then calls `INPCModule`. The 4-argument create differs by door: YEngine follows `AllowNotOwned`, and the Phlox `osNpc` form passes owned. That difference is a script body. P4.S17 and P4.S26 own the bodies. This plan owns the two modules those bodies call, the presence, the packets and the persistence file.
+YEngine's `osNpc*` calls `INPCModule`. Phlox's `osNpc*` and `bot*` call `IBotManager`, which then calls `INPCModule`. The 4-argument create differs by door: YEngine follows `AllowNotOwned`, and the Phlox `osNpc` form passes owned. That difference is a script body. The P4.G17 and P4.G26 rows of the stage-2 plan own the bodies. This plan owns the two modules those bodies call, the presence, the packets and the persistence file.
 
 ### Linkset data
 
@@ -65,7 +65,7 @@ The region client is `ExperienceServicesConnector` (`OpenSim.Services.Connectors
 
 Estate allow, key and block lists are P5.16d. This module reads them (`GetEstateAllowedExperiences` 632–645). A parcel experience allow entry has flags 8 (`ACCESS_LIST_ALLOWED` 649). A parcel experience block entry has flags `0x10`. Both are P5.4b. The estate experience-list delta is `handleEstateExperienceDeltaRequest` (`EstateManagementModule.cs` 1281–1298, subscribed at 2346) and `SendEstateExperienceLists` (1305–1309). That delta is P5.16d. This file does not schedule it.
 
-`llRequestExperiencePermissions` decides deny, grant silently, trust or ask (`LSLSystemAPI.cs` 21874–21928). That decision is P4.S5. The region side is the permission cache (`ExperienceModule.cs` 353–386) and the experience id the script body puts on `SendScriptQuestion` when it asks (21924–21927).
+`llRequestExperiencePermissions` decides deny, grant silently, trust or ask (`LSLSystemAPI.cs` 21874–21928). That decision is P4.G5.2 in the stage-2 plan. The region side is the permission cache (`ExperienceModule.cs` 353–386) and the experience id the script body puts on `SendScriptQuestion` when it asks (21924–21927).
 
 ### Map tiles and the world map
 
@@ -164,7 +164,7 @@ The land plan owns parcel properties over UDP (P5.1a, including `ForSale`) and o
 | Object XML linkset JSON and media faces | P5.48 through P5.50 are the live store. P5.50a is the same column on MySQL and PostgreSQL. P5.70 and P5.71 are the caps and the parcel packets. P5.71 reads the media fields P5.1b stores. |
 | Phase 2 avatar presence, chat and appearance | P5.40 through P5.47c add the NPC presence and the bot module on that path. P5.44 reads the access lists P5.4 stores. |
 | P3.3b dilation and `SimPhysicsStepMs` of 20. P3.18a collision dispatch stops before sound. P4.17 script counters | P5.72a consumes the collision. P5.78 reads the dilation and the script counters. It does not recompute them. |
-| P4.S4, P4.S5, P4.S10, P4.S16, P4.S17, P4.S20, P4.S26. P4.32 outbound URL filter | Those rows are the script bodies and the URL filter. They call the modules in this file. |
+| The P4.G4, P4.G5, P4.G10, P4.G16, P4.G17, P4.G20 and P4.G26 rows of [the stage-2 plan](PHASE4-FUNCTIONS-STAGE2.md). P4.32 outbound URL filter | Those rows are the script bodies and the URL filter. They call the modules in this file. |
 | P5.1a, P5.1b, P5.4, P5.4b, P5.10, P5.14, P5.15, P5.16a, P5.16b, P5.16d, P5.18e, P5.18f, P5.18g, P5.18i, P5.18j, P5.22, P5.23i, P5.36a | Parcel, estate, telehub, money, terrain and group-search rows this file reads or leaves on the land plan. P5.16a, P5.16b, P5.16d, P5.4b, P5.18e, P5.18f, P5.18g, P5.18i, P5.18j and P5.23i stay on that plan. |
 
 JsonStore (`RegionServerDefaults.ini` 2870–2875, `Enabled = False`) is not in the Phase 5 sentence. No row here ports it. `WebStatsModule` and `AutoBackupModule` stay out.
