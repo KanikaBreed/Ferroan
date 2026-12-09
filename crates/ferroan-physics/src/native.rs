@@ -9721,11 +9721,18 @@ mod tests {
         macro_rules! note {
             ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
         }
+        // Component by component, on the bits. `!=` on an `f32` reports +0.0
+        // and -0.0 equal, and this replay's contract — its own doc comment and
+        // docs/TESTING.md — is that every state and carry number is compared
+        // bit for bit, as `mass` and `body_mass` below already are. A sign of
+        // zero the Rust readout got wrong would otherwise pass.
         macro_rules! same {
             ($label:expr, $got:expr, $want:expr) => {{
                 let got: [f32; 3] = $got;
                 let want: [f32; 3] = $want;
-                if got != want {
+                if [bits(got[0]), bits(got[1]), bits(got[2])]
+                    != [bits(want[0]), bits(want[1]), bits(want[2])]
+                {
                     note!(
                         "{}: got {:08X},{:08X},{:08X} want {:08X},{:08X},{:08X}",
                         $label,
@@ -9780,7 +9787,19 @@ mod tests {
                             );
                         }
                         same!(format!("{label} pos"), state.position, recorded.position);
-                        if state.rotation != recorded.rotation {
+                        // As `same!`: the four components on their bits, so a
+                        // sign of zero in a rotation component cannot pass.
+                        if [
+                            bits(state.rotation[0]),
+                            bits(state.rotation[1]),
+                            bits(state.rotation[2]),
+                            bits(state.rotation[3]),
+                        ] != [
+                            bits(recorded.rotation[0]),
+                            bits(recorded.rotation[1]),
+                            bits(recorded.rotation[2]),
+                            bits(recorded.rotation[3]),
+                        ] {
                             note!(
                                 "{label} rot: got {:08X},{:08X},{:08X},{:08X} want {:08X},{:08X},{:08X},{:08X}",
                                 bits(state.rotation[0]),
