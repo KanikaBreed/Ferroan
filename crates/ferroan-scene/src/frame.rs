@@ -2624,7 +2624,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 avatar.body.set_always_run(always_run);
             }
         }
-        Inbound::Appearance { agent, input } => scene.set_appearance(agent, input),
+        Inbound::Appearance { agent, input } => {
+            scene.set_appearance(agent, input, Instant::now())
+        }
         Inbound::PropertiesFamily {
             agent,
             object_id,
@@ -4257,7 +4259,7 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
-    scene.appearance_due();
+    scene.appearance_due(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
@@ -4580,7 +4582,7 @@ impl Scene {
     /// row write; the broadcast is always queued (`QueueAppearanceSend` runs
     /// whatever changed). A child queues the save nowhere
     /// (`QueueAppearanceSave`'s guard) and broadcasts nothing at fire time.
-    fn set_appearance(&mut self, agent: Uuid, input: SetAppearanceInput) {
+    fn set_appearance(&mut self, agent: Uuid, input: SetAppearanceInput, now: Instant) {
         let Some(viewer) = self.viewers.get_mut(&agent) else {
             // `Client_OnSetAppearance`: no presence, log and skip.
             tracing::warn!("set_appearance: no viewer for {agent}");
@@ -4617,7 +4619,6 @@ impl Scene {
             height,
             hover: current.hover,
         });
-        let now = Instant::now();
         let child = self
             .presences
             .get(&agent)
@@ -4639,8 +4640,7 @@ impl Scene {
     /// fire every due broadcast, then every due row write. An entry leaves when
     /// both its instants have fired. The frame ticks faster than C#'s 500 ms
     /// timer, so each fires at the first tick past its deadline.
-    fn appearance_due(&mut self) {
-        let now = Instant::now();
+    fn appearance_due(&mut self, now: Instant) {
         let mut send = Vec::new();
         let mut save = Vec::new();
         for (agent, timing) in &mut self.appearance {
@@ -13857,5 +13857,178 @@ mod tests {
             *component = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
         }
         quat
+    }
+
+    /// The 64-byte default bake `SetTextureEntries` converts onto: the default
+    /// avatar texture, no faces, and the two unit floats a viewer's bake entry
+    /// carries. `TextureEntry::from_bytes` accepts it, so it stands in for the
+    /// look a logged-in viewer already has.
+    fn default_bake() -> Vec<u8> {
+        let mut out = vec![0u8; 64];
+        out[..16].copy_from_slice(crate::set_appearance::DEFAULT_AVATAR_TEXTURE.as_bytes());
+        let one = 1.0f32.to_le_bytes();
+        out[22..26].copy_from_slice(&one);
+        out[27..31].copy_from_slice(&one);
+        out
+    }
+
+    /// The baked texture entry a viewer's bake pass sends as
+    /// `AgentSetAppearance.TextureEntry`: faces 8..=11 carrying four ids.
+    fn baked_entry() -> Vec<u8> {
+        use ferroan_types::{TextureEntry, TextureFaceSet};
+        let mut entry = TextureEntry::new(crate::set_appearance::DEFAULT_AVATAR_TEXTURE);
+        let ids = [
+            "aaaaaaaa-0000-4000-8000-000000000008",
+            "aaaaaaaa-0000-4000-8000-000000000009",
+            "aaaaaaaa-0000-4000-8000-00000000000a",
+            "aaaaaaaa-0000-4000-8000-00000000000b",
+        ];
+        for (offset, id) in ids.iter().enumerate() {
+            entry
+                .apply_face(
+                    8 + offset,
+                    &TextureFaceSet {
+                        texture_id: Some(id.parse().unwrap()),
+                        ..TextureFaceSet::default()
+                    },
+                )
+                .unwrap();
+        }
+        entry.to_bytes()
+    }
+
+    /// The appearance packets a feed holds for one agent, as looks.
+    fn appearance_looks(feed: &ViewerFeed, agent: Uuid) -> Vec<Arc<AvatarLook>> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Appearance { agent: at, look } if at == agent => Some(look),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `AgentSetAppearance` through the frame. The baked texture entry lands on
+    /// the look, the deferred broadcast carries it to every other open viewer at
+    /// `APPEARANCE_SEND_DELAY` and to nobody else, and the deferred row write
+    /// reaches the save channel at `APPEARANCE_SAVE_DELAY`. An injected clock
+    /// drives both deadlines, so the test never waits on the wall clock.
+    #[test]
+    fn an_appearance_set_broadcasts_the_bake_and_defers_the_save() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(61);
+        let watcher = Uuid::from_u128(62);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
+        // The root starts on the default bake so `SetTextureEntries` has a valid
+        // entry to convert; the placeholder look would not parse.
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: baked_entry(),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // The look now carries the converted bake (the default entry with the
+        // four faces), the new visual parameters and the clamped height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(look.texture.len(), 136, "the converted bake entry");
+        assert_ne!(look.texture, default_bake(), "the bake changed the entry");
+        assert_eq!(look.visual_params, vec![9, 8, 7]);
+        assert_eq!(look.height, 1.95);
+
+        // Before the send deadline nothing is broadcast, to anyone, and no row
+        // write is queued.
+        scene.appearance_due(t0 + Duration::from_secs(1));
+        assert!(appearance_looks(&root_feed, root).is_empty());
+        assert!(appearance_looks(&watcher_feed, root).is_empty());
+        assert!(save_rx.try_recv().is_err());
+
+        // At the send deadline the bake reaches the watcher and nobody else: the
+        // setter is not a recipient (`SendAppearanceToAllOtherAgents`).
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&root_feed, root).is_empty(),
+            "the setter is not a recipient"
+        );
+        let seen = appearance_looks(&watcher_feed, root);
+        assert_eq!(seen.len(), 1, "one broadcast to the watcher");
+        assert_eq!(seen[0].texture, look.texture);
+
+        // The send and the row write are separate deadlines (2 s and 5 s), so the
+        // write is still pending after the broadcast.
+        assert!(save_rx.try_recv().is_err());
+
+        // At the save deadline the deferred row write reaches the channel with
+        // the look's values.
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        let job = save_rx.try_recv().expect("a save job");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+
+        // Both instants have fired, so the entry is gone and a further tick is
+        // quiet: no second broadcast and no second write.
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY + Duration::from_secs(1));
+        assert!(save_rx.try_recv().is_err());
+        assert!(appearance_looks(&watcher_feed, root).is_empty());
+    }
+
+    /// An appearance that changes nothing still broadcasts (`QueueAppearanceSend`
+    /// runs whatever changed) but queues no row write (`QueueAppearanceSave`'s
+    /// guard), so the save channel stays empty past both deadlines.
+    #[test]
+    fn an_unchanged_appearance_broadcasts_without_a_save() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(63);
+        let watcher = Uuid::from_u128(64);
+        arrive_in(&mut scene, root, [128.0, 128.0, 25.0]);
+        let (_root_feed, _) = open_viewer(&mut scene, root, true);
+        let (watcher_feed, _) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // The same default bake, the same parameters and the same height: the
+        // look does not change, so only the broadcast is due.
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.9],
+            visual_params: vec![1, 2, 3],
+            texture_entry: default_bake(),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert_eq!(
+            appearance_looks(&watcher_feed, root).len(),
+            1,
+            "the broadcast is queued whatever changed"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "an unchanged appearance writes no row"
+        );
     }
 }
