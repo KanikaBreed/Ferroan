@@ -37,6 +37,16 @@ repeat. The number it writes is the fixed `1700000008` (`DefaultStamp`), because
 differs between two runs a second apart and `service-verify` compares whole files; every snapshot
 from that step on carries the same number, and a replay fixes its own clock to it.
 
+The integer spellings are recorded too, because the handlers reach `Int32.TryParse`,
+`UInt32.TryParse` and `Convert.ToInt32` from URL-decoded text and the pinned runtime's parsers
+are narrower than `char.IsWhiteSpace`: only U+0009 through U+000D and U+0020 are whitespace at
+either end, a NUL is accepted only at the end after that whitespace, and `UInt32.TryParse`
+accepts a leading minus sign only on a zero value. The friends suite sends `MyFlags` as `%C2%A07`,
+`7%00` and `%007`, and seeds a `Flags` with a leading non-breaking space before a `7`; the
+mute-list suite sends `mutecrc=-0`, `mutecrc=0%00`, a non-breaking-space `mutetype` and a
+NUL-terminated `mutetype`. A probe on .NET 10 — SDK 10.0.114, the version the pin's `global.json`
+rolls forward to — confirmed each answer under the invariant and the en-US culture alike.
+
 `rows` is the whole table after the last step. Every column is cast to text and aliased in the
 statement, so both sides read strings. A PostgreSQL `char(16)` is padded in storage — a stored
 `Flags` measures 16 bytes with `octet_length` — but the `::text` cast trims the blanks, so a
