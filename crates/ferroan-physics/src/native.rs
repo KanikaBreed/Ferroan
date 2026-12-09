@@ -79,6 +79,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::c_void;
 use std::panic::AssertUnwindSafe;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
 
@@ -1461,8 +1462,14 @@ pub(crate) struct RegionScene {
     /// (`EnsureStepListener`, `JoltPhysicsBackend.StepProviders.cs` 157-164)
     /// and kept — empty, listener off — until `Drop` releases it, so the
     /// listener's user data, a pointer into this hub, stays valid for the
-    /// listener's whole life. `None` while no provider has attached.
-    step_hub: Option<Box<StepHub>>,
+    /// listener's whole life. `None` while no provider has attached. The hub
+    /// is a raw allocation, not a `Box` field: the listener's user pointer
+    /// and the hub's own payload pointer are derived from this pointer with
+    /// `addr_of_mut!` and a cast, and every scene-side access is a
+    /// short-lived reborrow taken between updates, so no later unique access
+    /// through a `Box` invalidates the pointers Jolt holds. The provenance
+    /// argument is on `ensure_step_listener`.
+    step_hub: Option<NonNull<StepHub>>,
     /// The attachment ids handed out by `attach_step_force_provider`, never
     /// reused, so a stale id never names a later attachment.
     next_attachment: u64,
@@ -1777,6 +1784,10 @@ impl RegionScene {
                 self.prims.insert(local, held);
                 continue;
             };
+            // The weld's body takes its providers with it, as `RemoveBody`
+            // drops them before destroying the body
+            // (`JoltPhysicsBackend.cs` 2239).
+            self.drop_providers_of_body(held.id);
             // SAFETY:
             // Ownership: the entry left `prims`, so this is the one destroy of
             // its body. Its shape moves into the root's child list, whose
@@ -1793,10 +1804,6 @@ impl RegionScene {
             }
             self.release_handle(held.id);
             self.retire_wants(held.id);
-            // The weld's body takes its providers with it, as `RemoveBody`
-            // drops them before destroying the body
-            // (`JoltPhysicsBackend.cs` 2239).
-            self.drop_providers_of_body(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
             children.push(WeldedChild {
@@ -2907,8 +2914,19 @@ impl RegionScene {
         // The list never grows past the cap: every attach checks before it
         // pushes, so the length fits a `u32` whatever the platform's pointer
         // width.
-        let attached = u32::try_from(self.step_hub.as_ref().map_or(0, |hub| hub.providers.len()))
-            .unwrap_or(u32::MAX);
+        // SAFETY:
+        // Ownership: the read takes nothing; the length is the hub's own.
+        // Lifetime: the hub is this scene's raw allocation, alive until
+        // `Drop` frees it after the listener is off.
+        // Threading: the list is written only between updates on this thread
+        // under `system_lock`; this read is on the physics thread, ahead of
+        // the attach's own lock, where the count check has always been.
+        // Bounds: one hub, one `Vec` length.
+        let attached = u32::try_from(
+            self.step_hub
+                .map_or(0, |p| unsafe { (*p.as_ptr()).providers.len() }),
+        )
+        .unwrap_or(u32::MAX);
         if attached >= cap {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_STEP_PROVIDERS,
@@ -2923,14 +2941,18 @@ impl RegionScene {
         let attachment = self.next_attachment;
         let _guard = system_lock();
         // SAFETY:
-        // Ownership: the hub is boxed by the scene and the listener is created
-        // here; the scene's `Drop` takes the listener off before the system
-        // goes. Lifetime: the listener's user data points at the boxed hub,
-        // whose address does not move. Threading: the physics thread holds
-        // `system_lock`, between updates, so no OnStep reads the list while it
-        // changes. Bounds: one entry, past the cap checked above.
+        // Ownership: the hub is this scene's raw allocation and the listener
+        // is created here; the scene's `Drop` takes the listener off before
+        // the system goes and frees the hub after. Lifetime: the listener's
+        // user data points at the hub's own `user`, derived from the
+        // allocation pointer with `addr_of_mut!` and never from a reborrow,
+        // so the push below cannot invalidate it. Threading: the physics
+        // thread holds `system_lock`, between updates, so no OnStep reads the
+        // list while it changes. Bounds: one entry, under the cap checked
+        // above.
         unsafe {
             let hub = self.ensure_step_listener()?;
+            let hub = &mut *hub.as_ptr();
             hub.providers.push(ProviderEntry {
                 attachment,
                 id: body,
@@ -2952,15 +2974,26 @@ impl RegionScene {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn detach_step_force_provider(&mut self, attachment: u64) -> bool {
         let _guard = system_lock();
-        let Some(hub) = self.step_hub.as_mut() else {
+        let Some(p) = self.step_hub else {
             return false;
         };
-        let before = hub.providers.len();
-        hub.providers.retain(|entry| entry.attachment != attachment);
-        if hub.providers.len() == before {
+        // SAFETY:
+        // Ownership: the reborrow takes nothing; the hub is this scene's raw
+        // allocation. Lifetime: the reborrow ends at this block's close,
+        // before `drop_step_listener` takes its own; the pointers Jolt holds
+        // are derived from the allocation pointer, never from a reborrow.
+        // Threading: the physics thread holds `system_lock`, between updates,
+        // so no OnStep reads the list while it changes. Bounds: one hub.
+        let (removed, empty) = unsafe {
+            let hub = &mut *p.as_ptr();
+            let before = hub.providers.len();
+            hub.providers.retain(|entry| entry.attachment != attachment);
+            (hub.providers.len() != before, hub.providers.is_empty())
+        };
+        if !removed {
             return false;
         }
-        if hub.providers.is_empty() {
+        if empty {
             // SAFETY:
             // Ownership: the listener is the one `ensure_step_listener`
             // registered; this is its one removal and destruction.
@@ -2978,24 +3011,46 @@ impl RegionScene {
     /// while this scene's physics system has the force listener registered.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn has_step_listener(&self) -> bool {
-        self.step_hub
-            .as_ref()
-            .is_some_and(|hub| !hub.listener.is_null())
+        self.step_hub.is_some_and(|p| {
+            // SAFETY:
+            // Ownership: the read takes nothing; the field is the hub's own.
+            // Lifetime: the hub is this scene's raw allocation, alive until
+            // `Drop`, which frees it only after the listener is off.
+            // Threading: `listener` is written only between updates on this
+            // thread under `system_lock`, by `ensure_step_listener` and
+            // `drop_step_listener`; this read is on the physics thread.
+            // Bounds: one hub.
+            unsafe { !(*p.as_ptr()).listener.is_null() }
+        })
     }
 
     /// `EnsureStepListener` (`JoltPhysicsBackend.StepProviders.cs` 157-164,
     /// Pin9): the hub and the system's one force listener, created at the
     /// first attach and kept — empty, listener off — until
     /// [`Self::release_step_providers`], so the listener's user data, a
-    /// pointer into the boxed hub, stays valid for the listener's whole life.
-    /// The hub's payload points back at the hub itself; the one process-wide
+    /// pointer into the hub, stays valid for the listener's whole life. The
+    /// hub's payload points back at the hub itself; the one process-wide
     /// OnStep proc reads the tag word to tell the two listener kinds apart.
+    ///
+    /// The hub is a raw allocation: `Box::into_raw` at create, freed with
+    /// `Box::from_raw` in `Drop` after the listener is off. The two pointers
+    /// Jolt holds — the listener's user data (`addr_of_mut!` of the hub's own
+    /// `user`) and the hub's payload (the allocation pointer itself) — are
+    /// derived from that allocation pointer, never from a `&mut` reborrow of
+    /// it. The scene's later accesses are short-lived reborrows taken between
+    /// updates; each one ends before the next update's OnStep can run, and
+    /// none of them can disable the pointers Jolt holds, because those were
+    /// never derived from a reborrow. A `Box` field could not offer this:
+    /// every access through it is a new unique borrow that pops the tags of
+    /// raw pointers derived from earlier reborrows (Stacked and Tree Borrows
+    /// alike), and OnStep would then read and write through a pointer with no
+    /// valid provenance.
     ///
     /// # Safety
     /// The caller is the physics thread holding `system_lock`, between
     /// updates: no OnStep can read the hub or the list while it is created,
     /// and no other listener of this scene is in flight.
-    unsafe fn ensure_step_listener(&mut self) -> Result<&mut StepHub, NativeError> {
+    unsafe fn ensure_step_listener(&mut self) -> Result<NonNull<StepHub>, NativeError> {
         install_step_procs();
         if self.step_hub.is_none() {
             // The no-lock body interface, the one C#'s `RunStepProviders`
@@ -3008,14 +3063,14 @@ impl RegionScene {
             // neither takes nor frees it.
             // Lifetime: the pointer is the system's, alive until `Drop`
             // destroys the system — after this listener is off and the hub
-            // dropped.
+            // freed.
             // Threading: the caller is the physics thread between updates.
             // Bounds: one system.
             let no_lock = JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system);
             if no_lock.is_null() {
                 return Err(NativeError::System);
             }
-            let mut hub = Box::new(StepHub {
+            let boxed = Box::new(StepHub {
                 user: StepListenerUser {
                     kind: STEP_LISTENER_FORCE,
                     payload: std::ptr::null_mut(),
@@ -3025,40 +3080,43 @@ impl RegionScene {
                 bodies: no_lock,
             });
             // SAFETY:
-            // Ownership: the hub is boxed here; the scene owns the box.
-            // Lifetime: a `Box`'s contents do not move when the box moves
-            // into the field, so the pointer stays the hub's address for the
-            // hub's whole life.
-            // Threading: the pointer is read only inside OnStep, on this
-            // scene's physics thread between updates.
-            // Bounds: one hub.
-            hub.user.payload = &mut *hub as *mut StepHub as *mut std::os::raw::c_void;
-            self.step_hub = Some(hub);
+            // Ownership: `into_raw` gives up the `Box`'s ownership and hands
+            // the scene the allocation's address; `Drop` takes it back with
+            // `Box::from_raw` exactly once. Lifetime: the allocation does not
+            // move, and the payload written below is that address itself, so
+            // the pointer OnStep dereferences is the allocation's own — never
+            // a reborrow of it. Threading: OnStep reads the payload only
+            // inside an update, on this scene's physics thread or a Jolt
+            // worker, while this write runs between updates under
+            // `system_lock`. Bounds: one hub.
+            let p = Box::into_raw(boxed);
+            (*p).user.payload = p.cast::<c_void>();
+            self.step_hub = NonNull::new(p);
         }
-        let Some(hub) = self.step_hub.as_mut() else {
+        let Some(p) = self.step_hub else {
             return Err(NativeError::System);
         };
-        if hub.listener.is_null() {
+        if (*p.as_ptr()).listener.is_null() {
             // SAFETY:
             // Ownership: the listener is created here and
             // `drop_step_listener` destroys it, once. The procs live for the
-            // process.
-            // Lifetime: `hub.user` lives inside the boxed hub, which outlives
-            // the listener; the listener stores only the user pointer.
-            // Threading: `Update2` may call the listener on a job-pool worker,
-            // but not while this runs — the caller holds the lock between
-            // updates. The providers never take the scene's locks.
-            // Bounds: one listener.
-            let listener = JPH_PhysicsStepListener_Create(
-                &mut hub.user as *mut StepListenerUser as *mut std::os::raw::c_void,
-            );
+            // process. Lifetime: the user pointer is `addr_of_mut!` of the
+            // hub's own `user` — derived from the allocation pointer, so the
+            // scene's later reborrows cannot disable it — and the hub outlives
+            // the listener, which stores only the pointer. Threading:
+            // `Update2` may call the listener on a job-pool worker, but not
+            // while this runs — the caller holds the lock between updates.
+            // The providers never take the scene's locks. Bounds: one
+            // listener.
+            let user_ptr = std::ptr::addr_of_mut!((*p.as_ptr()).user).cast::<c_void>();
+            let listener = JPH_PhysicsStepListener_Create(user_ptr);
             if listener.is_null() {
                 return Err(NativeError::System);
             }
             JPH_PhysicsSystem_AddStepListener(self.system, listener);
-            hub.listener = listener;
+            (*p.as_ptr()).listener = listener;
         }
-        Ok(hub)
+        Ok(p)
     }
 
     /// `DropStepListener` (`JoltPhysicsBackend.StepProviders.cs` 166-174,
@@ -3070,10 +3128,18 @@ impl RegionScene {
     /// The caller is the physics thread holding `system_lock`, between
     /// updates: no OnStep is in flight once the listener is off.
     unsafe fn drop_step_listener(&mut self) {
-        let Some(hub) = self.step_hub.as_mut() else {
+        let Some(p) = self.step_hub else {
             return;
         };
-        let listener = std::mem::replace(&mut hub.listener, std::ptr::null_mut());
+        // SAFETY:
+        // Ownership: the swap takes the hub's own listener field; nothing
+        // else holds it. Lifetime: the hub is this scene's raw allocation,
+        // alive until `Drop`; the pointers Jolt holds — the user data and the
+        // payload — are derived from the allocation pointer and stay valid,
+        // the hub outliving the listener by design. Threading: the caller
+        // holds `system_lock` between updates; this write is the field's one
+        // removal. Bounds: one listener.
+        let listener = std::mem::replace(&mut (*p.as_ptr()).listener, std::ptr::null_mut());
         if listener.is_null() {
             return;
         }
@@ -3095,15 +3161,27 @@ impl RegionScene {
     /// before destroying the body (`JoltPhysicsBackend.cs` 2239), so a
     /// dispatch can never see an entry whose body is gone.
     fn drop_providers_of_body(&mut self, body: JPH_BodyID) {
-        let Some(hub) = self.step_hub.as_mut() else {
+        let Some(p) = self.step_hub else {
             return;
         };
-        let before = hub.providers.len();
-        hub.providers.retain(|entry| entry.id != body);
-        if hub.providers.len() == before {
+        // SAFETY:
+        // Ownership: the reborrow takes nothing; the hub is this scene's raw
+        // allocation. Lifetime: the reborrow ends at this block's close,
+        // before `drop_step_listener` takes its own; the pointers Jolt holds
+        // are derived from the allocation pointer, never from a reborrow.
+        // Threading: the scene is confined to the physics thread and this
+        // runs between updates — `Update2` is not in flight, so no OnStep
+        // reads the list while it changes. Bounds: one hub.
+        let (removed, empty) = unsafe {
+            let hub = &mut *p.as_ptr();
+            let before = hub.providers.len();
+            hub.providers.retain(|entry| entry.id != body);
+            (hub.providers.len() != before, hub.providers.is_empty())
+        };
+        if !removed {
             return;
         }
-        if hub.providers.is_empty() {
+        if empty {
             // SAFETY:
             // Ownership: the listener is this scene's one, created by
             // `ensure_step_listener`; this is its one removal.
@@ -3126,7 +3204,14 @@ impl RegionScene {
     /// updates: no OnStep is in flight while the list empties and the
     /// listener leaves.
     unsafe fn release_step_providers(&mut self) {
-        if let Some(hub) = self.step_hub.as_mut() {
+        if let Some(p) = self.step_hub {
+            // SAFETY:
+            // Ownership: the clear drops the provider entries; the hub itself
+            // is freed by `Drop` after this call. Lifetime: the reborrow ends
+            // at the block's close, before `drop_step_listener` takes its
+            // own. Threading: the caller holds `system_lock` between updates.
+            // Bounds: one hub.
+            let hub = &mut *p.as_ptr();
             hub.providers.clear();
         }
         // SAFETY: as [`Self::drop_step_listener`]; the caller's safety note
@@ -3477,6 +3562,17 @@ impl Drop for RegionScene {
             // (`JoltPhysicsBackend.cs` 1336-1337): it points at this scene,
             // and the system is about to go.
             self.release_step_providers();
+            // SAFETY:
+            // Ownership: the hub is this scene's raw allocation, created by
+            // `Box::into_raw` in `ensure_step_listener`; this is its one
+            // `Box::from_raw` and its one free — `take` leaves the field
+            // `None`, and this drop runs once. Lifetime: the listener is
+            // already off, so no OnStep reads the hub or its payload, and the
+            // provider entries were dropped by the release's clear.
+            // Threading: `system_lock` is held. Bounds: one allocation.
+            if let Some(p) = self.step_hub.take() {
+                drop(Box::from_raw(p.as_ptr()));
+            }
             if !self.bodies.is_null() {
                 for held in self.prims.values() {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
@@ -3925,6 +4021,11 @@ const LOCKED_INERTIA_SCALE: f32 = 1e6;
 /// the locked body, `mass` is the recorded finite positive mass and `locks`
 /// is the recorded locks byte.
 unsafe fn apply_mass_properties(body: *mut JPH_Body, mass: f32, locks: u8) -> bool {
+    // The two reads below are covered by this function's safety contract: the
+    // caller holds the body's write lock, so the shape and the motion
+    // properties are the locked body's own and stable for the call, and
+    // neither call takes or frees anything. The per-call notes below start at
+    // the first call that writes.
     let shape = JPH_Body_GetShape(body);
     if shape.is_null() {
         return false;
@@ -6232,9 +6333,9 @@ fn install_step_procs() {
 /// `context` is Jolt's step context for this call, or null. Both are valid
 /// only until this function returns. The slice wrapper and hook stay on
 /// `step_with_listener`'s stack until `Update2` returns; the force wrapper
-/// lives inside the scene's boxed [`StepHub`] until the scene drops it, after
-/// the listener is off the system. The callback is [`Send`]. [`StepAccess`]
-/// lasts for this call only.
+/// lives inside the scene's raw-allocated [`StepHub`] until the scene drops
+/// it, after the listener is off the system. The callback is [`Send`].
+/// [`StepAccess`] lasts for this call only.
 unsafe extern "C" fn drive_step_listener(
     user: *mut std::os::raw::c_void,
     context: *const JPH_PhysicsStepListenerContext,
@@ -6256,11 +6357,14 @@ unsafe extern "C" fn drive_step_listener(
     if tagged.kind == STEP_LISTENER_FORCE {
         // SAFETY:
         // Ownership: the force payload is the `StepHub` pointer the hub stored
-        // at create. The hub is boxed by the scene and lives until the scene
+        // at create — the allocation's own address, cast, never a reborrow of
+        // it. The hub is the scene's raw allocation and lives until the scene
         // drops it, after `drop_step_listener` took this listener off.
         // Lifetime: valid for this call; `run_step_providers` documents the
         // rest.
-        // Threading: the same update that registered the listener.
+        // Threading: the same update that registered the listener, on this
+        // scene's physics thread or a Jolt worker while the thread is inside
+        // `Update2` — no scene-side reborrow of the hub is live then.
         // Bounds: one hub pointer; `run_step_providers` null-checks it.
         run_step_providers(tagged.payload as *mut StepHub, context);
         return;
@@ -6302,8 +6406,8 @@ const STEP_LISTENER_FORCE: u32 = 1;
 
 /// A step listener's user data: the kind word first, so the one proc can read
 /// it from the pointer Jolt hands back, then the payload by kind — the
-/// [`SliceHook`] on `step_with_listener`'s stack, or the scene's boxed
-/// [`StepHub`].
+/// [`SliceHook`] on `step_with_listener`'s stack, or the scene's
+/// raw-allocated [`StepHub`].
 #[repr(C)]
 struct StepListenerUser {
     kind: u32,
@@ -6326,9 +6430,14 @@ struct ProviderEntry {
 /// The force listener's state: one per scene, created at the first attach and
 /// kept — empty, listener off — until the scene drops it, so the listener's
 /// user data, a pointer to `user`, stays valid for the listener's whole life.
-/// The listeners are added and removed only between updates, on the physics
-/// thread (`StepProviders.cs` 15-17); `Update2` has not returned while OnStep
-/// reads `providers`, so no write can race the read.
+/// The scene owns it as a raw allocation (`Box::into_raw` at create,
+/// `Box::from_raw` in `Drop`), never as a `Box` field: the user pointer and
+/// the payload are derived from the allocation pointer with `addr_of_mut!`
+/// and a cast, so the short-lived reborrows the scene takes between updates
+/// cannot invalidate the pointers Jolt holds. The listeners are added and
+/// removed only between updates, on the physics thread
+/// (`StepProviders.cs` 15-17); `Update2` has not returned while OnStep reads
+/// `providers`, so no write can race the read.
 struct StepHub {
     /// The tagged user data the listener was created with; its payload points
     /// back at this hub.
@@ -6524,8 +6633,8 @@ impl StepBody<'_> {
 ///
 /// # Safety
 ///
-/// `hub` is the scene's boxed [`StepHub`], alive until the scene drops it
-/// after the listener is off the system, or null. `context` is Jolt's step
+/// `hub` is the scene's raw-allocated [`StepHub`], alive until the scene drops
+/// it after the listener is off the system, or null. `context` is Jolt's step
 /// context for this call, or null. The providers are the scene's; a provider
 /// must not take the scene's locks, call back into the scene, or allocate.
 unsafe fn run_step_providers(hub: *mut StepHub, context: *const JPH_PhysicsStepListenerContext) {
@@ -6533,7 +6642,9 @@ unsafe fn run_step_providers(hub: *mut StepHub, context: *const JPH_PhysicsStepL
         return;
     }
     // SAFETY:
-    // Ownership: `hub` is the boxed hub the listener's user data points at.
+    // Ownership: `hub` is the raw-allocated hub the listener's user data
+    // points at; the pointer came from the allocation itself, so this
+    // reborrow cannot have invalidated anything Jolt holds.
     // Lifetime: it lives until the scene drops it, after this listener is off
     // the system; the deref lasts for this call.
     // Threading: the physics thread is inside `Update2`, blocked; no attach,
