@@ -8306,7 +8306,7 @@ mod tests {
         let owner = Uuid::from_u128(0x6191);
         let mut refused = hollow_group(0x6190, owner, [126.0, 128.0, 40.0]);
         refused.parts[0].flags |= 1; // PrimFlags.Physics
-        let mut scene = object_scene(
+        let scene = object_scene(
             vec![refused],
             crate::culling::CullSettings {
                 enabled: false,
