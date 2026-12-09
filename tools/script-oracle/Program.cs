@@ -2137,18 +2137,47 @@ internal static class Program
     /// (<c>PhloxEngine.Close</c> is empty and <c>AsyncCommandManager.Shutdown</c>
     /// rides <c>RemoveRegion</c>, which the harness never calls), so a failure
     /// after a repeat was armed would leave the pump sweeping a dead scene.
+    /// A release that fails therefore fails the run as well — <c>Main</c>
+    /// catches it, returns 1 and writes no fixture — unless the recording had
+    /// already thrown, in which case the release's own failure is quoted on
+    /// stderr beside that exception and never replaces it.
     /// </summary>
     private static string RunSensors(string revision, bool yengine)
     {
         using var h = DriveHarness(yengine);
         UUID item = UUID.Zero;
+
+        // Set only when the recording itself threw, so the release below can
+        // quote its own failure beside that exception and never instead of it.
+        bool recordingFailed = false;
         try
         {
             return RecordSensors(h, revision, ref item);
         }
+        catch
+        {
+            recordingFailed = true;
+            throw;
+        }
         finally
         {
-            ReleaseSensorRepeaters(h, item);
+            Exception cleanup = ReleaseSensorRepeaters(h, item);
+            if (cleanup != null)
+            {
+                Console.Error.WriteLine("script oracle: the sensor repeater cleanup failed: " + cleanup);
+
+                // A recording that succeeded and still left a repeater armed is
+                // not a warning: `generate` would write the fixture and exit 0
+                // over a pin process holding a rate-2 repeater on the
+                // process-wide pump. The release runs before `using var h`
+                // disposes the harness either way.
+                if (!recordingFailed)
+                {
+                    throw new InvalidOperationException(
+                        "the sensor repeater cleanup failed, so the run holds a repeater the pin's pump still owns",
+                        cleanup);
+                }
+            }
         }
     }
 
@@ -2361,24 +2390,27 @@ internal static class Program
     /// exits. The engine's own unload path ends the item's repeats
     /// (<c>AsyncCommandManager.RemoveScript</c> into
     /// <c>SensorRepeat.RemoveScript</c>), and the run then holds none, as the
-    /// success path's leak check requires. A cleanup failure quotes on stderr
-    /// and never masks the run's own exception.
+    /// success path's leak check requires. The release never throws: it hands
+    /// back what went wrong, or null when the plugin holds nothing afterwards,
+    /// and <see cref="RunSensors"/> decides whether that failure fails the run
+    /// or is only quoted beside the recording's own exception.
     /// </summary>
-    private static void ReleaseSensorRepeaters(SchedulerHarness h, UUID item)
+    private static Exception ReleaseSensorRepeaters(SchedulerHarness h, UUID item)
     {
         try
         {
             SensorRepeat plugin = h.Engine.AsyncCommands.SensorRepeatPlugin;
             int held = plugin.RepeaterCount;
             if (held == 0)
-                return;
+                return null;
             plugin.RemoveScript(item);
             held = plugin.RepeaterCount;
             Require(held == 0, "the sensor cleanup left " + held + " repeaters held");
+            return null;
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine("script oracle: the sensor repeater cleanup failed: " + e);
+            return e;
         }
     }
 
