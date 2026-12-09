@@ -10,7 +10,11 @@
 // parts take the cells path (CookPrimCellsShared 1395-1456, CookPrimCells
 // 1885-1932), the CONVEX parts one hull. Each actor's mass bits are read
 // after its AddPart: _shapeKind, _hullCount, _massVolume and _massFactor
-// (JoltPrim.cs 369-424, 1315-1343). The rays are synchronous backend
+// (JoltPrim.cs 369-424, 1285-1450). Each shape line also carries the
+// material and rotation read back from the actor itself — density,
+// friction, restitution, gravity modifier and quaternion (JoltPrim.cs
+// 1292, 1382, 1392, 1436) — so a replay reads what the harness gave each
+// part, not literals of its own. The rays are synchronous backend
 // RayCastAll casts on the Static|Dynamic filter, each over a span of three:
 // one from the side, one down the middle and one down 0.4 m east of the
 // middle, plus one down each corner 0.3 m off the middle. Each cut box also
@@ -108,20 +112,24 @@ static partial class RecordOracle
         text.Append("scenario prim-cells\n");
         text.Append("baseline ").Append(Baseline).Append('\n');
         text.Append("source JoltScene.cs 1150-1183 1217-1290 1395-1500 1546-1700 1885-1951\n");
-        text.Append("prim JoltPrim.cs 240-270 369-424 1315-1343\n");
+        text.Append("prim JoltPrim.cs 240-270 369-424 1285-1450\n");
         text.Append("backend JoltPhysicsBackend.cs 1743-1756 1836-1864 2693-2701\n");
         text.Append("terrain 41C80000\n");
         // Static | Dynamic: the prims are dynamic bodies and the terrain
         // stays out of the filter, so a ray down an open hole misses.
         text.Append("filter ").Append((uint)(QueryFilter.Static | QueryFilter.Dynamic)).Append('\n');
         var rays = new List<(string Name, Vector3 Origin, Vector3 Direction, float Length)>();
+        // The shape lines are buffered so each can carry the material the
+        // harness's actor holds after its add, read back below.
+        var shapes = new List<string>();
         foreach (var (kind, local, shape, shapeType, position) in CellShapes)
         {
             PrimitiveBaseShape pbs = shape();
-            text.Append($"shape {local} kind {kind} profile {pbs.ProfileCurve} path {pbs.PathCurve} begin {pbs.ProfileBegin} end {pbs.ProfileEnd} hollow {pbs.ProfileHollow} physical 1 buoyancy 1 convex {(shapeType == (byte)PhysShapeType.convex ? 1 : 0)} size {F(CellSize)} {F(CellSize)} {F(CellSize)} pos {F(position.X)} {F(position.Y)} {F(position.Z)} scale 100 100\n");
+            shapes.Add($"shape {local} kind {kind} profile {pbs.ProfileCurve} path {pbs.PathCurve} begin {pbs.ProfileBegin} end {pbs.ProfileEnd} hollow {pbs.ProfileHollow} physical 1 buoyancy 1 convex {(shapeType == (byte)PhysShapeType.convex ? 1 : 0)} size {F(CellSize)} {F(CellSize)} {F(CellSize)} pos {F(position.X)} {F(position.Y)} {F(position.Z)} scale 100 100");
             rays.AddRange(CellRays(kind, local, position));
         }
         var masses = new List<string>();
+        var materials = new List<string>();
         var answers = new string[rays.Count][];
         var scenario = new Scenario
         {
@@ -135,11 +143,16 @@ static partial class RecordOracle
                 {
                     (string Kind, uint Local, Func<PrimitiveBaseShape> Shape, byte ShapeType, Vector3 Position) cell = CellShapes[i];
                     PrimitiveBaseShape pbs = cell.Shape();
+                    Quaternion rotation = Quaternion.Identity;
                     PhysicsActor actor = cell.ShapeType == (byte)PhysShapeType.prim
-                        ? run.AddPart(pbs, new Vector3(CellSize), cell.Position, Quaternion.Identity, true, cell.Local)
+                        ? run.AddPart(pbs, new Vector3(CellSize), cell.Position, rotation, true, cell.Local)
                         : run.AsSimulatorAdds(run.PhysicsScene.AddPrimShape("harness part", pbs, cell.Position,
-                            new Vector3(CellSize), Quaternion.Identity, true, false, cell.ShapeType, cell.Local));
+                            new Vector3(CellSize), rotation, true, false, cell.ShapeType, cell.Local));
                     actor.Buoyancy = 1f;
+                    // The material and rotation the actor holds after its add,
+                    // read back from it (JoltPrim.cs 1292, 1382, 1392, 1436),
+                    // so the replay reads what the harness gave each part.
+                    materials.Add($"density {F((float)Member(actor, "Density"))} friction {F((float)Member(actor, "Friction"))} restitution {F((float)Member(actor, "Restitution"))} gravity {F((float)Member(actor, "GravModifier"))} rot {F(rotation.X)} {F(rotation.Y)} {F(rotation.Z)} {F(rotation.W)}");
                     // The mass bits the cook left on the actor (JoltPrim.cs
                     // 421-424): the hull count, the real volume, the factor
                     // over the cooked shape's own, and the kind, whose cell
@@ -177,6 +190,8 @@ static partial class RecordOracle
             },
         };
         Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 0, Duration = CellHeartbeats / 11f, WarmUpStep = false });
+        for (int i = 0; i < CellShapes.Length; i++)
+            text.Append(shapes[i]).Append(' ').Append(materials[i]).Append('\n');
         foreach (string mass in masses)
             text.Append(mass).Append('\n');
         for (int i = 0; i < rays.Count; i++)

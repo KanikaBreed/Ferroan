@@ -2,14 +2,14 @@ format 1
 scenario prim-cells
 baseline det-886e0886-linux-x64
 source JoltScene.cs 1150-1183 1217-1290 1395-1500 1546-1700 1885-1951
-prim JoltPrim.cs 240-270 369-424 1315-1343
+prim JoltPrim.cs 240-270 369-424 1285-1450
 backend JoltPhysicsBackend.cs 1743-1756 1836-1864 2693-2701
 terrain 41C80000
 filter 6
-shape 7501 kind cut-box profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 0 size 3F800000 3F800000 3F800000 pos 42810000 43208000 42200000 scale 100 100
-shape 7502 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 size 3F800000 3F800000 3F800000 pos 42A10000 43208000 42200000 scale 100 100
-shape 7503 kind cut-box-convex profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 42200000 scale 100 100
-shape 7504 kind hollow-box-convex profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 1 size 3F800000 3F800000 3F800000 pos 42E10000 43208000 42200000 scale 100 100
+shape 7501 kind cut-box profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 0 size 3F800000 3F800000 3F800000 pos 42810000 43208000 42200000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+shape 7502 kind hollow-box profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 size 3F800000 3F800000 3F800000 pos 42A10000 43208000 42200000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+shape 7503 kind cut-box-convex profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 42200000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+shape 7504 kind hollow-box-convex profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 1 size 3F800000 3F800000 3F800000 pos 42E10000 43208000 42200000 scale 100 100 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
 mass 7501 hulls 2 volume 3FEA000108000388 factor 3F800000 kind hulls(prim x2)
 mass 7502 hulls 4 volume 3FE80000F0000330 factor 3F800001 kind hulls(prim x4)
 mass 7503 hulls 1 volume 0000000000000000 factor 3F800000 kind hull(mesher)

@@ -7637,6 +7637,9 @@ mod tests {
             length: f32,
             limit: usize,
             want: usize,
+            /// Set when the recording answers the ray with a `span` line; a
+            /// ray without one would cast at limit 0 and pass vacuously.
+            span: bool,
             hits: Vec<RecordedHit>,
         }
         let hex = |text: &str| u32::from_str_radix(text, 16).expect("bits");
@@ -7655,6 +7658,7 @@ mod tests {
                         f32::from_bits(hex(tokens[at(name) + 2])),
                     ]
                 };
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
                 let local: u32 = tokens[0].parse().expect("local");
                 assert_eq!(tokens[at("physical")], "1", "{local} is physical");
                 assert_eq!(tokens[at("buoyancy")], "1", "{local} holds its place");
@@ -7682,22 +7686,27 @@ mod tests {
                         size: triple("size"),
                     }),
                     position: triple("pos"),
-                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    rotation: [
+                        f32::from_bits(hex(tokens[at("rot")])),
+                        f32::from_bits(hex(tokens[at("rot") + 1])),
+                        f32::from_bits(hex(tokens[at("rot") + 2])),
+                        f32::from_bits(hex(tokens[at("rot") + 3])),
+                    ],
                     sensor: false,
                     phantom: false,
                     physical: true,
                     convex: tokens[at("convex")] == "1",
-                    // Wood's density, gravity 1 and the actor's buoyancy 1
-                    // the recorder set (AddPart and AsSimulatorAdds,
-                    // `JoltScene.cs` 1150-1183).
+                    // The material and rotation the recording read back from
+                    // the harness's own actor after its add (`JoltPrim.cs`
+                    // 1292, 1382, 1392, 1436); buoyancy 1 is asserted above.
                     dynamics: Some(PrimDynamics {
-                        density: 1000.0,
-                        gravity_modifier: 1.0,
+                        density: real("density"),
+                        gravity_modifier: real("gravity"),
                         buoyancy: 1.0,
                     }),
                     link_root: local,
-                    friction: 0.6,
-                    restitution: 0.5,
+                    friction: real("friction"),
+                    restitution: real("restitution"),
                 });
             } else if let Some(rest) = line.strip_prefix("ray ") {
                 let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -7716,6 +7725,7 @@ mod tests {
                     length: f32::from_bits(hex(tokens[10])),
                     limit: 0,
                     want: 0,
+                    span: false,
                     hits: Vec::new(),
                 });
             } else if let Some(rest) = line.strip_prefix("span ") {
@@ -7723,6 +7733,7 @@ mod tests {
                 let ray = rays.last_mut().expect("a span follows its ray");
                 ray.limit = tokens[0].parse().expect("span limit");
                 ray.want = tokens[1].parse().expect("span count");
+                ray.span = true;
             } else if let Some(rest) = line.strip_prefix("hit ") {
                 let tokens: Vec<&str> = rest.split_whitespace().collect();
                 let ray = rays.last_mut().expect("a hit follows its ray");
@@ -7739,6 +7750,7 @@ mod tests {
         assert_eq!(prims.len(), 4, "the recording has four prims");
         assert_eq!(rays.len(), 30, "the recording has thirty rays");
         for ray in &rays {
+            assert!(ray.span, "{}: the recording carries a span line", ray.name);
             assert_eq!(ray.hits.len(), ray.want, "{}", ray.name);
         }
         assert_eq!(

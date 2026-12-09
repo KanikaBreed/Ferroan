@@ -280,7 +280,7 @@ fn volume(rings: &PrimRings) -> f64 {
     sum.abs() / 6.0
 }
 
-/// `MeshOverCellsTolerance` (`JoltScene.cs` 1936): a mesh volume above the
+/// `MeshOverCellsTolerance` (`JoltScene.cs` 1931): a mesh volume above the
 /// cells' by more than this fraction is not believed — the cells hold the
 /// whole solid.
 const MESH_OVER_CELLS_TOLERANCE: f64 = 0.005;
@@ -288,7 +288,7 @@ const MESH_OVER_CELLS_TOLERANCE: f64 = 0.005;
 /// `AssessMesh`'s signed volume (`PrimHullCells.cs` 508-540): the divergence
 /// sum with each triangle divided by six before it accumulates, signed
 /// rather than absolute. This is what a prim cooked as cells weighs when
-/// the mesh is trusted (`RealVolumeOf`, `JoltScene.cs` 1941-1951); [`volume`]
+/// the mesh is trusted (`RealVolumeOf`, `JoltScene.cs` 1934-1948); [`volume`]
 /// is the `MeshVolume` (680-696) `Build` measures its candidates against,
 /// and the two can differ in the last bits (`hull-cells.txt` records both).
 fn signed_volume(rings: &PrimRings) -> f64 {
@@ -534,14 +534,19 @@ fn physical(
         };
         Shape(NonNull::new(scaled.cast())?)
     };
-    // `RealVolumeOf` (`JoltScene.cs` 1941-1951): the mesh's signed volume
+    // `RealVolumeOf` (`JoltScene.cs` 1934-1948): the mesh's signed volume
     // when the assessment trusts it and it is not above the cells' by more
-    // than MeshOverCellsTolerance, else the cells' own volume is the weight.
-    // The trust test also refuses an empty, open or self-crossing mesh; the
-    // mesher's profile meshes are closed and every recorded case is trusted
-    // (`hull-cells.txt` `build assess`), so the port carries the volume gate
-    // and the empty refusal, and the trust of a twisted, self-crossing mesh
-    // stays with the row that records one.
+    // than MeshOverCellsTolerance, else zero — and a zero weight falls back
+    // to the shape's own cells (`OwnVolume`, `JoltPrim.cs` 1315-1322). The
+    // method sets no magnitude floor: Pin9's empty refusal arrives through
+    // the assessment's trust (`AssessMesh` marks an empty or open mesh
+    // untrusted), which the port does not carry — the mesher's profile
+    // meshes are closed and every recorded case is trusted (`hull-cells.txt`
+    // `build assess`). The `1e-9` floor below is Ferroan's stand-in for that
+    // empty refusal: a signed volume at or below it weighs nothing, as an
+    // untrusted assessment's zero does, and no recorded mesh comes near it.
+    // The trust of a twisted, self-crossing mesh stays with the row that
+    // records one.
     let sides = scale.into_iter().map(f64::from).product::<f64>();
     let mass_volume = (signed > 1e-9
         && signed <= winner.cells_volume * (1.0 + MESH_OVER_CELLS_TOLERANCE))
@@ -658,7 +663,7 @@ mod tests {
     use crate::prim_rings::{
         CircularPrim, PrimRings, StraightPrim, circular_rings, straight_rings,
     };
-    use oxijolt_sys::{JPH_Shape_Destroy, JPH_Shape_GetVolume};
+    use oxijolt_sys::JPH_Shape_Destroy;
 
     /// The C# recording of `PrimHullCells.Build`'s acceptance at Pin9: the
     /// five shapes' mesh and signed volumes, the winning candidate's identity,
@@ -1079,16 +1084,13 @@ mod tests {
                     volume_bits,
                     "{local}: _massVolume bits"
                 );
-                // `ShapeMassFactorOf` (JoltPrim.cs 1339-1343): the double
-                // cast to float, over the shape's float volume.
-                // SAFETY: the owner thread reads one scalar from this cook's
-                // live shape, which it owns and destroys below. No borrowed
-                // outputs, no indices; the read takes no reference.
-                let cells = unsafe { JPH_Shape_GetVolume(shape) };
-                let factor = match mass {
-                    Some(volume) if volume > 0.0 && cells > 0.0 => (volume as f32) / cells,
-                    _ => 1.0,
-                };
+                // The ported `_massFactor` itself (`ShapeMassFactorOf`,
+                // JoltPrim.cs 1339-1343), so the recorded bits are checked
+                // against the scene's rule and not a copy of it in the test.
+                // SAFETY: the owner thread calls this on the cook's live
+                // shape, which it owns and destroys below and no body holds
+                // yet; the call takes no reference and no indices.
+                let factor = unsafe { super::super::mass_factor(shape, mass.unwrap_or(0.0)) };
                 assert_eq!(factor.to_bits(), factor_bits, "{local}: _massFactor bits");
                 let got = if convex {
                     assert_eq!(hulls, 1, "{local}: the convex hull count");
