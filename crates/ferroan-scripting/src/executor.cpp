@@ -530,9 +530,15 @@ int ll_get_region_time_dilation(lua_State *L) {
 // nested list and an error element of llList2Json go through the same cast:
 // the pin renders them through its GetLSLStringItem, and the renderings agree
 // for the join but not for nesting (docs/found/Q361.md records the
-// divergence). Every other kind — a vector, a rotation, a list, a null as a
-// specifier — matches neither of the pin's arms and becomes an element that
-// matches nothing (the getter) or has no text to render (the setter).
+// divergence). A vector and a rotation cross with their three or four
+// components, the two kinds this file's llList2Json element marshalling already
+// reads, because the pin's setter path keys the member with spec.ToString()
+// (18066-18069, 18108, 18120) and OpenMetaverse renders those two as <x, y, z>
+// and <x, y, z, w>. Both getters still match nothing on them: TryJsonFind's
+// arms test seg is int and seg is string (17808-17817), which neither is.
+// Every other kind — a list, an error, a null as a specifier — matches neither
+// of the pin's arms and becomes an element that matches nothing (the getter)
+// or has no text to render (the setter).
 //
 // The text arguments keep their bytes as the engine holds them: a string a
 // script built from raw UTF-16 arrives as the invalid UTF-8 those code units
@@ -547,13 +553,20 @@ int ll_get_region_time_dilation(lua_State *L) {
 /// The specifier kinds, matching `JSON_SPEC_*` in executor.rs. A float
 /// arrives as `FERROAN_JSON_SPEC_FLOAT` with its f32 bits in `float_bits`:
 /// the getter maps it to `Other` (the pin's `seg is int` and `seg is string`
-/// arms both miss it), and the setter reads its invariant text as an index or
-/// a member name (17924, 17962).
+/// arms both miss it), and the setter reads its text as an index or a member
+/// name (18024-18027, 18057, 18067-18069, 18108, 18120). A vector and a
+/// rotation arrive as their components in `components`, because the pin keys
+/// the member with `spec.ToString()` — OpenMetaverse's `Vector3` and
+/// `Quaternion` overrides, `<x, y, z>` and `<x, y, z, w>`, each component
+/// written by `float.ToString(Utils.EnUsCulture)` — and the Rust side renders
+/// that text from the bits.
 enum : int32_t {
     FERROAN_JSON_SPEC_INT = 0,
     FERROAN_JSON_SPEC_STR = 1,
     FERROAN_JSON_SPEC_OTHER = 2,
     FERROAN_JSON_SPEC_FLOAT = 3,
+    FERROAN_JSON_SPEC_VECTOR = 4,
+    FERROAN_JSON_SPEC_QUATERNION = 5,
 };
 
 /// The function ids, matching `JSON_GET_*` in executor.rs.
@@ -578,14 +591,16 @@ enum : int32_t {
 };
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.rs.
-/// `int_value` carries an integer, `float_bits` the f32 bits of a float, and
-/// a `FERROAN_JSON_SPEC_STR` element's `str` and `str_len` name the bytes the
+/// `int_value` carries an integer, `float_bits` the f32 bits of a float,
+/// `components` a vector (its first three) or a rotation (all four), and a
+/// `FERROAN_JSON_SPEC_STR` element's `str` and `str_len` name the bytes the
 /// shim read off the Lua stack or the engine's cast rendered for a key; the
 /// bytes live for the call either way.
 struct FerroanJsonSpecifier {
     int32_t kind;
     int32_t int_value;
     uint32_t float_bits;
+    float components[4];
     const uint8_t *str;
     size_t str_len;
 };
@@ -721,14 +736,17 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
     for (int i = 0; i < len; i++) {
         lua_rawgeti(L, index, i + 1);
         uint8_t type = luaSL_lsl_type(L, -1);
-        FerroanJsonSpecifier &slot = out[static_cast<size_t>(i)];
+        FerroanJsonSpecifier slot = {};
         if (type == static_cast<uint8_t>(LSLIType::LST_INTEGER)) {
             lua_Integer value = lua_tointegerx(L, -1, nullptr);
-            slot = {FERROAN_JSON_SPEC_INT, static_cast<int32_t>(value), 0, nullptr, 0};
+            slot.kind = FERROAN_JSON_SPEC_INT;
+            slot.int_value = static_cast<int32_t>(value);
         } else if (type == static_cast<uint8_t>(LSLIType::LST_STRING)) {
             size_t str_len = 0;
             const char *str = lua_tolstring(L, -1, &str_len);
-            slot = {FERROAN_JSON_SPEC_STR, 0, 0, reinterpret_cast<const uint8_t *>(str), str_len};
+            slot.kind = FERROAN_JSON_SPEC_STR;
+            slot.str = reinterpret_cast<const uint8_t *>(str);
+            slot.str_len = str_len;
         } else if (type == static_cast<uint8_t>(LSLIType::LST_FLOATINGPOINT)) {
             // The VM stores an LSL float as one f32 widened to a lua_Number;
             // narrowing back is exact. The getter maps this kind to `Other`,
@@ -737,7 +755,23 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
             float narrow = static_cast<float>(value);
             uint32_t bits;
             std::memcpy(&bits, &narrow, sizeof(bits));
-            slot = {FERROAN_JSON_SPEC_FLOAT, 0, bits, nullptr, 0};
+            slot.kind = FERROAN_JSON_SPEC_FLOAT;
+            slot.float_bits = bits;
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_VECTOR)) {
+            // The engine holds the vector the way the pin's list does (LSLList
+            // stores a `Vector3`), so the setter renders the components the
+            // pin's `Vector3.ToString()` would write.
+            const float *vector = luaL_checkvector(L, -1);
+            slot.kind = FERROAN_JSON_SPEC_VECTOR;
+            for (int k = 0; k < 3; k++) {
+                slot.components[k] = vector[k];
+            }
+        } else if (type == static_cast<uint8_t>(LSLIType::LST_QUATERNION)) {
+            const float *quaternion = luaSL_checkquaternion(L, -1);
+            slot.kind = FERROAN_JSON_SPEC_QUATERNION;
+            for (int k = 0; k < 4; k++) {
+                slot.components[k] = quaternion[k];
+            }
         } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
             // The pin's lists hold keys as strings (16128-16129), so the
             // specifier reads as that string; the engine holds the UUID
@@ -749,15 +783,17 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
             if (str != nullptr) {
                 rendered.emplace_back(str, str_len);
                 const std::string &kept = rendered.back();
-                slot = {FERROAN_JSON_SPEC_STR, 0, 0,
-                        reinterpret_cast<const uint8_t *>(kept.data()), kept.size()};
+                slot.kind = FERROAN_JSON_SPEC_STR;
+                slot.str = reinterpret_cast<const uint8_t *>(kept.data());
+                slot.str_len = kept.size();
             } else {
-                slot = {FERROAN_JSON_SPEC_OTHER, 0, 0, nullptr, 0};
+                slot.kind = FERROAN_JSON_SPEC_OTHER;
             }
         } else {
-            slot = {FERROAN_JSON_SPEC_OTHER, 0, 0, nullptr, 0};
+            slot.kind = FERROAN_JSON_SPEC_OTHER;
         }
         lua_pop(L, 1);
+        out[static_cast<size_t>(i)] = slot;
     }
 }
 

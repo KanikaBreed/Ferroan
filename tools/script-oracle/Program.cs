@@ -767,6 +767,16 @@ internal static class Program
     // JsonValueToNode (17999-18009) frames only as an object or an array and
     // so quotes — unlike IsFramedJson (18196-18202), which llList2Json's
     // string arm uses and which does accept a parseable quoted string.
+    // s43-s46 key a member with a vector and a rotation specifier, on an empty
+    // object and on the empty document, which JsonSetAtPath (18066-18069) and
+    // JsonBuildRest (18108, 18120) both render with spec.ToString() —
+    // OpenMetaverse's <x, y, z> and <x, y, z, w> at libopenmetaverse
+    // a3596616c1, the general format and not the six-digit Fixed L18-L20
+    // write; s47 and s48 key with an infinite float, whose ToString() under
+    // the run's en-US culture (Culture.cs 84, 99-107) reads ∞ and -∞ and not
+    // the invariant words, the infinity made by the runtime cast
+    // (float)"1e999" because the LSL grammar has no float literal that
+    // saturates (docs/found/Q362.md).
     private static readonly string JsonSetScript = """
         // JSON setters (P4.F2.7, Q361). One llSay line per case, in order.
         // The helpers are top-level functions and each loop variable is
@@ -845,6 +855,12 @@ internal static class Program
                 llSay(0, "s40 " + llJsonGetValue("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
                 llSay(0, "s41 " + llJsonValueType("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
                 llSay(0, "s42 " + llJsonSetValue("{\"a\": 0}", ["a"], "\"q\""));
+                llSay(0, "s43 " + llJsonSetValue("{}", [<1, 2.5, -3>], "x"));
+                llSay(0, "s44 " + llJsonSetValue("", [<1, 2.5, -3>], "x"));
+                llSay(0, "s45 " + llJsonSetValue("{}", [<0, 0, 0, 1>], "x"));
+                llSay(0, "s46 " + llJsonSetValue("", [<0, 0, 0, 1>], "x"));
+                llSay(0, "s47 " + llJsonSetValue("{}", [(float)"1e999"], "x"));
+                llSay(0, "s48 " + llJsonSetValue("{}", [(float)"-1e999"], "x"));
                 llSay(0, "L01 " + llList2Json(JSON_ARRAY, [1, 2.5, "hi", JSON_NULL]));
                 llSay(0, "L02 " + llList2Json(JSON_ARRAY, []));
                 llSay(0, "L03 " + llList2Json(JSON_OBJECT, ["a", 1, "b", "two"]));

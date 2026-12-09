@@ -2285,11 +2285,14 @@ const JSON_GET_VALUE: c_int = 0;
 const JSON_GET_VALUE_TYPE: c_int = 1;
 
 /// The specifier kinds the shim reports, matching `FERROAN_JSON_SPEC_*`.
-/// Kind 2 (`FERROAN_JSON_SPEC_OTHER`, every element the shim cannot name) is
-/// the `_` arm of both mappings, so no Rust constant names it.
+/// Kind 2 (`FERROAN_JSON_SPEC_OTHER`, every element the shim cannot name — a
+/// list, a null, an error) is the `_` arm of both mappings, so no Rust
+/// constant names it.
 const JSON_SPEC_INT: c_int = 0;
 const JSON_SPEC_STR: c_int = 1;
 const JSON_SPEC_FLOAT: c_int = 3;
+const JSON_SPEC_VECTOR: c_int = 4;
+const JSON_SPEC_QUATERNION: c_int = 5;
 
 /// The statuses the entries below return, matching `FERROAN_JSON_OK_*`.
 const JSON_OK_STR: c_int = 0;
@@ -2304,14 +2307,17 @@ const JSON_ELEMENT_STR: c_int = 2;
 
 /// One specifier element, mirroring `FerroanJsonSpecifier` in executor.cpp.
 /// `int_value` carries a `JSON_SPEC_INT` element, `float_bits` the f32 bits
-/// of a `JSON_SPEC_FLOAT` element, and a `JSON_SPEC_STR` element's `str_ptr`
-/// and `str_len` name the bytes the shim read off the Lua stack or the
-/// engine's cast rendered for a key; they are valid for the call.
+/// of a `JSON_SPEC_FLOAT` element, `components` a `JSON_SPEC_VECTOR`
+/// element's three components or a `JSON_SPEC_QUATERNION` element's four, and
+/// a `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the shim
+/// read off the Lua stack or the engine's cast rendered for a key; they are
+/// valid for the call.
 #[repr(C)]
 pub struct FerroanJsonSpecifier {
     pub kind: c_int,
     pub int_value: c_int,
     pub float_bits: u32,
+    pub components: [f32; 4],
     pub str_ptr: *const u8,
     pub str_len: usize,
 }
@@ -2485,14 +2491,14 @@ pub unsafe extern "C" fn ferroan_json_get(
                 Some(key) => specifiers.push(crate::json::Specifier::Key(key)),
                 None => specifiers.push(crate::json::Specifier::Other),
             },
-            // A float, and every element the shim cannot name — a vector, a
-            // rotation, a list, a null, an error: the pin's `seg is int` and
-            // `seg is string` arms both miss, and the find fails
+            // A float, a vector, a rotation, and every element the shim
+            // cannot name — a list, a null, an error: the pin's `seg is int`
+            // and `seg is string` arms both miss, and the find fails
             // (17808-17818). A key never lands here: the pin's lists hold
             // keys as strings (16127-16129), so the shim renders the key's
             // cast text as `JSON_SPEC_STR` above, and the pin's string arm
-            // reads it as that text. The setter reads a float's own kind (its
-            // invariant text, 17924); the getter keeps Q360's `Other`.
+            // reads it as that text. The setter reads a float's, a vector's
+            // and a rotation's own kind; the getter keeps Q360's `Other`.
             _ => specifiers.push(crate::json::Specifier::Other),
         }
     }
@@ -2785,7 +2791,10 @@ pub unsafe extern "C" fn ferroan_json_set(
     // The specifier keys are bounded and transcoded before they are copied.
     // A key past the budget or one the runtime cannot transcode becomes
     // `Other`, which fails the set where the pin would have keyed the member
-    // with its rendering (a documented divergence, docs/found/Q361.md).
+    // with its rendering (a documented divergence, docs/found/Q361.md). A
+    // vector's and a rotation's member name is not script text: the Rust side
+    // writes it from the four components the shim copied, so its length is
+    // the component formatter's and needs no bound of its own.
     let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
     for index in 0..count {
         // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
@@ -2811,13 +2820,23 @@ pub unsafe extern "C" fn ferroan_json_set(
             JSON_SPEC_FLOAT => specifiers.push(crate::json::SetSpecifier::Float(f32::from_bits(
                 spec.float_bits,
             ))),
+            JSON_SPEC_VECTOR => specifiers.push(crate::json::SetSpecifier::Vector([
+                spec.components[0],
+                spec.components[1],
+                spec.components[2],
+            ])),
+            JSON_SPEC_QUATERNION => {
+                specifiers.push(crate::json::SetSpecifier::Quaternion(spec.components))
+            }
             JSON_SPEC_STR => match key {
                 Some(key) => specifiers.push(crate::json::SetSpecifier::Key(key)),
                 None => specifiers.push(crate::json::SetSpecifier::Other),
             },
-            // A key, a vector, a rotation, a list or an error: the pin would
-            // render it as text (17924, 17962); this port has no rendering
-            // for it and the set fails.
+            // A key, a list or an error: the pin would render it as text
+            // (17924, 17962); this port has no rendering for it and the set
+            // fails. A vector and a rotation are not here — the shim hands
+            // their components across and [`crate::json`] writes the text the
+            // pin's `Vector3.ToString()` and `Quaternion.ToString()` do.
             _ => specifiers.push(crate::json::SetSpecifier::Other),
         }
     }

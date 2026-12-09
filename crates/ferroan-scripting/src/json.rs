@@ -128,12 +128,17 @@
 //! (17904) — and a specifier key that will not transcode is
 //! [`SetSpecifier::Other`], which fails the set where the pin would key the
 //! member with its rendering (a documented divergence, docs/found/Q361.md).
+//! A float, a vector and a rotation specifier are not script text: the
+//! boundary hands their bits or components across and the setter writes the
+//! en-US `ToString()` the pin keys the member with — `∞` and `-∞` for an
+//! infinity, `<x, y, z>` and `<x, y, z, w>` for a vector and a rotation.
 
 use std::borrow::Cow;
 use std::fmt;
 
 use ferroan_diag::{Kind, SCRIPT_JSON_BYTES, SCRIPT_JSON_DEPTH, refuse};
 
+use crate::functions::single_text;
 use crate::number::format_f32;
 
 /// The JSON special constants: U+FDD0 through U+FDD7 in the order invalid,
@@ -690,11 +695,22 @@ fn element(value: &Value, text: &str) -> Result<Element, JsonThrow> {
 /// One element of the LSL specifier list as [`json_set_value`] sees it. The
 /// setter's arms differ from the getter's (17921–17926, 17961–17963): on an
 /// array a non-integer specifier is tried as `int.TryParse(spec.ToString())`,
-/// so a string of digits indexes and a float whose invariant text is digits
-/// indexes; on an object any non-string specifier becomes its `ToString()`
-/// text as the member name. A vector, a rotation or a list specifier has no
-/// text this port renders — the pin would key the member with its rendering —
-/// and the set fails instead (a documented divergence, docs/found/Q361.md).
+/// so a string of digits indexes and a float whose text is digits indexes; on
+/// an object any non-string specifier becomes its `ToString()` text as the
+/// member name (18066–18069, 18108, 18120).
+///
+/// That text is the server's culture's, en-US (`Source/OpenSim.Framework/
+/// Culture.cs` 84, set by `SetCurrentCulture` and `SetDefaultCurrentCulture`,
+/// 99–107), so an infinite float reads `∞` and `-∞` and not the invariant
+/// words. A vector and a rotation read OpenMetaverse's own overrides —
+/// `<x, y, z>` (`Vector3.cs` 1466–1477) and `<x, y, z, w>` (`Quaternion.cs`
+/// 1350–1363, at
+/// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) — each
+/// component written by `float.ToString(Utils.EnUsCulture)` (`Utils.cs`
+/// 52–53), the general format and not the six-digit `Fixed` the list cast
+/// writes. A list or an error specifier has no text this port renders — the
+/// pin would key the member with its own rendering — and the set fails
+/// instead (a documented divergence, docs/found/Q361.md).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SetSpecifier<'a> {
     /// An LSL integer: an array index, or a member name's text on an object.
@@ -702,14 +718,21 @@ pub enum SetSpecifier<'a> {
     /// An LSL string: an object member name, or an array index when its text
     /// is int32 (`"0"` indexes, probe C).
     Key(&'a str),
-    /// An LSL float: its invariant `ToString()` text is tried as an index and
+    /// An LSL float: its en-US `ToString()` text is tried as an index and
     /// used as a member name (`[2.0]` indexes, `[-1.0]` appends, `[2.5]` is a
-    /// member name or a failed index).
+    /// member name or a failed index, and an infinity is `∞` or `-∞`, which
+    /// no `int.TryParse` accepts, so indexing does not change with it).
     Float(f32),
-    /// Any other element type: a vector, a rotation, a list, an error. The
-    /// pin would render it as text; this port has no rendering for it. A key
-    /// is not here: the pin's lists hold keys as strings (16128–16129), and
-    /// the boundary hands the key's rendered text across as [`SetSpecifier::Key`].
+    /// An LSL vector: a member name of `<x, y, z>` from the en-US text of its
+    /// three components, and no array index — its text starts with `<`.
+    Vector([f32; 3]),
+    /// An LSL rotation: a member name of `<x, y, z, w>` from the en-US text
+    /// of its four components, and no array index.
+    Quaternion([f32; 4]),
+    /// Any other element type: a list, an error. The pin would render it as
+    /// text; this port has no rendering for it. A key is not here: the pin's
+    /// lists hold keys as strings (16128–16129), and the boundary hands the
+    /// key's rendered text across as [`SetSpecifier::Key`].
     Other,
 }
 
@@ -1079,27 +1102,45 @@ fn is_parse_whitespace(byte: u8) -> bool {
 }
 
 /// The array index a specifier gives (17927–17932): an int is its index, a
-/// string or a float is its text parsed as int32, and a specifier with no
-/// rendered text has no index — the set fails where the pin would have parsed
-/// its rendering (a documented divergence).
+/// string, a float, a vector or a rotation is its rendered text parsed as
+/// int32, and a specifier with no rendered text has no index — the set fails
+/// where the pin would have parsed its rendering (a documented divergence). A
+/// vector's and a rotation's text opens with `<`, which `int.TryParse` never
+/// accepts, so neither carries an index.
 fn spec_index(spec: &SetSpecifier<'_>) -> Option<i32> {
     match spec {
         SetSpecifier::Index(value) => Some(*value),
         SetSpecifier::Key(text) => strict_int_parse(text),
-        SetSpecifier::Float(value) => strict_int_parse(&format_f32(*value)),
-        SetSpecifier::Other => None,
+        SetSpecifier::Float(value) => strict_int_parse(&single_text(*value, true)),
+        SetSpecifier::Vector(_) | SetSpecifier::Quaternion(_) | SetSpecifier::Other => None,
     }
 }
 
-/// The member name a specifier gives on an object (18067–18069): a string is
-/// its name, an int or a float is its text, and a specifier with no rendered
-/// text has none — the set fails where the pin would have keyed the member
-/// with its rendering (a documented divergence).
+/// The member name a specifier gives on an object (18066–18069, 18108, 18120):
+/// a string is its name, and an int, a float, a vector or a rotation is its
+/// `ToString()` text — the en-US general format for a float, and
+/// `<x, y, z>` / `<x, y, z, w>` for a vector and a rotation, each component
+/// the same en-US text. A specifier with no rendered text has none: the set
+/// fails where the pin would have keyed the member with its rendering (a
+/// documented divergence).
 fn spec_key_text(spec: &SetSpecifier<'_>) -> Option<String> {
     match spec {
         SetSpecifier::Key(text) => Some((*text).to_owned()),
         SetSpecifier::Index(value) => Some(value.to_string()),
-        SetSpecifier::Float(value) => Some(format_f32(*value)),
+        SetSpecifier::Float(value) => Some(single_text(*value, true)),
+        SetSpecifier::Vector(components) => Some(format!(
+            "<{}, {}, {}>",
+            single_text(components[0], true),
+            single_text(components[1], true),
+            single_text(components[2], true)
+        )),
+        SetSpecifier::Quaternion(components) => Some(format!(
+            "<{}, {}, {}, {}>",
+            single_text(components[0], true),
+            single_text(components[1], true),
+            single_text(components[2], true),
+            single_text(components[3], true)
+        )),
         SetSpecifier::Other => None,
     }
 }
@@ -2475,6 +2516,14 @@ mod tests {
         SetSpecifier::Float(value)
     }
 
+    fn svector(x: f32, y: f32, z: f32) -> SetSpecifier<'static> {
+        SetSpecifier::Vector([x, y, z])
+    }
+
+    fn srotation(x: f32, y: f32, z: f32, w: f32) -> SetSpecifier<'static> {
+        SetSpecifier::Quaternion([x, y, z, w])
+    }
+
     fn sother() -> SetSpecifier<'static> {
         SetSpecifier::Other
     }
@@ -2751,6 +2800,103 @@ mod tests {
         assert_eq!(
             json_set_value("", &[sfloat(2.5)], Some("x")),
             "{\"2.5\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_vector_and_rotation_specifiers_write_their_text() {
+        // The pin's object arm keys the member with `spec.ToString()`
+        // (18066-18069) and `JsonBuildRest` builds one from the same text
+        // (18108, 18120), so a vector and a rotation read OpenMetaverse's own
+        // overrides — `<x, y, z>` and `<x, y, z, w>`, each component the en-US
+        // `Single.ToString()` — and the two paths agree on that text. These
+        // are the recording's s43-s46.
+        assert_eq!(
+            json_set_value("{}", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"<1, 2.5, -3>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"<1, 2.5, -3>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{}", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            "{\"<0, 0, 0, 1>\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            "{\"<0, 0, 0, 1>\":\"x\"}"
+        );
+        // The member name is the general format and not the six-digit `Fixed`
+        // the `llList2Json` element cast writes: the recording's L18 holds
+        // `<1.000000, 2.500000, -3.000000>` for these same three components,
+        // so a port that reused the cast text here would answer that, and the
+        // member name would differ from the pin's byte for byte.
+        assert_eq!(
+            json_set_value("{\"a\": 1}", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            "{\"a\":1,\"<1, 2.5, -3>\":\"x\"}"
+        );
+        // The components are their own en-US text, not a fixed-width one: a
+        // negative zero keeps its sign, one third keeps the shortest
+        // round-trip digits (Q362's grid probe, docs/found/Q362.md), and an
+        // infinite component reads ∞ inside the delimiters.
+        assert_eq!(
+            json_set_value("", &[svector(-0.0, 1.0 / 3.0, f32::INFINITY)], Some("x")),
+            "{\"<-0, 0.33333334, ∞>\":\"x\"}"
+        );
+        // Neither has an array index — its text starts with `<`, which no
+        // `int.TryParse` accepts — so both fail on an array (17921-17923).
+        assert_eq!(
+            json_set_value("[10, 20]", &[svector(1.0, 2.5, -3.0)], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("[10, 20]", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x")),
+            JSON_INVALID
+        );
+        // A vector and a rotation are not int-like in a built subtree either
+        // (18109), so the empty document builds an object and not an array.
+        assert_eq!(
+            json_set_value("", &[svector(1.0, 2.0, 3.0)], Some("x")),
+            "{\"<1, 2, 3>\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn set_value_infinite_float_specifier_reads_the_en_us_infinity() {
+        // The server's culture is en-US (`Source/OpenSim.Framework/Culture.cs`
+        // 84, set by `SetCurrentCulture` and `SetDefaultCurrentCulture`,
+        // 99-107), so an infinite float specifier's `ToString()` reads ∞
+        // (U+221E) and -∞ and not the invariant words. The recording's s47 and
+        // s48 hold both; the engine reaches the infinity through the runtime
+        // cast `(float)"1e999"`, because the LSL grammar has no float literal
+        // that saturates (docs/found/Q362.md).
+        assert_eq!(
+            json_set_value("{}", &[sfloat(f32::INFINITY)], Some("x")),
+            "{\"∞\":\"x\"}"
+        );
+        assert_eq!(
+            json_set_value("{}", &[sfloat(f32::NEG_INFINITY)], Some("x")),
+            "{\"-∞\":\"x\"}"
+        );
+        // `int.TryParse` refuses both, so the infinity changes the member name
+        // and nothing else: an array still fails (17921-17923) and a built
+        // subtree is still an object (18109). A port reading the invariant
+        // text would answer `{"Infinity":"x"}` and `{"-Infinity":"x"}` here.
+        assert_eq!(
+            json_set_value("[10, 20]", &[sfloat(f32::INFINITY)], Some("x")),
+            JSON_INVALID
+        );
+        assert_eq!(
+            json_set_value("", &[sfloat(f32::NEG_INFINITY)], Some("x")),
+            "{\"-∞\":\"x\"}"
+        );
+        // A NaN specifier reads NaN under both cultures, so it is not a
+        // culture case; it is held here because the setter renders it and no
+        // `int.TryParse` accepts it.
+        assert_eq!(
+            json_set_value("", &[sfloat(f32::NAN)], Some("x")),
+            "{\"NaN\":\"x\"}"
         );
     }
 
@@ -3506,10 +3652,10 @@ mod tests {
         );
     }
 
-    /// The 66 recorded says of json-set.txt, decoded once from the capture and
+    /// The 72 recorded says of json-set.txt, decoded once from the capture and
     /// written down here, so the expectation side of the match below is
     /// independent of the code under test.
-    const RECORDED_SET_SAYS: [&str; 66] = [
+    const RECORDED_SET_SAYS: [&str; 72] = [
         // s01-s39: llJsonSetValue.
         "s01 \u{FDD0}",
         "s02 [\"x\"]",
@@ -3556,6 +3702,20 @@ mod tests {
         "s40 1",
         "s41 \u{FDD3}",
         "s42 {\"a\":\"\\\"q\\\"\"}",
+        // s43-s46: a vector and a rotation key the member with the rendering
+        // OpenMetaverse's own ToString() writes, and the two pin paths agree
+        // on that text: JsonSetAtPath's object arm (18066-18069) keys the
+        // member on the empty object, and JsonBuildRest (18108, 18120) builds
+        // it on the empty document.
+        "s43 {\"<1, 2.5, -3>\":\"x\"}",
+        "s44 {\"<1, 2.5, -3>\":\"x\"}",
+        "s45 {\"<0, 0, 0, 1>\":\"x\"}",
+        "s46 {\"<0, 0, 0, 1>\":\"x\"}",
+        // s47-s48: an infinite float specifier's key text is the en-US
+        // infinity, not the invariant words; int.TryParse refuses it, so the
+        // member name is all the infinity changes.
+        "s47 {\"\u{221E}\":\"x\"}",
+        "s48 {\"-\u{221E}\":\"x\"}",
         // L01-L24: llList2Json.
         "L01 [1,2.5,\"hi\",null]",
         "L02 []",
@@ -3587,7 +3747,7 @@ mod tests {
     /// throw — the pin's bare catch (17904, 18166) answers its runtime's
     /// exceptions with JSON_INVALID — so the whole script ran and said every
     /// case: one say per case, no death fixture. [`RECORDED_SET_SAYS`] holds
-    /// those 66 says, decoded once from the capture and written down here; the
+    /// those 72 says, decoded once from the capture and written down here; the
     /// say lines the recording holds and the answers [`setter_says`] build are
     /// each compared with them, so the expectation is independent of the code
     /// under test and a reader can see what the pin said. The two cases whose
@@ -3627,7 +3787,7 @@ mod tests {
         }
     }
 
-    /// The 66 cases of json-set.lsl, in the order the pin said them, each
+    /// The 72 cases of json-set.lsl, in the order the pin said them, each
     /// answer built by the Rust functions the recording tests, in the shape the
     /// pin said it. This is the side under test: it is compared with
     /// [`RECORDED_SET_SAYS`], never the other way round. The float elements of
@@ -3823,6 +3983,40 @@ mod tests {
         cases.push(format!(
             "s42 {}",
             json_set_value("{\"a\": 0}", &[skey("a")], Some("\"q\""))
+        ));
+        // s43-s46: a vector and a rotation specifier, on an empty object —
+        // which JsonSetAtPath's object arm keys the member on (18066-18069) —
+        // and on the empty document, which JsonBuildRest builds from the same
+        // text (18108, 18120). The components are the ones the LSL literals
+        // hold; the boundary crosses them as floats, so this is the text the
+        // pin's `Vector3.ToString()` and `Quaternion.ToString()` write.
+        cases.push(format!(
+            "s43 {}",
+            json_set_value("{}", &[svector(1.0, 2.5, -3.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s44 {}",
+            json_set_value("", &[svector(1.0, 2.5, -3.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s45 {}",
+            json_set_value("{}", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x"))
+        ));
+        cases.push(format!(
+            "s46 {}",
+            json_set_value("", &[srotation(0.0, 0.0, 0.0, 1.0)], Some("x"))
+        ));
+        // s47-s48: an infinite float specifier. The engine reaches the
+        // infinity through the runtime cast (float)"1e999" — the LSL grammar
+        // has no float literal that saturates (docs/found/Q362.md) — and the
+        // key text is the en-US ∞ and -∞ the server's culture writes.
+        cases.push(format!(
+            "s47 {}",
+            json_set_value("{}", &[sfloat(f32::INFINITY)], Some("x"))
+        ));
+        cases.push(format!(
+            "s48 {}",
+            json_set_value("{}", &[sfloat(f32::NEG_INFINITY)], Some("x"))
         ));
         // L01-L24: llList2Json.
         cases.push(format!(
