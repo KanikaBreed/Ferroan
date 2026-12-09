@@ -429,8 +429,9 @@ static class ServiceCases
     /// rows in a reply is the engine's: rowid on SQLite, the primary key on MySQL,
     /// the heap on PostgreSQL, and where a row lands in the heap depends on the
     /// space the runs before it left. The recorded bytes stay what the pin
-    /// answered; only this comparison lets that order differ, and the Rust replay
-    /// sorts the same way.
+    /// answered; only this comparison lets that order differ. The Rust replays let
+    /// it differ on PostgreSQL alone: they measure the SQLite and MySQL order as
+    /// fixed by the seed steps, and compare those two byte for byte.
     static string Canonicalised(string json)
     {
         var root = JsonNode.Parse(json)!.AsObject();

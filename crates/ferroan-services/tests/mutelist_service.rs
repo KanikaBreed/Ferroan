@@ -168,17 +168,19 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A reply with the lines of its mute list sorted, so that only their order can
-/// differ between two runs that hold the same rows. `MuteListRequest` appends one
-/// line per row in the order `Get` returned them, and none of the three mute-list
-/// queries has an `ORDER BY`: SQLite reads in rowid order and MySQL in primary-key
-/// order, both fixed by the insert sequence, but PostgreSQL reads its heap, and
-/// where a row lands there depends on the space the runs before it left. The order
-/// of the lines is therefore not part of what the pin promises.
+/// A reply with the lines of its mute list sorted, used on the PostgreSQL path
+/// alone: SQLite and MySQL are compared byte for byte, because SQLite reads in
+/// rowid order and MySQL in primary-key order and the seed steps fix both.
+/// `MuteListRequest` appends one line per row in the order `Get` returned them,
+/// and none of the three mute-list queries has an `ORDER BY`; PostgreSQL reads its
+/// heap, where a row lands depends on the space the runs before it left, so on that
+/// one backend the line order is not part of what the pin promises.
 ///
-/// Each line is compared exactly, the `result` element and the rest of the document
-/// stay byte for byte, and the table snapshot after every recorded step is read
-/// with an `ORDER BY`.
+/// Sorting the lines gives up that order and nothing else. Each line is still
+/// compared exactly, the `result` element and the rest of the document stay as they
+/// are, and the table snapshot after every recorded step is read with an `ORDER BY`.
+/// The sort is not inert where it runs: the recorded MySQL and PostgreSQL lists
+/// reach two lines, while SQLite's `PRIMARY KEY(AgentID)` leaves its widest at one.
 fn canonical(reply: &[u8]) -> String {
     let whole = String::from_utf8_lossy(reply).into_owned();
     let open = whole.find("<result>");
@@ -249,7 +251,16 @@ async fn replay(
                     .await
                     .unwrap();
                 let expected = unhex(step["reply"].as_str().expect("reply"));
-                assert_eq!(canonical(&body), canonical(&expected), "{label}");
+                if backend == "postgres" {
+                    // PostgreSQL reads its heap, so the line order is the engine's;
+                    // the comparison sorts the lines and nothing else.
+                    assert_eq!(canonical(&body), canonical(&expected), "{label}");
+                } else {
+                    // SQLite reads in rowid order and MySQL in primary-key order,
+                    // and the seed steps fix both, so on these two the line order is
+                    // the pin's and the reply is compared byte for byte.
+                    assert_eq!(body, expected, "{label}");
+                }
             }
             other => panic!("{label}: unknown step kind {other}"),
         }

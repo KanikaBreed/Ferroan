@@ -123,23 +123,25 @@ fn unhex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A reply with its `friend<i>` elements sorted, so that only their order differs
-/// between two runs that hold the same rows. The pin's three friends queries have
-/// no `ORDER BY`: SQLite reads in rowid order and MySQL in primary-key order, both
-/// fixed by the insert sequence, but PostgreSQL reads its heap, and where a row
-/// lands there depends on the space the runs before it left. The order of the
-/// rows is therefore not part of what the pin promises, and a replay against a
-/// database another run left behind can see another.
+/// A reply with its `friend<i>` elements sorted, used on the PostgreSQL path
+/// alone: SQLite and MySQL are compared byte for byte, because SQLite reads in
+/// rowid order and MySQL in primary-key order and the seed steps fix both. The
+/// pin's three friends queries have no `ORDER BY`, and PostgreSQL reads its heap,
+/// where a row lands depends on the space the runs before it left, so on that one
+/// backend the element order is not part of what the pin promises and a replay
+/// against a database another run left behind can see another.
 ///
-/// Nothing else is given up: each element's body is compared exactly, the table
-/// snapshot after every recorded step is read with an `ORDER BY`, and the rest of
-/// the document — the header, the `<ServerResponse>` wrapper, a `Result` or a
-/// `result` element — stays byte for byte.
+/// Sorting the bodies gives up that order and nothing else. Each element's body is
+/// still compared exactly, the `friend<i>` indices are still compared in document
+/// order before the elements are replaced, the table snapshot after every recorded
+/// step is read with an `ORDER BY`, and the rest of the document — the header, the
+/// `<ServerResponse>` wrapper, a `Result` or a `result` element — stays as it is.
 fn canonical(reply: &[u8]) -> String {
     let text = String::from_utf8_lossy(reply);
     let mut rest: &str = &text;
     let mut skeleton = String::new();
     let mut rows: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     while let Some(start) = rest.find("<friend") {
         skeleton.push_str(&rest[..start]);
         let after = &rest[start..];
@@ -150,10 +152,21 @@ fn canonical(reply: &[u8]) -> String {
             break;
         };
         rows.push(after[open + 1..open + 1 + end].to_string());
+        names.push(name.to_string());
         skeleton.push_str("<friend/>");
         rest = &after[open + 1 + end + close.len()..];
     }
     skeleton.push_str(rest);
+    // The row order is the engine's and the indices are not. `PackageFriends`
+    // numbers the elements 0, 1, … as it writes them
+    // (`FriendsServerPostHandler.cs` 134-146), into a C# `Dictionary` there and an
+    // `IndexMap` here; neither removes a key, and both enumerate in insertion
+    // order, so a reply that repeats an index, starts at 1 or skips one is wrong
+    // even when its bodies are in an order the pin allows.
+    let numbered: Vec<String> = (0..names.len())
+        .map(|index| format!("friend{index}"))
+        .collect();
+    assert_eq!(names, numbered, "the friend indices, in document order");
     rows.sort();
     format!("{skeleton}\n{}\n", rows.join("\n"))
 }
@@ -196,7 +209,18 @@ async fn replay(http: &FriendsHttp, pool: &Pool, backend: &str, fixture: &Value)
                     .await
                     .unwrap();
                 let expected = unhex(step["reply"].as_str().expect("reply"));
-                assert_eq!(canonical(&body), canonical(&expected), "{label}");
+                if backend == "postgres" {
+                    // PostgreSQL reads its heap, so the element order is the
+                    // engine's; the comparison sorts the bodies and still checks
+                    // the indices in document order.
+                    assert_eq!(canonical(&body), canonical(&expected), "{label}");
+                } else {
+                    // SQLite reads in rowid order and MySQL in primary-key order,
+                    // and the seed steps fix both, so on these two the element
+                    // order is the pin's and the reply is compared byte for byte
+                    // with nothing normalised away.
+                    assert_eq!(body, expected, "{label}");
+                }
             }
             other => panic!("{label}: unknown step kind {other}"),
         }
