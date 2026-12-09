@@ -48,9 +48,15 @@ try
         throw new InvalidOperationException("json is larger than 1 MiB");
     string text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
-    IGroupsData plugin = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
+    IGroupsData plugin = OpenPlugin(ado, realm);
     switch (args[0])
     {
+        case "migrate":
+            // Constructing the groups handler runs the os_groups_Store
+            // migration, so this operation only proves the database accepts
+            // it. The connection string stays in the environment.
+            Write(new JsonObject { ["done"] = true });
+            break;
         case "store-group":
             Write(new JsonObject { ["stored"] = plugin.StoreGroup(ToGroup(body)) });
             break;
@@ -208,7 +214,8 @@ catch (Exception error)
 return 0;
 
 static bool IsOperation(string name) => name is
-    "store-group" or "retrieve-group" or "retrieve-group-name" or "retrieve-groups"
+    "migrate"
+    or "store-group" or "retrieve-group" or "retrieve-group-name" or "retrieve-groups"
     or "delete-group" or "groups-count"
     or "store-member" or "retrieve-member" or "retrieve-members" or "retrieve-memberships"
     or "delete-member" or "member-count"
@@ -224,6 +231,24 @@ static bool IsOperation(string name) => name is
     or "retrieve-principal-group-membership" or "retrieve-principal-group-memberships"
     or "retrieve-bans" or "retrieve-ban" or "store-ban" or "delete-ban"
     or "retrieve-groups-by-id" or "retrieve-roles-of-groups" or "retrieve-principal-roles";
+
+// The store the connection string belongs to. `FERROAN_GROUPS_BACKEND` names
+// it and defaults to SQLite, so an unset variable keeps the Q33a behavior.
+// The two plugins read the same eight tables with different statements, so
+// every case below drives the method of the store it names.
+
+static IGroupsData OpenPlugin(string ado, string realm) => Backend() switch
+{
+    "sqlite" => new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm),
+    "mysql" => new OpenSim.Data.MySQL.MySQLGroupsData(ado, realm),
+    _ => throw new InvalidOperationException($"unknown FERROAN_GROUPS_BACKEND '{Backend()}'"),
+};
+
+static string Backend()
+{
+    string value = Environment.GetEnvironmentVariable("FERROAN_GROUPS_BACKEND") ?? "";
+    return value.Length == 0 ? "sqlite" : value;
+}
 
 // The row printers. A null row answers JSON null, as the plugin does, and a
 // null array (the two combination lookups on the SQLite store) answers null
