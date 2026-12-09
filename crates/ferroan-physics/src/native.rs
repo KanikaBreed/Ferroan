@@ -13228,16 +13228,17 @@ mod tests {
         );
     }
 
-    /// The allowance the welded compound's hit depth, normal and point get: four
-    /// ULPs of depth, `1e-5` of one normal component and `1e-5` of one point
-    /// component. The recording's welded side hits read one and two ULPs off at
-    /// `resting` and `shrunk`, one component of the first hit's normal is
-    /// `1.8e-7` off, and the third case's sibling hit on the untouched east
-    /// child's top face reads one ULP under `26.0`. The smallest feature these
-    /// rays resolve is the `0.1` m and `0.35` m offsets of the notch ray, four
-    /// orders of magnitude above the allowance, so no geometry difference reaches
-    /// it, and the lone case — whose cells compound matches bit for bit — gets
-    /// none of it.
+    /// The allowance the welded compound's hit depth and normal get: four ULPs
+    /// of depth and `1e-5` of one normal component, plus `1e-5` of one hit-point
+    /// component on `linkroot` alone. The recording's welded side hits read one
+    /// and two ULPs off at `resting` and `shrunk` and one component of the first
+    /// hit's normal is `1.8e-7` off; the third case's sibling hit on the
+    /// untouched east child's top face reads one ULP under `26.0`. The smallest
+    /// feature these rays resolve is the `0.1` m and `0.35` m offsets of the
+    /// notch ray, four orders of magnitude above the allowance, so no geometry
+    /// difference reaches it. `lone` gets none of it — its cells compound matches
+    /// bit for bit — and `link` gets none of the point allowance either, because
+    /// every point it recorded matched the scene's exactly.
     const RESIZE_WELDED_ULPS: u32 = 4;
     const RESIZE_WELDED_NORMAL: f32 = 1e-5;
     const RESIZE_WELDED_POINT: f32 = 1e-5;
@@ -13258,9 +13259,10 @@ mod tests {
     /// child, not another hit: the plan's section 3 puts hit or miss on the
     /// linkset channel as exact and leaves the winning pair, the mass bits and
     /// the timing to the matched build, and the row puts exact geometry with the
-    /// mesher compare. So the welded case allows what `RESIZE_WELDED_ULPS`,
-    /// `RESIZE_WELDED_NORMAL` and `RESIZE_WELDED_POINT` state, and the lone case
-    /// allows nothing.
+    /// mesher compare. So the welded cases allow what `RESIZE_WELDED_ULPS` and
+    /// `RESIZE_WELDED_NORMAL` state, the lone case allows nothing, and the hit
+    /// point is exact on `lone` and `link` — whose recorded points match bit for
+    /// bit — and carries `RESIZE_WELDED_POINT` on `linkroot` alone.
     fn compare_resize_rays(
         physics: &crate::Physics,
         fixture: &ResizeFixture,
@@ -13269,6 +13271,12 @@ mod tests {
         filter: u32,
         depth: bool,
     ) -> Vec<u32> {
+        // Which of the recording's hit points are exact. `linkroot`'s sibling hit
+        // on the untouched east child's top face is one ULP under 26.0 in the
+        // recording and exact in the scene, the same class of engine round trip
+        // as the depth ULPs above; every other case's point matched bit for bit
+        // and keeps an exact compare.
+        let point_exact = case != "linkroot";
         let mut seen: Vec<u32> = Vec::new();
         for ray in fixture.rays(case, phase) {
             let hits = physics
@@ -13309,17 +13317,32 @@ mod tests {
                     );
                 } else {
                     // The welded compound's round trip through a child puts the
-                    // hit a ULP or two off, and the point with it: the recording's
-                    // sibling hit on the untouched east child's top face reads
-                    // `41CFFFFF` where the scene reads `41D00000`, one ULP at 26.
-                    for (actual, recorded) in hit.point.iter().zip(want.point) {
-                        assert!(
-                            (*actual - f32::from_bits(recorded)).abs() <= RESIZE_WELDED_POINT,
+                    // hit depth a ULP or two off. The point is exact on `link`,
+                    // whose recorded points match bit for bit, and carries
+                    // `RESIZE_WELDED_POINT` only on `linkroot`, where the
+                    // recording's sibling hit on the untouched east child's top
+                    // face reads `41CFFFFF` and the scene reads `41D00000`, one
+                    // ULP at 26. Loosening it everywhere would have given up an
+                    // exact check that was passing to let one case through.
+                    if point_exact {
+                        assert_eq!(
+                            hit.point.map(f32::to_bits),
+                            want.point,
                             "{}: point {:X?} against {:X?}",
                             ray.name,
                             hit.point.map(f32::to_bits),
                             want.point
                         );
+                    } else {
+                        for (actual, recorded) in hit.point.iter().zip(want.point) {
+                            assert!(
+                                (*actual - f32::from_bits(recorded)).abs() <= RESIZE_WELDED_POINT,
+                                "{}: point {:X?} against {:X?}",
+                                ray.name,
+                                hit.point.map(f32::to_bits),
+                                want.point
+                            );
+                        }
                     }
                     let got = hit.distance.to_bits();
                     assert!(
@@ -13739,31 +13762,38 @@ mod tests {
             "the rebuilt compound is not one body: {:?}",
             after.iter().map(|hit| hit.body).collect::<Vec<_>>()
         );
-        // The resized part is the one that changed, and the two it did not are
-        // where they were: the ray meets the west child's own sub-shape a quarter
-        // metre further east and the untouched sibling's at the same face it met
-        // before, so neither dropped out of the compound nor moved in it.
+        // The resized part is the one that changed and the sibling is the one that
+        // did not: the face the engine answers for the west child moves east by
+        // the quarter metre the input took off its X half, and the face it answers
+        // for the untouched east child is the same one before and after, so neither
+        // dropped out of the compound nor moved in it.
+        //
+        // Every value below is what the scene reported for a ray the scene cast.
+        // The one number the test brings is the quarter metre the input asked for,
+        // which is the claim under test rather than a position read back out of
+        // the geometry it placed; the absolute faces an earlier draft asserted are
+        // gone with it, because they only restated that placement. What the
+        // recording witnesses is the same claim with both children pinned: in
+        // `linkroot` the side ray names the root and its west child and the sibling
+        // ray names the east one, at all four phases across two rebuilds.
         let face = |hits: &[crate::SceneRayHit], id: u32| {
             hits.iter()
                 .find(|hit| hit.child_user_data == id)
                 .map(|hit| hit.point[0])
         };
-        assert_eq!(
-            face(&before, west),
-            Some(66.0),
-            "the placed west child was not where the ray met it"
+        let west_before = face(&before, west).expect("the placed west child was not answered");
+        let west_after = face(&after, west).expect("the re-cooked west child was not answered");
+        assert!(
+            (west_after - west_before - 0.25).abs() < 1e-4,
+            "the re-cook did not swap the smaller shape onto the child: {west_before} then {west_after}"
         );
+        let east_before = face(&before, east).expect("the placed east child was not answered");
+        let east_after =
+            face(&after, east).expect("the east child was not answered after the re-cook");
         assert_eq!(
-            face(&after, west),
-            Some(66.25),
-            "the re-cook did not swap the smaller shape onto the child"
-        );
-        assert_eq!(
-            face(&before, east),
-            face(&after, east),
+            east_before, east_after,
             "the untouched sibling moved in the compound"
         );
-        assert_eq!(face(&after, east), Some(68.0), "the east face moved");
     }
 
     /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box
