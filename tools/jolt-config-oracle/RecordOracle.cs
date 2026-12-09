@@ -56,6 +56,11 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes complexity.txt: [Jolt] MaxPhysicalComplexity on both
+// layers — the counts, the linkset totals, every trigger's heard detail and
+// the silent controls on a scene driven straight from the module, and on
+// real Scenes the owner's alert, the non-physical result, the told mark and
+// the cost sums (ComplexityOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -212,6 +217,7 @@ static partial class RecordOracle
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
+        manifest.Append("complexity").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -310,6 +316,9 @@ static partial class RecordOracle
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string complexity = ComplexityText();
+        RejectMachinePaths(complexity, reference);
+        File.WriteAllText(Path.Combine(directory, "complexity.txt"), complexity);
     }
 
 
