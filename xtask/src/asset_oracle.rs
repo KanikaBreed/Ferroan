@@ -467,11 +467,34 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
         "--nocapture",
     ]);
     println!("$ cargo test -p ferroan-services --lib mysql_groups_plugins_cross_read");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("{}: cross-read exited with {status}", GROUPS_CROSS.label);
-            ExitCode::FAILURE
+    // The exit status alone proves nothing here. `cargo test <filter>` exits 0
+    // when no test matches the filter, and the test skips when an environment
+    // variable is missing, so a renamed test or a database that is not at
+    // version 5 would report SUCCESS without comparing one row against the
+    // pinned plugin. The verdict is the harness having reported the one
+    // cross-read test as passed; the test itself fails when
+    // `FERROAN_GROUPS_CROSS` is set and a precondition is missing.
+    match command.output() {
+        Ok(output) => {
+            let errors = String::from_utf8_lossy(&output.stderr);
+            eprint!("{errors}");
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            print!("{text}");
+            if !output.status.success() {
+                eprintln!(
+                    "{}: cross-read exited with {}",
+                    GROUPS_CROSS.label, output.status
+                );
+                return ExitCode::FAILURE;
+            }
+            if !text.contains("test result: ok. 1 passed") {
+                eprintln!(
+                    "{}: the cross-read did not run; the harness reported no passed test",
+                    GROUPS_CROSS.label
+                );
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);

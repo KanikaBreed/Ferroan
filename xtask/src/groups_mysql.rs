@@ -79,7 +79,14 @@ impl Drop for Container {
 /// port both carry it, so two runs do not share a container.
 fn port_base() -> u16 {
     env_base(std::env::var(crate::ports::ENV).ok().as_deref())
-        .unwrap_or_else(|| 20_000 + (std::process::id() % 10_000) as u16)
+        .unwrap_or_else(|| derived_base(std::process::id()))
+}
+
+/// The base a run derives when `FERROAN_LIVE_PORT_BASE` is unset or unusable:
+/// the process id spread over the 20_000 block, so two concurrent runs differ.
+/// The widest derivation is 29_999, which leaves `LAST_OFFSET` inside a `u16`.
+fn derived_base(pid: u32) -> u16 {
+    20_000 + (pid % 10_000) as u16
 }
 
 /// The base of `FERROAN_LIVE_PORT_BASE`, or `None` for anything that is not a
@@ -208,7 +215,7 @@ fn port_open(port: u16) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{LAST_OFFSET, env_base};
+    use super::{LAST_OFFSET, derived_base, env_base};
 
     /// `start` walks `LAST_OFFSET` past the base in steps of two, so a base
     /// within `LAST_OFFSET` of `u16::MAX` would add past the end of a `u16`.
@@ -229,11 +236,16 @@ mod tests {
         assert_eq!(env_base(Some("70000")), None);
     }
 
-    /// The base a run derives when the variable is unset stays inside the same
-    /// room: 20_000 + (pid % 10_000) is at most 29_999.
+    /// The base a run derives when the variable is unset or unusable. The
+    /// widest derivation is 29_999 and `LAST_OFFSET` past it is still inside a
+    /// `u16`; a block or a modulus that grows past that fails this.
     #[test]
-    fn the_derived_base_also_leaves_room() {
-        let derived = 20_000u32 + 9_999;
-        assert!(derived + u32::from(LAST_OFFSET) <= u32::from(u16::MAX));
+    fn the_derived_base_leaves_room_for_the_last_offset() {
+        assert_eq!(derived_base(0), 20_000);
+        assert_eq!(derived_base(9_999), 29_999);
+        assert_eq!(derived_base(10_000), 20_000, "the modulus wraps");
+        assert_eq!(derived_base(u32::MAX), 27_295);
+        let widest = derived_base(9_999);
+        assert!(u32::from(widest) + u32::from(LAST_OFFSET) <= u32::from(u16::MAX));
     }
 }
