@@ -94,6 +94,15 @@ const EXPERIENCE_SERVICE: PluginCross = PluginCross {
     ..ESTATE_SERVICE
 };
 
+const GROUPS_CROSS: PluginCross = PluginCross {
+    label: "groups",
+    artifacts: ".scratch/groups-oracle/artifacts",
+    project: "tools/groups-oracle/GroupsOracle.csproj",
+    dll: "bin/GroupsOracle/release/GroupsOracle.dll",
+    oracle_env: "FERROAN_GROUPS_ORACLE",
+    ado_prefix: "FERROAN_GROUPS_ADO",
+};
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -301,6 +310,18 @@ pub fn experience_service(writing: bool) -> ExitCode {
             "service-mysql.json",
             Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
         )],
+    )
+}
+
+/// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
+/// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
+/// No MySQL, no PostgreSQL, no HTTP and no live harness.
+pub fn groups_cross_sqlite() -> ExitCode {
+    run_plugin_cross(
+        &GROUPS_CROSS,
+        "groups_plugins_cross_read",
+        "FERROAN_GROUPS_CROSS",
+        false,
     )
 }
 
