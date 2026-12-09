@@ -225,9 +225,10 @@ mod tests {
         let apply = apply_texture_entries(&default_bake(), &bytes).unwrap();
         assert!(apply.changed);
         assert_eq!(apply.texture.len(), 136);
-        // Byte-for-byte the C# `GetBakesBytes` of the same entry (pinned
-        // OpenMetaverse 1.2.9, faces 8..=11 baked); the viewer-bakes oracle
-        // regenerates this from the pinned source.
+        // Byte-for-byte the `GetBakesBytes` of the same entry, captured from a
+        // C# run of the pinned OpenMetaverse `TextureEntry` (faces 8..=11
+        // baked). The input entry is Ferroan-encoded, so the match also pins
+        // the port's `from_bytes`/`to_bytes` round trip against those bytes.
         const CS: &str = "c228d1cf4b5d4ba884f4899a0796aa979000aaaaaaaa00004000800000000000000b8800aaaaaaaa00004000800000000000000a8400aaaaaaaa0000400080000000000000098200aaaaaaaa0000400080000000000000080000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
         let hex: String = apply.texture.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, CS, "bakes bytes differ from the pinned C#");

@@ -398,20 +398,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         // The appearance save worker (Q52). The frame's appearance timer fills
         // the channel; an empty avatar service URI writes no row, as the login
-        // `getavatar` is skipped then too.
-        if !config.avatar_server_uri.is_empty() {
-            match frame.appearance_inbox() {
-                Some(inbox) => {
-                    appearance_save = Some(ferroan_region::appearance_save::spawn(
-                        inbox,
-                        config.avatar_server_uri.clone(),
-                    ));
-                }
-                None => {
-                    tracing::warn!(
-                        "ferroan-region: the appearance save queue was already taken"
-                    );
-                }
+        // `getavatar` is skipped then too. The receiver is taken either way: with
+        // no worker it is dropped, which closes the queue, so the frame takes the
+        // silent closed path instead of filling the channel and reporting a
+        // full-queue refusal for a write nothing would perform.
+        match frame.appearance_inbox() {
+            Some(inbox) if !config.avatar_server_uri.is_empty() => {
+                appearance_save = Some(ferroan_region::appearance_save::spawn(
+                    inbox,
+                    config.avatar_server_uri.clone(),
+                ));
+            }
+            Some(_inbox) => {
+                // No avatar service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the appearance save queue was already taken"
+                );
             }
         }
         let caps_out = caps.clone();
