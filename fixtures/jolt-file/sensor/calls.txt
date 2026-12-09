@@ -30,6 +30,17 @@ avatar SensorWalk 7 43008000 43802000 41F00000 child 1 parent 0
 backend scripted
 script near
 script far
+case child-first
+console root
+scene present
+avatar SensorChild 9 42808000 42020000 41400000 child 1 parent 0
+avatar SensorWalk 7 43008000 43802000 41F00000 child 0 parent 0
+backend scripted
+script near 101:00000009
+script far
+call overlap 43008000 43802000 41F00000 40A00000 8 32
+call resolve 101 -> 00000009
+call overlap 43648000 43B22000 41F00000 40A00000 8 32
 case pass-walking
 console root
 scene present

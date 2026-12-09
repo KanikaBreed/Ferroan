@@ -16,9 +16,10 @@
 //! `jolt sensortest` — the avatar query marker diagnostic.
 //!
 //! `SensorTest` (`JoltScene.cs` 963–994) checks the avatar's physics query
-//! marker: the first root presence (`FirstRootAvatar`, 911–917), the two
-//! `OverlapSphere` queries with the `Avatar` filter — one at the avatar and
-//! one 100 m away (973, 978) — each hit's identity through
+//! marker: the first root presence (`FirstRootAvatar`, 911–917, ported as
+//! [`first_root_avatar`] over the order `Scene.GetScenePresences` yields),
+//! the two `OverlapSphere` queries with the `Avatar` filter — one at the
+//! avatar and one 100 m away (973, 978) — each hit's identity through
 //! `TryGetBodyState`'s user data (976, 981), and the seated state
 //! (`IsSatOnObject`, 983). The dispatch lines are the shared ones
 //! (665–687): the missing-backend line before the stamp, the region stamp
@@ -63,6 +64,50 @@ pub struct SensorAvatar {
     pub position: [f32; 3],
     /// `sp.IsSatOnObject` (983).
     pub seated: bool,
+}
+
+/// One scene presence as `FirstRootAvatar` reads it, in the order
+/// `Scene.GetScenePresences()` yields (`Scene.cs` 5659, which answers the
+/// cached list of `m_scenePresenceMap.Values`, `SceneGraph.cs` 963–985).
+/// Only the fields the pin reads here are carried: `IsChildAgent` selects
+/// (`ScenePresence.cs` 1001, read at 911–917) and `ParentID` answers
+/// `IsSatOnObject` (1006 and 1019). The other three are the fields the
+/// handler speaks of the presence it selected (`JoltScene.cs` 967, 969).
+#[derive(Clone, Debug)]
+pub struct ScenePresence {
+    /// `sp.IsChildAgent` (`ScenePresence.cs` 1001): a child agent is not a
+    /// root (`JoltScene.cs` 911–917).
+    pub is_child: bool,
+    /// `sp.ParentID` (`ScenePresence.cs` 1006): non-zero is seated (1019).
+    pub parent_id: u32,
+    /// `sp.Name` (`JoltScene.cs` 969).
+    pub name: String,
+    /// `sp.LocalId` (969): the identity every hit resolves against.
+    pub local_id: u32,
+    /// `sp.AbsolutePosition` (967): the near query's centre, and the base of
+    /// the far query's offset.
+    pub position: [f32; 3],
+}
+
+/// `FirstRootAvatar` (`JoltScene.cs` 911–917): the first presence that is
+/// not a child agent, in the order the scene yields them. An empty order
+/// answers `None`, which is also what a null scene answers: the handler runs
+/// only after the dispatch read the scene once (674–675), and
+/// `GetScenePresences` answers an empty list when it throws
+/// (`SceneGraph.cs` 979–982). `seated` is `IsSatOnObject`, `ParentID != 0`
+/// (`ScenePresence.cs` 1019).
+#[must_use]
+pub fn first_root_avatar<'a>(
+    mut presences: impl Iterator<Item = &'a ScenePresence>,
+) -> Option<SensorAvatar> {
+    presences
+        .find(|presence| !presence.is_child)
+        .map(|presence| SensorAvatar {
+            name: presence.name.clone(),
+            local_id: presence.local_id,
+            position: presence.position,
+            seated: presence.parent_id != 0,
+        })
 }
 
 /// One overlap query's result window: `JoltScene.cs` 972 allocates
@@ -174,7 +219,11 @@ pub fn far_center(position: [f32; 3]) -> [f32; 3] {
 /// subject inside the handler. `root_prompt` is
 /// `MainConsole.Instance.ConsoleScene is null` (686); a `None` backend is
 /// the null the dispatch reads once (674–675); a `None` avatar is what
-/// `FirstRootAvatar` returns when no root presence exists (965–966).
+/// [`first_root_avatar`] answers when no root presence exists (965–966), and
+/// the caller selects it from the scene's presences. The dispatch's region
+/// refusal (`WrongConsoleScene`, 669–670) belongs to P3.27 and is not
+/// modelled here: a console scoped to another region returns before the
+/// backend is read, so this handler speaks nothing at all.
 ///
 /// The returned text is the console lines joined with `\n`, without a
 /// trailing newline, as the pinned handler speaks them.
@@ -360,19 +409,11 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct AvatarRecord {
-        name: String,
-        local_id: u32,
-        position: [f32; 3],
-        child: bool,
-        parent: u32,
-    }
-
     struct CaseRecord {
         console: String,
         scene: String,
-        avatar: Option<AvatarRecord>,
+        /// The scene's presences, in the order the pin walked them.
+        avatars: Vec<ScenePresence>,
         /// `None` is the missing backend; `Some` is the scripted one.
         backend: Option<BackendRecord>,
     }
@@ -429,23 +470,17 @@ mod tests {
                 .1;
             let root_prompt = record.console == "root";
             assert!(root_prompt || record.console == "region", "{name}: scope");
-            // `FirstRootAvatar` (911-917) answers the first non-child
-            // presence: the fixture's single presence, or none.
-            let avatar = match &record.avatar {
-                None => None,
-                Some(avatar) if avatar.child => None,
-                Some(avatar) => Some(SensorAvatar {
-                    name: avatar.name.clone(),
-                    local_id: avatar.local_id,
-                    position: avatar.position,
-                    seated: avatar.parent != 0,
-                }),
-            };
-            match (record.scene.as_str(), &record.avatar) {
-                ("empty" | "null", None) => {}
-                ("present", Some(_)) => {}
-                (scene, avatar) => {
-                    panic!("{name}: scene {scene:?} with an avatar record {avatar:?}")
+            // The selection is the ported `FirstRootAvatar` (911-917) over the
+            // presences the pin walked, not a rule the test writes itself: the
+            // `child-first` case records a child ahead of a root, so a wrong
+            // rule replays the wrong subject and the text below differs.
+            let avatar = first_root_avatar(record.avatars.iter());
+            let walked = record.avatars.len();
+            match (record.scene.as_str(), walked) {
+                ("empty" | "null", 0) => {}
+                ("present", count) if count > 0 => {}
+                (scene, count) => {
+                    panic!("{name}: scene {scene:?} with {count} presence records")
                 }
             }
             let mut scripted = record
@@ -462,7 +497,7 @@ mod tests {
             }
             replayed += 1;
         }
-        assert_eq!(replayed, 11, "every recorded case replays");
+        assert_eq!(replayed, 12, "every recorded case replays");
 
         // The window bound reports where Pin9 truncates silently. Only the
         // over-window case crosses it, so the id names that case's drops.
@@ -479,6 +514,62 @@ mod tests {
                 "ferroan_limit_hits_total{limit=\"physics.sensor-query-hits\",action=\"drop\"}"
             ),
             "{metrics}"
+        );
+    }
+
+    /// `FirstRootAvatar` (911–917) walks the scene's presences and takes the
+    /// first that is not a child agent, and `seated` is `IsSatOnObject`,
+    /// `ParentID != 0` (`ScenePresence.cs` 1019). The recorded `child-first`
+    /// case feeds this rule the presences the pin walked; this pins the rule
+    /// on its own, so a selection that ignores the child flag, or reads the
+    /// parent id as something other than the seat, fails here as well.
+    #[test]
+    fn the_first_root_avatar_skips_a_leading_child() {
+        let child = ScenePresence {
+            is_child: true,
+            parent_id: 0,
+            name: "SensorChild".to_string(),
+            local_id: 9,
+            position: [64.25, 32.5, 12.0],
+        };
+        let root = ScenePresence {
+            is_child: false,
+            parent_id: 0,
+            name: "SensorWalk".to_string(),
+            local_id: 7,
+            position: [128.5, 256.25, 30.0],
+        };
+        let seated = ScenePresence {
+            is_child: false,
+            parent_id: 42,
+            name: "SensorSit".to_string(),
+            local_id: 11,
+            position: [1.0, 2.0, 3.0],
+        };
+
+        assert!(
+            first_root_avatar(std::iter::empty()).is_none(),
+            "an empty scene has no root"
+        );
+        assert!(
+            first_root_avatar([child.clone()].iter()).is_none(),
+            "a child-only scene has no root"
+        );
+        let selected = first_root_avatar([child.clone(), root.clone(), seated.clone()].iter())
+            .expect("the root after the child");
+        assert_eq!(selected.name, "SensorWalk", "the child is not the subject");
+        assert_eq!(selected.local_id, 7);
+        assert_eq!(selected.position, [128.5, 256.25, 30.0]);
+        assert!(!selected.seated, "ParentID 0 is not a seat");
+        let first =
+            first_root_avatar([root.clone(), seated.clone()].iter()).expect("the first root");
+        assert!(!first.seated, "the walk stops at the first root");
+        assert_eq!(first.local_id, 7);
+        assert!(
+            first_root_avatar([seated.clone()].iter())
+                .expect("the seated root")
+                .seated,
+            "ParentID 42 is IsSatOnObject"
         );
     }
 
@@ -578,7 +669,7 @@ mod tests {
                     CaseRecord {
                         console: String::new(),
                         scene: String::new(),
-                        avatar: None,
+                        avatars: Vec::new(),
                         backend: None,
                     },
                 ));
@@ -608,7 +699,7 @@ mod tests {
                 backend.calls.push(call.to_string());
             } else if let Some(avatar) = line.strip_prefix("avatar ") {
                 if avatar != "none" {
-                    record.avatar = Some(parse_avatar(avatar));
+                    record.avatars.push(parse_avatar(avatar));
                 }
             } else {
                 panic!("unexpected calls line {line:?}");
@@ -620,18 +711,19 @@ mod tests {
         records
     }
 
-    fn parse_avatar(text: &str) -> AvatarRecord {
-        // `avatar NAME LOCAL_ID HX HY HZ child FLAG parent ID`
+    /// One `avatar` line, in the order the pin walked the scene:
+    /// `avatar NAME LOCAL_ID HX HY HZ child FLAG parent ID`.
+    fn parse_avatar(text: &str) -> ScenePresence {
         let fields: Vec<&str> = text.split(' ').collect();
         assert_eq!(fields.len(), 9, "avatar {text}");
         assert_eq!(fields[5], "child", "avatar {text}");
         assert_eq!(fields[7], "parent", "avatar {text}");
-        AvatarRecord {
+        ScenePresence {
+            is_child: fields[6] == "1",
+            parent_id: fields[8].parse().expect("parent"),
             name: fields[0].to_string(),
             local_id: fields[1].parse().expect("local id"),
             position: [bits(fields[2]), bits(fields[3]), bits(fields[4])],
-            child: fields[6] == "1",
-            parent: fields[8].parse().expect("parent"),
         }
     }
 

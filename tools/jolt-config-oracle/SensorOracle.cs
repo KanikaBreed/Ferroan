@@ -6,7 +6,10 @@
 // the backend calls: FirstRootAvatar (911-917), the two OverlapSphere
 // queries with the Avatar filter (973, 978), the TryGetBodyState identity
 // loop (976, 981) and the 32-slot window (972). The presence and the
-// backend answers are scripted; the decision code is the pin's. The
+// backend answers are scripted; the decision code is the pin's. One case
+// walks a child agent ahead of the root, so the recorded subject is the
+// pin's own selection over the order Scene.GetScenePresences answers
+// (Scene.cs 5659, SceneGraph.cs 963-985). The
 // seated avatar is the ParentID of ScenePresence.cs 1006 and 1019. No
 // wall-clock field is in the text, so none is masked. Jolt stays
 // unloaded: the recording backend scripts the two reads and every other
@@ -28,7 +31,31 @@ static class SensorOracle
 {
     const string Region = "North";
     const string AvatarName = "SensorWalk";
+    const string ChildName = "SensorChild";
     static readonly Vector3 AvatarPos = new(128.5f, 256.25f, 30f);
+
+    /// <summary>
+    /// The child agent's own identity and position, different from the root's
+    /// on every field the handler reads, so a run that addressed the child
+    /// would record a different name, a different LocalId and different query
+    /// centres.
+    /// </summary>
+    const uint ChildLocalId = 9;
+    static readonly Vector3 ChildPos = new(64.25f, 32.5f, 12f);
+
+    /// <summary>
+    /// The <c>m_scenePresenceMap</c> keys, in the order the runs add their
+    /// presences. <c>GetScenePresences</c> builds the walked list from
+    /// <c>m_scenePresenceMap.Values</c> (SceneGraph.cs 975), so the key order
+    /// is the order <c>FirstRootAvatar</c> (911-917) walks; <c>Walked</c>
+    /// reads that order back and stops if the scene walked it differently.
+    /// </summary>
+    static readonly string[] PresenceKeys =
+    {
+        "00000000-0000-0000-0000-000000000000",
+        "00000000-0000-0000-0000-0000000000d1",
+        "00000000-0000-0000-0000-0000000000d2",
+    };
 
     internal readonly record struct Texts(string Calls, string Result);
 
@@ -91,6 +118,19 @@ static class SensorOracle
             var run = new Run("child-only", "SensorChildOnly");
             run.Child = true;
             run.AddPresence();
+            cases.Add((run.Name, run.Handle()));
+            AppendRun(calls, run);
+        }
+        // The child agent is walked first and is still not the subject. The
+        // only near hit resolves to the child's LocalId, so a selection that
+        // took the first walked presence would name the child, cast from the
+        // child's position and find the marker, where the pin addresses the
+        // root and finds nothing.
+        {
+            var run = new Run("child-first", "SensorChildFirst");
+            run.AddPresence(new Presence(ChildName, ChildLocalId, ChildPos, 0, true));
+            run.AddPresence();
+            run.ScriptNear(Hits((101, ChildLocalId)));
             cases.Add((run.Name, run.Handle()));
             AppendRun(calls, run);
         }
@@ -188,6 +228,7 @@ static class SensorOracle
         internal CapturingConsole Console = new();
         internal RecordingBackend Backend;
         internal bool PresenceAdded;
+        internal readonly List<Presence> Presences = new();
 
         internal Run(string name, string sceneName, bool sceneNull = false, bool backendNull = false)
         {
@@ -204,10 +245,72 @@ static class SensorOracle
                 SetBackend(Jolt, Backend);
         }
 
-        internal void AddPresence()
+        internal void AddPresence() =>
+            AddPresence(new Presence(AvatarName, 7, AvatarPos, ParentId, Child));
+
+        /// <summary>
+        /// Adds one presence to the scene, in the order given. The scene walks
+        /// them in that order (<see cref="PresenceKeys"/>), so a run that adds
+        /// a child agent first records a scene whose first walked presence is
+        /// not a root.
+        /// </summary>
+        internal void AddPresence(Presence presence)
         {
-            AddPresenceTo(OpenSim, NewPresence(OpenSim, AvatarName, 7, AvatarPos, ParentId, Child));
+            int index = Presences.Count;
+            if (index >= PresenceKeys.Length)
+                throw new InvalidOperationException(
+                    "this run adds more presences than PresenceKeys names");
+            AddPresenceTo(
+                OpenSim,
+                NewPresence(
+                    OpenSim,
+                    presence.Name,
+                    presence.LocalId,
+                    presence.Position,
+                    presence.ParentId,
+                    presence.Child),
+                new UUID(PresenceKeys[index]));
+            Presences.Add(presence);
             PresenceAdded = true;
+        }
+
+        /// <summary>
+        /// The presences in the order the pin walks them:
+        /// <c>Scene.GetScenePresences</c> (Scene.cs 5659) answers the list
+        /// <c>SceneGraph</c> builds from <c>m_scenePresenceMap.Values</c>
+        /// (SceneGraph.cs 963-985), and <c>FirstRootAvatar</c> (911-917) takes
+        /// the first that is not a child agent. The recording names that order
+        /// rather than the order this file inserted, and a scene that walked
+        /// them differently would record a case that proves nothing about the
+        /// selection, so it stops here.
+        /// </summary>
+        internal List<Presence> Walked()
+        {
+            var walked = new List<Presence>();
+            if (OpenSim is not null)
+            {
+                var byId = new Dictionary<uint, Presence>();
+                foreach (Presence presence in Presences)
+                    byId[presence.LocalId] = presence;
+                foreach (ScenePresence presence in OpenSim.GetScenePresences())
+                {
+                    if (!byId.TryGetValue(presence.LocalId, out Presence match))
+                        throw new InvalidOperationException(
+                            $"the scene walked presence {presence.LocalId}, which this run did not add");
+                    walked.Add(match);
+                }
+            }
+            if (walked.Count != Presences.Count)
+                throw new InvalidOperationException(
+                    $"the scene walked {walked.Count} presence(s); this run added {Presences.Count}");
+            for (int index = 0; index < walked.Count; index++)
+            {
+                if (walked[index].LocalId != Presences[index].LocalId)
+                    throw new InvalidOperationException(
+                        $"the scene walked {walked[index].Name} before {Presences[index].Name}; "
+                        + "the recording names the order the pin walks, so the run adds them in that order");
+            }
+            return walked;
         }
 
         internal void ScriptNear(RecordingBackend.SensorHit[] hits) => Backend.SensorScripts.Add(hits);
@@ -232,21 +335,37 @@ static class SensorOracle
         }
     }
 
+    /// <summary>
+    /// One scripted presence: the fields <c>FirstRootAvatar</c> (911-917)
+    /// selects on and the handler speaks of the presence it selected
+    /// (ScenePresence.cs 1001, 1006; JoltScene.cs 967, 969).
+    /// </summary>
+    internal sealed record Presence(
+        string Name,
+        uint LocalId,
+        Vector3 Position,
+        uint ParentId,
+        bool Child);
+
     static void AppendRun(StringBuilder calls, Run run)
     {
         calls.Append("case ").Append(run.Name).Append('\n');
         calls.Append("console ").Append(run.RegionScoped ? "region" : "root").Append('\n');
         calls.Append("scene ").Append(run.SceneNull ? "null" : run.PresenceAdded ? "present" : "empty").Append('\n');
-        if (run.PresenceAdded)
-            calls.Append("avatar ").Append(AvatarName).Append(' ')
-                .Append(7.ToString(CultureInfo.InvariantCulture)).Append(' ')
-                .Append(Hex(AvatarPos.X)).Append(' ')
-                .Append(Hex(AvatarPos.Y)).Append(' ')
-                .Append(Hex(AvatarPos.Z)).Append(" child ")
-                .Append(run.Child ? "1" : "0").Append(" parent ")
-                .Append(run.ParentId.ToString(CultureInfo.InvariantCulture)).Append('\n');
-        else
+        // One line per presence, in the order the pin walked them, so the
+        // replay hands the same selection the same presences.
+        List<Presence> walked = run.Walked();
+        if (walked.Count == 0)
             calls.Append("avatar none\n");
+        else
+            foreach (Presence presence in walked)
+                calls.Append("avatar ").Append(presence.Name).Append(' ')
+                    .Append(presence.LocalId.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(Hex(presence.Position.X)).Append(' ')
+                    .Append(Hex(presence.Position.Y)).Append(' ')
+                    .Append(Hex(presence.Position.Z)).Append(" child ")
+                    .Append(presence.Child ? "1" : "0").Append(" parent ")
+                    .Append(presence.ParentId.ToString(CultureInfo.InvariantCulture)).Append('\n');
         if (run.BackendNull)
         {
             calls.Append("backend none\n");
@@ -357,13 +476,13 @@ static class SensorOracle
         return presence;
     }
 
-    static void AddPresenceTo(Scene scene, ScenePresence presence)
+    static void AddPresenceTo(Scene scene, ScenePresence presence, UUID key)
     {
         Dictionary<UUID, ScenePresence> map =
             (Dictionary<UUID, ScenePresence>)typeof(SceneGraph)
                 .GetField("m_scenePresenceMap", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(scene.SceneGraph)!;
-        map[UUID.Zero] = presence;
+        map[key] = presence;
         // GetScenePresences builds the list lazily from the map (SceneGraph.cs
         // 963-975); a list built before this injection would stay stale.
         typeof(SceneGraph).GetField("m_scenePresenceList", BindingFlags.Instance | BindingFlags.NonPublic)!

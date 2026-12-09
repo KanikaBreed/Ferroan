@@ -213,8 +213,8 @@ pub use sculpt::{
     sculpt_mesh,
 };
 pub use sensor_query::{
-    AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, SensorAvatar,
-    SensorWindow, far_center, near_center, sensor_test,
+    AVATAR_QUERY_FILTER, AvatarOverlap, FAR_OFFSET, MAX_QUERY_HITS, QUERY_RADIUS, ScenePresence,
+    SensorAvatar, SensorWindow, far_center, first_root_avatar, near_center, sensor_test,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
