@@ -676,16 +676,31 @@ mod tests {
 
         // What the Rust lane produces, by running each section and comparing the
         // observations against the recorded lines. The async scripts are the recorded
-        // ones, byte for byte; the parked and deadline-first stand-ins are the recorded
-        // ones with `iwGetAgentData` swapped for `llReadKeyValue` (the reason the one
-        // pending line stays pending).
+        // ones, byte for byte. The two sections whose recorded call the engine cannot
+        // compile take the recorded body and substitute the stand-in's call —
+        // `iwGetAgentData` for `llReadKeyValue`, the reason the one pending line stays
+        // pending — so what they replay is tied to `service.lsl` the way the async
+        // section's is, by the hash check above rather than by a literal written
+        // beside it.
+        let recorded_body = |name: &str| -> &str {
+            parts
+                .iter()
+                .find(|(part, _)| part == name)
+                .map(|(_, body)| body.as_str())
+                .unwrap_or_else(|| panic!("the recording carries a {name} body"))
+        };
         let mut matched: Vec<String> = Vec::new();
         replay_parked_and_delivery(
             &section_lines("parked"),
             &section_lines("worker-first"),
+            recorded_body("parked"),
             &mut matched,
         );
-        replay_deadline_first(&section_lines("deadline-first"), &mut matched);
+        replay_deadline_first(
+            &section_lines("deadline-first"),
+            recorded_body("deadline-first"),
+            &mut matched,
+        );
         let async_scripts: Vec<&str> = parts
             .iter()
             .filter(|(name, _)| name.starts_with("async-"))
@@ -941,6 +956,59 @@ mod tests {
         })
     }
 
+    /// The stand-in for a recorded body. The recording's parked call is
+    /// `iwGetAgentData`, which the engine cannot compile — `builtins.txt` does not
+    /// declare it — so the replayed script calls `llReadKeyValue`, which the pin
+    /// defers on the same service lane and `builtins.txt` does declare, and which
+    /// is why the one pending line stays pending. The stand-in takes the key alone
+    /// where the recording's call takes a key and a data name, so the substitution
+    /// drops the second argument.
+    ///
+    /// Derived from the recorded body rather than written out beside it, so the two
+    /// cannot drift apart: the body comes from `service.lsl` under the hash check
+    /// the recording carries, and a recording that no longer makes the call leaves
+    /// the substitution nothing to do and the assertion below fails.
+    fn stand_in(recorded: &str) -> String {
+        const CALL: &str = "iwGetAgentData(";
+        const STAND_IN: &str = "llReadKeyValue(";
+        let mut out = String::with_capacity(recorded.len());
+        let mut rest = recorded;
+        let mut swapped = 0usize;
+        while let Some(at) = rest.find(CALL) {
+            out.push_str(&rest[..at]);
+            out.push_str(STAND_IN);
+            let args = &rest[at + CALL.len()..];
+            match args.find(')') {
+                Some(close) => {
+                    // The key is the first argument; the stand-in takes none after
+                    // it, so everything from the comma on is dropped.
+                    let head = &args[..close];
+                    let key = head.split_once(',').map_or(head, |(key, _)| key);
+                    out.push_str(key);
+                    out.push(')');
+                    rest = &args[close + 1..];
+                    swapped += 1;
+                }
+                // An unterminated call: carry the rest through unchanged and let
+                // the assertions below fail on it.
+                None => {
+                    out.push_str(args);
+                    rest = "";
+                }
+            }
+        }
+        out.push_str(rest);
+        assert!(
+            swapped > 0,
+            "the recorded body carries no iwGetAgentData call to stand in for"
+        );
+        assert!(
+            !out.contains("iwGetAgentData"),
+            "the stand-in still names the call the engine cannot compile"
+        );
+        out
+    }
+
     /// The parked and worker-first sections on one script thread: the call is held
     /// at the gate, the script parks in `Syscall`, the gate opens before the
     /// deadline and the worker answers once, then the clock moves past the
@@ -948,6 +1016,7 @@ mod tests {
     fn replay_parked_and_delivery(
         parked_lines: &[String],
         worker_lines: &[String],
+        recorded: &str,
         matched: &mut Vec<String>,
     ) {
         use crate::executor::CHANGED_REGION_START;
@@ -981,16 +1050,9 @@ mod tests {
             .expect("the body registers");
         let (sink, notes) = lane_note_sink();
         let item = uuid::Uuid::from_u128(300);
-        let script = b"default {\
-            state_entry() {\
-                llSay(0, \"ask\");\
-                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
-                llSay(0, \"got [\" + n + \"]\");\
-                llSay(0, \"done\");\
-            }\
-        }";
+        let script = stand_in(recorded);
         let start = thread
-            .region_start(item, script, CHANGED_REGION_START, true, sink)
+            .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
         lane_poll("the parked call to reach the gate", || {
@@ -1112,7 +1174,7 @@ mod tests {
     /// sweep answers the script with the failure value (`""`) and it parks in its
     /// second call; the first answer then arrives while the script waits on the
     /// second, its sequence number no longer matches, and the lane drops it.
-    fn replay_deadline_first(lines: &[String], matched: &mut Vec<String>) {
+    fn replay_deadline_first(lines: &[String], recorded: &str, matched: &mut Vec<String>) {
         use crate::executor::CHANGED_REGION_START;
         use crate::lane::{
             LaneAnswer, LaneClock, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
@@ -1162,17 +1224,9 @@ mod tests {
             .expect("the body registers");
         let (sink, notes) = lane_note_sink();
         let item = uuid::Uuid::from_u128(301);
-        let script = b"default {\
-            state_entry() {\
-                string a = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
-                llSay(0, \"T1 [\" + a + \"]\");\
-                string b = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
-                llSay(0, \"T2 [\" + b + \"]\");\
-                llSay(0, \"done\");\
-            }\
-        }";
+        let script = stand_in(recorded);
         thread
-            .region_start(item, script, CHANGED_REGION_START, true, sink)
+            .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
             .expect("the deadline-first start opens");
         lane_poll("the first call to reach the gate", || {
             first_gate.enter_count() > 0
