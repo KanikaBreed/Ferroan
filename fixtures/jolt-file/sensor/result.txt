@@ -1,0 +1,83 @@
+format 1
+source JoltScene.cs 963-994
+dispatch JoltScene.cs 665-687
+marker JoltScene.cs 911-917
+window 32
+filter Avatar
+radius 5
+native not_called
+clock none
+case no-backend 24
+[JOLT SCENE] no backend.
+case no-avatar 84
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] no logged-in avatar - log in first.
+case no-scene 84
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] no logged-in avatar - log in first.
+case child-only 84
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] no logged-in avatar - log in first.
+case pass-walking 999
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 4 agent-layer hit(s); avatar marker (UserData=7) found = Y (resolved id=7)
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = N  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [PASS: the query marker is query-visible LIVE via the physics Avatar filter - avatar found in range, identity by UserData, not found out of range.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case fail-walking 953
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 1 agent-layer hit(s); avatar marker (UserData=7) found = N
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = N  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [FAIL: the physics agent-query did NOT find the avatar marker in range - the query marker is not query-visible live.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case seated-note 965
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 0 agent-layer hit(s); avatar marker (UserData=7) found = N
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = Y  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [note: avatar is SEATED -> no marker -> physics agent-query can't find it (expected). `jolt unsit` and re-run to see the marker.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case seated-marker 999
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 1 agent-layer hit(s); avatar marker (UserData=7) found = Y (resolved id=7)
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = Y  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [PASS: the query marker is query-visible LIVE via the physics Avatar filter - avatar found in range, identity by UserData, not found out of range.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case far-also 969
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 1 agent-layer hit(s); avatar marker (UserData=7) found = Y (resolved id=7)
+  FAR  overlap (sphere r=5, +100 m):   2 agent-layer hit(s); avatar marker found = Y
+  avatar seated = N  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [FAIL: the physics agent-query did NOT find the avatar marker in range - the query marker is not query-visible live.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case over-window 954
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 32 agent-layer hit(s); avatar marker (UserData=7) found = N
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = N  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [FAIL: the physics agent-query did NOT find the avatar marker in range - the query marker is not query-visible live.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+case region-scoped 963
+[JOLT SCENE] avatar query marker - physics agent-query vs the live avatar 'SensorWalk' (LocalId=7):
+  (OpenSim llSensor is scene-graph and does NOT use this; the marker is what makes llCastRay/overlap agent-queries find an avatar.)
+  NEAR overlap (sphere r=5 at avatar): 3 agent-layer hit(s); avatar marker (UserData=7) found = Y (resolved id=7)
+  FAR  overlap (sphere r=5, +100 m):   0 agent-layer hit(s); avatar marker found = N
+  avatar seated = N  (SEATED => the query marker is destroyed with the character, so a PHYSICS agent-query cannot find it; OpenSim's scene-graph llSensor still finds seated avatars.)
+  [PASS: the query marker is query-visible LIVE via the physics Avatar filter - avatar found in range, identity by UserData, not found out of range.]
+  llSensor(AGENT) itself: works out-of-box (scene-graph) for WALKING and SEATED avatars - no physics wiring needed. This test validates the marker for the llCastRay/overlap path (see `jolt raytest`).
+digest 8D32EDCFF5F1F64E5191C3E844C45617377774C231DCEE3E66621B9B4E8CD2F7
