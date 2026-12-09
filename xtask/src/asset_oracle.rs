@@ -185,6 +185,15 @@ fn library_control(reference: &Path) -> PathBuf {
     )
 }
 
+const INVENTORY_CROSS: PluginCross = PluginCross {
+    label: "inventory",
+    artifacts: ".scratch/inventory-oracle/artifacts",
+    project: "tools/inventory-oracle/InventoryOracle.csproj",
+    dll: "bin/InventoryOracle/release/InventoryOracle.dll",
+    oracle_env: "FERROAN_INVENTORY_ORACLE",
+    ado_prefix: "FERROAN_INVENTORY_ADO",
+};
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -514,6 +523,18 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
+/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+pub fn inventory_cross_sqlite() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_plugins_cross_read",
+        "FERROAN_INVENTORY_CROSS",
+        false,
+    )
 }
 
 fn service_http(

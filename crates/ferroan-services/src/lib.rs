@@ -9,7 +9,8 @@
 //! store.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
-//! Inventory and the other Robust services are later work. Asset HTTP bodies
+//! The inventory service and the other Robust services are later work; the
+//! SQLite inventory stores are in. Asset HTTP bodies
 //! are compared with `fixtures/asset`. Account HTTP is compared with
 //! `cargo xtask live compare accounts`. Authentication HTTP is compared with
 //! `cargo xtask live compare auth`. Friends and mute-list HTTP are compared
@@ -31,6 +32,7 @@ pub mod experience;
 pub mod friends;
 pub mod griduser;
 pub mod groups;
+pub mod inventory;
 pub mod library;
 pub mod mutelist;
 pub mod presence;

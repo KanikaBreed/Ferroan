@@ -36,7 +36,7 @@ Asset, account, authentication and grid user each have a module directory with a
 
 A people-search query is one split pass and one UTF-16 count per word: linear in a query the `POST /accounts` body cap (`http.query-bytes`, 1 MiB) already bounds. The authorization id reader has no length-prefixed allocation under the same cap. The grid-user float spelling gives its scientific, fixed and bump helpers only the ASCII digits of the value's own spelling.
 
-Inventory, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL are implemented.
+The inventory service, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, and the inventory stores on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -77,6 +77,14 @@ stored. [Pin10 recording](../../fixtures/grid/null.json)
 ### Authorization and authentication
 
 Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79).
+
+### Inventory stores
+
+`inventory/store.rs` is the SQLite `IXInventoryData` over the `XInventoryStore` version 3 tables `inventoryfolders` and `inventoryitems`: folders and items read by a field list, a folder or an item stored, deleted by one field and by a field list, moved, and the two reads a login makes, active gestures (asset type 21 with `flags = 1`) and asset permissions (the OR of `inventoryCurrentPermissions` over the principal's items with that asset). It does not migrate the database, and it refuses MySQL and PostgreSQL, which are P1.5b and P1.5c.
+
+A write is a `REPLACE` of every column, so storing an id that is already there puts back the whole row. Storing a folder or an item, and moving either, adds one to the version of the folder or folders involved; deleting items by a field list adds one to each folder the items were in, once per folder, and deleting items by one field takes the same path because the pin's one-field call goes on to the field-list call. Deleting folders adds no version. A folder name is cut to 64 UTF-16 code units with `Substring`, which can end inside a surrogate pair and stores U+FFFD for the half that does not fit (TB82); an item name and description are cut to 64 and 128 with `Util.TruncateUtf16`, which leaves out a character that would not fit. `creatorID` is not cut, as the pin does not cut it.
+
+A field name is matched against the table's own columns without case, as SQLite matches them, and resolved to the column's spelling, so no caller text reaches the statement. Reads are bounded at 100,000 rows and 64 MiB of measured text — every text cell, the uuid columns included, as SQLite does not bound a cell by its declared type — and a field list at 256 entries (`inventory.rows`, `inventory.row-bytes`, `inventory.fields`). `cargo xtask inventory cross sqlite` has the pinned plugin and this store read each other's rows on one database file.
 
 ### Asset stores
 
