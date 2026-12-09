@@ -39,7 +39,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/FetchInventory2Module.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Inventory and asset capabilities. User inventory and asset bytes come from
 //! Robust. The library is the in-process Nini tree. Requests past the folder,
@@ -807,6 +807,7 @@ impl FetchCaps {
             group_permissions: perms.1,
             flags: 0,
             creator_id: exchange.agent_id.to_string(),
+            creator_data: String::new(),
             owner: exchange.agent_id,
             group_id: Uuid::nil(),
             group_owned: false,
@@ -1108,6 +1109,7 @@ fn library_as_item(item: &LibraryItem) -> InvItem {
         group_permissions: item.group_permissions,
         flags: item.flags,
         creator_id: item.creator_id.clone(),
+        creator_data: String::new(),
         owner: item.owner,
         group_id: item.group_id,
         group_owned: item.group_owned,

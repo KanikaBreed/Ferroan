@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F2.7 (Q361) as scripts see it: llJsonSetValue and llList2Json through
 //! the script host, against the Phlox recording.

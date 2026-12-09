@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls the pure Halcyon move-to-target, hover and ground-repel laws. No body
 // is built and Foundation.Init is not called. The ground height is an argument,

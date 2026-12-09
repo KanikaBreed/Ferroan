@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Physics for Ferroan.
 //!
@@ -98,6 +98,8 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+#[cfg(test)]
+mod keyframed;
 mod live_flags;
 mod mesh;
 mod mesh_cache;
@@ -185,8 +187,9 @@ pub use mesh_cache::{
 };
 pub use native::{
     AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim,
-    ScenePrimShape, SceneRayHit, ShapeId, ShapeStore,
+    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneContactPhase,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

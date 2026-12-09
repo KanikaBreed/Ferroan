@@ -29,7 +29,7 @@
 // PGSQLGenericTableHandler.cs, PGSQLManager.cs and Resources/Presence.migrations
 // at KanikaBreed/OpenSim-Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The PostgreSQL Presence v4 table. SQL rows are detached from the stored session.
 

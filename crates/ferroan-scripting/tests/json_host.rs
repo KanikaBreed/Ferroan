@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F2.6 (Q360) as scripts see it: the three JSON getters through the
 //! script host, against the Phlox recording and the two death fixtures.

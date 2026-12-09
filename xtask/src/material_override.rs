@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Capture the negotiated material-override datagram and compare it with Pin8.
 //! Pin8 c401bceecd1684832ae8ba86a31b5ee01a4ded7b,

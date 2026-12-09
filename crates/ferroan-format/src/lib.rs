@@ -13,7 +13,7 @@
 //     Format_UnclosedFormatItem, Format_ExpectedAsciiDigit, Format_IndexOutOfRange
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Composite format items from `string.Format` on .NET 10.0.14.
 //!

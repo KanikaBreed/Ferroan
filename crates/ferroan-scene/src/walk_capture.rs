@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replays `fixtures/walk/walk.cap`, a C# region on BasicPhysics, through the
 //! walking stand-in and the terse-update thresholds of `ScenePresence.Update`.

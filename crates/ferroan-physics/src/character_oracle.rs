@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replays `fixtures/jolt-file/character` against the `JoltCharacter` port.
 //! The expected bits are the file oracle's. Default speed factors are also

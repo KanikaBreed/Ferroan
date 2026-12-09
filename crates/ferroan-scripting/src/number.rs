@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // `double.ToString()` on .NET 10.0.14, en-US, and `float.ToString()` with the
 // invariant culture, probed. The runtime source is not copied.

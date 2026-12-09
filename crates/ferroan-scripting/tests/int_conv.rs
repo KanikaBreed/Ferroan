@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`
@@ -226,6 +226,9 @@ fn the_int_cases_match_the_phlox_recording() {
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let json = include_str!("../../../fixtures/script-oracle/json.txt");
     let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
     let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
@@ -234,9 +237,9 @@ fn the_int_cases_match_the_phlox_recording() {
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{json}{json_get}{json_list}{json_set}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}{json}{json_get}{json_list}{json_set}"
             )
-            .as_bytes()
+            .as_bytes(),
         ),
         digest.trim(),
         "the digest does not cover the recordings"

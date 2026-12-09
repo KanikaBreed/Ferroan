@@ -1,10 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // C++ shim over Linden's Executor. This is the D13 exception in D123.
-// It is GPL-3.0-or-later and links the MIT engine. It does not go back
-// into that tree. The Rust crate calls only the functions in
-// ferroan_executor.h.
+// It is MIT, like the engine it links. The Rust crate calls only the
+// functions in ferroan_executor.h.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE
@@ -27,6 +26,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
                                     bool *is_error);
 
 #include "Luau/BytecodeHeader.h"
+#include "Luau/Common.h"
 #include "Luau/Compiler.h"
 #include "Luau/Executor.h"
 #include "Luau/LSLBuiltins.h"
@@ -45,6 +45,8 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 using Luau::Executor::HandlerRunStatus;
@@ -62,7 +64,7 @@ using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
 // The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
+// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the trampolines
 // below call is in crates/ferroan-scripting/src/executor.rs, the D123
 // boundary that marshals the Lua values. The ids and the status codes match
 // the constants in that file.
@@ -1607,13 +1609,357 @@ void init_builtins() {
     });
 }
 
+// One parsed entry of the globals blob. The encoding and its bounds are
+// documented in src/snapshot.rs. The parser bounds every length while it
+// reads, and a list nests at most SNAPSHOT_DEPTH deep.
+constexpr size_t SNAPSHOT_DEPTH = 64;
+
+// Bytes one parse may charge its element and entry counts against. A parsed
+// value costs far more in memory than the blob bytes that name it — a null
+// list item is one blob byte and one ParsedValue of about 80 bytes — so the
+// one-byte-per-element count bound alone would let a blob at the
+// FERROAN_EXECUTOR_SNAPSHOT_BYTES cap drive several hundred megabytes of
+// allocation. Every count is charged against this budget before it is
+// allocated; the charge that would cross it refuses the parse. Keep this
+// equal to SNAPSHOT_PARSE_BUDGET in src/executor.rs.
+constexpr size_t SNAPSHOT_PARSE_BUDGET = 64 * 1024 * 1024;
+
+struct ParsedValue {
+    uint8_t kind = 0; // 0 null, 1 int, 2 float, 3 string, 4 vector, 5 rotation, 6 list
+    int32_t number = 0;
+    float parts[4] = {};
+    std::string text;
+    std::vector<ParsedValue> items;
+};
+
+struct ParsedGlobal {
+    std::string name;
+    ParsedValue value;
+};
+
+// The parse budget of one blob, threaded through the parse so nested lists
+// charge the same budget.
+struct SnapshotParse {
+    size_t budget = SNAPSHOT_PARSE_BUDGET;
+    bool crossed = false;
+    size_t crossed_charge = 0;
+    bool depth_crossed = false;
+    size_t crossed_depth = 0;
+
+    // Charge `count` values of `unit` bytes. The division keeps the product
+    // from overflowing on any target; the saturated charge is what the
+    // readout reports when the budget would have crossed.
+    bool charge(size_t count, size_t unit) {
+        if (count > budget / unit) {
+            crossed = true;
+            crossed_charge = count > SIZE_MAX / unit ? SIZE_MAX : count * unit;
+            return false;
+        }
+        budget -= count * unit;
+        return true;
+    }
+};
+
+// The blob is little-endian. Every read checks the bytes left, so a truncated
+// or over-long blob fails here instead of reading past its end.
+struct BlobCursor {
+    const uint8_t *data;
+    size_t len;
+    size_t at = 0;
+
+    bool take(size_t count, const uint8_t *&out) {
+        if (count > len - at) {
+            return false;
+        }
+        out = data + at;
+        at += count;
+        return true;
+    }
+
+    bool u8(uint8_t &out) {
+        const uint8_t *p = nullptr;
+        if (!take(1, p)) {
+            return false;
+        }
+        out = *p;
+        return true;
+    }
+
+    // The blob is little-endian. The bytes decide the value, not the host.
+    template <typename T> bool wide(T &out) {
+        const uint8_t *p = nullptr;
+        if (!take(sizeof(T), p)) {
+            return false;
+        }
+        uint64_t decoded = 0;
+        for (size_t i = 0; i < sizeof(T); i++) {
+            decoded |= static_cast<uint64_t>(p[i]) << (8 * i);
+        }
+        if constexpr (std::is_signed_v<T>) {
+            // The decode buffer is a uint32_t, so a signed read is at most
+            // 32 bits. The blob carries no wider signed field.
+            static_assert(sizeof(T) <= sizeof(uint32_t), "signed snapshot field is 32 bits");
+            uint32_t bits = static_cast<uint32_t>(decoded);
+            std::memcpy(&out, &bits, sizeof(out));
+        } else {
+            out = static_cast<T>(decoded);
+        }
+        return true;
+    }
+
+    bool text(size_t count, std::string &out) {
+        const uint8_t *p = nullptr;
+        if (!take(count, p)) {
+            return false;
+        }
+        out.assign(reinterpret_cast<const char *>(p), count);
+        return true;
+    }
+};
+
+bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth, SnapshotParse &parse) {
+    if (depth > SNAPSHOT_DEPTH) {
+        // The depth bound refused the blob. Record the depth it reached so
+        // the Rust side reports the bound on script.snapshot-depth; the
+        // refusal is a bound hit, not a malformed blob: the bytes that
+        // follow are well formed, only the nesting is past the bound.
+        parse.depth_crossed = true;
+        parse.crossed_depth = depth;
+        return false;
+    }
+    if (!cursor.u8(out.kind)) {
+        return false;
+    }
+    switch (out.kind) {
+    case 0:
+        return true;
+    case 1: {
+        int32_t number = 0;
+        if (!cursor.wide(number)) {
+            return false;
+        }
+        out.number = number;
+        return true;
+    }
+    case 2: {
+        uint32_t bits = 0;
+        if (!cursor.wide(bits)) {
+            return false;
+        }
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        out.parts[0] = value;
+        return true;
+    }
+    case 3: {
+        uint32_t len = 0;
+        if (!cursor.wide(len)) {
+            return false;
+        }
+        // The length field is already behind the cursor, so the bytes must
+        // fit what is left.
+        if (static_cast<uint64_t>(len) > cursor.len - cursor.at) {
+            return false;
+        }
+        return cursor.text(len, out.text);
+    }
+    case 4:
+    case 5: {
+        size_t parts = out.kind == 4 ? 3 : 4;
+        for (size_t i = 0; i < parts; i++) {
+            uint32_t bits = 0;
+            if (!cursor.wide(bits)) {
+                return false;
+            }
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            out.parts[i] = value;
+        }
+        return true;
+    }
+    case 6: {
+        uint32_t count = 0;
+        if (!cursor.wide(count)) {
+            return false;
+        }
+        // Every item is at least one byte, so the count cannot pass the end.
+        if (static_cast<uint64_t>(count) > cursor.len - cursor.at) {
+            return false;
+        }
+        // The items are charged against the parse budget before they are
+        // allocated: the count bound above is one byte per item, but every
+        // ParsedValue costs far more than the byte that named it.
+        if (!parse.charge(count, sizeof(ParsedValue))) {
+            return false;
+        }
+        out.items.resize(count);
+        for (uint32_t i = 0; i < count; i++) {
+            if (!parse_value(cursor, out.items[i], depth + 1, parse)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool parse_globals(
+    const uint8_t *blob, size_t blob_len, std::vector<ParsedGlobal> &out, SnapshotParse &parse) {
+    BlobCursor cursor {blob, blob_len};
+    uint32_t count = 0;
+    if (!cursor.wide(count)) {
+        return false;
+    }
+    // Every entry is at least three bytes: the name length, one name byte and
+    // one kind byte.
+    if (static_cast<uint64_t>(count) > (cursor.len - cursor.at) / 3) {
+        return false;
+    }
+    // The entries are charged against the parse budget before they are
+    // allocated, like the list items.
+    if (!parse.charge(count, sizeof(ParsedGlobal))) {
+        return false;
+    }
+    out.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        ParsedGlobal &global = out[i];
+        uint16_t name_len = 0;
+        if (!cursor.wide(name_len)) {
+            return false;
+        }
+        if (static_cast<uint64_t>(name_len) + 1 > cursor.len - cursor.at) {
+            return false;
+        }
+        if (!cursor.text(name_len, global.name)) {
+            return false;
+        }
+        // lua_setglobal takes a C string, so a name with an embedded NUL
+        // would silently write a different global than the one this entry
+        // names, and the script would read a stale or nil global with no
+        // error. Luau has no length-explicit setglobal; refuse the blob.
+        if (global.name.find('\0') != std::string::npos) {
+            return false;
+        }
+        if (!parse_value(cursor, global.value, 0, parse)) {
+            return false;
+        }
+    }
+    return cursor.at == cursor.len;
+}
+
+// Push one parsed value and leave it on top. The float, vector and rotation
+// parts are already narrowed to f32 by the Rust encoder, the way the compiled
+// code narrows a float global when the script assigns one.
+void push_parsed(lua_State *L, const ParsedValue &value) {
+    switch (value.kind) {
+    case 0:
+        lua_pushnil(L);
+        break;
+    case 1:
+        luaSL_pushinteger(L, value.number);
+        break;
+    case 2:
+        lua_pushnumber(L, static_cast<double>(value.parts[0]));
+        break;
+    case 3:
+        lua_pushlstring(L, value.text.data(), value.text.size());
+        break;
+    case 4:
+#if LUA_VECTOR_SIZE == 4
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2], 0.0f);
+#else
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2]);
+#endif
+        break;
+    case 5:
+        luaSL_pushquaternion(L, value.parts[0], value.parts[1], value.parts[2], value.parts[3]);
+        break;
+    default: {
+        // The table holds the parsed items, so SNAPSHOT_PARSE_BUDGET bounds
+        // its size the same way it bounds the parse that built them.
+        lua_createtable(L, static_cast<int>(value.items.size()), 0);
+        for (size_t i = 0; i < value.items.size(); i++) {
+            push_parsed(L, value.items[i]);
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+        break;
+    }
+    }
+}
+
+// Write every entry into its own global. This runs between handlers: the
+// staged main has finished and state_entry has not started, so no coroutine
+// is mid-instruction. The handler thread shares the instance's globals.
+//
+// A declared `key` global holds a UTAG_UUID userdata after the staged main:
+// the compiler initializes every key global by calling the `uuid` builtin on
+// its initializer, or on the type's default key when the declaration carries
+// none (`visit(LSLGlobalVariable)` LSLCompiler.cpp 509-535, `pushConstant`'s
+// LST_KEY arm 2018-2031 and the default key Tailslide/tailslide/builtins.cc
+// 49-66 at SLua a02d459a; the builtin is `lsl_key_ctor` llsl.cpp 102-122,
+// registered as `uuid` at 1780). The compiled code keeps treating the global
+// as a key: `if (k)` compiles to `lsl.is_key_truthy` (LSLCompiler.cpp
+// 924-930), which raises a type error on anything that is not UTAG_UUID
+// userdata (llsl.cpp 909-925), and `key == key` compares the interned
+// userdata (llsl.cpp `push_uuid_common` 1142-1188). The slot map cannot tell
+// a `key` from a `string` global — `iarStrings` holds both (Pin10
+// `XMRInstAbstract.cs` 52) — so the value the staged main left tells them
+// apart here: a string value loaded into such a global goes in as a key
+// userdata (`luaSL_pushuuidlstring`, llsl.h 100), keeping the declared type.
+//
+// A null value keeps the staged main's typed default. The pin's restore path
+// can leave null in a slot: `XMRInstCtor.cs` allocates the arrays
+// (`strings = new string[tmpVars.Count]` 863), restores without global
+// initialization (`doGblInit = false` 1105) and installs the decoded arrays
+// (1116), so a stream whose slots are null restores with null and the codec
+// decodes a null string element as `Value::Null` (`store_element`: null
+// becomes the default). The compiled code cannot read nil — `if (k)` raises
+// the type error above, and a concat or cast on a nil string ends the run —
+// so writing the nil would reproduce the failure this function's key path
+// fixes. The staged main already installed the declared type's LSL default
+// for every declared global (`getDefaultValue` LSLCompiler.cpp 530;
+// `init_default_values` builtins.cc 51-58: integer 0, float 0.0, string "",
+// key "" — the `uuid` builtin makes it the uncompressed empty-text key, not
+// NULL_KEY, per the comment at builtins.cc 54-55 — vector <0, 0, 0>,
+// quaternion <0, 0, 0, 1>), and the pin's own initialization path uses
+// those same defaults, so keeping the staged value is the closest typed
+// equivalent of the null the pin holds.
+int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char *err,
+                  size_t err_cap) {
+    lua_State *L = script.getInstanceState();
+    if (L == nullptr) {
+        write_cstr(err, err_cap, "instance state is missing");
+        return 1;
+    }
+    for (const ParsedGlobal &global : globals) {
+        if (global.value.kind == 0) {
+            continue; // the null keeps the staged main's typed default
+        }
+        if (global.value.kind == 3) {
+            lua_getglobal(L, global.name.c_str());
+            const bool key_global = lua_touserdatatagged(L, -1, UTAG_UUID) != nullptr;
+            lua_pop(L, 1);
+            if (key_global) {
+                luaSL_pushuuidlstring(L, global.value.text.data(), global.value.text.size());
+                lua_setglobal(L, global.name.c_str());
+                continue;
+            }
+        }
+        push_parsed(L, global.value);
+        lua_setglobal(L, global.name.c_str());
+    }
+    return 0;
+}
+
 // Runs one compiled asset through the steps both run entries take: the
 // environment, the image, the script, and the staged main plus `state_entry`
 // loop. `record` carries the owner and the sim FPS, and the list fields when
 // the caller set them. Returns 0 finished, 1 fault or unfinished (text in
 // `fault`), 2 the say-list cap stopped it.
-int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record, char *fault,
-              size_t fault_cap) {
+int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record,
+              const std::vector<ParsedGlobal> *globals, char *fault, size_t fault_cap) {
     Luau::BytecodeHeader header;
     size_t bytecode_start = 0;
     if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
@@ -1665,6 +2011,7 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     // refusal text are Ferroan's own bound, not the engine's: the harness's
     // resume loop is open-ended (for (;;) at CLI/src/Harness.cpp:98).
     RunResult result;
+    bool globals_written = false;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;
         if (!script->isHandlerActive()) {
@@ -1686,6 +2033,16 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
         }
         if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
             break;
+        }
+        // The staged main has just finished (no event was called and it
+        // returned Ok), so its global initializers have run. Write the
+        // snapshot globals once here, before state_entry reads them.
+        if (globals != nullptr && event == Luau::LSLEvent::None &&
+            result.status == HandlerRunStatus::Ok && !globals_written) {
+            globals_written = true;
+            if (write_globals(*script, *globals, fault, fault_cap) != 0) {
+                return 1;
+            }
         }
         if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
             break;
@@ -1732,12 +2089,13 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
 }
 
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
-                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
+                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len,
+                 const std::vector<ParsedGlobal> *globals, char *err,
                  size_t err_cap) {
     SayRecord record;
     record.sim_fps = sim_fps;
     record.time_dilation = time_dilation;
-    int status = run_asset(asset, asset_len, is_lsl, record, err, err_cap);
+    int status = run_asset(asset, asset_len, is_lsl, record, globals, err, err_cap);
     if (status != 0) {
         return 1;
     }
@@ -2716,11 +3074,93 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
                 return 1;
             }
             return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
-                                message_len, err, err_cap);
+                                message_len, nullptr, err, err_cap);
         }
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
-                            message_cap, message_len, err, err_cap);
+                            message_cap, message_len, nullptr, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
+                                                    float time_dilation, const uint8_t *blob,
+                                                    size_t blob_len, int32_t *channel,
+                                                    uint8_t *message, size_t message_cap,
+                                                    size_t *message_len, size_t *parse_observed,
+                                                    char *err, size_t err_cap) {
+    if (channel == nullptr || message_len == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    // The symmetric guard for the blob: a mismatched pair is refused here,
+    // so the parse condition below only checks the length. The Rust wrapper
+    // passes a slice's pointer and length together and cannot produce the
+    // mismatch; this is the C boundary's own contract, as `missing source`
+    // is for the source.
+    if (blob == nullptr && blob_len != 0) {
+        write_cstr(err, err_cap, "missing globals blob");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (blob_len > FERROAN_EXECUTOR_SNAPSHOT_BYTES) {
+        write_cstr(err, err_cap, "snapshot globals exceed the byte cap");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            return 1;
+        }
+        std::vector<ParsedGlobal> globals;
+        if (blob_len != 0) {
+            SnapshotParse parse;
+            if (!parse_globals(blob, blob_len, globals, parse)) {
+                if (parse.crossed) {
+                    // The element budget refused the parse. Return code 3
+                    // tells the Rust side to report the crossing charge
+                    // through ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_charge;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals exceed the element budget");
+                    return 3;
+                }
+                if (parse.depth_crossed) {
+                    // The depth bound refused the parse. Return code 4 tells
+                    // the Rust side to report the crossing depth through
+                    // ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_depth;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals nest deeper than 64 list levels");
+                    return 4;
+                }
+                write_cstr(err, err_cap, "snapshot globals blob is malformed");
+                return 1;
+            }
+        }
+        return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message,
+                            message_cap, message_len, globals.empty() ? nullptr : &globals, err,
+                            err_cap);
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;
@@ -2784,10 +3224,10 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
                 write_err(err, err_cap, asset.bytes, asset_len);
                 return 1;
             }
-            status = run_asset(asset.bytes, asset_len, true, record, fault, sizeof(fault));
+            status = run_asset(asset.bytes, asset_len, true, record, nullptr, fault, sizeof(fault));
         } else {
             std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
-            status = run_asset(asset.data(), asset.size(), false, record, fault, sizeof(fault));
+            status = run_asset(asset.data(), asset.size(), false, record, nullptr, fault, sizeof(fault));
         }
         if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
             return 2;
@@ -3441,3 +3881,1283 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
     std::lock_guard<std::mutex> guard(quanta_mutex());
     delete reinterpret_cast<QuantaSession *>(handle);
 }
+
+// ---------------------------------------------------------------------------
+// Test-only conformance host (P4.28a1).
+//
+// The functions in this section are ported from tests/SLConformance.test.cpp
+// in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. That file's
+// notice: "This file is part of the Luau programming language and is licensed
+// under MIT License; see LICENSE.txt for details". The tree is MIT, named by
+// its LICENSE.txt (NOTICE.md). These run only for the conformance cases of
+// the Phase 4 plan's conformance paragraph, on Ferroan's Executor host
+// through this shim, and are not part of the region host. The build defines
+// FERROAN_CONFORMANCE only for the crate's `conformance` feature, so the
+// default library carries neither this section nor the entry point.
+// ---------------------------------------------------------------------------
+#ifdef FERROAN_CONFORMANCE
+namespace {
+
+struct ConformanceRecord {
+    std::string result;
+    bool have_result = false;
+    // The caller's result buffer size. The recorded value is copied only when
+    // its length does not pass it; `result_len` then keeps the full length
+    // for the limit readout and `overflow` marks that the copy was refused.
+    size_t result_cap = 0;
+    size_t result_len = 0;
+    bool overflow = false;
+};
+
+// The conformance host runs the script above the engine's 128 KiB default.
+// The bare VM ran these scripts with no limit, and the conformance paragraph
+// gives a no-limit script the limit its test used through the script's limit
+// setter. The engine's public setMemoryLimit only lowers (it refuses a value
+// above the current limit, Script.cpp 1163-1172), so the raised limit is the
+// host-configured one: instantiateScript keeps whatever ScriptConfig carries,
+// and a first load keeps it. Measured on this host: slfunctions.lua, the
+// largest of the corpus, returns OK at 320 KiB and faults at 256 KiB, so 512
+// KiB is the next power of two above the peak with room over it. A script
+// past the limit faults, and the row sees the fault.
+const int kConformanceMemoryLimit = 512 * 1024;
+
+// lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
+// make an integer, so the conformance scripts get this helper. It takes a
+// number, or a decimal string for values a double can't hold. The pin casts
+// the number straight to int64, which is undefined for a nonfinite value or
+// one whose truncated result is outside the destination range; this port
+// refuses those values as a script error and keeps the pinned result for
+// every input the cast is defined on.
+int conformance_integer(lua_State *L) {
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        lua_pushinteger64(L, strtoll(lua_tostring(L, 1), nullptr, 10));
+    } else {
+        // A double converts to int64 when it is finite and truncates inside
+        // the range: -2^63 <= x < 2^63. Both bounds are exact as doubles,
+        // and the NaN comparisons are false, so this also refuses NaN and
+        // both infinities.
+        double number = luaL_checknumber(L, 1);
+        if (!(number >= -9223372036854775808.0 && number < 9223372036854775808.0)) {
+            luaL_error(L, "integer: the value is not representable as a 64-bit integer");
+        }
+        lua_pushinteger64(L, static_cast<int64_t>(number));
+    }
+    return 1;
+}
+
+// lua_collectgarbage, SLConformance.test.cpp 147-171.
+int conformance_collectgarbage(lua_State *L) {
+    static const char *const opts[] = {"stop",
+                                       "restart",
+                                       "collect",
+                                       "count",
+                                       "isrunning",
+                                       "step",
+                                       "setgoal",
+                                       "setstepmul",
+                                       "setstepsize",
+                                       nullptr};
+    static const int optsnum[] = {LUA_GCSTOP,
+                                  LUA_GCRESTART,
+                                  LUA_GCCOLLECT,
+                                  LUA_GCCOUNT,
+                                  LUA_GCISRUNNING,
+                                  LUA_GCSTEP,
+                                  LUA_GCSETGOAL,
+                                  LUA_GCSETSTEPMUL,
+                                  LUA_GCSETSTEPSIZE};
+
+    int o = luaL_checkoption(L, 1, "collect", opts);
+    int ex = luaL_optinteger(L, 2, 0);
+    int res = lua_gc(L, optsnum[o], ex);
+    switch (optsnum[o]) {
+    case LUA_GCSTEP:
+    case LUA_GCISRUNNING: {
+        lua_pushboolean(L, res);
+        return 1;
+    }
+    default: {
+        lua_pushnumber(L, res);
+        return 1;
+    }
+    }
+}
+
+// give_uuid, SLConformance.test.cpp 362-371. The doctest REQUIRE lines become
+// script errors, so a check that fails faults the case with a readable
+// message instead of ending the process.
+int give_uuid(lua_State *L) {
+    luaSL_pushuuidstring(L, "12345678-9abc-def0-1234-56789abcdef0");
+    bool compressed = false;
+    const char *uuid = luaSL_checkuuid(L, -1, &compressed);
+    if (!compressed) {
+        luaL_error(L, "give_uuid: the pushed uuid is not compressed");
+    }
+    // Check the in-memory form of the UUID
+    if (std::memcmp(uuid, "\x12\x34\x56\x78\x9a\xbc\xde\xf0\x12\x34\x56\x78\x9a\xbc\xde\xf0", 16) != 0) {
+        luaL_error(L, "give_uuid: the pushed uuid has the wrong in-memory form");
+    }
+    return 1;
+}
+
+// give_quaternion, SLConformance.test.cpp 381-385.
+int give_quaternion(lua_State *L) {
+    luaSL_pushquaternion(L, 1.0, 2.0, 3.0, 4.0);
+    return 1;
+}
+
+// conformance_main wraps the staged main chunk. The bare VM resumes the chunk
+// with no result limit and reads the last value off the resumed thread's
+// stack (SLConformance.test.cpp 342-344: REQUIRE(lua_gettop(L)),
+// REQUIRE(lua_isstring(L, -1)), then the compare with "OK"); the Executor
+// drops the values when the handler completes, so the wrapper keeps every
+// returned value and records the last one here. A script error longjmps to
+// the resume's protection point, which is how the engine turns it into a
+// fault, as the bare VM's checkStatus fails the case. The wrapper holds no
+// objects with destructors across the call.
+//
+// The record holds the value whole, bytes past an embedded NUL included, and
+// the cap bounds that full length. The compare at 344 builds its std::string
+// from the const char* lua_tolstring hands back and so stops at the first
+// NUL; that read belongs to the verdict, which the caller makes on the record
+// (ConformanceRun::passes), not to what this records.
+int conformance_main(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_call(L, 0, LUA_MULTRET);
+    int top = lua_gettop(L);
+    if (record != nullptr && top >= 1) {
+        size_t len = 0;
+        const char *text = lua_tolstring(L, top, &len);
+        if (text != nullptr) {
+            record->result_len = len;
+            // The cap is enforced before the host copy: an overlong value is
+            // never assigned, only its full length is kept for the readout.
+            if (len > record->result_cap) {
+                record->overflow = true;
+            } else {
+                record->result.assign(text, len);
+                record->have_result = true;
+            }
+        }
+    }
+    lua_pop(L, top);
+    return 0;
+}
+
+// The conformance environment. The bare VM opens the libraries, then calls
+// luaSL_set_constant_globals, then registers collectgarbage and integer
+// before the chunk; the test library helpers come from luaopen_ll's testing
+// flag, the same pull CLI/src/Harness.cpp makes. The Executor's openVM runs
+// before this callback, and loadDefaultState leaves LLEvents and LLTimers to
+// the Executor. The shim does not set GL->userdata.
+void populate_conformance(IEnvironment &, lua_State *L) {
+    // P4.28a3: the Executor's environment withholds two things the bare VM's
+    // luaL_openlibs gives every conformance script, and the require and Ares
+    // cases read both. open_safe_libs nils getfenv and setfenv (Executor.cpp
+    // kGlobalsToRemove), and its kSafeLuaLibs entry for the ares library is
+    // commented out; runConformance has both, ares from the linit.cpp preload
+    // list and getfenv and setfenv from the base library. Re-open the base
+    // library and the ares library here. luaopen_base merges into the existing
+    // _G — luaL_register finds it under _LOADED["_G"] (laux.cpp) — so the
+    // re-open restores getfenv and setfenv exactly as luaL_openlibs leaves
+    // them and re-registers the other base globals to the same functions.
+    // The re-open would also put the base gcinfo over the Executor's
+    // per-script replacement (Executor.cpp 44-54 and 74-75), and the Ares
+    // Scavenger case walks the globals and round-trips every function it
+    // finds, gcinfo included (ares_scavenger.lua 69 and 146), so the host
+    // keeps the Executor's binding: the saved gcinfo rides on the stack below
+    // the re-open's own values — luaL_register works at relative indices —
+    // and goes back into the global right after. The re-registered print is
+    // the same base function the environment already carries; nothing in the
+    // Executor replaces print. luaopen_eris registers the global `ares`
+    // (persist, unpersist, settings); openVM then sets its strict mode as
+    // usual, after this callback. Neither call copies a C function: both are
+    // the engine's own openers, declared in lualib.h.
+    lua_getglobal(L, "gcinfo"); // the Executor's per-script replacement
+    luaopen_base(L);
+    lua_pop(L, 1);
+    lua_setglobal(L, "gcinfo");
+    luaopen_eris(L);
+    lua_pop(L, 1);
+    luaSL_set_constant_globals(L);
+    luaopen_ll(L, true);
+    lua_pop(L, 1);
+    lua_pushcfunction(L, conformance_integer, "integer");
+    lua_setglobal(L, "integer");
+    lua_pushcfunction(L, conformance_collectgarbage, "collectgarbage");
+    lua_setglobal(L, "collectgarbage");
+    lua_pushcfunction(L, give_uuid, "give_uuid");
+    lua_setglobal(L, "give_uuid");
+    lua_pushcfunction(L, give_quaternion, "give_quaternion");
+    lua_setglobal(L, "give_quaternion");
+}
+
+} // namespace
+
+// The pinned suite runs dangerouslyexecuterequiredmodule.lua under both
+// values of FFlag::LuauCoroutineFinally (SLConformance.test.cpp 1038-1045):
+// the flag selects the finish path the yield rejection takes (lcorolib.cpp
+// 666-669, auxsandboxedfinishy versus auxsandboxedfinish) and the coroutine
+// table's shape at VM open (800-814: the `finally` global only under the
+// flag). The flag is a process-wide VM global defined with a false default
+// (lapi.cpp 27), and the engine never sets it — only the pinned test tree's
+// ScopedFastFlag does (ScopedFlags.h assigns FValue<bool>::value and
+// restores it at scope exit). The second configuration therefore runs in
+// its own test process, which sets the flag before the script thread
+// starts; this entry is that set. The extern declaration is the macro the
+// tree's own readers use (lcorolib.cpp 18).
+LUAU_FASTFLAG(LuauCoroutineFinally)
+
+extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
+    FFlag::LuauCoroutineFinally.value = set != 0;
+}
+
+extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+                                            size_t result_cap, size_t *result_len, char *err,
+                                            size_t err_cap) {
+    if (result_len == nullptr) {
+        write_cstr(err, err_cap, "missing conformance record");
+        return 1;
+    }
+    *result_len = 0;
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t asset_len = 0;
+        FreeBuf asset;
+        asset.bytes = luau_compile_asset(text, len, nullptr, 0, &asset_len);
+        if (asset.bytes == nullptr || asset_len == 0) {
+            write_cstr(err, err_cap, "compile failed");
+            return 1;
+        }
+        if (static_cast<unsigned char>(asset.bytes[0]) == 0) {
+            write_err(err, err_cap, asset.bytes + 1, asset_len - 1);
+            return 1;
+        }
+
+        ConformanceRecord record;
+        record.result_cap = result_cap;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_conformance;
+        auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = provisioner->createEnvironment(false, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            return 1;
+        }
+
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = asset_len;
+        image_config.name = "conformance";
+        auto image = provisioner->buildImage(std::move(environment), image_config);
+        if (!image || !image->isValid()) {
+            const char *why = image ? image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            return 1;
+        }
+
+        ScriptConfig script_config;
+        script_config.hostContext = &record;
+        script_config.memoryLimit = kConformanceMemoryLimit;
+        auto script = provisioner->instantiateScript(image, script_config);
+        if (!script || !script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            return 1;
+        }
+
+        // loadDefaultState stages the chunk on the handler thread: the
+        // instance stack holds that thread at 1 and the handler holds the
+        // main closure at 1. Replace it with the recording wrapper and keep
+        // that staged shape, which is what the resume expects.
+        lua_State *instance = script->getInstanceState();
+        lua_State *handler = instance != nullptr ? lua_tothread(instance, 1) : nullptr;
+        if (handler == nullptr || !lua_isfunction(handler, 1)) {
+            write_cstr(err, err_cap, "the staged main is not a function");
+            return 1;
+        }
+        lua_pushcclosure(handler, conformance_main, "conformance_main", 1);
+
+        // The first resume is the staged main. A conformance script is a
+        // straight-line chunk that finishes in one window; the bound stops a
+        // preempted script from spinning this call.
+        RunResult outcome;
+        for (int slice = 0; slice < 8; slice += 1) {
+            RunWindow window(*script, 1.0);
+            outcome = script->resumeEventHandler();
+            if (outcome.status != HandlerRunStatus::Preempted) {
+                break;
+            }
+        }
+
+        if (outcome.status == HandlerRunStatus::Fault) {
+            const char *fault = script->getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (outcome.status != HandlerRunStatus::Ok) {
+            write_cstr(err, err_cap, "conformance script did not finish");
+            return 1;
+        }
+        // A chunk whose last value is not a string leaves the record empty;
+        // the bare VM's REQUIRE(lua_isstring) fails that case, and so does a
+        // compare against the expected result. An overlong last value was
+        // never copied; the full length is reported so the caller can refuse
+        // it through its limit id.
+        *result_len = record.result_len;
+        if (record.overflow) {
+            write_cstr(err, err_cap, "result exceeds the conformance record cap");
+            return 2;
+        }
+        if (!record.have_result || result == nullptr) {
+            return 0;
+        }
+        if (!record.result.empty()) {
+            std::memcpy(result, record.result.data(), record.result.size());
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "conformance script failed");
+        return 1;
+    }
+}
+#endif // FERROAN_CONFORMANCE
+
+
+// ── The permission-grant session (P4.12) ─────────────────────────────────
+//
+// The engine's half of the pin's grant flow for one script, from
+// Source/Phlox.ScriptEngine/LSLSystemAPI.cs at Pin10 7dbaf74dd6:
+// llGetPermissions reads the mask the item carries (3411-3418), llTakeControls
+// refuses with the pin's text on DEBUG_CHANNEL while the take-controls bit is
+// missing (3420-3429, ShoutError 658-663) and writes the Control record when
+// the bit is set (3439-3440), llRequestPermissions asks the host for the bit
+// (3324-3403) and revokes take-controls at request time when the granter is
+// another agent or the mask lacks the bit (3354-3357), and a zero agent or a
+// zero mask asks nothing (3345-3352, whose lifecycle half is the region's).
+// The host's answer applies as handleScriptAnswer applies it (3301-3322):
+// the grant is the answer masked to what was asked, PermsChange
+// notes the granter and the mask (3201-3221), NoteItemGrant notes the grant in
+// the script's state (1285-1296), and run_time_permissions runs with the
+// granted mask (3318-3320). The scene-side checks the pin makes around them -
+// the granter's presence and child-agent state, the controls registration, the
+// parcel check, implicit grants for sitters and attachments, the absent and
+// muted granter, the teleport-attachment cut, the zero-agent and zero-mask
+// lifecycle, and the instance lifecycle - belong to the region wiring that
+// carries the dialog packet; this session is the engine's half, and the
+// recording it is matched against (fixtures/script-oracle/permissions.txt)
+// runs the flow above with the granter present.
+
+namespace {
+
+// The pin's chat cut: MaxChatBytes 1024 (LSLSystemAPI.cs 1563), a character
+// the cut would split dropped whole (CapUtf8Bytes 1570-1582). The say log
+// keeps what the cut delivers, because the recording's said lines are those.
+constexpr size_t kPermsChatBytes = 1024;
+
+// One host-supplied key: present, at most FERROAN_PERMS_KEY_BYTES, and every
+// byte printable without a space, so the readout's lines keep one token per
+// field. The Rust wrapper checks the same before the command is sent; this is
+// the last line.
+bool key_ok(const char *key, size_t len) {
+    if (key == nullptr || len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i += 1) {
+        const unsigned char byte = static_cast<unsigned char>(key[i]);
+        if (byte < 0x21 || byte > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The log bounds. FERROAN_PERMS_SAYS and FERROAN_PERMS_EVENTS in the header;
+// the ids script.perms-says and script.perms-events in docs/LIMITS.md. The
+// pin caps no log: its chat throttle is time, and its queue caps are the
+// event queue's. These are the resource bounds of the session's observations.
+constexpr size_t kPermsSays = FERROAN_PERMS_SAYS;
+constexpr size_t kPermsEvents = FERROAN_PERMS_EVENTS;
+
+struct PermSay {
+    int32_t channel;
+    std::string text;
+};
+
+struct PermControl {
+    int32_t controls = 0;
+    int32_t accept = 0;
+    int32_t pass_on = 0;
+};
+
+// The per-session host context. SayRecord comes first and PermsRecord derives
+// from it: the region-clock bindings cast the host context to SayRecord*, and
+// for a derived single-inheritance object that cast stays the valid base
+// conversion it is for the say record. The base's owner, sim_fps,
+// time_dilation, off_thread and bad fields are the session's thread, the
+// region clock the open stored, and the two refusal flags.
+struct PermsRecord : SayRecord {
+    std::string task_id; // the prim UUID the pin's question carries
+    std::string owner_id; // llGetOwner's key
+    int32_t mask = 0; // the item's PermsMask
+    std::string granter; // the granter noted for the grant
+    int32_t requested = 0; // m_requestedPerms
+    bool question_pending = false;
+    bool question_asked = false;
+    bool has_control = false;
+    PermControl control;
+    std::vector<PermSay> says;
+    std::vector<std::pair<std::string, bool>> events; // name, ran
+    uint64_t posted = 0;
+    uint64_t dispatched = 0;
+    uint64_t dropped_says = 0;
+    uint64_t dropped_events = 0;
+    // The original byte length of each say the log cut at the pin's chat
+    // bound (kPermsChatBytes), in cut order. The readout reports them once
+    // on script.chat-bytes and drains them, as the drop counters do.
+    std::vector<uint64_t> cut_says;
+    int32_t take_controls_bit = 0; // PERMISSION_TAKE_CONTROLS
+    int32_t debug_channel = 0; // DEBUG_CHANNEL
+    // A run_time_permissions dispatch that did not finish inside its slices
+    // leaves the handler mid-run; the session refuses further answers, as
+    // nothing may be dispatched on top of an unfinished handler.
+    bool unfinished = false;
+};
+
+// One say the session log keeps. The text is the script's own, cut as the pin
+// cuts chat: the first kPermsChatBytes bytes, a character the cut would split
+// dropped whole (CapUtf8Bytes checks utf8[cut] and backs to the character's
+// start). A log at its bound drops the say and counts it; the readout reports
+// the count and drains it, so a drop is reported once. A cut say records its
+// original length; the readout reports it on script.chat-bytes and drains it,
+// so the cut is reported once.
+void log_perm_say(PermsRecord &record, int32_t channel, const char *text, size_t len) {
+    if (record.says.size() >= kPermsSays) {
+        record.dropped_says += 1;
+        return;
+    }
+    size_t cut = len;
+    if (cut > kPermsChatBytes) {
+        record.cut_says.push_back(static_cast<uint64_t>(len));
+        cut = kPermsChatBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut -= 1;
+        }
+    }
+    record.says.push_back(PermSay{channel, std::string(text, cut)});
+}
+
+void log_perm_event(PermsRecord &record, const char *name, bool ran) {
+    if (record.events.size() >= kPermsEvents) {
+        record.dropped_events += 1;
+        return;
+    }
+    record.events.emplace_back(name, ran);
+}
+
+// The session's record, as ll_say takes the say record's: the script, its
+// host context, the opening thread, and not a record already refused. A call
+// off the opening thread is refused, not recorded.
+PermsRecord *perms_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<PermsRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return nullptr;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return nullptr;
+    }
+    return record;
+}
+
+// llGetOwner (LSLSystemAPI.cs 1793): the prim's owner, the key the host gave
+// the session. The engine's key push parses the canonical form into a compact
+// key, as any key value arrives at the script.
+int ll_get_owner(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushuuidlstring(L, record->owner_id.data(), record->owner_id.size());
+    return 1;
+}
+
+// llGetPermissions (LSLSystemAPI.cs 3411-3418): the item's PermsMask. The
+// AutomaticLinkPermission term is the region's linked-prim state; the engine
+// reads the mask the session's grant carries. The push is the LSL integer the
+// memory functions push (see push_memory_int).
+int ll_get_permissions(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    return luaSL_pushnativeinteger(L, record->mask);
+}
+
+// The session's llSay (LSLSystemAPI.cs 1540-1545): the pin cuts the text as
+// chat is cut and the say reaches the scene's chat; the session log keeps
+// what the cut delivers. The default run's one-slot say record stays the
+// default run's.
+int ll_say_perm(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int is_integer = 0;
+    int channel = lua_tointegerx(L, 1, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr) {
+        record->bad = true;
+        return 0;
+    }
+    log_perm_say(*record, static_cast<int32_t>(channel), text, text_len);
+    return 0;
+}
+
+// A UUID is 16 bytes in every form the engine or the pin holds one: the
+// compressed key's own bytes and the parsed text's value alike.
+constexpr size_t kUuidBytes = 16;
+
+// The pin's UUID value of an agent text (LSLSystemAPI.cs 3326, the
+// UUID.TryParse): the agent gate's shapes - 32 hex digits or the canonical
+// 36 with dashes at 8, 13, 18 and 23 - reduced to the 16 bytes the parse
+// produces. Each digit takes either case: the pin compares UUID values, and
+// case is not part of the value. A dash anywhere else, any other character,
+// or a digit count other than 32 yields nothing - and the count is refused
+// as the digits come, before the index, because a dash-free 36-hex text
+// (an uncompressed key the engine's strict parse would not compress) runs
+// the count to 36 and the index would run past the array. The host's
+// granter text reaches the same parse unwrapped through granter_is_agent.
+// The scan stays inside the caller's measured bound, so a long value is
+// never read whole. With the count refused early, the acceptance is exactly
+// the gate's: a 36-length text passes only with its four dashes at the
+// canonical positions and 32 digits between them.
+bool uuid_parses(const char *text, size_t len, uint8_t out[kUuidBytes]) {
+    if (len != 32 && len != 36) {
+        return false;
+    }
+    uint8_t bytes[kUuidBytes] = {0};
+    size_t digit = 0;
+    for (size_t i = 0; i < len; i += 1) {
+        const char c = text[i];
+        if (c == '-') {
+            if (len != 36 || (i != 8 && i != 13 && i != 18 && i != 23)) {
+                return false;
+            }
+            continue;
+        }
+        uint8_t nibble;
+        if (c >= '0' && c <= '9') {
+            nibble = static_cast<uint8_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'a'));
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'A'));
+        } else {
+            return false;
+        }
+        if (digit >= 32) {
+            return false;
+        }
+        if (digit & 1) {
+            bytes[digit >> 1] |= nibble;
+        } else {
+            bytes[digit >> 1] = static_cast<uint8_t>(nibble << 4);
+        }
+        digit += 1;
+    }
+    if (digit != 32) {
+        return false;
+    }
+    memcpy(out, bytes, kUuidBytes);
+    return true;
+}
+
+// The gate reads the agent through the engine's own accessor: a key hands
+// back the bytes it holds, and a string is returned as it is - the engine's
+// note says the value "may actually be a valid UUID, we're just not sure"
+// and that it is "up to the consumer to check" (llsl.cpp luaSL_checkuuid).
+// A compressed key holds the engine's own parsed UUID - the engine only
+// builds one from a UUID string it parsed (luaSL_pushuuidlstring) - and
+// holds exactly its 16 bytes: the engine's own key tests read those same
+// bytes back (llsl.cpp's lsl_is_key_truthy memcmp's them against the null
+// UUID, and lsl_tostring_uuid asserts the length). The key lives on the
+// stack for the call, so the 16-byte read stays inside what the engine
+// itself reads, and those bytes are the pin's UUID value without a re-scan.
+// Every other form is checked: the VM converts a string argument to the
+// declared key parameter at the call, so a literal or a variable agent that
+// is not a UUID arrives as a key holding the script's own bytes, and the
+// pin gates those through UUID.TryParse on the string form
+// (LSLSystemAPI.cs 3325). The bytes are measured before they are scanned.
+// The accessor hands back NUL-terminated text and a key carries no public
+// length (lua_LSLUUID is a flag and the text), so the measure is a
+// read-only walk over bytes the script has already materialized: the
+// engine's memory account rejects any allocation past the script's limit,
+// so the walk cannot run away. The UUID scan and every stored copy stay
+// inside the key bound, and a value over the bound or of neither shape asks
+// nothing. A string value would carry its own length through lua_tolstring,
+// but the VM converts a string argument to the declared key parameter, so
+// this call site never sees one. `out` receives the pin's 16 UUID bytes,
+// and only when the parse takes the agent.
+bool agent_parses(lua_State *L, uint8_t out[kUuidBytes]) {
+    uint8_t type = luaSL_lsl_type(L, 1);
+    if (type != static_cast<uint8_t>(LSLIType::LST_KEY) &&
+        type != static_cast<uint8_t>(LSLIType::LST_STRING)) {
+        return false;
+    }
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, 1, &compressed);
+    if (text == nullptr) {
+        return false;
+    }
+    if (type == static_cast<uint8_t>(LSLIType::LST_KEY) && compressed) {
+        memcpy(out, text, kUuidBytes);
+        return true;
+    }
+    size_t len = strlen(text);
+    if (len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
+        return false;
+    }
+    return uuid_parses(text, len, out);
+}
+
+// The pin's zero agent (LSLSystemAPI.cs 3345: agentID == UUID.Zero). A zero
+// UUID is zero in every form the gate takes - all 16 bytes zero, all 32
+// digits '0' - and the engine's own null-UUID test compares the same 16
+// bytes against zero (llsl.cpp's lsl_is_key_truthy).
+bool is_zero_uuid(const uint8_t bytes[kUuidBytes]) {
+    for (size_t i = 0; i < kUuidBytes; i += 1) {
+        if (bytes[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The pin's request-time granter comparison (LSLSystemAPI.cs 3356:
+// item.PermsGranter != agentID), as UUID values. The session's granter is
+// the key text the host noted for the answer, already bounded and
+// printable; a session that noted no granter is the pin's UUID.Zero,
+// which no agent can be here - the zero branch returned above - so an
+// empty or unparseable granter text is a different agent, and the pin's
+// comparison calls it different the same way.
+bool granter_is_agent(const std::string &granter, const uint8_t agent[kUuidBytes]) {
+    uint8_t bytes[kUuidBytes];
+    return uuid_parses(granter.c_str(), granter.size(), bytes) &&
+           memcmp(bytes, agent, kUuidBytes) == 0;
+}
+
+// The pin's revoke at request time (LSLSystemAPI.cs 3354-3357): a request
+// whose granter is not the asking agent, or whose mask carries no
+// take-controls bit, ends that permission before any question goes out.
+// EndPermissions (3472-3501) forgets the Control record (3479-3485),
+// strips the revoked bit from the mask (3498) and clears the noted
+// granter when nothing is left (3499). The controls' release on the
+// avatar and the parcel check are the region's; the session's record is
+// the record.
+void revoke_take_controls(PermsRecord &record) {
+    record.has_control = false;
+    record.mask &= ~record.take_controls_bit;
+    if (record.mask == 0) {
+        record.granter.clear();
+    }
+}
+
+// llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
+// question. The pin validates the agent, hooks the agent's client and sends
+// the question with the prim's id and the mask asked; the answer path
+// (ferroan_executor_perms_answer) applies what comes back. A zero agent or a
+// zero mask asks nothing here: the pin's zero branch (agentID == UUID.Zero
+// || perm == 0, 3345-3352) ends every permission and posts
+// run_time_permissions 0 without asking, and that lifecycle branch belongs
+// to the region wiring row that carries the dialog packet; the recording
+// does not exercise it. A request from another agent, or one without the
+// take-controls bit, revokes that permission at request time (3354-3357),
+// before the question goes out.
+int ll_request_permissions(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int is_integer = 0;
+    int mask = lua_tointegerx(L, 2, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    uint8_t agent[kUuidBytes];
+    if (!agent_parses(L, agent) || mask == 0 || is_zero_uuid(agent)) {
+        return 0;
+    }
+    if (!granter_is_agent(record->granter, agent) ||
+        (mask & record->take_controls_bit) == 0) {
+        revoke_take_controls(*record);
+    }
+    // A second request replaces the first, as the pin re-hooks the client
+    // (ClearWaitingForScriptAnswer at 3392-3399) and keeps the new mask.
+    record->requested = static_cast<int32_t>(mask);
+    record->question_asked = true;
+    record->question_pending = true;
+    return 0;
+}
+
+// The pin's refusal text: ShoutError says "Script error: " plus the text
+// (LSLSystemAPI.cs 662), and llTakeControls shouts "llTakeControls:
+// PERMISSION_TAKE_CONTROLS not granted." (3427). The recording's said line
+// carries the two joined.
+const char kTakeControlsDenial[] =
+    "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
+
+// llTakeControls (LSLSystemAPI.cs 3420-3443): the mask check first. With the
+// take-controls bit missing the pin refuses and shouts its text on
+// DEBUG_CHANNEL (ShoutError 658-663, cut as chat is cut), and writes nothing.
+// With the bit set the call proceeds and writes the Control record
+// {controls, accept, pass_on} the recording reads (3439-3440). The pin's
+// granter-presence, child-agent, controls-registration and parcel checks are
+// the region's.
+int ll_take_controls(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int ok_one = 0;
+    int ok_two = 0;
+    int ok_three = 0;
+    int controls = lua_tointegerx(L, 1, &ok_one);
+    int accept = lua_tointegerx(L, 2, &ok_two);
+    int pass_on = lua_tointegerx(L, 3, &ok_three);
+    if (ok_one == 0 || ok_two == 0 || ok_three == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if ((record->mask & record->take_controls_bit) == 0) {
+        log_perm_say(*record, record->debug_channel, kTakeControlsDenial,
+                     sizeof(kTakeControlsDenial) - 1);
+        return 0;
+    }
+    record->has_control = true;
+    record->control = PermControl{static_cast<int32_t>(controls), static_cast<int32_t>(accept),
+                                  static_cast<int32_t>(pass_on)};
+    return 0;
+}
+
+void register_perms(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_say_perm, "Say");
+        lua_rawsetfield(L, -2, "Say");
+        lua_pushcfunction(L, ll_get_region_fps, "GetRegionFPS");
+        lua_rawsetfield(L, -2, "GetRegionFPS");
+        lua_pushcfunction(L, ll_get_region_time_dilation, "GetRegionTimeDilation");
+        lua_rawsetfield(L, -2, "GetRegionTimeDilation");
+        lua_pushcfunction(L, ll_get_owner, "GetOwner");
+        lua_rawsetfield(L, -2, "GetOwner");
+        lua_pushcfunction(L, ll_get_permissions, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
+        lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
+        lua_rawsetfield(L, -2, "RequestPermissions");
+        lua_pushcfunction(L, ll_take_controls, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
+// A permission session sees the memory functions too, the same bindings the
+// default run installs, beside the say and the grant functions.
+void populate_perms(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
+    register_perms(L, "ll");
+    register_perms(L, "llcompat");
+}
+
+// The run_time_permissions argument: the pin posts the granted mask as the
+// event's one integer (LSLSystemAPI.cs 3318-3320). The push is the LSL
+// integer the memory functions push.
+void push_perm_mask(lua_State *L, void *ctx) {
+    int32_t mask = *static_cast<const int32_t *>(ctx);
+    luaSL_pushnativeinteger(L, mask);
+}
+
+// One live permission session. `record` is declared first so it outlives
+// `script`, which holds its address as the host context.
+struct PermsSession {
+    PermsRecord record;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+};
+
+// The pin's constants come from the engine's own builtins table - the same
+// builtins.txt the compiler folded the script against: PERMISSION_TAKE_CONTROLS
+// (SlConst.cs 218) and DEBUG_CHANNEL (SlConst.cs 77). A missing constant
+// refuses the session rather than guessing a value.
+bool read_perm_constants(PermsRecord &record, char *err, size_t err_cap) {
+    const Luau::SLConstant *take = Luau::luauSL_find_constant("PERMISSION_TAKE_CONTROLS");
+    const Luau::SLConstant *debug = Luau::luauSL_find_constant("DEBUG_CHANNEL");
+    if (take == nullptr || take->type != Luau::SLConstantType::Integer || debug == nullptr ||
+        debug->type != Luau::SLConstantType::Integer) {
+        write_cstr(err, err_cap, "the engine has no permission constant");
+        return false;
+    }
+    record.take_controls_bit = take->valueInteger;
+    record.debug_channel = debug->valueInteger;
+    return true;
+}
+
+// The open phase's drive: the staged main first, then state_entry, the same
+// slices the default run takes (run_compiled). The event log records what the
+// run did: the pin's tap logs each completed event as ran or dropped, and a
+// script with no state_entry handler has its event dropped
+// (PhloxExecutionScheduler.cs 1813, FindEventHandler null).
+int drive_state_entry(PermsSession &session, uint8_t *slices_hit, char *err, size_t err_cap) {
+    Script &script = *session.script;
+    PermsRecord &record = session.record;
+    RunResult result;
+    bool dispatched = false;
+    bool logged = false;
+    // The loop can break before the first slice runs - the pending-and-handled
+    // guard fails when no state_entry handler answers - so the post-loop reads
+    // of `result` run only under `ran`. The struct's default value is never
+    // relied on.
+    bool ran = false;
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
+        int event = Luau::LSLEvent::None;
+        if (!script.isHandlerActive()) {
+            const bool entry_pending =
+                (script.getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0;
+            const bool entry_handled =
+                (script.getEventHandlers() & Luau::LSLEventBit::StateEntry) != 0;
+            if (entry_pending && entry_handled) {
+                event = Luau::LSLEvent::StateEntry;
+                dispatched = true;
+            } else {
+                break;
+            }
+        }
+        RunWindow window(script, 1.0);
+        if (event != Luau::LSLEvent::None) {
+            result = script.callEventHandler(event, nullptr);
+        } else {
+            result = script.resumeEventHandler();
+        }
+        ran = true;
+        slices += 1;
+        if (result.status == HandlerRunStatus::Ok && dispatched && !logged) {
+            log_perm_event(record, "STATE_ENTRY", true);
+            logged = true;
+        }
+        if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
+            break;
+        }
+        if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
+            break;
+        }
+    }
+    if (!logged && (script.getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0) {
+        // Posted and never dispatched: the pin drops what no handler takes.
+        script.setCurrentEvents(script.getCurrentEvents() & ~Luau::LSLEventBit::StateEntry);
+        log_perm_event(record, "STATE_ENTRY", false);
+    }
+    if (ran) {
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script.getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (result.status != HandlerRunStatus::Ok) {
+            // The budget ran out when every slice's run window expired on a
+            // handler still mid-run; any other unfinished finish (a state
+            // change this session does not pump) is not the budget. The Rust
+            // side reports script.perms-slices on the flag.
+            if (slices_hit != nullptr) {
+                *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                               result.status == HandlerRunStatus::Preempted)
+                                  ? 1
+                                  : 0;
+            }
+            write_cstr(err, err_cap, "state_entry did not finish");
+            return 1;
+        }
+    }
+    if (record.off_thread) {
+        write_cstr(err, err_cap, "a permission call ran off the calling thread");
+        return 1;
+    }
+    if (record.bad) {
+        write_cstr(err, err_cap, "a permission call took a bad argument");
+        return 1;
+    }
+    return 0;
+}
+
+// The answer phase's dispatch: the pin posts run_time_permissions with the
+// item's mask (LSLSystemAPI.cs 3318-3320) and the scheduler runs it on its
+// next pass. An event no handler takes is dropped, as the pin drops it
+// (PhloxExecutionScheduler.cs 1813).
+int dispatch_run_time_permissions(PermsSession &session, int32_t mask, uint8_t *slices_hit,
+                                  char *err, size_t err_cap) {
+    Script &script = *session.script;
+    PermsRecord &record = session.record;
+    const uint64_t bit = Luau::LSLEventBit::RunTimePermissions;
+    if ((script.getEventHandlers() & bit) == 0) {
+        log_perm_event(record, "RUN_TIME_PERMISSIONS", false);
+        return 0;
+    }
+    script.setCurrentEvents(script.getCurrentEvents() | bit);
+    int32_t value = mask;
+    RunResult result;
+    bool logged = false;
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
+        RunWindow window(script, 1.0);
+        if (slice == 0) {
+            result = script.callEventHandler(Luau::LSLEvent::RunTimePermissions, push_perm_mask, &value);
+        } else {
+            result = script.resumeEventHandler();
+        }
+        slices += 1;
+        if (result.status == HandlerRunStatus::Ok) {
+            log_perm_event(record, "RUN_TIME_PERMISSIONS", true);
+            logged = true;
+            break;
+        }
+        if (result.status != HandlerRunStatus::Preempted) {
+            break;
+        }
+    }
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *fault = script.getFaultString().c_str();
+        if (fault == nullptr || fault[0] == '\0') {
+            fault = "script faulted";
+        }
+        write_cstr(err, err_cap, fault);
+        return 1;
+    }
+    if (result.status != HandlerRunStatus::Ok && result.status != HandlerRunStatus::NotRun) {
+        // The handler is mid-run - preempted past the slices, or a state
+        // change this session does not pump. Seal the session: a later answer
+        // must not dispatch on top of an unfinished handler. The budget ran
+        // out only when every slice's run window expired on the handler; the
+        // Rust side reports script.perms-slices on the flag.
+        record.unfinished = true;
+        if (slices_hit != nullptr) {
+            *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                           result.status == HandlerRunStatus::Preempted)
+                              ? 1
+                              : 0;
+        }
+        write_cstr(err, err_cap, "run_time_permissions did not finish");
+        return 1;
+    }
+    if (!logged) {
+        // The handler set says handled but no function answers: the pin drops
+        // what no handler takes.
+        log_perm_event(record, "RUN_TIME_PERMISSIONS", false);
+    }
+    return 0;
+}
+
+std::string hex_lower(const std::string &bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (char c : bytes) {
+        out.push_back(digits[static_cast<unsigned char>(c) >> 4]);
+        out.push_back(digits[static_cast<unsigned char>(c) & 0x0F]);
+    }
+    return out;
+}
+
+} // namespace
+
+extern "C" FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size_t len,
+                                                     const char *task_id, size_t task_len,
+                                                     const char *owner_id, size_t owner_len,
+                                                     float sim_fps, float time_dilation, char *err,
+                                                     size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (!key_ok(task_id, task_len) || !key_ok(owner_id, owner_len)) {
+        write_cstr(err, err_cap, "a session key is missing, too long, or not printable");
+        return nullptr;
+    }
+    auto *session = new PermsSession();
+    try {
+        init_builtins();
+        const char *text = reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            delete session;
+            return nullptr;
+        }
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.bytes, out_len, header, bytecode_start) || !header.isLSL ||
+            header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header does not match the environment");
+            delete session;
+            return nullptr;
+        }
+        PermsRecord &record = session->record;
+        record.owner = std::this_thread::get_id();
+        record.sim_fps = sim_fps;
+        record.time_dilation = time_dilation;
+        record.task_id.assign(task_id, task_len);
+        record.owner_id.assign(owner_id, owner_len);
+        if (!read_perm_constants(record, err, err_cap)) {
+            delete session;
+            return nullptr;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_perms;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(true, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "perms";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script || !session->script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            delete session;
+            return nullptr;
+        }
+        if (drive_state_entry(*session, slices_hit, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        return reinterpret_cast<FerroanPerms *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+extern "C" int ferroan_executor_perms_answer(FerroanPerms *handle, const char *granter,
+                                             size_t granter_len, int32_t answer, char *err,
+                                             size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing session");
+        return 1;
+    }
+    if (!key_ok(granter, granter_len)) {
+        write_cstr(err, err_cap, "the granter key is missing, too long, or not printable");
+        return 1;
+    }
+    auto *session = reinterpret_cast<PermsSession *>(handle);
+    PermsRecord &record = session->record;
+    if (std::this_thread::get_id() != record.owner) {
+        write_cstr(err, err_cap, "the session is answered off its thread");
+        return 1;
+    }
+    if (record.bad) {
+        write_cstr(err, err_cap, "a permission call took a bad argument");
+        return 1;
+    }
+    if (record.unfinished) {
+        write_cstr(err, err_cap, "the session's last run_time_permissions did not finish");
+        return 1;
+    }
+    if (!record.question_pending) {
+        // The pin's guard: an answer for a question no longer waiting is
+        // dropped (handleScriptAnswer, LSLSystemAPI.cs 3301-3322).
+        write_cstr(err, err_cap, "no question is pending");
+        return 1;
+    }
+    if (session->script == nullptr) {
+        write_cstr(err, err_cap, "the session has no script");
+        return 1;
+    }
+    try {
+        // handleScriptAnswer: a viewer can only grant what was asked
+        // (LSLSystemAPI.cs 3313). An answer without the take-controls bit
+        // ends the permission and forgets the Control record with it
+        // (3315-3316, EndPermissions 3455+).
+        int32_t granted = answer & record.requested;
+        if ((granted & record.take_controls_bit) == 0) {
+            record.has_control = false;
+        }
+        // PermsChange notes the granter and the mask (3201-3221);
+        // NoteItemGrant clears the noted grant when the mask is zero
+        // (1285-1296).
+        record.mask = granted;
+        record.granter = granted == 0 ? std::string() : std::string(granter, granter_len);
+        record.question_pending = false;
+        record.posted += 1;
+        int code = dispatch_run_time_permissions(*session, granted, slices_hit, err, err_cap);
+        record.dispatched += 1;
+        if (code != 0) {
+            return code;
+        }
+        if (record.off_thread) {
+            write_cstr(err, err_cap, "a permission call ran off the calling thread");
+            return 1;
+        }
+        if (record.bad) {
+            write_cstr(err, err_cap, "a permission call took a bad argument");
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out, size_t out_cap,
+                                              size_t *out_len, char *err, size_t err_cap) {
+    if (out_len != nullptr) {
+        *out_len = 0;
+    }
+    if (handle == nullptr || out_len == nullptr) {
+        write_cstr(err, err_cap, "missing readout record");
+        return 1;
+    }
+    auto *session = reinterpret_cast<PermsSession *>(handle);
+    PermsRecord &record = session->record;
+    // The readout reads the record and drains the cut entries and the drop
+    // counters, so it runs on the owning thread like the answer does; an
+    // off-thread read races the drain rather than failing, and the shim
+    // refuses it.
+    if (std::this_thread::get_id() != record.owner) {
+        write_cstr(err, err_cap, "the session is read off its thread");
+        return 1;
+    }
+    std::string log;
+    for (const auto &event : record.events) {
+        log += "event " + event.first + (event.second ? " ran" : " dropped") + "\n";
+    }
+    for (const auto &say : record.says) {
+        log += "said " + std::to_string(say.channel) + " " + hex_lower(say.text) + "\n";
+    }
+    if (record.question_asked) {
+        log += "question " + record.task_id + " " + std::to_string(record.requested) + "\n";
+    }
+    if (record.has_control) {
+        log += "controls " + std::to_string(record.control.controls) + " " +
+               std::to_string(record.control.accept) + " " + std::to_string(record.control.pass_on) + "\n";
+    }
+    if (!record.granter.empty()) {
+        log += "granter " + record.granter + "\n";
+    }
+    log += "mask " + std::to_string(record.mask) + "\n";
+    // The session dispatches run_time_permissions inside the answer, so
+    // nothing stays posted between the two counters: the queue reads 0, as
+    // the pin's queue reads 0 after the run (the recording's queue line).
+    // The counters would carry a pending event if a later row made the
+    // dispatch deferred; the recording has no mid-run queue line to check
+    // one against, so the field stays and the invariant is stated here.
+    log += "queue " + std::to_string(record.posted - record.dispatched) + "\n";
+    // The cut entries and the drop counters drain with the readout: what
+    // happened since the last readout, so a cut is reported once on
+    // script.chat-bytes and a drop once on script.perms-says or
+    // script.perms-events. A refused readout drains nothing, so the entries
+    // and the counts live for the next read that carries them.
+    for (const uint64_t observed : record.cut_says) {
+        log += "cut " + std::to_string(observed) + "\n";
+    }
+    log += "dropped-says " + std::to_string(record.dropped_says) + "\n";
+    log += "dropped-events " + std::to_string(record.dropped_events) + "\n";
+    if (out_len != nullptr) {
+        *out_len = log.size();
+    }
+    if (out == nullptr || log.size() > out_cap) {
+        write_cstr(err, err_cap, "observation record exceeds the buffer");
+        return 2;
+    }
+    if (!log.empty()) {
+        std::memcpy(out, log.data(), log.size());
+    }
+    record.cut_says.clear();
+    record.dropped_says = 0;
+    record.dropped_events = 0;
+    return 0;
+}
+
+extern "C" void ferroan_executor_perms_close(FerroanPerms *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    delete reinterpret_cast<PermsSession *>(handle);
+}
+

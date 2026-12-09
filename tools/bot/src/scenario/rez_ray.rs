@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The estate owner rezzes three default boxes. The first ray has no target
 //! and stops above the ground, so Pin8 `c401bceecd` places it at `RayEnd`
