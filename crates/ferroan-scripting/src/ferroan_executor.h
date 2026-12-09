@@ -49,6 +49,21 @@ extern "C" {
  * copied. A piece above it is not read. */
 #define FERROAN_EXECUTOR_LANE_ANSWER_BYTES 131072
 
+/* Bytes one session's lane event queue may retain in total: the query keys and
+ * the answer texts of the dataserver events it holds, added together. Keep
+ * this equal to LANE_EVENT_BYTES in src/executor.rs.
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES bounds one piece, and the queue holds
+ * FERROAN_EXECUTOR_LANE_EVENTS of them, each with two pieces, so one session's
+ * queue alone can retain 16 MiB and the 64 held sessions about 1 GiB between
+ * them. This is the bound on what the queue holds together, and it is the same
+ * number for the same reason: the pin's budget for one script, because a queue
+ * of retained events the script's own memory could not hold is not one to
+ * keep. An event that would carry the total above it is dropped and counted
+ * for the scheduler's report (the pin drops an incoming ordinary event when
+ * its queue is full), and none of it is copied. The total goes back down as
+ * events dispatch. */
+#define FERROAN_EXECUTOR_LANE_EVENT_BYTES 131072
+
 typedef struct FerroanExecutor FerroanExecutor;
 
 /* One environment. Null if the engine did not start. */
@@ -165,8 +180,13 @@ int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size
  * leaves the pending events in place. No piece is copied while it is above
  * FERROAN_EXECUTOR_LANE_ANSWER_BYTES: the answer's value, the event key and
  * the event data are each checked first, and one above the cap is refused
- * before any copy. Returns 0, 1 with the reason in err when the session is
- * not parked or a piece does not fit the contract, or 2 when a piece is above
+ * before any copy. The queue's retained bytes are bounded too: an event that
+ * would carry the total above FERROAN_EXECUTOR_LANE_EVENT_BYTES is dropped,
+ * event_bytes_dropped is set to 1 and event_bytes_seen carries the total that
+ * event would have made (the scheduler reports that on
+ * script.lane-event-bytes). Both drops leave the answer itself stored.
+ * Returns 0, 1 with the reason in err when the session is not parked or a
+ * piece does not fit the contract, or 2 when a piece is above
  * FERROAN_EXECUTOR_LANE_ANSWER_BYTES and nothing was stored (the scheduler
  * reports that on script.lane-answer-bytes and faults the session).
  */
@@ -174,7 +194,8 @@ int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
                                  const uint8_t *value, size_t value_len, int has_event,
                                  const uint8_t *event_key, size_t event_key_len,
                                  const uint8_t *event_data, size_t event_data_len,
-                                 char *err, size_t err_cap, int *events_dropped);
+                                 char *err, size_t err_cap, int *events_dropped,
+                                 int *event_bytes_dropped, size_t *event_bytes_seen);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

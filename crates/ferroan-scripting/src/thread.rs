@@ -3250,6 +3250,281 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The lane event queue's retained bytes at their boundary (P4.21). The
+    /// per-piece cap does not bound what the queue holds together: 64 queued
+    /// events with two pieces each at [`executor::LANE_ANSWER_BYTES`] are
+    /// 16 MiB for one session and about 1 GiB across the [`REGION_HELD`] held
+    /// sessions, which is the opposite of that cap's own basis. So the shim
+    /// keeps a running total of every queued event's key and data lengths and
+    /// drops the event that would carry it above [`executor::LANE_EVENT_BYTES`],
+    /// reporting on `script.lane-event-bytes` with the total that event would
+    /// have made.
+    ///
+    /// Each event here is a 16-byte key and 65536 bytes of data, 65552
+    /// together, so the first fits the 131072 total and the second would carry
+    /// it to 131104 — 32 bytes over — and is dropped, and the third would make
+    /// the same total again and is dropped with it. The count cap of 64 is
+    /// nowhere near, so what bites is the byte bound and not the count bound.
+    /// The mutation that drops the aggregate check delivers all three events
+    /// and fails on the third say; the one that never adds to the total
+    /// delivers them all too.
+    #[test]
+    fn the_lane_event_byte_cap_drops_the_event_that_crosses_it() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        // The three recorded keys' raw 16 bytes: a270, b270 and c270.
+        let keys: [Vec<u8>; 3] = [
+            vec![
+                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xa2, 0x70,
+            ],
+            vec![
+                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xb2, 0x70,
+            ],
+            vec![
+                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0xc2, 0x70,
+            ],
+        ];
+        // 65536 bytes, the same size `iwMakeNotecard` answers with at the pin,
+        // so one event is inside the per-piece cap and two are not inside the
+        // aggregate one.
+        let data = vec![b'x'; 65_536];
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is the
+                        // call's own index, and each answer carries that call's
+                        // key as both its value and its event's query key.
+                        let index = body_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Key(keys[index].clone()),
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: keys[index].clone(),
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"key gA = NULL_KEY;\
+            key gB = NULL_KEY;\
+            key gC = NULL_KEY;\
+            default {\
+            state_entry() {\
+                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                gB = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
+                gC = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000c270\");\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                if (query_id == gA) llSay(0, \"ds first\");\
+                if (query_id == gB) llSay(0, \"ds second\");\
+                if (query_id == gC) llSay(0, \"ds third\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let drops_before = limit_hits("script.lane-event-bytes", "drop");
+        thread
+            .region_start(
+                item(109),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        // The published cap, not the constant under test, as the count cap's
+        // probe does: only the literal catches the Rust constant and the C++
+        // macro being moved together.
+        assert_eq!(executor::LANE_EVENT_BYTES, 131_072);
+        let says = collect_says(&notes, 2);
+        assert_eq!(
+            says,
+            vec![say(0, b"done"), say(0, b"ds first")],
+            "only the event inside the retained-byte total may dispatch"
+        );
+        // The second and third events were dropped at their answers, never
+        // dispatched. The answers themselves landed, as the pin's full queue
+        // leaves the call answered.
+        assert_quiet(&notes);
+        assert!(
+            limit_hits("script.lane-event-bytes", "drop") > drops_before,
+            "the dropped event must report on script.lane-event-bytes"
+        );
+        // The readout carries the aggregate that crossed the bound and not the
+        // bound: 65552 bytes retained plus the 65552 the dropped event would
+        // have added. A readout of `configured + 1`, as the count cap's is,
+        // would say nowhere near the limit.
+        assert_eq!(
+            limit_observed("script.lane-event-bytes"),
+            131_104,
+            "the readout must carry the retained total the event would have made"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The retained-byte total goes back down when an event dispatches, so the
+    /// bound is on what the queue holds at once and not on what the session
+    /// ever saw (P4.21). Without that, one session that filled its total would
+    /// keep every later event dropped for the rest of its life, which is not
+    /// the pin's queue and not a bound anyone would publish.
+    ///
+    /// The script fills the total with one 65552-byte event, and its
+    /// dataserver handler makes a second lane call whose answer posts another
+    /// 65552-byte event. That second one fits only because the first was given
+    /// back when it dispatched: with the total still standing it would make
+    /// 131104 and be dropped, and the third say never arrives.
+    #[test]
+    fn a_dispatched_lane_event_gives_its_bytes_back() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        // The two keys' raw 16 bytes: a270 and b270.
+        let key_a: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let key_b: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xb2, 0x70,
+        ];
+        let data = vec![b'x'; 65_536];
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        let (value, key) = if body_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (LaneAnswer::Key(key_a.clone()), key_a.clone())
+                        } else {
+                            (LaneAnswer::Key(key_b.clone()), key_b.clone())
+                        };
+                        Ok(LaneOutcome {
+                            value,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key,
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"key gA = NULL_KEY;\
+            integer gSeen;\
+            default {\
+            state_entry() {\
+                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                if (query_id == gA) {\
+                    llSay(0, \"ds first\");\
+                    if (gSeen == 0) { gSeen = 1; llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\"); }\
+                } else {\
+                    llSay(0, \"ds second\");\
+                }\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(110),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        let says = collect_says(&notes, 3);
+        assert_eq!(
+            says,
+            vec![say(0, b"done"), say(0, b"ds first"), say(0, b"ds second"),],
+            "the event posted after the first dispatched must fit the freed bytes"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The shipped default path (P4.21): `script_main` builds the lane with no
+    /// registrations, and `populate_start` installs `llReadKeyValue` and
+    /// `llRequestUsername` for every region script, so a production script
+    /// calling either one before the service wiring lands parks and then
+    /// faults with the lane's own message. Every other lane test registers a
+    /// body first, so nothing drove that path. The session closes and no say
+    /// reaches the sink: the handler is not resumed, it is closed with, so the
+    /// `llSay` after the call never runs.
+    #[test]
+    fn a_lane_call_with_no_registered_body_faults_the_session() {
+        for (id, function, key) in [
+            (
+                111u128,
+                "llReadKeyValue",
+                "5a5a5a5a-0000-4000-8000-00000000a270",
+            ),
+            (
+                112,
+                "llRequestUsername",
+                "5a5a5a5a-0000-4000-8000-00000000a270",
+            ),
+        ] {
+            let mut thread = ScriptThread::start().unwrap();
+            let source = format!(
+                "default {{ state_entry() {{ {function}(\"{key}\"); llSay(0, \"never\"); }} }}"
+            );
+            let (sink, notes) = channel_sink();
+            let error = thread
+                .region_start(
+                    item(id),
+                    source.as_bytes(),
+                    executor::CHANGED_REGION_START,
+                    true,
+                    sink,
+                )
+                .expect_err("a call with no registered body must fault the session");
+            match &error {
+                ScheduleError::Engine(message) => assert!(
+                    message.contains(&format!("no service body is registered for {function}")),
+                    "the fault must be the lane's own, got {message:?}"
+                ),
+                other => panic!("the session must close with the lane's fault, got {other:?}"),
+            }
+            // The one note the sink got is that fault: no say reached it, so
+            // the handler was closed with and not resumed.
+            match notes.recv_timeout(NOTE_WAIT) {
+                Ok(RegionNote::Fault(message)) => assert!(
+                    message.contains(&format!("no service body is registered for {function}")),
+                    "the sink's note must be the lane's own fault, got {message:?}"
+                ),
+                Ok(other) => panic!("no say may reach the sink, got {other:?}"),
+                Err(error) => panic!("the session must close with a fault note: {error}"),
+            }
+            assert_quiet(&notes);
+            // The session is gone, not held with a call nothing will answer.
+            assert!(
+                thread.region_state(item(id)).unwrap().is_none(),
+                "a faulted lane call must leave nothing held"
+            );
+            thread.stop().unwrap();
+        }
+    }
+
     /// A deadline sweep must not crowd the command channel (P4.21). The lane's
     /// wake travels the channel the callers' reserved
     /// commands do and occupies no `script.command-queue` slot, so a sweep that

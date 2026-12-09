@@ -532,7 +532,28 @@ struct StartRecord {
     // FERROAN_EXECUTOR_LANE_EVENTS, the pin's event-queue count; an event
     // arriving past the cap is dropped and counted for the scheduler's
     // report.
+    //
+    // The count alone does not bound what the queue retains: 64 events with
+    // two pieces each at FERROAN_EXECUTOR_LANE_ANSWER_BYTES are 16 MiB for one
+    // session, so `lane_event_bytes` carries the sum of every queued event's
+    // key and data lengths and `ferroan_executor_lane_answer` refuses to grow
+    // it past FERROAN_EXECUTOR_LANE_EVENT_BYTES. It is maintained exactly —
+    // added when an event is queued, given back when one is popped — so it
+    // cannot drift from the queue, and it falls as events dispatch.
     std::vector<LaneEventData> lane_events;
+    size_t lane_event_bytes = 0;
+
+    // Give the queue's front event back: pop it and subtract its bytes. Both
+    // dispatch paths go through here so the total and the queue cannot part
+    // company. The subtraction is exact, so it cannot underflow.
+    void lane_event_pop_front() {
+        if (lane_events.empty()) {
+            return;
+        }
+        const LaneEventData &event = lane_events.front();
+        lane_event_bytes -= event.key.size() + event.data.size();
+        lane_events.erase(lane_events.begin());
+    }
 
     // Empty the outbox for the next drive. The caller took the last one.
     void begin_drive() {
@@ -1100,7 +1121,7 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                     // The pin drops an event no handler takes; a lane dataserver
                     // event is consumed with it, one per dispatch.
                     if (event == Luau::LSLEvent::Dataserver) {
-                        session.record.lane_events.erase(session.record.lane_events.begin());
+                        session.record.lane_event_pop_front();
                     }
                     script->setCurrentEvents(current & ~bit);
                     continue;
@@ -1121,7 +1142,7 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
             // delivery queue when it dispatches: the push closure reads the
             // queue's front during the call, so the entry is erased after.
             result = script->callEventHandler(event, push_lane_event, &session.record);
-            session.record.lane_events.erase(session.record.lane_events.begin());
+            session.record.lane_event_pop_front();
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -1535,6 +1556,15 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // `llGetMemoryLimit` returns), because an answer the script's own memory
 // budget could not hold is not one to keep.
 //
+// What the queue retains in total is bounded on the same number, because the
+// per-piece cap does not bound the aggregate: 64 queued events with two pieces
+// each are 16 MiB for one session and about 1 GiB across the held sessions.
+// `lane_event_bytes` carries that total, and an event that would carry it above
+// FERROAN_EXECUTOR_LANE_EVENT_BYTES is dropped — the answer itself still
+// lands, as the pin drops an incoming ordinary event when its queue is full —
+// with `event_bytes_dropped` set to 1 and `event_bytes_seen` carrying the total
+// that event would have made, for the scheduler's report.
+//
 // `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY;
 // `has_event` with `event_key`/`event_data` is the dataserver event the
 // call's body posted (the pin's PostDataserverEvent): it joins the session's
@@ -1549,13 +1579,22 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
                                             const uint8_t *value, size_t value_len, int has_event,
                                             const uint8_t *event_key, size_t event_key_len,
                                             const uint8_t *event_data, size_t event_data_len,
-                                            char *err, size_t err_cap, int *events_dropped) {
+                                            char *err, size_t err_cap, int *events_dropped,
+                                            int *event_bytes_dropped, size_t *event_bytes_seen) {
     if (handle == nullptr) {
         write_cstr(err, err_cap, "missing region session");
         return 1;
     }
     if (events_dropped == nullptr) {
         write_cstr(err, err_cap, "missing drop counter");
+        return 1;
+    }
+    if (event_bytes_dropped == nullptr) {
+        write_cstr(err, err_cap, "missing byte drop counter");
+        return 1;
+    }
+    if (event_bytes_seen == nullptr) {
+        write_cstr(err, err_cap, "missing byte total");
         return 1;
     }
     auto *session = reinterpret_cast<RegionSession *>(handle);
@@ -1598,6 +1637,11 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
             return 2;
         }
     }
+    // The total the queue would hold with this event in it. Every piece is
+    // already inside the per-piece cap and the running total is inside the
+    // aggregate cap, so the sum fits a size_t on every supported target.
+    const size_t event_bytes = has_event != 0 ? event_key_len + event_data_len : 0;
+    const size_t aggregate = record.lane_event_bytes + event_bytes;
     record.lane_value_kind = value_kind;
     if (value_len > 0 && value != nullptr) {
         record.lane_value.assign(value, value + value_len);
@@ -1605,17 +1649,28 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
         record.lane_value.clear();
     }
     *events_dropped = 0;
+    *event_bytes_dropped = 0;
+    *event_bytes_seen = has_event != 0 ? aggregate : 0;
     if (has_event != 0) {
         if (record.lane_events.size() >= FERROAN_EXECUTOR_LANE_EVENTS) {
             // The pin's script event queue holds 64 and drops an incoming
             // ordinary event when full; a dataserver event is ordinary there.
             // Count this one for the scheduler's report.
             *events_dropped = 1;
+        } else if (aggregate > FERROAN_EXECUTOR_LANE_EVENT_BYTES) {
+            // The per-piece cap left the aggregate open: 64 events with two
+            // pieces each are 16 MiB for one session. The bound on what the
+            // queue retains together is the same number, and this event is the
+            // one that would carry it over. Drop it as the pin drops an
+            // incoming event when its queue is full — the answer lands — and
+            // carry the total it would have made for the report.
+            *event_bytes_dropped = 1;
         } else {
             record.lane_events.push_back(LaneEventData{
                 std::vector<uint8_t>(event_key, event_key + event_key_len),
                 std::vector<uint8_t>(event_data, event_data + event_data_len),
             });
+            record.lane_event_bytes += event_bytes;
         }
     }
     record.lane_answered = true;

@@ -122,7 +122,11 @@
 //! pin carries a deferred result by reference and caps no piece of it, so
 //! [`crate::executor::LANE_ANSWER_BYTES`] bounds each piece — the answer's
 //! value, an event's key and an event's data — before the shim copies it, and
-//! reports a refusal on `script.lane-answer-bytes`.
+//! reports a refusal on `script.lane-answer-bytes`. That cap is per piece and
+//! does not bound what a session's queued events retain together, so
+//! [`crate::executor::LANE_EVENT_BYTES`] bounds the queue's running total and
+//! reports a drop on `script.lane-event-bytes`; the total falls as the events
+//! dispatch, so it is a bound on what is retained at once.
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};

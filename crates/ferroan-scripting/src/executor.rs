@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_LANE_ANSWER_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_LANE_ANSWER_BYTES, SCRIPT_LANE_EVENT_BYTES,
+    SCRIPT_LANE_EVENTS, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -115,6 +115,30 @@ pub const LANE_EVENTS: usize = 64;
 /// number, and [`lane_answer`] reports a refusal there on
 /// `script.lane-answer-bytes`.
 pub const LANE_ANSWER_BYTES: u64 = 131_072;
+
+/// Bytes one session's queued lane events may retain in total: every queued
+/// dataserver event's query key and answer text added together.
+///
+/// [`LANE_ANSWER_BYTES`] bounds one piece, and the queue holds
+/// [`LANE_EVENTS`] of them with two pieces each, so the per-piece cap alone
+/// leaves one session retaining 16 MiB of queued events and the
+/// [`REGION_HELD`](crate::REGION_HELD) held sessions about 1 GiB between them.
+/// That contradicts the per-piece cap's own basis, which is the pin's budget
+/// for one script: a queue of retained events the script's memory could not
+/// hold is not one to keep either. So the aggregate carries the same number,
+/// and [`lane_answer`] reports on `script.lane-event-bytes` when an event
+/// would carry the queue past it.
+///
+/// The action is a drop, not the per-piece cap's refusal: the pin drops an
+/// incoming ordinary event when its event queue is full while the answer itself
+/// lands (`PostDataserverEvent` → `PostScriptEvent`, `LSLSystemAPI.cs`
+/// 19538-19547), so the refused event is the one lost and the parked call is
+/// still answered. The shim gives the bytes back as events dispatch, so the
+/// bound is on what is retained at once and not on what the session ever saw.
+///
+/// `FERROAN_EXECUTOR_LANE_EVENT_BYTES` in `ferroan_executor.h` is the same
+/// number.
+pub const LANE_EVENT_BYTES: u64 = 131_072;
 
 /// The refusal [`ferroan_executor_lane_answer`] returns when a piece is above
 /// [`LANE_ANSWER_BYTES`], distinct from the 1 the contract failures use so the
@@ -735,13 +759,20 @@ pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, 
 /// `script.lane-events`. An answer without an event leaves the pending events
 /// in place.
 ///
-/// The shim checks every piece against [`LANE_ANSWER_BYTES`] before it copies
-/// one and refuses the answer with [`LANE_ANSWER_OVER_CAP`]; this reports the
-/// refusal on `script.lane-answer-bytes` and returns the error, which the
-/// caller turns into a session fault, so a refused answer never leaves a
-/// script parked. The pin caps no piece of an answer and carries it by
-/// reference, so the bound is Ferroan's own on the copy it makes where the pin
-/// makes none.
+/// Two bounds guard what the queue retains, and they report on different ids
+/// because they bite differently. The shim checks every piece against
+/// [`LANE_ANSWER_BYTES`] before it copies one and refuses the answer with
+/// [`LANE_ANSWER_OVER_CAP`]; this reports the refusal on
+/// `script.lane-answer-bytes` and returns the error, which the caller turns
+/// into a session fault, so a refused answer never leaves a script parked. The
+/// per-piece cap does not bound the aggregate — 64 queued events with two
+/// pieces each are 16 MiB for one session — so the shim also keeps the queue's
+/// retained total and refuses to grow it past [`LANE_EVENT_BYTES`]; that drop
+/// reports on `script.lane-event-bytes` carrying the total the event would
+/// have made, and, as the pin's full event queue drops, the answer itself
+/// still lands. The pin caps no piece of an answer and carries it by
+/// reference, so both bounds are Ferroan's own on the copy it makes where the
+/// pin makes none.
 ///
 /// Returns an error when the session is not parked or a piece does not fit
 /// the contract.
@@ -753,6 +784,8 @@ pub(crate) fn lane_answer(
 ) -> Result<(), ExecError> {
     let mut err = [0u8; 512];
     let mut events_dropped = 0i32;
+    let mut event_bytes_dropped = 0i32;
+    let mut event_bytes_seen = 0usize;
     let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
         Some((key, data)) => (1, key.as_ptr(), key.len(), data.as_ptr(), data.len()),
         None => (0, ptr::null(), 0, ptr::null(), 0),
@@ -761,8 +794,10 @@ pub(crate) fn lane_answer(
     // Ownership: `session.raw` is the handle `region_open` returned and this
     // value still owns; the call does not free it. `value`, `event_key` and
     // `event_data` are borrowed for the call: the shim copies what it reads
-    // into the session's own record. `err` and `events_dropped` are ours;
-    // the shim writes the counter only on success.
+    // into the session's own record. `err`, `events_dropped`,
+    // `event_bytes_dropped` and `event_bytes_seen` are ours and outlive the
+    // call; the shim writes the counters only on success and writes the total
+    // only when there is an event.
     // Lifetime: the shim keeps every argument for the call only.
     // Threading: the script thread is the caller and owns this value; the
     // shim flags an answer from another thread.
@@ -770,7 +805,8 @@ pub(crate) fn lane_answer(
     // `event_data_len` against `LANE_ANSWER_BYTES` before it copies any of
     // them and refuses the answer when one is above, so a declared length it
     // never validated cannot reach the record; the queued events it keeps are
-    // capped by `LANE_EVENTS` as well, and the counter reports a drop there.
+    // capped by `LANE_EVENTS` in count and by `LANE_EVENT_BYTES` in retained
+    // bytes, and each cap reports its own drop.
     let code = unsafe {
         ferroan_executor_lane_answer(
             session.raw,
@@ -785,6 +821,8 @@ pub(crate) fn lane_answer(
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
             &mut events_dropped,
+            &mut event_bytes_dropped,
+            &mut event_bytes_seen,
         )
     };
     if code == LANE_ANSWER_OVER_CAP {
@@ -819,6 +857,22 @@ pub(crate) fn lane_answer(
             LANE_EVENTS as u64,
             LANE_EVENTS as u64 + 1,
             "lane event",
+        );
+    }
+    if event_bytes_dropped != 0 {
+        // The queue's count was inside its cap and the retained bytes were
+        // not: this is the aggregate bound, not the per-piece one, and the
+        // quantity that reached it is the total the shim says the dropped
+        // event would have made. As with the count cap the answer lands and
+        // only the event is lost, which is what the pin does when its queue is
+        // full.
+        let observed = u64::try_from(event_bytes_seen).unwrap_or(u64::MAX);
+        drop_bound(
+            SCRIPT_LANE_EVENT_BYTES,
+            Kind::Hard,
+            LANE_EVENT_BYTES,
+            observed,
+            "lane event bytes",
         );
     }
     Ok(())
@@ -1459,6 +1513,8 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
         events_dropped: *mut c_int,
+        event_bytes_dropped: *mut c_int,
+        event_bytes_seen: *mut usize,
     ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
