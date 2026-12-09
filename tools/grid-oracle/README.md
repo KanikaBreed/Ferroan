@@ -53,11 +53,15 @@ list is empty, a row without `regionHandle` and `Token`,
 a row under another scope, a delete that hits and one that misses, the escaped
 `LIKE` patterns, `GetSpecific`, both position searches and the range search
 that only the `MaximumRegionSize` widening can answer, and the five flag lists.
-The Rust provider then writes two rows and one row behind its back, with no
-position and no size, and the plugin reads all three, deletes one, and the Rust
-provider confirms both. The third row has no position at all, and both sides
-refuse it: the plugin throws `InvalidCastException` out of `RunCommand` and
-Ferroan answers `RegionStoreError::Row` (TB265).
+The Rust provider then writes two rows and three rows behind its back, and the
+plugin reads them, deletes one, and the Rust provider confirms both. One row has
+no position at all, and both sides refuse it: the plugin throws
+`InvalidCastException` out of `RunCommand` and Ferroan answers
+`RegionStoreError::Row` (TB266). Two rows have a `uuid` cell that is not a
+hyphenated id: `RunCommand` reads the cell through `DBGuid.FromDB`, so the
+garbage cell answers the zero UUID on both sides and stays in the flag list and
+the name search, and a 32-hex compact id in upper case answers its real id,
+because `UUID.TryParse` accepts it.
 
 `mysql_regions_lookup_bound_refuses_the_extra_row` needs no plugin. It writes a
 private copy of the migrated schema, past `regions.results`, and checks the

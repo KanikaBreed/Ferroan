@@ -63,7 +63,9 @@ Null provider keeps one process-wide instance unless its connection string is
 to a name search where the MySQL provider answers an empty list, keeps the
 caller's row and truncates nothing, and its flag lists reach for the process
 instance without the static-instance guard. The MySQL provider binds integers as
-strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, cuts a
+strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, reads a
+`uuid` cell through `DBGuid.FromDB` so a NULL or unparseable one is the nil UUID
+and never refuses the lookup while a malformed `ScopeID` cell does, cuts a
 stored name to 128 UTF-16 code units on the caller's row, never updates
 `regionName`, and answers false when a statement fails. `Store` removes the nine
 reserved keys from the caller's field map. Four bounds report through
