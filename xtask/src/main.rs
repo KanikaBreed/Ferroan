@@ -129,11 +129,12 @@
 //! new SQLite file. `avatar cross` runs the avatar plugins the same way.
 //! `groups cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, and `groups cross postgres` over the version 6 schema on
-//! PostgreSQL. `groups service-generate` and `groups service-verify` run the
-//! pinned `GroupsServicePostHandler` behind a loopback listener and record or
-//! check the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
-//! `fixtures/group-memberships` holds. None of these starts a server or the
-//! live harness.
+//! PostgreSQL. None of these starts a server or the live harness.
+//!
+//! `groups service-generate` and `groups service-verify` run the pinned
+//! `GroupsServicePostHandler` behind a loopback listener and record or check
+//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
+//! `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
