@@ -30,7 +30,7 @@
 //   Source/OpenSim.Framework/TerrainData.cs (ClearLand, DefaultTerrainHeight)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The terrain a region builds when its store has none: `[Terrain]
 //! InitialTerrain`, `pinhead-island` by default (`RegionServerDefaults.ini`).

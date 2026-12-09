@@ -52,7 +52,7 @@
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b, and OpenMetaverse.Types/
 // Matrix4.cs, Quaternion.cs and Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::{
     format_f32, to_original_xml,

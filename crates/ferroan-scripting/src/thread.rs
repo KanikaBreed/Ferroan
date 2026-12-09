@@ -41,7 +41,7 @@
 // (SceneGraph.cs) at the same revision, under the OpenSimulator BSD notice
 // kept in src/stats.rs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The script thread.
 //!

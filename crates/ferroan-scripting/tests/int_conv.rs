@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`

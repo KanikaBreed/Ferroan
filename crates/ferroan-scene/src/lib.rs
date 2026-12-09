@@ -51,7 +51,7 @@
 // LLClientView.SendLayerData and OpenMetaverse.BitPack at
 // KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Read-only region terrain, the prim load, region settings, object XML and
 //! the frame thread. The frame ticks at the shipped `FrameTime`,
