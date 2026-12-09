@@ -3803,6 +3803,77 @@ async fn a_coarse_location_update_leaves_unreliable_with_the_csharp_layout() {
     assert_eq!(state.unacked.len(), 1, "only the kill waits for an ack");
 }
 
+/// `SendAgentAlertMessage` (Q181, `LLClientView.cs` 3232–3243): the feed arm
+/// encodes the alert onto the task outbox behind the kill that is already
+/// there — reliable and not zero-coded, like the chat seat's alert — and the
+/// body carries the receiving viewer's own agent id with the slashed,
+/// NUL-terminated text. The agent id is the frame test's owner: the region
+/// glue stamps the viewer and this arm carries it out.
+#[tokio::test]
+async fn an_agent_alert_leaves_the_task_outbox_reliable_behind_what_is_there() {
+    let source = Arc::new(BlockFeed::default());
+    let agent = Uuid::from_u128(0x6180);
+    {
+        let mut packets = source.packets.lock().unwrap();
+        for kill in crate::kill_packets(&[77]) {
+            packets.push(crate::AvatarPacket::Kill(kill));
+        }
+        packets.push(crate::AvatarPacket::AgentAlert(crate::agent_alert(
+            agent,
+            "Object was too complex to be made physical: (4 of 3 convex hulls)",
+            false,
+        )));
+    }
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            updates: Some(crate::EntityFeed {
+                updates: source,
+                wake: Arc::new(Notify::new()),
+            }),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..20 {
+        state.maintain(&io).await.unwrap();
+        if io.sent.lock().unwrap().len() == 2 {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+    }
+    let sent = io.sent.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        parse_packet(&sent[0]).unwrap().id,
+        ferroan_protocol::msgs::KillObject::ID,
+        "the alert queues behind what is already on the task outbox"
+    );
+    let packet = parse_packet(&sent[1]).unwrap();
+    assert_eq!(packet.id, ferroan_protocol::msgs::AgentAlertMessage::ID);
+    assert!(packet.reliable(), "the arm does not clear the reliable flag");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "`SendAgentAlertMessage` is not zero-coded"
+    );
+    let alert = packet
+        .decode::<ferroan_protocol::msgs::AgentAlertMessage>()
+        .unwrap();
+    assert_eq!(alert.agent_data.agent_id, agent);
+    assert!(!alert.alert_data.modal);
+    assert_eq!(
+        ferroan_protocol::field_str(&alert.alert_data.message),
+        "/Object was too complex to be made physical: (4 of 3 convex hulls)"
+    );
+    assert_eq!(
+        alert.alert_data.message.last(),
+        Some(&0),
+        "the field is NUL-terminated"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_circuit_sends_the_captured_full_before_terse_and_resends_the_same_body() {
     use ferroan_protocol::msgs::{ImprovedTerseObjectUpdate, ObjectUpdate};
