@@ -25,6 +25,8 @@ use crate::session::Agent;
 
 /// Walk forward, from libopenmetaverse `AgentManager.ControlFlags`.
 pub const CONTROL_AT_POS: u32 = 1;
+/// Walk back, the same source's `AGENT_CONTROL_AT_NEG`.
+pub const CONTROL_AT_NEG: u32 = 2;
 /// Say, as opposed to whisper (0) or shout (2).
 pub const CHAT_SAY: u8 = 1;
 /// A boxed prim.
