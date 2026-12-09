@@ -290,6 +290,16 @@ enum Job {
         count: u32,
         reply: Sender<Result<Vec<crate::LandingHit>, Refusal>>,
     },
+    /// One rez placement ray, answered by the crate's rez cast (Q155): the
+    /// start, the direction and the length `GetNewRezLocation` casts, and the
+    /// hit count its `physcount` asks for.
+    RezRay {
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+        reply: Sender<Result<Vec<crate::RezHit>, Refusal>>,
+    },
     CreateBody {
         placed: Option<crate::body_flags::PlacedBody>,
         reply: Sender<Result<BodyReply, Refusal>>,
@@ -647,6 +657,33 @@ impl Physics {
         count: u32,
     ) -> Result<Vec<crate::LandingHit>, Refusal> {
         self.share.arrival_ray(origin, length, count)
+    }
+
+    /// The rez placement ray (P3.16b): `Scene.GetNewRezLocation`'s
+    /// `RayCastFiltered` (`Scene.cs` 2488–2493) through
+    /// `JoltScene.RaycastWorld`'s five-argument entry (`JoltScene.cs`
+    /// 2283–2284) and `CastAll` (2415–2448). The caller supplies the start,
+    /// the unit direction and the length `GetNewRezLocation` computes
+    /// (`Scene.cs` 2528–2533, one metre past the segment), `count` is its
+    /// `physcount` (`REZ_HIT_COUNT` in production), clamped to
+    /// `[Jolt] RayCastMaxHits`, and the filter is
+    /// `ToQueryFilter(BackFaceCull | land | physical | nonphysical
+    /// | LSLPhantom)` (`REZ_FILTER_BITS`), which includes the terrain layer.
+    ///
+    /// The request goes on the P3.3 queue and is answered on the physics
+    /// thread, as the C# cast takes `_simLock`. A cast the simulator's ray
+    /// budget refuses or cuts short, and a worker with no region scene,
+    /// answer no hits, as the five-argument entry gives those callers no
+    /// hits. What the hits become is the caller's: `GetNewRezLocation`'s
+    /// selection lives in `crates/ferroan-scene/src/rez.rs`.
+    pub fn rez_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::RezHit>, Refusal> {
+        self.share.rez_ray(origin, direction, length, count)
     }
 
     /// Body create with no descriptor. Nothing is stored.
@@ -1382,6 +1419,22 @@ impl Share {
         })
     }
 
+    fn rez_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        count: u32,
+    ) -> Result<Vec<crate::RezHit>, Refusal> {
+        self.call(|reply| Job::RezRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        })
+    }
+
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
         if create {
             self.call(|reply| Job::CreateBody {
@@ -1608,6 +1661,28 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             let hits = crate::landing_ray::landing_cast(
                 engine.scene.as_mut(),
                 origin,
+                length,
+                count,
+                engine.ray_limits,
+            );
+            let _ = reply.send(Ok(hits));
+        }
+        Job::RezRay {
+            origin,
+            direction,
+            length,
+            count,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            // The same two answers as the arrival ray: the gone region scene
+            // and a cast the budget refuses or cuts short both answer no
+            // hits, as the five-argument entry gives them (`JoltScene.cs`
+            // 2283–2284, `RayCasts.cs` 320–330).
+            let hits = crate::rez_ray::rez_cast(
+                engine.scene.as_mut(),
+                origin,
+                direction,
                 length,
                 count,
                 engine.ray_limits,
