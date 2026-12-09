@@ -95,6 +95,7 @@ pub fn spawn(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     frame: Arc<TerrainFrame>,
     mut inbox: tokio::sync::mpsc::Receiver<RezObjectRequest>,
@@ -121,6 +122,7 @@ async fn run(
 }
 
 /// One admitted `RezObject`, in the pin's order.
+#[allow(clippy::too_many_arguments)]
 async fn rez_job(
     request: RezObjectRequest,
     frame: &TerrainFrame,
@@ -514,7 +516,7 @@ mod tests {
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner());
                     services.record("/xinventory", &body);
-                    let reply = if body.contains("METHOD=GETITEM") {
+                    if body.contains("METHOD=GETITEM") {
                         match mode {
                             ItemMode::Fails => {
                                 (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new())
@@ -524,8 +526,7 @@ mod tests {
                         }
                     } else {
                         (axum::http::StatusCode::OK, result_reply(true))
-                    };
-                    reply
+                    }
                 }
             })
         };
