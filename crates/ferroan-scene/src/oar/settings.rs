@@ -53,11 +53,15 @@
 //! and `ReadEndElement` consumes whatever it finds there without checking the
 //! name, which turns an unknown paired element into a parse failure inside
 //! `General`, `GroundTextures` or `Terrain`, and into a truncated member past
-//! them. The three optional sections fire from one visible node: whitespace
-//! text and comments are skipped, a CDATA section, text, an end element or
-//! any other element stops all three checks, and after a section fires the
-//! next check starts over — so `<Estate>` before `<Environment>` never runs
-//! the Environment section. `Close` fails only when the stream ended with
+//! them. The three optional sections are three sequential `IsStartElement`
+//! checks — Telehub, Environment, Estate: each skips whitespace text, stops
+//! at the first visible node and leaves it there even when the check does not
+//! match, and only the check whose name matches the node fires; a CDATA
+//! section, text, an end element or any other element stops all three. The
+//! checks run once each, in order, so a section that appears after a
+//! later-checked one is never parsed: `<Estate>` before `<Environment>`
+//! leaves the Environment element unread, and so does `<Environment/>`
+//! before `<Telehub>`. `Close` fails only when the stream ended with
 //! elements open; trailing content after the root, including a second root,
 //! is never read. Member bytes go through `Encoding.ASCII`, so every byte at
 //! or above 0x80 — a `∞` symbol from the writer's UTF-8, a UTF-16 file —
@@ -705,49 +709,64 @@ impl Cursor {
         self.read_end(ended)
     }
 
-    /// The three optional sections. One visible node decides all three
-    /// checks: whitespace text is skipped past it, a CDATA section, text, an
-    /// end element or any other element stops them, and the member succeeds
-    /// with whatever parsed. A self-closing section is skipped; otherwise
-    /// its loop runs to its end element. After a section fires, the next
-    /// check starts over. `Close` itself needs no step: it fails only at the
-    /// end of the stream with elements open, which the reads above already
-    /// turned into errors.
+    /// The three optional sections, as the serializer's three sequential
+    /// `IsStartElement` checks. Each check sees the first visible node and
+    /// leaves the reader there even on a mismatch, so at most the section
+    /// whose name matches the node fires; the checks run once each, in order,
+    /// and a section that appears after a later-checked one is never parsed.
+    /// A self-closing match is skipped by a single read and the next check
+    /// sees the node after it; otherwise the section's loop runs to its end
+    /// element. `Close` itself needs no step: it fails only at the end of the
+    /// stream with elements open, which the reads above already turned into
+    /// errors.
     fn optional_sections(
         &mut self,
         settings: &mut RegionSettings,
         environment: &mut Option<ViewerEnvironment>,
         estate: &mut Option<StoredEstate>,
     ) -> Result<(), String> {
-        loop {
-            while matches!(&self.current, Some(Event::Text(text)) if text.trim().is_empty()) {
+        self.skip_whitespace_text()?;
+        if self.at_start_element("Telehub") {
+            if self.current_is_empty_element() {
                 self.read()?;
-            }
-            match self.current.take() {
-                Some(Event::Start(element)) if element.name == "Telehub" => {
-                    if element.empty {
-                        self.read()?;
-                    } else {
-                        self.telehub_section(settings)?;
-                    }
-                }
-                Some(Event::Start(element)) if element.name == "Environment" => {
-                    if element.empty {
-                        self.read()?;
-                    } else {
-                        self.environment_section(environment)?;
-                    }
-                }
-                Some(Event::Start(element)) if element.name == "Estate" => {
-                    if element.empty {
-                        self.read()?;
-                    } else {
-                        self.estate_section(estate)?;
-                    }
-                }
-                _ => return Ok(()),
+            } else {
+                self.telehub_section(settings)?;
             }
         }
+        self.skip_whitespace_text()?;
+        if self.at_start_element("Environment") {
+            if self.current_is_empty_element() {
+                self.read()?;
+            } else {
+                self.environment_section(environment)?;
+            }
+        }
+        self.skip_whitespace_text()?;
+        if self.at_start_element("Estate") {
+            if self.current_is_empty_element() {
+                self.read()?;
+            } else {
+                self.estate_section(estate)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `IsStartElement`'s scan: whitespace text is skipped past; the first
+    /// visible node stays current, matched or not.
+    fn skip_whitespace_text(&mut self) -> Result<(), String> {
+        while matches!(&self.current, Some(Event::Text(text)) if text.trim().is_empty()) {
+            self.read()?;
+        }
+        Ok(())
+    }
+
+    fn at_start_element(&self, name: &str) -> bool {
+        matches!(&self.current, Some(Event::Start(element)) if element.name == name)
+    }
+
+    fn current_is_empty_element(&self) -> bool {
+        matches!(&self.current, Some(Event::Start(element)) if element.empty)
     }
 
     fn telehub_section(&mut self, settings: &mut RegionSettings) -> Result<(), String> {
@@ -1373,7 +1392,7 @@ mod tests {
     #[test]
     fn estate_before_environment_never_runs_the_environment() {
         let body = member(&format!(
-            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Environment>\n    <data>abc</data>\n  </Environment>\n",
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Environment>\n    <data>&lt;? llsd/notation ?&gt;'day_length':i14400</data>\n  </Environment>\n",
             general(""),
             ground(""),
             terrain("")
@@ -1381,7 +1400,36 @@ mod tests {
         let mut holder = Some(test_estate());
         let parsed = parse_member(&body, &mut holder).unwrap();
         assert!(holder.as_ref().unwrap().allow_direct_teleport);
+        // The Environment check already ran at the Estate element: the data
+        // is never parsed, so the environment stays null and the row removed.
         assert!(parsed.environment.is_none());
+    }
+
+    #[test]
+    fn a_section_after_a_later_checked_section_is_never_parsed() {
+        // Estate before Telehub: the Telehub check already ran at the Estate
+        // element, so the Telehub element is never read. Close succeeds on
+        // the visible node and the load keeps the defaults.
+        let body = member(&format!(
+            "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let mut holder = Some(test_estate());
+        let parsed = parse_member(&body, &mut holder).unwrap();
+        assert!(holder.unwrap().allow_direct_teleport);
+        assert!(parsed.settings.telehub_object.is_nil());
+        // A self-closing Environment skip does not reopen the Telehub check.
+        let body = member(&format!(
+            "{}{}{}  <Environment/>\n  <Telehub>\n    <TelehubObject>abcdef01-2345-6789-abcd-ef0123456789</TelehubObject>\n  </Telehub>\n",
+            general(""),
+            ground(""),
+            terrain("")
+        ));
+        let parsed = no_estate(&body).unwrap();
+        assert!(parsed.environment.is_none());
+        assert!(parsed.settings.telehub_object.is_nil());
     }
 
     #[test]
@@ -1407,9 +1455,10 @@ mod tests {
 
     #[test]
     fn an_unclosed_root_fails_the_close_check() {
-        // Close validates only at the end of the stream: with the root open
-        // the reader is on a node or at the EOF with elements open, and the
-        // EOF case throws.
+        // Close validates only at the end of the stream. A whitespace skip
+        // inside a check reads to the EOF and the unclosed root throws there;
+        // a member that stopped on the text after the last section fired
+        // never reads that far, and Close succeeds on the stopped reader.
         let closed_tail = member(&format!("{}{}{}", general(""), ground(""), terrain("")));
         assert!(no_estate(&closed_tail).is_ok());
         let unclosed: Vec<u8> = closed_tail
@@ -1419,7 +1468,9 @@ mod tests {
             .collect();
         let error = no_estate(&unclosed).unwrap_err();
         assert!(error.contains("not closed"), "{error}");
-        // The same after an optional section fired.
+        // An optional section fired last: the reader stopped on the text
+        // after `</Estate>`, which is not the end of the stream. Truncating
+        // that text away reaches the EOF instead and throws.
         let with_section = member(&format!(
             "{}{}{}  <Estate>\n    <AllowDirectTeleport>true</AllowDirectTeleport>\n  </Estate>\n",
             general(""),
@@ -1431,7 +1482,9 @@ mod tests {
             .copied()
             .take(with_section.len() - "</RegionSettings>".len())
             .collect();
-        let error = no_estate(&cut).unwrap_err();
+        assert!(no_estate(&cut).is_ok());
+        let no_tail: Vec<u8> = cut.iter().copied().take(cut.len() - 1).collect();
+        let error = no_estate(&no_tail).unwrap_err();
         assert!(error.contains("not closed"), "{error}");
     }
 
