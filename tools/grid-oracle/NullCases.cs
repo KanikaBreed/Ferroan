@@ -189,6 +189,17 @@ static class NullCases
         Call(1, "online-regions-without-cell", Scope("RegionOnline"),
             () => shared.GetOnlineRegions(UUID.Zero).Select(Row).ToArray());
 
+        // The free-slot half of the Dictionary order: delete a middle row and
+        // store another, and the enumeration answers the new row in the slot
+        // the removal freed, not at the end, which an appending map cannot
+        // answer. A name search reads no flags cell, so the row without one is
+        // in the list, and "%" matches every name.
+        var deltaRow = New(Id(14), "Delta", 8000, 5000, 256, 256, UUID.Zero,
+            ("Token", "token-delta"), ("flags", "0"));
+        Call(1, "delete-middle", new { id = beta.ToString() }, () => shared.Delete(beta));
+        Call(1, "store-after-delete", Row(deltaRow), () => shared.Store(deltaRow));
+        Call(1, "get-name-after-reuse", Pattern("%"), () => Names(shared, "%"));
+
         string json = JsonSerializer.Serialize(new { revision, steps },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
         string path = Path.Combine(directory, "null.json");

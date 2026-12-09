@@ -39,8 +39,8 @@ async fn three_null_providers_match_the_pin10_sequence() {
     let steps = fixture["steps"].as_array().unwrap();
     assert_eq!(
         steps.len(),
-        43,
-        "docs/found/Q29a.md reports 43 recorded steps"
+        46,
+        "docs/found/Q29a.md reports 46 recorded steps"
     );
     let instances: BTreeSet<u64> = steps
         .iter()
@@ -71,12 +71,15 @@ async fn three_null_providers_match_the_pin10_sequence() {
         "get-name-folded",
         "get-name-percent",
         "get-name-escaped",
+        "get-name-after-reuse",
         "get-at-inside",
         "get-at-outside",
         "get-range-hit",
         "get-range-miss",
         "delete-hit",
         "delete-miss",
+        "delete-middle",
+        "store-after-delete",
         "default-regions",
         "online-regions",
         "online-regions-without-cell",
@@ -133,7 +136,8 @@ async fn replay(
     let many =
         |result: Result<Vec<Arc<RegionData>>, RegionStoreError>| recorded(result, rows_value);
     match op {
-        "store" | "store-long" | "store-percent" | "store-scoped" | "store-noflags" => {
+        "store" | "store-long" | "store-percent" | "store-scoped" | "store-noflags"
+        | "store-after-delete" => {
             let built = build_row(input);
             held[instance] = Some(Arc::clone(&built));
             outcome(store.store(built).await)
@@ -171,8 +175,15 @@ async fn replay(
                 )
                 .await,
         ),
-        "get-name-exact" | "get-name-folded" | "get-name-contains" | "get-name-prefix"
-        | "get-name-suffix" | "get-name-percent" | "get-name-escaped" | "get-name-miss"
+        "get-name-exact"
+        | "get-name-folded"
+        | "get-name-contains"
+        | "get-name-prefix"
+        | "get-name-suffix"
+        | "get-name-percent"
+        | "get-name-escaped"
+        | "get-name-after-reuse"
+        | "get-name-miss"
         | "get-name-scoped" => {
             // Null answers null where nothing matched, so the difference from
             // an empty list is kept.
@@ -184,7 +195,7 @@ async fn replay(
         "get-specific-folded" | "get-specific-miss" => {
             one(store.get_specific(&text(input, "name"), scope(input)).await)
         }
-        "delete-miss" | "delete-hit" => outcome(store.delete(id(input)).await),
+        "delete-miss" | "delete-hit" | "delete-middle" => outcome(store.delete(id(input)).await),
         "online-regions-without-cell" => {
             // The one place the port and the recording disagree. NullRegionData.cs
             // 297 reads `r.Data["flags"]` with no guard, so one row without the

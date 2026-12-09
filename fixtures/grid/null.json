@@ -893,6 +893,105 @@
       "result": {
         "error": "KeyNotFoundException"
       }
+    },
+    {
+      "instance": 1,
+      "op": "delete-middle",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-000000000002"
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "store-after-delete",
+      "input": {
+        "id": "bbbbbbbb-bbbb-4000-8000-00000000000e",
+        "scope": "00000000-0000-0000-0000-000000000000",
+        "name": "Delta",
+        "x": 8000,
+        "y": 5000,
+        "sizeX": 256,
+        "sizeY": 256,
+        "coordX": 31,
+        "coordY": 19,
+        "data": {
+          "Token": "token-delta",
+          "flags": "0"
+        }
+      },
+      "result": true
+    },
+    {
+      "instance": 1,
+      "op": "get-name-after-reuse",
+      "input": {
+        "pattern": "%",
+        "scope": "00000000-0000-0000-0000-000000000000"
+      },
+      "result": [
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000001",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha Region",
+          "x": 4200,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 16,
+          "coordY": 16,
+          "data": {
+            "Token": "token-alpha",
+            "flags": "5",
+            "serverIP": "10.0.0.1",
+            "serverPort": "8002"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-00000000000e",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Delta",
+          "x": 8000,
+          "y": 5000,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 19,
+          "data": {
+            "Token": "token-delta",
+            "flags": "0"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-000000000006",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "Alpha%Zone",
+          "x": 8000,
+          "y": 4200,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 16,
+          "data": {
+            "Token": "token-pct",
+            "flags": "1536"
+          }
+        },
+        {
+          "id": "bbbbbbbb-bbbb-4000-8000-00000000000d",
+          "scope": "00000000-0000-0000-0000-000000000000",
+          "name": "No Flags",
+          "x": 8000,
+          "y": 4600,
+          "sizeX": 256,
+          "sizeY": 256,
+          "coordX": 31,
+          "coordY": 17,
+          "data": {
+            "Token": "token-noflags"
+          }
+        }
+      ]
     }
   ]
 }
