@@ -34,8 +34,9 @@
 //!
 //! The field order of `XInventoryFolder` and `XInventoryItem` is the order the
 //! pinned reflection walks, and it is not the order the tables declare their
-//! columns: `avatarID` follows `parentFolderID` in the class and precedes it in
-//! the table. Both stores name their columns, so neither order is observable.
+//! columns: `avatarID` precedes `parentFolderID` in the class
+//! (`IXInventoryData.cs` 65-67) and follows it in the table. Both stores name
+//! their columns, so neither order is observable.
 //! `XInventoryItem.experienceID` is the column `XInventoryStore` version 3 adds.
 
 use uuid::Uuid;
