@@ -14,6 +14,14 @@
 //! because `cargo test <filter>` exits 0 when no test matches and a skip would
 //! let the task report SUCCESS without comparing a row. Every literal below is
 //! the pin's, probed through `tools/groups-oracle` at Pin10 `7dbaf74dd6`.
+//!
+//! The round trip and the cross-read empty the eight `os_groups_*` tables of
+//! whatever database `FERROAN_MYSQL_URL` names before they write, as the avatar,
+//! griduser and xasset MySQL tests do, so the database must be one the run owns:
+//! CI's is its own `mysql:8.4` service and `cargo xtask groups cross mysql`
+//! starts and removes its own container. The two serialise on `MYSQL`, which
+//! `cargo test`'s parallel threads would otherwise let empty those tables at
+//! once when all four variables are set.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +37,11 @@ use super::model::{
 };
 use super::mysql::MysqlGroupsStore;
 use super::store::StoreError;
+
+/// The MySQL tests that write serialise on this, as the avatar and griduser
+/// tests do: each empties the eight `os_groups_*` tables first, and `cargo test`
+/// runs its tests in parallel threads by default.
+static MYSQL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const G1: &str = "00000000-0000-4000-8000-000000000001";
 const G2: &str = "00000000-0000-4000-8000-000000000002";
@@ -250,6 +263,7 @@ async fn mysql_groups_store_round_trip() {
     let Some(store) = open_mysql().await else {
         return;
     };
+    let _mysql = MYSQL.lock().await;
     store.wipe().await.expect("wipe");
 
     assert!(
@@ -708,6 +722,7 @@ async fn mysql_groups_plugins_cross_read() {
         return;
     };
 
+    let _mysql = MYSQL.lock().await;
     store.wipe().await.expect("wipe");
     let base = write_base(&store).await;
 
