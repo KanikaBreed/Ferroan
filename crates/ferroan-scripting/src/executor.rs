@@ -1975,6 +1975,32 @@ fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
+// SAFETY: the shim's C side of the same observation for the hash family
+// (P4.F1.9's review fix): `ferroan_hash_scopes_in_flight` in `executor.cpp`
+// counts the std::string scopes the hash entries hold, and a scope a VM
+// refusal's longjmp skips leaves the count above its baseline.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_hash_scopes_in_flight() -> u64;
+}
+
+/// Test-only: the hash family's string scopes alive right now. Other
+/// tests' script threads can be mid-entry when this is read, so the leak
+/// test compares the count over many refused pushes, where one skipped
+/// guard per push outweighs any transient scope.
+///
+/// # Safety
+/// The declaration matches the shim's `extern "C"` definition in
+/// `executor.cpp`, which the build always compiles; the call reads one
+/// process-global atomic the shim updates on its script thread and touches
+/// nothing else.
+#[cfg(test)]
+fn hash_scopes_in_flight() -> u64 {
+    // SAFETY: as documented above — one atomic read against a matching
+    // `extern "C"` definition, no pointer crosses the boundary.
+    unsafe { ferroan_hash_scopes_in_flight() }
+}
+
 /// One pure function call. `func` is a [`PURE_*`] id; the argument block
 /// and the out pointers follow the contract in `executor.cpp`.
 ///
@@ -2947,6 +2973,66 @@ seen = 1
         assert!(
             delta < 8,
             "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The hash family's refused push holds no string (P4.F1.9's review
+    /// fix): a std::string alive at a push the VM refuses is skipped by the
+    /// VM's longjmp and its copy leaks — the review's finding, whose scenario
+    /// is a script at its memory limit calling `llMD5String(s, 0)`. The
+    /// entries compute the hex into a stack buffer and end every string
+    /// scope before they push (`digest_hex`'s comment in `executor.cpp`), so
+    /// the longjmp finds nothing C++-owned alive. The script fills its heap
+    /// with a string that leaves the hex push over the limit, then calls
+    /// ll.MD5String: the run dies with the engine's memory error, the says
+    /// before it are kept, and the shim's scope count returns to its
+    /// baseline — one string alive across the refused push leaves its guard
+    /// behind, and the count would move by the number of pushes. N is the
+    /// middle of the window a scan found for this source: 128437 and below
+    /// the whole run succeeds, 128486 and above `string.rep` itself is
+    /// refused, and between them (the scan's 128438 to 128485) the MD5 hex
+    /// push is the refusal — the scan ran twice, once with the push moved
+    /// back inside its scope, and the count moved by one per run in exactly
+    /// that window, which is also the mutation that proves this test. The
+    /// say between `string.rep` and the hash call is the window detector:
+    /// the refusal point is not otherwise observable — a run refused at
+    /// `string.rep` faults with the same engine error and holds no string
+    /// either — so without it a platform whose accounting moves the window
+    /// would pass this test with the leak restored and the scope order
+    /// untested. The missing say fails the test instead.
+    #[test]
+    fn a_refused_hash_push_holds_no_string() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local big = string.rep(\"a\", 128461)\n\
+                       ll.Say(7, \"mid\")\n\
+                       local out = ll.MD5String(big, 0)\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = hash_scopes_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(
+                run.says.len(),
+                2,
+                "the say before the hash call is kept; the refusal reached it only when \
+                 `string.rep` succeeded — a missing \"mid\" means the refusal window moved \
+                 and this run proves nothing about the scope order"
+            );
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"mid");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = hash_scopes_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused hash pushes held strings: {before} in flight, {after} after {pushes} pushes"
         );
     }
 

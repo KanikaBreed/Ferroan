@@ -32,6 +32,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2454,34 +2455,37 @@ void hex_lower(const uint8_t *data, size_t len, char *out) {
 }
 
 // RFC 4648 base64 with padding — `Convert.ToBase64String` (LSLSystemAPI.cs
-// 16021).
-std::string base64_encode(const uint8_t *data, size_t len) {
+// 16021) — into the caller's fixed buffer, and the length written back. The
+// only caller HMACs a digest, at most SHA-512's 64 bytes, which encode to 88
+// characters; a std::string here would be heap-owning at the push the entry
+// makes, and the VM can refuse that push through its own longjmp (see
+// digest_hex).
+size_t base64_into(const uint8_t *data, size_t len, char *out) {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((len + 2) / 3) * 4);
+    size_t n = 0;
     size_t i = 0;
     for (; i + 3 <= len; i += 3) {
         uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8) | (uint32_t)data[i + 2];
-        out.push_back(alphabet[(v >> 18) & 63]);
-        out.push_back(alphabet[(v >> 12) & 63]);
-        out.push_back(alphabet[(v >> 6) & 63]);
-        out.push_back(alphabet[v & 63]);
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = alphabet[(v >> 6) & 63];
+        out[n++] = alphabet[v & 63];
     }
     size_t rest = len - i;
     if (rest == 1) {
         uint32_t v = (uint32_t)data[i] << 16;
-        out.push_back(alphabet[(v >> 18) & 63]);
-        out.push_back(alphabet[(v >> 12) & 63]);
-        out.push_back('=');
-        out.push_back('=');
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = '=';
+        out[n++] = '=';
     } else if (rest == 2) {
         uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8);
-        out.push_back(alphabet[(v >> 18) & 63]);
-        out.push_back(alphabet[(v >> 12) & 63]);
-        out.push_back(alphabet[(v >> 6) & 63]);
-        out.push_back('=');
+        out[n++] = alphabet[(v >> 18) & 63];
+        out[n++] = alphabet[(v >> 12) & 63];
+        out[n++] = alphabet[(v >> 6) & 63];
+        out[n++] = '=';
     }
-    return out;
+    return n;
 }
 
 // The UTF-16 code units `llHash` walks: the units a .NET string holds for
@@ -2680,28 +2684,45 @@ void host_shout(lua_State *L, const std::string &detail) {
     }
 }
 
-// The pin matches the algorithm with `(algorithm ?? "").ToLowerInvariant()`
-// (LSLSystemAPI.cs 15949 and 16000). A sweep of every code point on the
-// pin's runtime (.NET 10) found exactly one whose ToLowerInvariant result
-// is pure ASCII: U+212A (KELVIN SIGN) to "k", and 'k' is in none of md5,
-// sha1, sha256, sha384, sha512 or md5_sha1. The candidates a review raised
-// are fixed points there: U+0130 keeps its own case — the "i" plus a
-// combining dot is SpecialCasing, which the invariant table does not apply
-// — and U+2145 (DOUBLE-STRUCK ITALIC CAPITAL D) has no simple lowercase
-// mapping in the Unicode data either, so a name carrying it never matches
-// and the pin shouts the unsupported-algorithm line, which
-// fixtures/script-oracle/hash.txt records (compute_struck_d). ASCII-only
-// lowercasing therefore answers the same names as the invariant one on
-// every input. The shout carries the algorithm as written, the way the
-// pin's concatenation does.
-std::string ascii_lower(const char *text, size_t len) {
-    std::string out(text, len);
-    for (char &c : out) {
+// Whether the algorithm argument `text` (len bytes) is `name` under the
+// pin's matching, `(algorithm ?? "").ToLowerInvariant()` against the six
+// names (LSLSystemAPI.cs 15949 and 16000), folded to ASCII lowercase on
+// both sides — compared without materialising either copy. The review's fix
+// asks for it: a lowercased std::string alive across the entry's push is
+// skipped by the VM's longjmp when the script is at its memory limit, and
+// the copy leaks (digest_hex's comment). The shout still carries the
+// algorithm as written, the way the pin's concatenation does.
+//
+// ASCII-only folding answers the same names as the invariant one on every
+// input: a sweep of every code point on the pin's runtime (.NET 10) found
+// exactly one whose ToLowerInvariant result is pure ASCII, U+212A (KELVIN
+// SIGN) to "k", and 'k' is in none of md5, sha1, sha256, sha384, sha512 or
+// md5_sha1. The candidates a review raised are fixed points there: U+0130
+// keeps its own case — the "i" plus a combining dot is SpecialCasing, which
+// the invariant table does not apply — and U+2145 (DOUBLE-STRUCK ITALIC
+// CAPITAL D) has no simple lowercase mapping in the Unicode data either, so
+// a name carrying it never matches and the pin shouts the
+// unsupported-algorithm line, which fixtures/script-oracle/hash.txt records
+// (compute_struck_d). A name carrying a NUL keeps a length the six names
+// never have, so it too matches nothing, as the pin's string equality does.
+bool algo_is(const char *text, size_t len, const char *name) {
+    size_t n = 0;
+    while (name[n] != '\0') {
+        ++n;
+    }
+    if (len != n) {
+        return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        char c = text[i];
         if (c >= 'A' && c <= 'Z') {
             c = static_cast<char>(c - 'A' + 'a');
         }
+        if (c != name[i]) {
+            return false;
+        }
     }
-    return out;
+    return true;
 }
 
 // `src + ":" + nonce.ToString()` — the input both nonce forms hash
@@ -2714,14 +2735,45 @@ std::string with_nonce(const char *src, size_t src_len, int32_t nonce) {
     return input;
 }
 
-// The hex push the string digests share, the way the engine's own string
-// builtins push (lll.cpp 819).
-void push_hex_digest(lua_State *L, Digest algo, const char *data, size_t len) {
+// The digest computation the string entries share, into the caller's fixed
+// buffer: the longest hex is SHA-512's 128 characters, and hex_lower writes
+// the NUL after them. The computation is kept apart from the push on
+// purpose. The VM refuses a push past the script's memory limit through its
+// own longjmp — `findstring` (lstring.cpp) refuses a script at its limit
+// with LUA_ERRMEM even for a string the interning table already holds, the
+// refusal pure_invoke guards against — and a longjmp past a frame never
+// runs the destructors of the std::strings that frame holds: the copy
+// leaks, which C++ also calls undefined. Every entry therefore ends its
+// string scopes before it pushes, and the hex travels on stack buffers.
+size_t digest_hex(Digest algo, const char *data, size_t len, char *hex) {
     uint8_t out[64];
     digest(algo, reinterpret_cast<const uint8_t *>(data), len, out);
-    char hex[2 * 64 + 1];
-    hex_lower(out, digest_bytes(algo), hex);
-    lua_pushlstring(L, hex, 2 * digest_bytes(algo));
+    size_t bytes = digest_bytes(algo);
+    hex_lower(out, bytes, hex);
+    return 2 * bytes;
+}
+
+// The refused-push leak, made observable. A std::string alive at a push the
+// VM refuses is skipped by the VM's longjmp and its copy leaks; the entries
+// end every string scope before they push, and each such scope carries this
+// guard. A guard a longjmp skips leaves the count above its baseline, which
+// the refused-push test in executor.rs reads, the way the pure family's
+// block count reads. The guard itself holds no heap. The counter is
+// process-global: the test compares it over many refused pushes, where one
+// skipped guard per push outweighs any transient scope of another test's
+// script.
+std::atomic<uint64_t> g_hash_string_scopes{0};
+
+class HashStringScope {
+public:
+    HashStringScope() { g_hash_string_scopes.fetch_add(1, std::memory_order_relaxed); }
+    HashStringScope(const HashStringScope &) = delete;
+    HashStringScope &operator=(const HashStringScope &) = delete;
+    ~HashStringScope() { g_hash_string_scopes.fetch_sub(1, std::memory_order_relaxed); }
+};
+
+extern "C" uint64_t ferroan_hash_scopes_in_flight(void) {
+    return g_hash_string_scopes.load(std::memory_order_relaxed);
 }
 
 // ── The entries ──
@@ -2737,8 +2789,18 @@ int ll_md5_string(lua_State *L) {
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     int32_t nonce = static_cast<int32_t>(luaL_checkinteger(L, 2));
-    std::string input = with_nonce(src, src_len, nonce);
-    push_hex_digest(L, Digest::Md5, input.data(), input.size());
+    char hex[2 * 64 + 1];
+    size_t hex_len = 0;
+    {
+        // The nonce copy ends its scope before the push: a script at its
+        // memory limit gets the push refused through the VM's longjmp, and
+        // the copy must not be alive to be skipped and leak (the review's
+        // finding; HashStringScope makes the property observable).
+        HashStringScope scope;
+        std::string input = with_nonce(src, src_len, nonce);
+        hex_len = digest_hex(Digest::Md5, input.data(), input.size(), hex);
+    }
+    lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
@@ -2746,7 +2808,9 @@ int ll_sha1_string(lua_State *L) {
     // LSLSystemAPI.cs 15931-15935: SHA-1 of the UTF-8 of `src ?? ""`.
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
-    push_hex_digest(L, Digest::Sha1, src, src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = digest_hex(Digest::Sha1, src, src_len, hex);
+    lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
@@ -2760,13 +2824,20 @@ int ll_sha256_string(lua_State *L) {
     // this entry through ll.SHA256String and is the one-argument hex.
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = 0;
     if (lua_gettop(L) >= 2) {
         int32_t nonce = static_cast<int32_t>(luaL_checkinteger(L, 2));
-        std::string input = with_nonce(src, src_len, nonce);
-        push_hex_digest(L, Digest::Sha256, input.data(), input.size());
-        return 1;
+        {
+            // The nonce copy ends its scope before the push, as ll_md5_string's.
+            HashStringScope scope;
+            std::string input = with_nonce(src, src_len, nonce);
+            hex_len = digest_hex(Digest::Sha256, input.data(), input.size(), hex);
+        }
+    } else {
+        hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
     }
-    push_hex_digest(L, Digest::Sha256, src, src_len);
+    lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
@@ -2776,7 +2847,9 @@ int ll_sha256_plain(lua_State *L) {
     // own entry because the imported name differs from SHA256String's.
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
-    push_hex_digest(L, Digest::Sha256, src, src_len);
+    char hex[2 * 64 + 1];
+    size_t hex_len = digest_hex(Digest::Sha256, src, src_len, hex);
+    lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
@@ -2791,35 +2864,40 @@ int ll_compute_hash(lua_State *L) {
     const char *src = luaL_checklstring(L, 1, &src_len);
     size_t algo_len = 0;
     const char *algo = luaL_checklstring(L, 2, &algo_len);
-    std::string name = ascii_lower(algo, algo_len);
+    // The name comparison materialises no copy (algo_is): the shout's
+    // temporary is destroyed at its own statement's end, so nothing
+    // heap-owning is alive at either push below.
     Digest algo_digest = Digest::Md5;
     bool md5_sha1 = false;
-    if (name == "md5") {
+    if (algo_is(algo, algo_len, "md5")) {
         algo_digest = Digest::Md5;
-    } else if (name == "sha1") {
+    } else if (algo_is(algo, algo_len, "sha1")) {
         algo_digest = Digest::Sha1;
-    } else if (name == "sha256") {
+    } else if (algo_is(algo, algo_len, "sha256")) {
         algo_digest = Digest::Sha256;
-    } else if (name == "sha384") {
+    } else if (algo_is(algo, algo_len, "sha384")) {
         algo_digest = Digest::Sha384;
-    } else if (name == "sha512") {
+    } else if (algo_is(algo, algo_len, "sha512")) {
         algo_digest = Digest::Sha512;
-    } else if (name == "md5_sha1") {
+    } else if (algo_is(algo, algo_len, "md5_sha1")) {
         md5_sha1 = true;
     } else {
         host_shout(L, "llComputeHash: unsupported algorithm '" + std::string(algo, algo_len) + "'");
         lua_pushlstring(L, "", 0);
         return 1;
     }
+    char hex[2 * 64 + 1];
+    size_t hex_len;
     if (md5_sha1) {
         uint8_t md5[16];
         digest(Digest::Md5, reinterpret_cast<const uint8_t *>(src), src_len, md5);
         char md5_hex[33];
         hex_lower(md5, 16, md5_hex);
-        push_hex_digest(L, Digest::Sha1, md5_hex, 32);
-        return 1;
+        hex_len = digest_hex(Digest::Sha1, md5_hex, 32, hex);
+    } else {
+        hex_len = digest_hex(algo_digest, src, src_len, hex);
     }
-    push_hex_digest(L, algo_digest, src, src_len);
+    lua_pushlstring(L, hex, hex_len);
     return 1;
 }
 
@@ -2838,17 +2916,20 @@ int ll_hmac(lua_State *L) {
     const char *key = luaL_checklstring(L, 2, &key_len);
     size_t algo_len = 0;
     const char *algo = luaL_checklstring(L, 3, &algo_len);
-    std::string name = ascii_lower(algo, algo_len);
+    // As ll_compute_hash's: the comparison copies nothing, the shout's
+    // temporary dies at its statement's end, and the base64 lands on a
+    // stack buffer — at most SHA-512's 64 bytes' 88 characters — so nothing
+    // heap-owning is alive at either push.
     Digest algo_digest;
-    if (name == "md5") {
+    if (algo_is(algo, algo_len, "md5")) {
         algo_digest = Digest::Md5;
-    } else if (name == "sha1") {
+    } else if (algo_is(algo, algo_len, "sha1")) {
         algo_digest = Digest::Sha1;
-    } else if (name == "sha256") {
+    } else if (algo_is(algo, algo_len, "sha256")) {
         algo_digest = Digest::Sha256;
-    } else if (name == "sha384") {
+    } else if (algo_is(algo, algo_len, "sha384")) {
         algo_digest = Digest::Sha384;
-    } else if (name == "sha512") {
+    } else if (algo_is(algo, algo_len, "sha512")) {
         algo_digest = Digest::Sha512;
     } else {
         host_shout(L, "llHMAC: unsupported algorithm '" + std::string(algo, algo_len) + "'");
@@ -2858,8 +2939,9 @@ int ll_hmac(lua_State *L) {
     uint8_t out[64];
     hmac(algo_digest, reinterpret_cast<const uint8_t *>(key), key_len, reinterpret_cast<const uint8_t *>(msg), msg_len,
          out);
-    std::string b64 = base64_encode(out, digest_bytes(algo_digest));
-    lua_pushlstring(L, b64.data(), b64.size());
+    char b64[88];
+    size_t b64_len = base64_into(out, digest_bytes(algo_digest), b64);
+    lua_pushlstring(L, b64, b64_len);
     return 1;
 }
 
