@@ -597,16 +597,31 @@ impl SimulationClient {
     /// `Connection: close`. `PostToService` makes the answer: a non-2xx
     /// status, a dropped connection or a timeout is a failure, and a 2xx body
     /// is a success unless it is `false` in any case (`WebUtil.cs`
-    /// `CanonicalizeResults`). A body over [`MAX_OBJECT_POST`] is not sent,
-    /// and a reply over the response limit is a failure: both keep the source.
+    /// `CanonicalizeResults`). A body over [`MAX_OBJECT_POST`] is refused
+    /// before it is built — [`object_post_bound`] over the stored strings
+    /// decides, so the copy the limit bounds is never made — and a reply
+    /// over the response limit is a failure: both keep the source.
     pub async fn create_object(
         &self,
         destination: &RegionEnd,
         object_id: Uuid,
         post: &ObjectPost,
     ) -> bool {
+        let bound = object_post_bound(destination, post);
+        if bound > MAX_OBJECT_POST {
+            ferroan_diag::refuse(
+                REGION_CROSS_POST_BYTES,
+                Kind::Hard,
+                MAX_OBJECT_POST as u64,
+                bound as u64,
+                "object crossing",
+            );
+            return false;
+        }
         let body = pack_object(destination, post);
         if body.len() > MAX_OBJECT_POST {
+            // Backstop: the bound is sound for the current `pack_object`,
+            // but a future change to it must not lift the ceiling.
             ferroan_diag::refuse(
                 REGION_CROSS_POST_BYTES,
                 Kind::Hard,
@@ -1394,6 +1409,37 @@ fn pack_object(destination: &RegionEnd, post: &ObjectPost) -> Vec<u8> {
     map.finish()
 }
 
+/// An upper bound on [`pack_object`]'s length, computed before the copy
+/// exists so [`MAX_OBJECT_POST`] can be enforced without building the body.
+/// Each stored string costs exactly what [`json_string_bound`] says, and
+/// the fixed keys, the `true`, the position vector, the destination
+/// coordinates and the UUID add at most 246 bytes, so the 512 slack covers
+/// them with room for a wider position rendering.
+fn object_post_bound(destination: &RegionEnd, post: &ObjectPost) -> usize {
+    json_string_bound(&post.xml2)
+        + json_string_bound(&post.extra)
+        + json_string_bound(&post.state)
+        + json_string_bound(&destination.name)
+        + 512
+}
+
+/// The byte length [`csharp_json_string`] writes for a stored string: the
+/// two quotes plus, per UTF-16 unit, the same cost the writer gives it —
+/// two for the five control escapes and quote/backslash, one for printable
+/// ASCII, six for the `\uXXXX` escape. No allocation, so the ceiling is
+/// enforced before the body copy exists.
+fn json_string_bound(text: &str) -> usize {
+    let mut bound = 2;
+    for unit in text.encode_utf16() {
+        bound += match unit {
+            0x0a | 0x0d | 0x09 | 0x22 | 0x5c | 0x0c | 0x08 => 2,
+            32..=126 => 1,
+            _ => 6,
+        };
+    }
+    bound
+}
+
 /// `SerializeJsonMapNoDefaults` for the string and boolean members a
 /// `CreateObject` map holds: an empty string is left out.
 struct JsonMap {
@@ -1775,6 +1821,105 @@ mod tests {
             assert!(!object_reply_success(text), "{text:?}");
         }
         assert!(object_reply_success(" False"));
+    }
+
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_post_over_the_ceiling_is_refused_before_it_is_built() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = SimulationClient::new().unwrap();
+        let post = ObjectPost {
+            xml2: "a".repeat(MAX_OBJECT_POST + 1),
+            extra: String::new(),
+            modified: false,
+            new_position: [8.0, 128.0, 40.0],
+            state: String::new(),
+        };
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_POST_BYTES);
+        assert!(
+            !client
+                .create_object(&bound_region(addr), Uuid::from_u128(3), &post)
+                .await,
+            "the oversized post must keep the source"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_POST_BYTES),
+            before + 1,
+            "the refusal must be reported"
+        );
+        // The bound decides before the body exists, so nothing reaches the
+        // listener: the accept never arrives.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "the oversized body was posted anyway"
+        );
+    }
+
+    #[test]
+    fn the_post_bound_never_underestimates_a_packed_body() {
+        let mut destination = capture_neighbour();
+        let strings = [
+            String::new(),
+            "<a b=\"c\">\\\t\u{7f}\u{e9}\u{1f600}</a>".to_string(),
+            "\u{0000}\u{0008}\u{000c}\n\r\u{22}\u{5c}".to_string(),
+            "x".repeat(4096),
+            "\u{1f600}".repeat(500),
+        ];
+        let positions = [
+            [0.0, 128.0, 40.0],
+            [-0.0, 1.0e-5, -1.0e-5],
+            [f32::MAX, f32::MIN, f32::from_bits(1)],
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
+            [999_999_936.0, 123_456_784.0, 0.0001],
+            [1.0e38, -3.4028235e38, 6.02e23],
+        ];
+        let names = ["", "Ferroan Neighbour", "\u{1f600} name \"quoted\" \\\t"];
+        for name in names {
+            destination.name = name.to_string();
+            for xml2 in &strings {
+                for extra in &strings {
+                    for state in &strings {
+                        for position in positions {
+                            for modified in [false, true] {
+                                let post = ObjectPost {
+                                    xml2: xml2.clone(),
+                                    extra: extra.clone(),
+                                    modified,
+                                    new_position: position,
+                                    state: state.clone(),
+                                };
+                                let packed = pack_object(&destination, &post).len();
+                                assert!(
+                                    object_post_bound(&destination, &post) >= packed,
+                                    "the bound must cover the {packed} packed bytes"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A large but fitting body still passes the pre-check: the bound
+        // tracks the packed length, not a six-bytes-per-unit worst case.
+        let mut fitting = ObjectPost {
+            xml2: String::new(),
+            extra: String::new(),
+            modified: false,
+            new_position: [0.0; 3],
+            state: String::new(),
+        };
+        fitting.xml2 = "a".repeat(9_000_000);
+        assert!(object_post_bound(&destination, &fitting) <= MAX_OBJECT_POST);
     }
 
     fn transfer_fixture() -> Value {
