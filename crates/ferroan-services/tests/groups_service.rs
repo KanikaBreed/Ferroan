@@ -32,6 +32,32 @@ use uuid::Uuid;
 const FIXTURE: &str = include_str!("../../../fixtures/groups/service.json");
 const SEED: &str = include_str!("../../../fixtures/groups/seed.json");
 
+/// The three caps `docs/LIMITS.md` names for the Groups service, as literals
+/// rather than as the constants `ferroan_services::groups` exports.
+///
+/// Every bound test below sends a size derived from one of these and the
+/// product compares its own constant against it, so a cap moved by one turns
+/// the refusal red on an accepted reply or the acceptance red on a refused
+/// one. Deriving both sides from the one exported constant would move them
+/// together: a cap of 4,095 rows would satisfy a test that sends 4,095 and one
+/// that sends 4,096, and neither would notice that the document promises
+/// 4,096. The literals are what makes the promise checked.
+const REQUEST_BYTES: usize = 1024 * 1024;
+const QUERY_BYTES: usize = 8192;
+const REPLY_ROWS: i64 = 4096;
+
+/// How many bans `group` already holds, so a test that needs the list to reach
+/// an exact size can say how many to add. The seeded fixture holds two for the
+/// group the row-bound tests use, and reading the count keeps those tests at
+/// their target if the fixture changes.
+async fn ban_count(pool: &Pool, group: &str) -> i64 {
+    sqlx::query_scalar("select count(*) from os_groups_bans where GroupID = ?")
+        .bind(group)
+        .fetch_one(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the ban count")
+}
+
 fn temp_dir(name: &str) -> ferroan_testkit::TempDir {
     ferroan_testkit::TempDir::new(name)
 }
@@ -291,7 +317,7 @@ async fn groups_refuses_a_body_past_the_request_limit() {
     let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
         .await
         .expect("open the groups connector");
-    let body = "x".repeat(ferroan_services::groups::REQUEST_BYTES + 1);
+    let body = "x".repeat(REQUEST_BYTES + 1);
     let response = http
         .clone()
         .into_router()
@@ -321,7 +347,7 @@ async fn groups_refuses_a_query_past_the_search_limit() {
     let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
         .await
         .expect("open the groups connector");
-    let query = "E".repeat(ferroan_services::groups::QUERY_BYTES + 1);
+    let query = "E".repeat(QUERY_BYTES + 1);
     let response = http
         .clone()
         .into_router()
@@ -354,11 +380,13 @@ async fn groups_refuses_a_query_past_the_search_limit() {
 /// `groups.reply-rows`: one row past the bound on the lightest of the seven
 /// numbered reads. The store keeps no cap, so that it stays equal to the
 /// plugin Q33a's cross-read compares against, and the rows are written
-/// straight into `os_groups_bans` in one transaction: the two the seed already
-/// holds plus 4,097 make `GETBANS` refuse rather than answer a 4,099-row list.
+/// straight into `os_groups_bans` in one transaction until the group's list is
+/// exactly the cap plus one, which is the fixture's two bans plus 4,095.
 /// Raising or removing the cap turns this red on the reply, dropping the
 /// `refuse` call turns it red on the readout, and a read wired to a handler
-/// that never checks it turns it red on both.
+/// that never checks it turns it red on both. The acceptance test below sends
+/// the cap itself, so the two together pin the cap at 4,096 rather than at
+/// whatever the constant says.
 #[tokio::test]
 async fn groups_refuses_a_reply_past_the_row_bound() {
     let sealed = sealed("ferroan-groups-rows");
@@ -367,6 +395,12 @@ async fn groups_refuses_a_reply_past_the_row_bound() {
     let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
         .await
         .expect("a groups pool");
+    let seeded = ban_count(&pool, group).await;
+    let insert = REPLY_ROWS + 1 - seeded;
+    assert!(
+        insert > 0,
+        "the fixture holds {seeded} bans, at or past the cap"
+    );
     {
         let mut tx = pool
             .sqlite()
@@ -374,7 +408,7 @@ async fn groups_refuses_a_reply_past_the_row_bound() {
             .begin()
             .await
             .expect("a transaction");
-        for index in 0..4097u32 {
+        for index in 0..insert {
             sqlx::query(
                 "insert into os_groups_bans (GroupID, PrincipalID, BanTime) \
                  values (?, ?, '0')",
@@ -420,6 +454,181 @@ async fn groups_refuses_a_reply_past_the_row_bound() {
     assert!(
         refused(ferroan_diag::GROUPS_REPLY_ROWS),
         "groups.reply-rows reported the refusal"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// The three bounds each accept exactly at their limit, which no refusal test
+/// above can show: a cap of 4,095 rows, an 8,191-byte `Query` or a body one
+/// byte under 1 MiB would refuse the limit value and still pass every refusal
+/// test, because each of those sends one row, one byte or one body past its cap
+/// rather than the cap itself. Each test below sends the cap and asserts the
+/// reply the cap is meant to allow, so the three bounds are pinned to their
+/// `docs/LIMITS.md` values from both sides.
+///
+/// None of them asserts that the readout stayed quiet. `ferroan_diag`'s
+/// counters are process wide and these tests share a process with the three
+/// refusal tests above, so a `!refused(..)` assertion would race them; the
+/// reply each one asserts is the evidence that no refusal happened.
+///
+/// `groups.request-bytes` and `groups.query-bytes` are the same limit twice:
+/// `ferroan_http::MAX_QUERY_BYTES` is 1 MiB too, and `parse_query_string`
+/// refuses past it with its own id, so a body one byte over would answer the
+/// HTTP bound's refusal rather than this one's. The first test below stays at
+/// the limit, where both accept, and its `GETGROUP` names a
+/// `RequestingAgentID` because `HandleGetGroup` answers `Bad network data`
+/// without one (the pin's 301-302) — a reply that would read as a bound
+/// failure and is not.
+#[tokio::test]
+async fn groups_accepts_a_body_at_the_request_limit() {
+    let sealed = sealed("ferroan-groups-limit-accept");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let prefix = "METHOD=GETGROUP&RequestingAgentID=00000000-0000-4000-8000-ffffffffffff&GroupID=00000000-0000-4000-8000-00000000000a&p=";
+    let body = format!("{prefix}{}", "x".repeat(REQUEST_BYTES - prefix.len()));
+    assert_eq!(
+        body.len(),
+        REQUEST_BYTES,
+        "the body is the limit, not a byte under or over it"
+    );
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(body))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(
+        response.status(),
+        200,
+        "a body at the limit is read, not answered with a 413"
+    );
+    let bytes = to_bytes(response.into_body(), 4 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        text.contains("<GroupName>East</GroupName>"),
+        "the whole body was parsed and reached the handler, got {text}"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// `groups.query-bytes`: a `Query` of exactly the limit is searched, and the
+/// answer is the no-hits document the pin gives a search that matches nothing,
+/// which a refused query never reaches. The text is longer than every group
+/// name the seed holds, so the search cannot match whatever the seed says.
+#[tokio::test]
+async fn groups_accepts_a_query_at_the_search_limit() {
+    let sealed = sealed("ferroan-groups-query-accept");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let query = "z".repeat(QUERY_BYTES);
+    assert_eq!(query.len(), QUERY_BYTES);
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=FINDGROUPS&RequestingAgentID=00000000-0000-4000-8000-ffffffffffff&Query={query}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        text.contains("<REASON>No hits</REASON>"),
+        "the query at the limit was searched, got {text}"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// `groups.reply-rows`: exactly the cap is answered in full. The count of `b-`
+/// elements is the cap, so a cap of 4,095 turns this red on the count and a cap
+/// of 4,097 turns `groups_refuses_a_reply_past_the_row_bound` red on its reply.
+/// The number of rows to add is read from the store rather than written as a
+/// constant, so the test stays at the cap if the fixture's own bans change.
+#[tokio::test]
+async fn groups_accepts_a_reply_at_the_row_bound() {
+    let sealed = sealed("ferroan-groups-rows-accept");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let group = "00000000-0000-4000-8000-00000000000a";
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    let seeded = ban_count(&pool, group).await;
+    let insert = REPLY_ROWS - seeded;
+    assert!(
+        insert > 0,
+        "the fixture holds {seeded} bans, at or past the cap"
+    );
+    {
+        let mut tx = pool
+            .sqlite()
+            .expect("a SQLite pool")
+            .begin()
+            .await
+            .expect("a transaction");
+        for index in 0..insert {
+            sqlx::query(
+                "insert into os_groups_bans (GroupID, PrincipalID, BanTime) \
+                 values (?, ?, '0')",
+            )
+            .bind(group)
+            .bind(format!("00000000-0000-4000-8000-f0000000{index:04x}"))
+            .execute(&mut *tx)
+            .await
+            .expect("insert a ban");
+        }
+        tx.commit().await.expect("the commit");
+    }
+    pool.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETBANS&RequestingAgentID=00000000-0000-4000-8000-000000000002&GroupID={group}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 4 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        text.contains("<BANS type=\"List\">"),
+        "a list at the cap is still a list, got {}",
+        &text[..text.floor_char_boundary(200)]
+    );
+    assert_eq!(
+        text.matches("<b-").count(),
+        REPLY_ROWS as usize,
+        "every row at the cap is answered, not the first few and not one short"
     );
     http.close().await;
     sealed.dir.assert_removed();
