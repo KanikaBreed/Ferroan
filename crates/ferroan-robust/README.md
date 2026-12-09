@@ -1,10 +1,10 @@
 # ferroan-robust
 
-The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
+The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence, agent-preferences, friends and mute-list routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs`, `[FriendsService]` serves `POST /friends` and `[MuteListService]` serves `POST /mutelist`, each when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
 
 ## Overview
 
-The grid-services process. This build serves each of `[PresenceService]`, `[AssetService]`, `[UserAccountService]`, `[UserAliasService]`, `[AuthenticationService]`, `[AvatarService]`, `[AuthorizationService]` and `[AgentPreferencesService]` when that section is present, on `[Network] port`. `[Network] bind_ip_address` chooses the listen address; empty means `0.0.0.0`, the same default as Tranquillity with that key unset.
+The grid-services process. This build serves each of `[PresenceService]`, `[AssetService]`, `[UserAccountService]`, `[UserAliasService]`, `[AuthenticationService]`, `[AvatarService]`, `[AuthorizationService]`, `[AgentPreferencesService]`, `[FriendsService]` and `[MuteListService]` when that section is present, on `[Network] port`. Neither new store is migrated: a friends database must already be a FriendsStore, SQLite version 2, MySQL version 4 or PostgreSQL version 3, and a mute-list one a MuteListStore, version 1, 1 or 2, and the section's keys are the services' own, recorded in [crates/ferroan-services/README.md](../ferroan-services/README.md). `[Network] bind_ip_address` chooses the listen address; empty means `0.0.0.0`, the same default as Tranquillity with that key unset.
 
 For `[BakedTextureService]`, a connector list must select `OpenSim.Server.Handlers.dll:XBakesConnector` on the listener port. A section-only ini enables the service directly. The authenticated remote console then provides `delete bakes <ID>`.
 
