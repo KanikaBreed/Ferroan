@@ -292,10 +292,52 @@ async fn poll_statuses_follow_event_queue_get_module() {
     ));
 }
 
+#[tokio::test]
+async fn an_event_queue_url_that_can_never_work_ends_the_queue() {
+    let http = crate::login::http_client().unwrap();
+    for url in ["ftp://127.0.0.1/cap", "not a url", ""] {
+        assert!(
+            matches!(
+                poll_event_queue(&http, url, None).await,
+                Err(EqPollError::Fatal(_))
+            ),
+            "{url:?}"
+        );
+    }
+}
+
 #[test]
 fn a_poll_outlasts_the_held_csharp_poll() {
     // EventQueueGetModule holds a poll for (KEEPALIVE - 2) = 58 seconds.
     assert!(POLL_TIMEOUT > Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn a_held_poll_outlasts_the_clients_own_timeout() {
+    // A client whose own limit is shorter than the hold: the poll's
+    // per-request limit must replace it, or the held reply is lost.
+    let held = Duration::from_millis(600);
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(200))
+        .build()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/cap", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut sock).await;
+        tokio::time::sleep(held).await;
+        sock.write_all(&reply("200 OK", &fixture("events.response.xml")))
+            .await
+            .unwrap();
+        sock.shutdown().await.unwrap();
+        request
+    });
+    let batch = poll_event_queue(&http, &url, Some(13_075_747))
+        .await
+        .unwrap();
+    assert_eq!(batch.events.len(), 2);
+    server.await.unwrap();
 }
 
 #[tokio::test]

@@ -246,7 +246,8 @@ pub enum EqPollError {
 /// POST one event-queue poll. The first poll sends `done` and no `ack`.
 ///
 /// A failed transport and a 502 from `EventQueueGetModule.NoEvents` are
-/// [`EqPollError::Retry`]. The per-request limit outlasts Tranquillity's
+/// [`EqPollError::Retry`]; a URL that is not http or https is
+/// [`EqPollError::Fatal`]. The per-request limit outlasts Tranquillity's
 /// 58-second held poll and overrides the HTTP client's shorter default.
 pub async fn poll_event_queue(
     http: &reqwest::Client,
@@ -263,9 +264,17 @@ pub(crate) async fn poll_event_queue_body(
     url: &str,
     ack: Option<i32>,
 ) -> Result<Vec<u8>, EqPollError> {
+    // A URL that can never be fetched ends the queue instead of retrying.
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| EqPollError::Fatal("event queue url is not http".to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(EqPollError::Fatal(
+            "event queue url is not http".to_string(),
+        ));
+    }
     let body = poll_body(ack);
     let response = match http
-        .post(url)
+        .post(parsed)
         .header(reqwest::header::CONTENT_TYPE, LLSD_XML)
         .timeout(POLL_TIMEOUT)
         .body(body.clone())
