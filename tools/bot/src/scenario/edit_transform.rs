@@ -112,7 +112,10 @@ pub(super) async fn stand(session: &mut Session) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-pub(super) async fn collect_known(owner: &mut Session, other: &mut Session) -> Result<BTreeSet<Uuid>, String> {
+pub(super) async fn collect_known(
+    owner: &mut Session,
+    other: &mut Session,
+) -> Result<BTreeSet<Uuid>, String> {
     let mut known = BTreeSet::new();
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut quiet = Instant::now();
@@ -242,7 +245,11 @@ fn full_at(session: &mut Session, full_id: Uuid, ready: &impl Fn(&SeenObject) ->
     found
 }
 
-pub(super) async fn drain(owner: &mut Session, other: &mut Session, span: Duration) -> Result<(), String> {
+pub(super) async fn drain(
+    owner: &mut Session,
+    other: &mut Session,
+    span: Duration,
+) -> Result<(), String> {
     let deadline = Instant::now() + span;
     while Instant::now() < deadline {
         drive(owner, other).await?;

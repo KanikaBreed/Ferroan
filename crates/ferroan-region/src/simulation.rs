@@ -5265,7 +5265,10 @@ mod tests {
         replace_known_seeds(
             &state,
             agent,
-            vec![(claimed, "stale".to_string()), (own, "received".to_string())],
+            vec![
+                (claimed, "stale".to_string()),
+                (own, "received".to_string()),
+            ],
         );
         assert_eq!(
             state.seed_dictionary(agent, "circuit-path", own),

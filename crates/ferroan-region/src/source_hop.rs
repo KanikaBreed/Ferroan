@@ -79,7 +79,7 @@ use crate::config::RegionConfig;
 use crate::grid::{GridClient, GridError, LocatedRegion};
 use crate::simulation::SimulationState;
 use crate::simulation_client::{
-    AccessQuery, AgentData, Appearance, Circuit, ChildSeed, RegionEnd, SimulationClient,
+    AccessQuery, AgentData, Appearance, ChildSeed, Circuit, RegionEnd, SimulationClient,
     TransferContext, wire_handle,
 };
 
@@ -679,7 +679,9 @@ async fn perform(work: HopWork<'_>) {
     circuit.children_seeds =
         presence.seed_dictionary(session.agent_id, &session.caps_path, own_handle);
     if outside {
-        circuit.children_seeds.retain(|seed| seed.handle != own_handle);
+        circuit
+            .children_seeds
+            .retain(|seed| seed.handle != own_handle);
     }
     tracing::debug!("source hop: create");
     let created = match client
@@ -1146,7 +1148,12 @@ mod tests {
 
         let book = Arc::new(crate::children::ChildBook::new());
         book.attach(agent, generation, session);
-        HopPresence::Seeded(Arc::clone(&book), Vec::new()).note_child(agent, &end, "seed", [768, 512]);
+        HopPresence::Seeded(Arc::clone(&book), Vec::new()).note_child(
+            agent,
+            &end,
+            "seed",
+            [768, 512],
+        );
         assert_eq!(
             book.destination_size(agent, end.region_id),
             Some([768, 512])

@@ -116,10 +116,7 @@ pub(super) fn finish(run: &Path, trace: &Trace, ferroan: bool) -> Result<String,
 fn compare(live: &Value, reference: &Value) -> Result<(), String> {
     for channel in ["events", "inventory"] {
         let ours = live[channel].as_array().cloned().unwrap_or_default();
-        let theirs = reference[channel]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let theirs = reference[channel].as_array().cloned().unwrap_or_default();
         if ours != theirs {
             let at = ours
                 .iter()

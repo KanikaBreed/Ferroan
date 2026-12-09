@@ -66,7 +66,8 @@ pub async fn run(
             return Err("the observer arrived on the wrong region".into());
         }
         let home_addr = home.local_addr().map_err(|e| e.to_string())?;
-        let (observation, child) = observe(&http, &mut home, &mut resident, neighbour_handle, true).await?;
+        let (observation, child) =
+            observe(&http, &mut home, &mut resident, neighbour_handle, true).await?;
         if observation.avatar.is_none() || observation.prim.is_none() {
             return Err(format!(
                 "the child did not see the neighbour before the teleport (avatar {}, prim {})",

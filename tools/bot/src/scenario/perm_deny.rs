@@ -178,10 +178,22 @@ async fn exercise(
             owner_after.len()
         ));
     }
-    watch.trace.inventory.push(("before", "requester", names(&other_before)));
-    watch.trace.inventory.push(("before", "owner", names(&owner_before)));
-    watch.trace.inventory.push(("refused-copy", "requester", names(&other_after)));
-    watch.trace.inventory.push(("refused-copy", "owner", names(&owner_after)));
+    watch
+        .trace
+        .inventory
+        .push(("before", "requester", names(&other_before)));
+    watch
+        .trace
+        .inventory
+        .push(("before", "owner", names(&owner_before)));
+    watch
+        .trace
+        .inventory
+        .push(("refused-copy", "requester", names(&other_after)));
+    watch
+        .trace
+        .inventory
+        .push(("refused-copy", "owner", names(&owner_after)));
 
     // 3. The owner's take-copy adds an item and keeps the box.
     watch.step = "owner-copy";
@@ -222,8 +234,14 @@ async fn exercise(
     if other_now != other_before {
         return Err("the owner's take-copy changed the non-owner's Objects folder".into());
     }
-    watch.trace.inventory.push(("owner-copy", "requester", names(&other_now)));
-    watch.trace.inventory.push(("owner-copy", "owner", names(&owner_now)));
+    watch
+        .trace
+        .inventory
+        .push(("owner-copy", "requester", names(&other_now)));
+    watch
+        .trace
+        .inventory
+        .push(("owner-copy", "owner", names(&owner_now)));
 
     // 4. The owner's move is allowed and the non-owner sees it.
     watch.step = "owner-move";
@@ -272,7 +290,9 @@ struct Quiet {
 
 impl Watch<'_> {
     fn record(&mut self, circuit: &'static str, event: &str) {
-        self.trace.events.push((self.step, circuit, event.to_owned()));
+        self.trace
+            .events
+            .push((self.step, circuit, event.to_owned()));
     }
 
     /// Read both inboxes.

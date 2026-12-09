@@ -105,10 +105,10 @@ mod parcel_capture;
 mod parcel_hide_capture;
 #[path = "parcel_properties.rs"]
 mod parcel_properties;
-#[path = "perm_deny_capture.rs"]
-mod perm_deny_capture;
 #[path = "parcel_timing.rs"]
 mod parcel_timing;
+#[path = "perm_deny_capture.rs"]
+mod perm_deny_capture;
 #[path = "prim_arrival.rs"]
 mod prim_arrival;
 #[path = "rez_prim.rs"]
