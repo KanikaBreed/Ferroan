@@ -4261,8 +4261,48 @@ async fn pg_csharp_writes(oracle: &str, ado: &str, store: &PgGroupsStore) {
     assert_eq!(got["count"], 2, "role-count answered {got}");
 }
 
+/// A multi-row read answers in the engine's order, which is not either side's
+/// promise: neither `PGSQLGenericTableHandler.Get`'s statement
+/// (`SELECT * FROM {realm} WHERE {field} IN (...)`, 221) nor the port's
+/// `fetch`/`fetch_mapped` carries an `ORDER BY`, so PostgreSQL returns the
+/// rows in the order its plan produces and the oracle process and the Rust
+/// pool need not share that — their projections differ, the Rust side casting
+/// every column to text. The rest of this phase already compares by length
+/// and membership for exactly that reason ("The ban list answers in engine
+/// order, which the two reads need not share"), and `docs/TESTING.md` sorts
+/// the friends replay on PostgreSQL for the same reason.
+///
+/// These three comparisons therefore sort both sides on the table's primary
+/// key, which is unique per row, so the result is still an exact comparison
+/// of the same rows — a missing, extra or altered row fails — without
+/// asserting an order neither side promises. The length assertions that pin
+/// the batch boundary stay where they were.
+fn sorted_groups(mut rows: Vec<GroupData>) -> Vec<GroupData> {
+    rows.sort_by_key(|row| row.group_id);
+    rows
+}
+
+fn sorted_roles(mut rows: Vec<RoleData>) -> Vec<RoleData> {
+    rows.sort_by(|a, b| {
+        a.group_id
+            .cmp(&b.group_id)
+            .then_with(|| a.role_id.cmp(&b.role_id))
+    });
+    rows
+}
+
+fn sorted_role_memberships(mut rows: Vec<RoleMembershipData>) -> Vec<RoleMembershipData> {
+    rows.sort_by(|a, b| {
+        a.group_id
+            .cmp(&b.group_id)
+            .then_with(|| a.role_id.cmp(&b.role_id))
+            .then_with(|| a.principal_id.cmp(&b.principal_id))
+    });
+    rows
+}
+
 /// 501 ids span two `GroupsBatch.Size` statements; both sides answer the
-/// same rows in the same order, duplicates collapsed once.
+/// same rows, duplicates collapsed once.
 async fn pg_batch(oracle: &str, ado: &str, store: &PgGroupsStore) {
     let bulk_count = BATCH_SIZE + 1;
     pg_seed_bulk_groups(store, bulk_count).await;
@@ -4297,9 +4337,13 @@ async fn pg_batch(oracle: &str, ado: &str, store: &PgGroupsStore) {
         json!({"group_ids": asked}),
     );
     let csharp_rows = parse_groups(&got, "groups");
-    assert_eq!(rust_rows, csharp_rows, "the 501-id batch diverged");
     // One more key than `GroupsBatch.Size`: two statements, every id found.
     assert_eq!(csharp_rows.len(), BATCH_SIZE + 1);
+    assert_eq!(
+        sorted_groups(rust_rows),
+        sorted_groups(csharp_rows),
+        "the 501-id batch diverged"
+    );
 
     let mut role_asked = asked.clone();
     let mut role_ids = asked_ids.clone();
@@ -4318,9 +4362,13 @@ async fn pg_batch(oracle: &str, ado: &str, store: &PgGroupsStore) {
         json!({"group_ids": role_asked}),
     );
     let csharp_roles = parse_roles(&got, "roles");
-    assert_eq!(rust_roles, csharp_roles, "the roles batch diverged");
     // The three bulk roles, R1 and R2 of G1, R3 and R4 of G2.
     assert_eq!(csharp_roles.len(), 7);
+    assert_eq!(
+        sorted_roles(rust_roles),
+        sorted_roles(csharp_roles),
+        "the roles batch diverged"
+    );
 
     let rust_principal = store
         .retrieve_principal_roles(AGENT)
@@ -4332,11 +4380,15 @@ async fn pg_batch(oracle: &str, ado: &str, store: &PgGroupsStore) {
         "retrieve-principal-roles",
         json!({"principal_id": AGENT}),
     );
-    assert_eq!(parse_role_members(&got, "roles"), rust_principal);
+    assert_eq!(
+        sorted_role_memberships(parse_role_members(&got, "roles")),
+        sorted_role_memberships(rust_principal)
+    );
 }
 
-/// For every search text, the plugin and the store answer the same rows in
-/// the same order. PostgreSQL's `lower()` folds beyond ASCII, so `CAFÉ`
+/// For every search text, the plugin and the store answer the same rows.
+/// Their order is the engine's and not a promise of either, so both sides
+/// compare sorted; PostgreSQL's `lower()` folds beyond ASCII, so `CAFÉ`
 /// matches `café` here where the SQLite store's ASCII-only `lower()` does
 /// not — the engine answers, on both sides alike.
 async fn pg_search_equivalence(oracle: &str, ado: &str, store: &PgGroupsStore) {
@@ -4357,7 +4409,11 @@ async fn pg_search_equivalence(oracle: &str, ado: &str, store: &PgGroupsStore) {
         let rust_rows = store.retrieve_groups(pattern).await.expect("rust search");
         let got = csharp_pg(oracle, ado, "retrieve-groups", json!({"pattern": pattern}));
         let csharp_rows = parse_groups(&got, "groups");
-        assert_eq!(rust_rows, csharp_rows, "search {pattern:?} diverged");
+        assert_eq!(
+            sorted_groups(rust_rows),
+            sorted_groups(csharp_rows),
+            "search {pattern:?} diverged"
+        );
     }
     // The empty pattern answers every listed group: the nine minus the
     // unlisted, plus the two the plugin wrote, the bulk rows unlisted.
