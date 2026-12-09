@@ -14352,4 +14352,87 @@ mod tests {
         assert_eq!(job.visual_params, vec![9, 8, 7]);
         assert_eq!(job.height, 1.95);
     }
+
+    /// `FlushAppearanceSaveOnClose` (132), raised by `Request::Remove` while
+    /// the presence is still here: a pending row write is made now, ahead of
+    /// the save deadline, and a presence with nothing pending flushes nothing.
+    #[test]
+    fn a_departure_flushes_a_pending_row_write() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(73);
+        let other = Uuid::from_u128(74);
+        seated_root(&mut scene, root, other);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // A parameters-only edit: `changed`, so the save deadline is armed and
+        // the flush below has something pending to make.
+        let t0 = Instant::now();
+        scene.set_appearance(
+            root,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&root)
+                .is_some_and(|timing| timing.save.is_some())
+        );
+
+        // The presence that never changed departs: nothing is written.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: other,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a departure with no pending write queues nothing"
+        );
+
+        // The pending write is made now, well before its deadline: the job
+        // carries the departing look's values.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Remove {
+                agent: root,
+                owner: None,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let job = save_rx
+            .try_recv()
+            .expect("the departure flushed the pending write");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+        assert!(scene.appearance.is_empty(), "the timing entry went with it");
+        assert!(!scene.viewers.contains_key(&root));
+    }
 }
