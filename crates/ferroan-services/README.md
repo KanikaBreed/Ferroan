@@ -66,7 +66,11 @@ instance without the static-instance guard. The MySQL provider binds integers as
 strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, cuts a
 stored name to 128 UTF-16 code units on the caller's row, never updates
 `regionName`, and answers false when a statement fails. `Store` removes the nine
-reserved keys from the caller's field map. [Pin10 recording](../../fixtures/grid/null.json)
+reserved keys from the caller's field map. Four bounds report through
+`ferroan-diag` and are listed in [docs/LIMITS.md](../../docs/LIMITS.md):
+`regions.null-regions`, `regions.results`, `regions.fields` and
+`regions.row-bytes`, the last of them on a row read back as well as on one
+stored. [Pin10 recording](../../fixtures/grid/null.json)
 
 ### Authorization and authentication
 

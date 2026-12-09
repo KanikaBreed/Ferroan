@@ -55,7 +55,7 @@ use sqlx::{MySqlPool, Row, mysql::MySqlRow};
 use uuid::Uuid;
 
 use super::{
-    MAXIMUM_REGION_SIZE, MAX_RESULTS, MAX_ROW_BYTES, RegionData, RegionFlag, RegionFuture,
+    MAX_RESULTS, MAX_ROW_BYTES, MAXIMUM_REGION_SIZE, RegionData, RegionFlag, RegionFuture,
     RegionStore, RegionStoreError, check, contains, overlaps,
 };
 use ferroan_diag::{REGIONS_RESULTS, REGIONS_ROW_BYTES};
@@ -215,7 +215,7 @@ fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
         }
         data.insert(name.to_owned(), text(row, name)?);
     }
-    Ok(Arc::new(RegionData::new(
+    let region = Arc::new(RegionData::new(
         identifier(row, "uuid")?,
         identifier(row, "ScopeID")?,
         text(row, "regionName")?.unwrap_or_default(),
@@ -224,7 +224,11 @@ fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
         number(row, "sizeX")?,
         number(row, "sizeY")?,
         data,
-    )))
+    ));
+    // A row from the server is outside input like any other, so the field and
+    // byte bounds a store enforces are enforced on the way back too.
+    region.validate()?;
+    Ok(region)
 }
 
 /// One `select` with the result bound the way `RunCommand` bounds it: every
@@ -239,10 +243,7 @@ async fn rows(
     for bind in binds {
         query = query.bind(bind.as_deref());
     }
-    let found = query
-        .bind((MAX_RESULTS + 1) as u32)
-        .fetch_all(pool)
-        .await?;
+    let found = query.bind((MAX_RESULTS + 1) as u32).fetch_all(pool).await?;
     check(REGIONS_RESULTS, MAX_RESULTS, found.len())?;
     found.iter().map(decode).collect()
 }
@@ -407,9 +408,7 @@ impl RegionStore for MySqlRegionData {
                 scope,
             );
             let found = rows(&self.pool, &sql, &binds).await?;
-            Ok(found
-                .into_iter()
-                .find(|row| contains(row, pos_x, pos_y)))
+            Ok(found.into_iter().find(|row| contains(row, pos_x, pos_y)))
         })
     }
 
@@ -450,17 +449,9 @@ impl RegionStore for MySqlRegionData {
         })
     }
 
-    fn get_flagged(
-        &self,
-        flag: RegionFlag,
-        scope: Uuid,
-    ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+    fn get_flagged(&self, flag: RegionFlag, scope: Uuid) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
         Box::pin(async move {
-            let mut sql = format!(
-                "{} where (flags & {}) <> 0",
-                self.from(),
-                flag.as_bits()
-            );
+            let mut sql = format!("{} where (flags & {}) <> 0", self.from(), flag.as_bits());
             let mut binds = Vec::new();
             if !scope.is_nil() {
                 sql.push_str(" and ScopeID = ?");
@@ -481,9 +472,7 @@ fn box_query(
     end_y: i32,
     scope: Uuid,
 ) -> (String, Vec<Option<String>>) {
-    let mut sql = format!(
-        "{from} where locX between ? and ? and locY between ? and ?"
-    );
+    let mut sql = format!("{from} where locX between ? and ? and locY between ? and ?");
     let mut binds = vec![
         Some(start_x.to_string()),
         Some(end_x.to_string()),

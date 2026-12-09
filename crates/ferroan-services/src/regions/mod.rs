@@ -73,7 +73,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use ferroan_diag::{Kind, REGIONS_FIELDS, REGIONS_NULL_REGIONS, REGIONS_RESULTS, REGIONS_ROW_BYTES};
+use ferroan_diag::{
+    Kind, REGIONS_FIELDS, REGIONS_NULL_REGIONS, REGIONS_RESULTS, REGIONS_ROW_BYTES,
+};
 use uuid::Uuid;
 
 /// [`Constants.MaximumRegionSize`], which widens a position search.
@@ -327,8 +329,12 @@ pub trait RegionStore: Send + Sync {
     /// `Get(int posX, int posY, UUID ScopeID)` (`MySQLRegionData.cs` 105). The
     /// search is widened down by [`MAXIMUM_REGION_SIZE`] and the first row
     /// that contains the point wins.
-    fn get_at(&self, pos_x: i32, pos_y: i32, scope: Uuid)
-    -> RegionFuture<'_, Option<Arc<RegionData>>>;
+    fn get_at(
+        &self,
+        pos_x: i32,
+        pos_y: i32,
+        scope: Uuid,
+    ) -> RegionFuture<'_, Option<Arc<RegionData>>>;
 
     /// `Get(int startX, int startY, int endX, int endY, UUID ScopeID)`
     /// (`MySQLRegionData.cs` 166). Both providers answer an empty list.
@@ -346,17 +352,13 @@ pub trait RegionStore: Send + Sync {
 
     /// The private `Get(int regionFlags, UUID scopeID)`
     /// (`MySQLRegionData.cs` 403), which the five lists below all call.
-    fn get_flagged(&self, flag: RegionFlag, scope: Uuid)
-    -> RegionFuture<'_, Vec<Arc<RegionData>>>;
+    fn get_flagged(&self, flag: RegionFlag, scope: Uuid) -> RegionFuture<'_, Vec<Arc<RegionData>>>;
 
     fn get_default_regions(&self, scope: Uuid) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
         self.get_flagged(RegionFlag::DefaultRegion, scope)
     }
 
-    fn get_default_hypergrid_regions(
-        &self,
-        scope: Uuid,
-    ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+    fn get_default_hypergrid_regions(&self, scope: Uuid) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
         self.get_flagged(RegionFlag::DefaultHgRegion, scope)
     }
 
@@ -392,8 +394,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `RegionDataDistanceCompare` (`IRegionData.cs` 95–118). The distances are
 /// `float`, as in C#, and .NET's `Single.CompareTo` orders NaN above every
 /// other value, which `f32::partial_cmp` does not do.
-pub fn distance_compare(origin_x: i32, origin_y: i32) -> impl Fn(&RegionData, &RegionData) -> Ordering
-{
+pub fn distance_compare(
+    origin_x: i32,
+    origin_y: i32,
+) -> impl Fn(&RegionData, &RegionData) -> Ordering {
     let origin_x = origin_x as f32;
     let origin_y = origin_y as f32;
     move |a: &RegionData, b: &RegionData| {
@@ -419,7 +423,11 @@ fn squared_distance(origin_x: f32, origin_y: f32, region: &RegionData) -> f32 {
 /// `float.CompareTo`: NaN is greater than every number, and equal to itself.
 fn compare_floats(a: f32, b: f32) -> Ordering {
     if a.is_nan() {
-        return if b.is_nan() { Ordering::Equal } else { Ordering::Greater };
+        return if b.is_nan() {
+            Ordering::Equal
+        } else {
+            Ordering::Greater
+        };
     }
     if b.is_nan() {
         return Ordering::Less;
@@ -599,7 +607,11 @@ impl RegionStore for NullRegionData {
         })
     }
 
-    fn get_by_id(&self, region_id: Uuid, _scope: Uuid) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+    fn get_by_id(
+        &self,
+        region_id: Uuid,
+        _scope: Uuid,
+    ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
         // The scope is not read: the map is keyed by region id alone.
         Box::pin(async move {
             let store = self.target();
@@ -758,6 +770,6 @@ fn overlaps(row: &RegionData, start_x: i32, start_y: i32, end_x: i32, end_y: i32
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod mysql_tests;
+#[cfg(test)]
+mod tests;

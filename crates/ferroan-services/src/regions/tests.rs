@@ -14,9 +14,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    MAX_FIELDS, MAX_ROW_BYTES, NullRegionData, RegionData, RegionLimit, RegionStore,
-    RegionStoreError, compare_floats, contains, distance_compare, like_matcher, overlaps,
-    unescape_like,
+    MAX_FIELDS, MAX_NULL_REGIONS, MAX_RESULTS, MAX_ROW_BYTES, NullRegionData, RegionData,
+    RegionLimit, RegionStore, RegionStoreError, compare_floats, contains, distance_compare,
+    like_matcher, overlaps, unescape_like,
 };
 
 fn limit_of(error: RegionStoreError) -> RegionLimit {
@@ -106,7 +106,16 @@ fn the_distance_comparer_matches_the_pin() {
 #[test]
 fn a_negative_position_wraps_into_the_region_coordinate() {
     // RegionData.coordX casts to uint first, so -1 becomes 16777215.
-    let wrapped = RegionData::new(id(2), Uuid::nil(), "w".into(), -1, 256, 256, 256, BTreeMap::new());
+    let wrapped = RegionData::new(
+        id(2),
+        Uuid::nil(),
+        "w".into(),
+        -1,
+        256,
+        256,
+        256,
+        BTreeMap::new(),
+    );
     assert_eq!(wrapped.coord_x(), 16_777_215);
     assert_eq!(wrapped.coord_y(), 1);
 }
@@ -143,7 +152,16 @@ fn the_store_cuts_a_name_to_128_utf16_units() {
     assert_eq!(astral.region_name().encode_utf16().count(), 128);
 
     // A short name is untouched.
-    let short = RegionData::new(id(5), Uuid::nil(), "Alpha".into(), 0, 0, 1, 1, BTreeMap::new());
+    let short = RegionData::new(
+        id(5),
+        Uuid::nil(),
+        "Alpha".into(),
+        0,
+        0,
+        1,
+        1,
+        BTreeMap::new(),
+    );
     short.truncate_region_name();
     assert_eq!(short.region_name(), "Alpha");
 }
@@ -173,32 +191,40 @@ async fn the_null_provider_keeps_the_callers_row_and_truncates_nothing() {
     assert_eq!(found.data()["Token"].as_deref(), Some("token"));
 
     // The specific lookup folds case and ignores the scope.
-    assert!(store
-        .get_specific("ALPHA", Uuid::nil())
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        store
+            .get_specific("ALPHA", Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn the_null_provider_answers_null_to_a_name_search_and_an_empty_list_to_a_box() {
     let store = NullRegionData::local();
-    assert!(store
-        .store(row("Alpha Region", 4200, 4200, 256, 256))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .store(row("Alpha Region", 4200, 4200, 256, 256))
+            .await
+            .unwrap()
+    );
 
     // NullRegionData.cs 131-134 answers null, not an empty list.
-    assert!(store
-        .get_by_name("%nothing%", Uuid::nil())
-        .await
-        .unwrap()
-        .is_none());
-    assert!(store
-        .get_by_name("Alpha%", Uuid::nil())
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .get_by_name("%nothing%", Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_by_name("Alpha%", Uuid::nil())
+            .await
+            .unwrap()
+            .is_some()
+    );
 
     // A box search answers an empty list (NullRegionData.cs 196-214).
     let empty = store
@@ -225,23 +251,30 @@ async fn the_null_provider_ignores_the_scope_and_keeps_slot_order() {
         (8, "Gamma", 4400),
     ] {
         // A non-zero scope is stored and still answers under another scope.
-        assert!(store
-            .store(Arc::new(RegionData::new(
-                id(suffix),
-                id(99),
-                name.to_owned(),
-                pos_x,
-                4200,
-                256,
-                256,
-                fields("5"),
-            )))
-            .await
-            .unwrap());
+        assert!(
+            store
+                .store(Arc::new(RegionData::new(
+                    id(suffix),
+                    id(99),
+                    name.to_owned(),
+                    pos_x,
+                    4200,
+                    256,
+                    256,
+                    fields("5"),
+                )))
+                .await
+                .unwrap()
+        );
     }
 
     assert_eq!(
-        store.get_by_id(id(6), Uuid::nil()).await.unwrap().unwrap().scope_id(),
+        store
+            .get_by_id(id(6), Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .scope_id(),
         id(99)
     );
     assert!(store.get_by_id(id(6), id(7)).await.unwrap().is_some());
@@ -251,25 +284,26 @@ async fn the_null_provider_ignores_the_scope_and_keeps_slot_order() {
     // insert, as a C# Dictionary does.
     assert!(store.delete(id(7)).await.unwrap());
     assert!(!store.delete(id(7)).await.unwrap());
-    assert!(store
-        .store(Arc::new(RegionData::new(
-            id(12),
-            Uuid::nil(),
-            "Delta".to_owned(),
-            4500,
-            4200,
-            256,
-            256,
-            fields("0"),
-        )))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .store(Arc::new(RegionData::new(
+                id(12),
+                Uuid::nil(),
+                "Delta".to_owned(),
+                4500,
+                4200,
+                256,
+                256,
+                fields("0"),
+            )))
+            .await
+            .unwrap()
+    );
     let named = store.get_by_name("%", Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(
         named.iter().map(|r| r.region_name()).collect::<Vec<_>>(),
         ["Alpha", "Delta", "Gamma"]
     );
-
 }
 
 /// The other half of the missing static-instance guard. `NullRegionData.cs`
@@ -281,10 +315,12 @@ async fn the_null_provider_ignores_the_scope_and_keeps_slot_order() {
 #[tokio::test]
 async fn a_local_provider_has_no_process_instance_for_its_flag_lists() {
     let store = NullRegionData::local();
-    assert!(store
-        .store(row("Alpha Region", 4200, 4200, 256, 256))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .store(row("Alpha Region", 4200, 4200, 256, 256))
+            .await
+            .unwrap()
+    );
     for future in [
         store.get_default_regions(Uuid::nil()),
         store.get_default_hypergrid_regions(Uuid::nil()),
@@ -298,11 +334,13 @@ async fn a_local_provider_has_no_process_instance_for_its_flag_lists() {
         ));
     }
     // Its other operations still use its own map.
-    assert!(store
-        .get_by_name("Alpha%", Uuid::nil())
-        .await
-        .unwrap()
-        .is_some());
+    assert!(
+        store
+            .get_by_name("Alpha%", Uuid::nil())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -351,8 +389,20 @@ async fn the_null_provider_refuses_a_row_past_its_bounds() {
     assert!(limit.observed > MAX_ROW_BYTES);
 
     // Neither refusal left a row behind.
-    assert!(store.get_by_id(id(10), Uuid::nil()).await.unwrap().is_none());
-    assert!(store.get_by_id(id(11), Uuid::nil()).await.unwrap().is_none());
+    assert!(
+        store
+            .get_by_id(id(10), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_by_id(id(11), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -369,4 +419,94 @@ fn the_containment_and_overlap_rules_match_both_providers() {
     assert!(overlaps(&region, 355, 355, 400, 400));
     assert!(!overlaps(&region, 356, 0, 400, 400));
     assert!(!overlaps(&region, 0, 0, 99, 400));
+}
+
+/// One distinct row per call, so a bound test can fill a provider.
+fn bulk(index: u128, flags: &str) -> Arc<RegionData> {
+    let mut data = BTreeMap::new();
+    data.insert("flags".to_owned(), Some(flags.to_owned()));
+    Arc::new(RegionData::new(
+        id(index),
+        Uuid::nil(),
+        format!("Bulk {index}"),
+        4200,
+        4200,
+        256,
+        256,
+        data,
+    ))
+}
+
+#[tokio::test]
+async fn the_null_provider_refuses_a_lookup_past_its_result_bound() {
+    let store = NullRegionData::local();
+    for index in 0..=MAX_RESULTS {
+        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
+    }
+
+    // Every name answers the pattern, and the bound refuses the 1,025th match.
+    let error = limit_of(store.get_by_name("Bulk%", Uuid::nil()).await.unwrap_err());
+    assert_eq!(error.id, "regions.results");
+    assert_eq!(error.maximum, MAX_RESULTS);
+    assert_eq!(error.observed, MAX_RESULTS + 1);
+
+    // The refusal is on the lookup and not on the rows: what is held stays, and
+    // a pattern that matches one row still answers it.
+    assert!(store.get_by_id(id(0), Uuid::nil()).await.unwrap().is_some());
+    assert_eq!(
+        store
+            .get_by_name("Bulk 1024", Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn the_null_provider_refuses_a_box_search_past_its_bound() {
+    let store = NullRegionData::local();
+    for index in 0..=MAX_RESULTS {
+        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
+    }
+    // Every row sits in the box and the bound refuses the 1,025th match. The
+    // flag lists are not tested here: a local instance hands them to the
+    // process instance, which no test in this binary builds.
+    let error = limit_of(
+        store
+            .get_range(4200, 4200, 4455, 4455, Uuid::nil())
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(error.id, "regions.results");
+    assert_eq!(error.maximum, MAX_RESULTS);
+    assert_eq!(error.observed, MAX_RESULTS + 1);
+}
+
+#[tokio::test]
+async fn the_null_provider_refuses_a_region_past_its_bound() {
+    let store = NullRegionData::local();
+    for index in 0..MAX_NULL_REGIONS {
+        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
+    }
+    let error = limit_of(
+        store
+            .store(bulk(MAX_NULL_REGIONS as u128, "0"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(error.id, "regions.null-regions");
+    assert_eq!(error.maximum, MAX_NULL_REGIONS);
+    assert_eq!(error.observed, MAX_NULL_REGIONS + 1);
+
+    // The rows already held stay, and the refused one is not in.
+    assert!(store.get_by_id(id(0), Uuid::nil()).await.unwrap().is_some());
+    assert!(
+        store
+            .get_by_id(id(MAX_NULL_REGIONS as u128), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

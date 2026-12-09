@@ -12,16 +12,35 @@ use ferroan_db::Pool;
 use sqlx::MySqlPool;
 use uuid::Uuid;
 
-use super::mysql::{COLUMNS, STRUCTURAL};
 use super::RESERVED_FIELDS;
-use super::{MAX_RESULTS, MySqlRegionData, RegionData, RegionStore, RegionStoreError};
+use super::mysql::{COLUMNS, STRUCTURAL};
+use super::{
+    MAX_RESULTS, MAX_ROW_BYTES, MySqlRegionData, RegionData, RegionStore, RegionStoreError,
+};
 
 const HANDLE: &str = "4398046513152";
 
 #[allow(clippy::too_many_arguments)]
-fn row(id: Uuid, name: &str, pos_x: i32, pos_y: i32, size_x: i32, size_y: i32, scope: Uuid,
-       data: BTreeMap<String, Option<String>>) -> Arc<RegionData> {
-    Arc::new(RegionData::new(id, scope, name.to_owned(), pos_x, pos_y, size_x, size_y, data))
+fn row(
+    id: Uuid,
+    name: &str,
+    pos_x: i32,
+    pos_y: i32,
+    size_x: i32,
+    size_y: i32,
+    scope: Uuid,
+    data: BTreeMap<String, Option<String>>,
+) -> Arc<RegionData> {
+    Arc::new(RegionData::new(
+        id,
+        scope,
+        name.to_owned(),
+        pos_x,
+        pos_y,
+        size_x,
+        size_y,
+        data,
+    ))
 }
 
 fn fields(flags: &str) -> BTreeMap<String, Option<String>> {
@@ -54,7 +73,10 @@ async fn mysql_regions_plugins_cross_read() {
     // `regions` only when its GridStore version row is absent, so a table it
     // would not rebuild is cleared instead of dropped.
     if table_exists(pool, "regions").await {
-        sqlx::query("DELETE FROM `regions`").execute(pool).await.unwrap();
+        sqlx::query("DELETE FROM `regions`")
+            .execute(pool)
+            .await
+            .unwrap();
     } else if table_exists(pool, "migrations").await {
         sqlx::query("DELETE FROM `migrations` WHERE `name` = 'GridStore'")
             .execute(pool)
@@ -117,26 +139,54 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     assert!(MySqlRegionData::new(pool.clone(), "not a realm").is_err());
     assert!(MySqlRegionData::new(pool.clone(), "regions; drop table x").is_err());
 
-    let (alpha, beta, gamma, delta, epsilon, zeta, pct, underscore, wide) =
-        (id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8), id(9));
+    let (alpha, beta, gamma, delta, epsilon, zeta, pct, underscore, wide) = (
+        id(1),
+        id(2),
+        id(3),
+        id(4),
+        id(5),
+        id(6),
+        id(7),
+        id(8),
+        id(9),
+    );
     let scope = id(12);
 
     // What the plugin wrote, read back through the Rust provider.
     let read = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(read.region_name(), "Alpha Region");
-    assert_eq!((read.pos_x(), read.pos_y(), read.size_x(), read.size_y()), (4200, 4200, 256, 256));
+    assert_eq!(
+        (read.pos_x(), read.pos_y(), read.size_x(), read.size_y()),
+        (4200, 4200, 256, 256)
+    );
     assert_eq!(read.scope_id(), Uuid::nil());
     assert_eq!(read.data()["regionHandle"].as_deref(), Some(HANDLE));
     assert_eq!(read.data()["serverPort"].as_deref(), Some("8002"));
-    assert!(read.data()["regionRecvKey"].is_none(), "a NULL cell reads as null");
-    assert!(read.data()["originUUID"].is_none(), "an omitted cell reads as null");
-    assert_eq!(read.data().len(), 33, "the field map holds the other columns");
+    assert!(
+        read.data()["regionRecvKey"].is_none(),
+        "a NULL cell reads as null"
+    );
+    assert!(
+        read.data()["originUUID"].is_none(),
+        "an omitted cell reads as null"
+    );
+    assert_eq!(
+        read.data().len(),
+        33,
+        "the field map holds the other columns"
+    );
 
     let long = store.get_by_id(beta, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(long.region_name().chars().count(), 128);
     assert!(store.get_by_id(gamma, Uuid::nil()).await.unwrap().is_none());
     assert!(store.get_by_id(delta, Uuid::nil()).await.unwrap().is_none());
-    assert!(store.get_by_id(epsilon, Uuid::nil()).await.unwrap().is_some());
+    assert!(
+        store
+            .get_by_id(epsilon, Uuid::nil())
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(store.get_by_id(epsilon, scope).await.unwrap().is_some());
     assert!(store.get_by_id(alpha, scope).await.unwrap().is_none());
     assert!(store.get_by_id(zeta, Uuid::nil()).await.unwrap().is_none());
@@ -154,20 +204,31 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             .collect::<Vec<_>>(),
         [alpha]
     );
-    assert!(store
-        .get_by_name("%nothing%", Uuid::nil())
-        .await
-        .unwrap()
-        .unwrap()
-        .is_empty());
+    assert!(
+        store
+            .get_by_name("%nothing%", Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         names(&store, "Alpha_Region", Uuid::nil()).await,
         vec!["Alpha Region".to_owned(), "AlphaXRegion".to_owned()]
     );
-    assert!(names(&store, r"Alpha\_Region", Uuid::nil()).await.is_empty());
+    assert!(
+        names(&store, r"Alpha\_Region", Uuid::nil())
+            .await
+            .is_empty()
+    );
     assert_eq!(names(&store, r"50\%off", Uuid::nil()).await, ["50%off"]);
     assert_eq!(
-        store.get_by_id(pct, Uuid::nil()).await.unwrap().unwrap().region_name(),
+        store
+            .get_by_id(pct, Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .region_name(),
         "50%off"
     );
     assert_eq!(
@@ -188,24 +249,41 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             .region_id(),
         alpha
     );
-    assert!(store
-        .get_specific("Alpha Region", scope)
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        store
+            .get_specific("Alpha Region", scope)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // The position search is widened by MaximumRegionSize, which is what finds
     // a region whose locX is far below the point.
     assert_eq!(
-        store.get_at(4250, 4250, Uuid::nil()).await.unwrap().unwrap().region_id(),
+        store
+            .get_at(4250, 4250, Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .region_id(),
         alpha
     );
     assert_eq!(
-        store.get_at(4250, 4250, scope).await.unwrap().unwrap().region_id(),
+        store
+            .get_at(4250, 4250, scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .region_id(),
         epsilon
     );
     assert_eq!(
-        store.get_at(5100, 6100, Uuid::nil()).await.unwrap().unwrap().region_id(),
+        store
+            .get_at(5100, 6100, Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap()
+            .region_id(),
         wide
     );
     assert_eq!(
@@ -220,13 +298,31 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     );
 
     // The five flag lists, and the scope rule that a zero scope reads every row.
-    assert_eq!(ids(&store.get_default_regions(Uuid::nil()).await.unwrap()), [alpha, epsilon]);
-    assert_eq!(ids(&store.get_default_regions(scope).await.unwrap()), [epsilon]);
-    assert_eq!(ids(&store.get_online_regions(Uuid::nil()).await.unwrap()), [alpha]);
-    assert_eq!(ids(&store.get_fallback_regions(Uuid::nil()).await.unwrap()), [beta]);
-    assert_eq!(ids(&store.get_hyperlinks(Uuid::nil()).await.unwrap()), [wide]);
     assert_eq!(
-        ids(&store.get_default_hypergrid_regions(Uuid::nil()).await.unwrap()),
+        ids(&store.get_default_regions(Uuid::nil()).await.unwrap()),
+        [alpha, epsilon]
+    );
+    assert_eq!(
+        ids(&store.get_default_regions(scope).await.unwrap()),
+        [epsilon]
+    );
+    assert_eq!(
+        ids(&store.get_online_regions(Uuid::nil()).await.unwrap()),
+        [alpha]
+    );
+    assert_eq!(
+        ids(&store.get_fallback_regions(Uuid::nil()).await.unwrap()),
+        [beta]
+    );
+    assert_eq!(
+        ids(&store.get_hyperlinks(Uuid::nil()).await.unwrap()),
+        [wide]
+    );
+    assert_eq!(
+        ids(&store
+            .get_default_hypergrid_regions(Uuid::nil())
+            .await
+            .unwrap()),
         [epsilon]
     );
 
@@ -253,23 +349,36 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     let mut rust_one = fields("4");
     rust_one.insert("Token".to_owned(), Some("token-rust-one".to_owned()));
     rust_one.insert("serverPort".to_owned(), Some("8004".to_owned()));
-    assert!(store
-        .store(row(id(10), "Rust One", 7000, 4200, 256, 256, Uuid::nil(), rust_one))
-        .await
-        .unwrap());
-    assert!(store
-        .store(row(
-            id(11),
-            &"R".repeat(200),
-            7000,
-            4600,
-            256,
-            256,
-            Uuid::nil(),
-            fields("0")
-        ))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .store(row(
+                id(10),
+                "Rust One",
+                7000,
+                4200,
+                256,
+                256,
+                Uuid::nil(),
+                rust_one
+            ))
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .store(row(
+                id(11),
+                &"R".repeat(200),
+                7000,
+                4600,
+                256,
+                256,
+                Uuid::nil(),
+                fields("0")
+            ))
+            .await
+            .unwrap()
+    );
 
     // A row written behind the provider's back, with no position at all. Both
     // sides refuse it next: the pinned reader converts locX with
@@ -292,7 +401,16 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     for key in RESERVED_FIELDS {
         reserved.insert((*key).to_owned(), Some("stale".to_owned()));
     }
-    let reserved_row = row(id(14), "Reserved", 7400, 4200, 256, 256, Uuid::nil(), reserved);
+    let reserved_row = row(
+        id(14),
+        "Reserved",
+        7400,
+        4200,
+        256,
+        256,
+        Uuid::nil(),
+        reserved,
+    );
     assert!(store.store(Arc::clone(&reserved_row)).await.unwrap());
     // The pinned Store removes the nine reserved keys from the caller's own map
     // before it builds either statement (293–301). Left in, `posX` is no column
@@ -307,7 +425,11 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
 
     let reserved = store.get_by_id(id(14), Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(reserved.region_name(), "Reserved");
-    assert_eq!(reserved.data().len(), 33, "the row holds the other 33 columns");
+    assert_eq!(
+        reserved.data().len(),
+        33,
+        "the row holds the other 33 columns"
+    );
     assert!(
         matches!(
             store.get_by_id(id(13), Uuid::nil()).await,
@@ -317,8 +439,20 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     );
 
     // The plugin deleted the row Rust wrote second.
-    assert!(store.get_by_id(id(11), Uuid::nil()).await.unwrap().is_none());
-    assert!(store.get_by_id(id(10), Uuid::nil()).await.unwrap().is_some());
+    assert!(
+        store
+            .get_by_id(id(11), Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get_by_id(id(10), Uuid::nil())
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert!(!store.delete(id(11)).await.unwrap());
     oracle("after-rust");
 
@@ -374,7 +508,11 @@ fn the_column_list_is_the_pinned_schema() {
             declared.push(name);
         }
     }
-    assert_eq!(declared, COLUMNS.to_vec(), "the reader's columns are the schema's");
+    assert_eq!(
+        declared,
+        COLUMNS.to_vec(),
+        "the reader's columns are the schema's"
+    );
     assert_eq!(declared.len(), 38);
     let mut structural: Vec<&str> = declared
         .iter()
@@ -384,7 +522,10 @@ fn the_column_list_is_the_pinned_schema() {
     structural.sort_unstable();
     let mut expected = STRUCTURAL.to_vec();
     expected.sort_unstable();
-    assert_eq!(structural, expected, "the structural columns are read into the row");
+    assert_eq!(
+        structural, expected,
+        "the structural columns are read into the row"
+    );
     assert_eq!(declared.len() - STRUCTURAL.len(), 33);
 }
 
@@ -401,9 +542,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     let db = Pool::connect_sqlx_url(&url).await.unwrap();
     let pool = db.mysql().unwrap();
     if !table_exists(pool, "regions").await {
-        eprintln!(
-            "the database has no regions table; cargo xtask grid cross mysql builds one"
-        );
+        eprintln!("the database has no regions table; cargo xtask grid cross mysql builds one");
         db.close().await;
         return;
     }
@@ -438,10 +577,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     });
     insert.build().execute(pool).await.unwrap();
 
-    let err = store
-        .get_by_name("bound-%", scope)
-        .await
-        .unwrap_err();
+    let err = store.get_by_name("bound-%", scope).await.unwrap_err();
     match err {
         RegionStoreError::Limit(limit) => {
             assert_eq!(limit.id, "regions.results");
@@ -465,6 +601,46 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         .await
         .unwrap();
     assert_eq!(delete.rows_affected() as usize, MAX_RESULTS + 1);
+
+    // A name pattern is bounded on its own, before it reaches the server.
+    match store
+        .get_specific(&"w".repeat(MAX_ROW_BYTES + 1), scope)
+        .await
+    {
+        Err(RegionStoreError::Limit(limit)) => {
+            assert_eq!(limit.id, "regions.row-bytes");
+            assert_eq!(limit.maximum, MAX_ROW_BYTES);
+            assert_eq!(limit.observed, MAX_ROW_BYTES + 1);
+        }
+        other => panic!("expected a limit refusal, got {other:?}"),
+    }
+
+    // A row wider than the bound is refused on the way back, not only on the way
+    // in. No column of the shipped schema can hold one, so the private copy
+    // widens `Token` to a TEXT column, which the row-size limit does not count.
+    sqlx::query("ALTER TABLE `RegionsBound` MODIFY `Token` text NOT NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO `RegionsBound` (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) \
+         values (?, 1, 'Wide Region', ?, '1', ?, 4200, 4200, 256, 256)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind("w".repeat(MAX_ROW_BYTES + 1))
+    .bind(scope.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+    match store.get_specific("Wide Region", scope).await {
+        Err(RegionStoreError::Limit(limit)) => {
+            assert_eq!(limit.id, "regions.row-bytes");
+            assert_eq!(limit.maximum, MAX_ROW_BYTES);
+            assert!(limit.observed > MAX_ROW_BYTES);
+        }
+        other => panic!("expected a limit refusal, got {other:?}"),
+    }
+
     sqlx::query(&format!("DROP TABLE IF EXISTS `{realm}`"))
         .execute(pool)
         .await

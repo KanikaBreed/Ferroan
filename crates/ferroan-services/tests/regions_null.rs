@@ -14,8 +14,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ferroan_services::regions::{NullRegionData, RegionData, RegionFlag, RegionStore};
 use ferroan_services::regions::RegionStoreError;
+use ferroan_services::regions::{NullRegionData, RegionData, RegionFlag, RegionStore};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -69,15 +69,12 @@ async fn replay(
     instance: usize,
     held: &mut [Option<Arc<RegionData>>],
 ) -> Value {
-    let outcome = |result: Result<bool, RegionStoreError>| {
-        recorded(result, |stored| json!(stored))
-    };
+    let outcome = |result: Result<bool, RegionStoreError>| recorded(result, |stored| json!(stored));
     let one = |result: Result<Option<Arc<RegionData>>, RegionStoreError>| {
         recorded(result, |row| row.map_or(Value::Null, |row| snapshot(&row)))
     };
-    let many = |result: Result<Vec<Arc<RegionData>>, RegionStoreError>| {
-        recorded(result, rows_value)
-    };
+    let many =
+        |result: Result<Vec<Arc<RegionData>>, RegionStoreError>| recorded(result, rows_value);
     match op {
         "store" | "store-long" | "store-percent" | "store-scoped" | "store-noflags" => {
             let built = build_row(input);
@@ -97,11 +94,15 @@ async fn replay(
                 .insert("serverPort".to_owned(), Some(text(input, "server_port")));
             Value::Null
         }
-        "get-id" | "get-id-other-scope" | "get-id-held" | "get-id-after-instance"
-        | "get-long" | "get-after-delete" => one(store.get_by_id(id(input), scope(input)).await),
-        "get-at-inside" | "get-at-other-scope" | "get-at-outside" => {
-            one(store.get_at(int(input, "x"), int(input, "y"), scope(input)).await)
-        }
+        "get-id"
+        | "get-id-other-scope"
+        | "get-id-held"
+        | "get-id-after-instance"
+        | "get-long"
+        | "get-after-delete" => one(store.get_by_id(id(input), scope(input)).await),
+        "get-at-inside" | "get-at-other-scope" | "get-at-outside" => one(store
+            .get_at(int(input, "x"), int(input, "y"), scope(input))
+            .await),
         "get-range-hit" | "get-range-miss" => many(
             store
                 .get_range(
@@ -137,7 +138,11 @@ async fn replay(
                 pinned.get("error").and_then(Value::as_str) == Some("KeyNotFoundException"),
                 "the pin threw for a row with no flags cell"
             );
-            let found = many(store.get_flagged(RegionFlag::RegionOnline, scope(input)).await);
+            let found = many(
+                store
+                    .get_flagged(RegionFlag::RegionOnline, scope(input))
+                    .await,
+            );
             let rows = found.as_array().unwrap();
             assert_eq!(rows.len(), 1, "only the row that holds the bit answers");
             assert_eq!(
@@ -147,8 +152,13 @@ async fn replay(
             );
             found
         }
-        "flags-before-instance" | "flags-after-instance" | "default-regions"
-        | "default-hypergrid-regions" | "fallback-regions" | "hyperlinks" | "online-regions"
+        "flags-before-instance"
+        | "flags-after-instance"
+        | "default-regions"
+        | "default-hypergrid-regions"
+        | "fallback-regions"
+        | "hyperlinks"
+        | "online-regions"
         | "default-regions-scoped" => {
             let flag = match text(input, "flag").as_str() {
                 "DefaultRegion" => RegionFlag::DefaultRegion,
@@ -166,7 +176,7 @@ async fn replay(
 
 /// The one recorded call whose C# answer is an exception: the flags overload
 /// dereferences a null `Instance` (`NullRegionData.cs` 288).
-fn recorded<T>(result: Result<T, RegionStoreError> , map: impl FnOnce(T) -> Value) -> Value {
+fn recorded<T>(result: Result<T, RegionStoreError>, map: impl FnOnce(T) -> Value) -> Value {
     match result {
         Ok(value) => map(value),
         Err(RegionStoreError::NoNullInstance) => json!({ "error": "NullReferenceException" }),
