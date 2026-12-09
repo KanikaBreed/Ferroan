@@ -887,6 +887,32 @@ pub struct SceneBodyState {
     pub rotation: [f32; 4],
 }
 
+/// What a placed prim's cook produced, the test read-out
+/// [`RegionScene::prim_cook`] returns: the Rust-side mirror of the
+/// recorder's reads off the live part — `GetShapeVolume` and `GetBodyMass`
+/// (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) and `JoltPrim.ShapeKind`
+/// and `HullCount` (`JoltPrim.cs` 178, 264–267). The kind is the joltc
+/// shape subtype: `hull(mesher)` is the one convex hull,
+/// `JPH_ShapeSubType_ConvexHull`, and the cells compound is a compound
+/// subtype whose count `hulls` carries.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PrimCook {
+    /// The cooked shape's volume, `JPH_Shape_GetVolume`.
+    pub volume: f32,
+    /// The mass the dynamic body was created with; the zero a static or
+    /// kinematic part was created with.
+    pub mass: f32,
+    /// The joltc subtype of the part's own cooked shape
+    /// (`JPH_Shape_GetSubType`), what Ferroan actually built.
+    pub sub_type: u32,
+    /// How many convex hulls the shape is made of, `HullCount`'s law
+    /// (`JoltPrim.cs` 264–267): the compound's sub-shape count for a
+    /// compound, else one — `_hullCount`'s initial value, which every
+    /// non-cells, non-hull-list cook leaves.
+    pub hulls: u32,
+}
+
 /// Frozen contact-law numbers the step listener reads, plus the scene's
 /// contact-report state.
 ///
@@ -2806,21 +2832,48 @@ impl RegionScene {
 
     /// Test read-out: a placed prim's cooked shape volume and the mass its
     /// dynamic body was created with — the `GetShapeVolume` and
-    /// `GetBodyMass` reads (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701).
-    /// `None` for a local that is not placed. A static or kinematic part's
-    /// mass is the zero it was created with.
+    /// `GetBodyMass` reads (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) —
+    /// and the Rust-side mirror of `JoltPrim.ShapeKind` and `HullCount`
+    /// (`JoltPrim.cs` 178, 264–267): the joltc subtype of the part's own
+    /// cooked shape and how many convex hulls it is made of, the compound's
+    /// sub-shape count for a compound and one for every other cook, the law
+    /// `_hullCount`'s initial value gives. `None` for a local that is not
+    /// placed. A static or kinematic part's mass is the zero it was created
+    /// with.
     #[cfg(test)]
-    pub(crate) fn prim_cook(&self, local: u32) -> Option<(f32, f32)> {
+    pub(crate) fn prim_cook(&self, local: u32) -> Option<PrimCook> {
         let held = self.prims.get(&local)?;
         let _guard = system_lock();
         // SAFETY:
         // Ownership: `held.shape` is live until `remove_prim` or `Drop`
         // replaces or destroys it; neither runs while this holds the lock.
-        // Lifetime: the read returns a copied float.
+        // Lifetime: the reads return copied scalars of the shape's own
+        // fields. The compound cast reads the child count, which the cook
+        // fixed before the shape was stored and nothing changes while the
+        // entry owns it, and it runs only for the two compound subtypes,
+        // where the cast is the shape's true type.
         // Threading: the physics thread holds `system_lock`.
-        // Bounds: one shape of one system.
-        let volume = unsafe { JPH_Shape_GetVolume(held.shape) };
-        Some((volume, held.mass))
+        // Bounds: one shape of one system; `GetNumSubShapes` reads that one
+        // compound's own count.
+        let cooked = unsafe {
+            let sub_type = oxijolt_sys::JPH_Shape_GetSubType(held.shape);
+            let hulls = match sub_type {
+                oxijolt_sys::JPH_ShapeSubType_StaticCompound
+                | oxijolt_sys::JPH_ShapeSubType_MutableCompound => {
+                    oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(
+                        held.shape.cast::<oxijolt_sys::JPH_CompoundShape>(),
+                    )
+                }
+                _ => 1,
+            };
+            (JPH_Shape_GetVolume(held.shape), sub_type, hulls)
+        };
+        Some(PrimCook {
+            volume: cooked.0,
+            mass: held.mass,
+            sub_type: cooked.1,
+            hulls: cooked.2,
+        })
     }
 
     /// A hit's struck child (`ResolveChildUserData`) and its body handle in
@@ -7357,7 +7410,12 @@ mod tests {
     /// (`ConvexOracle.cs`, `fixtures/jolt-record/convex.txt`) drops it 1 m
     /// onto the flat 25 m ground the way rest-ground does and reads the
     /// cook facts, the sleep heartbeat and pose, and the end pose that
-    /// shows the rest holds. The cells of the default type, the triangle
+    /// shows the rest holds. The close reads what Ferroan cooked back
+    /// through the test-only `prim_cook` — the joltc shape subtype and the
+    /// hull count, the mirror of `JoltPrim.ShapeKind` and `HullCount` — and
+    /// compares them against the recorded `kind` and `hulls` lines, so a
+    /// compound, a mesh or an analytic cook fails its own assert, not only
+    /// a different volume. The cells of the default type, the triangle
     /// mesh, the bounding box and the analytic fast path all answer with
     /// different volume, mass or point bits than this recording holds.
     #[test]
@@ -7370,10 +7428,15 @@ mod tests {
         assert_eq!(fixture_word(recording, "rate_hz"), "11");
         assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
         assert_eq!(fixture_word(recording, "warmup"), "1");
+        // The `kind` line is what the pin's part cooked: `ConvexOracle.cs`
+        // reads `JoltPrim.ShapeKind` and `HullCount` off the live part and
+        // throws on any difference, so it is a C#-measured fact. What
+        // Ferroan cooked is measured below and compared against it and
+        // against the other two criterion lines the oracle writes after its
+        // throws guard them: the joltc subtype and the hull count, the
+        // non-zero created mass, and the measured sleep time inside the
+        // recorded deadline.
         assert_eq!(fixture_word(recording, "kind"), "hull(mesher)");
-        assert_eq!(int("hulls"), 1, "one hull, not a list or a compound");
-        assert_eq!(fixture_word(recording, "mass_nonzero"), "1");
-        assert_eq!(fixture_word(recording, "asleep_before_deadline"), "1");
         assert_eq!(int("lod"), 32, "the scene's MeshLod");
         let volume = hex_f32(fixture_word(recording, "volume"));
         let mass = hex_f32(fixture_word(recording, "mass"));
@@ -7513,9 +7576,19 @@ mod tests {
             }
             Ok((cook, slept, last, awake))
         });
-        let (got_volume, got_mass) = cook;
-        assert_eq!(got_volume.to_bits(), volume.to_bits(), "the hull volume");
-        assert_eq!(got_mass.to_bits(), mass.to_bits(), "the body mass");
+        assert_eq!(cook.volume.to_bits(), volume.to_bits(), "the hull volume");
+        assert_eq!(cook.mass.to_bits(), mass.to_bits(), "the body mass");
+        assert!(cook.mass > 0.0, "the created mass is non-zero");
+        assert_eq!(
+            cook.sub_type,
+            oxijolt_sys::JPH_ShapeSubType_ConvexHull,
+            "the shape Ferroan cooked is the convex hull the kind line names"
+        );
+        assert_eq!(
+            i64::from(cook.hulls),
+            int("hulls"),
+            "one hull, not a list or a compound"
+        );
         let (sleep_beat, sleep_state) = slept.expect("the hull slept");
         assert_eq!(
             sleep_beat,
@@ -7534,6 +7607,15 @@ mod tests {
             ((sleep_beat + 1) as f64 * (1.0 / 11.0)).to_bits(),
             u64::from_str_radix(fixture_word(recording, "sleep_t"), 16).expect("sleep_t"),
             "the sleep time"
+        );
+        // "At rest under the rest envelope": the measured sleep time sits
+        // inside the recorded deadline (`deadline_s`, the run's end less the
+        // margin), the fact the recording's `asleep_before_deadline` line
+        // states and the oracle's throw guards.
+        assert!(
+            ((sleep_beat + 1) as f64 * (1.0 / 11.0))
+                <= f64::from(hex_f32(fixture_word(recording, "deadline_s"))),
+            "the hull slept inside the rest envelope"
         );
         assert_eq!(
             bits3(&sleep_state),
