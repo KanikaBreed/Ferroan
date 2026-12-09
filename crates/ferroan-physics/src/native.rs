@@ -481,8 +481,10 @@ const LINEAR_CAST_THRESHOLD: f32 = 0.75;
 /// `SensorSweepMinTravel` (`JoltPhysicsBackend.cs` 3467, Pin9): the metres an
 /// update must move a body for its path to be swept against the sensors.
 const SENSOR_SWEEP_MIN_TRAVEL: f32 = 0.1;
-/// The hits one sweep collector keeps, the path cast and the end-overlap probe
-/// alike (`physics.sensor-sweep-hits`). Pin9's sweep lists are unbounded.
+/// The hits one sweep collector keeps, the path cast and the end-overlap
+/// probe alike. Pin9's sweep lists are unbounded; a collector past this cap
+/// drops and counts, and the update reports `physics.sensor-sweep-hits` once
+/// with the real dropped total.
 const SWEEP_HIT_CAP: usize = 256;
 /// The sensor pairs one update's mark set keeps (`physics.sensor-sweep-pairs`).
 /// Pin9's dictionary is unbounded; every `BeginSensorSweep` clears it.
@@ -2187,6 +2189,10 @@ impl RegionScene {
         }
         let mut cast_hits: Vec<SweepCastHit> = Vec::new();
         let mut end_ids: Vec<u32> = Vec::new();
+        // The dropped total across this update's collectors, reported once
+        // below — the real count, the way the pair set's drops are reported
+        // at the clear.
+        let mut hit_drops: u64 = 0;
         for body in swept.iter() {
             let id = body.id;
             cast_hits.clear();
@@ -2239,7 +2245,7 @@ impl RegionScene {
                 {
                     let mut cast_collector = SweepCastHits {
                         hits: &mut cast_hits,
-                        reported: false,
+                        dropped: 0,
                     };
                     JPH_NarrowPhaseQuery_CastShape2(
                         query,
@@ -2256,11 +2262,12 @@ impl RegionScene {
                         std::ptr::null(),
                         std::ptr::null(),
                     );
+                    hit_drops = hit_drops.saturating_add(cast_collector.dropped);
                 }
                 {
                     let mut end_collector = SweepEnds {
                         ids: &mut end_ids,
-                        reported: false,
+                        dropped: 0,
                     };
                     JPH_NarrowPhaseQuery_CollideShape2(
                         query,
@@ -2277,6 +2284,7 @@ impl RegionScene {
                         std::ptr::null(),
                         std::ptr::null(),
                     );
+                    hit_drops = hit_drops.saturating_add(end_collector.dropped);
                 }
                 for hit in cast_hits.iter() {
                     let sensor = hit.body;
@@ -2316,6 +2324,17 @@ impl RegionScene {
                     });
                 }
             }
+        }
+        // The update's dropped total, reported once — the real count past
+        // the cap, the way the pair set's drops are reported at the clear.
+        if hit_drops > 0 {
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS,
+                ferroan_diag::Kind::Hard,
+                SWEEP_HIT_CAP as u64,
+                (SWEEP_HIT_CAP as u64).saturating_add(hit_drops),
+                "physics.sweep",
+            );
         }
         // SAFETY: the filter is the one `open_query_filter` created for this
         // call; destroying it here returns it to joltc before the borrow of
@@ -3816,9 +3835,11 @@ impl RegionScene {
             let shape = shape.cast();
             let volume = JPH_Shape_GetVolume(shape);
             // `ComputeMass` (`JoltPhysicsBackend.cs` 2192–2199, Pin9): one f32
-            // product of the shape's volume and the density — the same product
-            // a placed part takes (2897) with the sim units' 1000 scaled by
-            // 0.01, which as f32 is exactly 10. The two-step
+            // product of the shape's volume and the density — the same one
+            // product the placed-prim path takes, `place_prim` multiplying the
+            // volume by `physical_density()`, the sim units' 1000 scaled by
+            // 0.01, which as f32 is exactly 10. Folding the two scale factors
+            // into one keeps a single rounding: the two-step
             // `(volume * SIM_DENSITY) * DENSITY_SCALE` rounds twice and lands
             // an ulp below the recording's ball mass.
             let mass = (volume * (SIM_DENSITY * DENSITY_SCALE)).max(MIN_DYNAMIC_MASS);
@@ -6181,17 +6202,19 @@ struct SweepCastHit {
     axis: [f32; 3],
 }
 
-/// The path cast's collector: the hits it keeps, and whether the cap already
-/// reported. Pin9's list is unbounded; past [`SWEEP_HIT_CAP`] a hit is
-/// dropped and counted as `physics.sensor-sweep-hits`, once.
+/// The path cast's collector: the hits it keeps, and how many past
+/// [`SWEEP_HIT_CAP`] it dropped. Pin9's list is unbounded; a dropped hit is
+/// counted here, and the update reports the total once as
+/// `physics.sensor-sweep-hits` with the real count.
 struct SweepCastHits<'a> {
     hits: &'a mut Vec<SweepCastHit>,
-    reported: bool,
+    dropped: u64,
 }
 
 /// `Some(on_sweep_cast_hit)`: the cast callback. joltc hands every result over
-/// and the callback returns nothing, so a full collector drops the hit rather
-/// than stopping the query; the kept hits are the sweep's reading of the path.
+/// and the callback returns nothing, so a full collector drops the hit and
+/// counts it rather than stopping the query; the kept hits are the sweep's
+/// reading of the path.
 ///
 /// # Safety
 /// `context` is the [`SweepCastHits`] the sweep exclusively lends for one
@@ -6205,21 +6228,12 @@ unsafe extern "C" fn on_sweep_cast_hit(context: *mut c_void, result: *const JPH_
     // and the collector outlives the call.
     // Threading: the cast runs on the physics thread inside `Update2`'s
     // sibling query, outside any callback, and does not take `system_lock`.
-    // Bounds: the push happens only below the cap; the slice reads are the one
-    // result joltc passed.
+    // Bounds: the push happens only below the cap and the count past it
+    // saturates; the slice reads are the one result joltc passed.
     unsafe {
         let collector = &mut *context.cast::<SweepCastHits>();
         if collector.hits.len() >= SWEEP_HIT_CAP {
-            if !collector.reported {
-                collector.reported = true;
-                ferroan_diag::refuse(
-                    ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS,
-                    ferroan_diag::Kind::Hard,
-                    SWEEP_HIT_CAP as u64,
-                    SWEEP_HIT_CAP as u64 + 1,
-                    "physics.sweep",
-                );
-            }
+            collector.dropped = collector.dropped.saturating_add(1);
             return;
         }
         collector.hits.push(SweepCastHit {
@@ -6238,11 +6252,11 @@ unsafe extern "C" fn on_sweep_cast_hit(context: *mut c_void, result: *const JPH_
     }
 }
 
-/// The end-overlap probe's collector: the ids it keeps, and whether the cap
-/// already reported, as the cast's does.
+/// The end-overlap probe's collector: the ids it keeps, and how many past
+/// [`SWEEP_HIT_CAP`] it dropped, as the cast's does.
 struct SweepEnds<'a> {
     ids: &'a mut Vec<u32>,
-    reported: bool,
+    dropped: u64,
 }
 
 /// `Some(on_sweep_end)`: the collide callback of the probe where the body
@@ -6255,20 +6269,12 @@ struct SweepEnds<'a> {
 unsafe extern "C" fn on_sweep_end(context: *mut c_void, result: *const JPH_CollideShapeResult) {
     // SAFETY: as [`on_sweep_cast_hit`]: the collector is the lending frame's
     // stack local, the id is copied out, the call is synchronous on the
-    // physics thread, and the push happens only below the cap.
+    // physics thread, and the push happens only below the cap while the count
+    // past it saturates.
     unsafe {
         let collector = &mut *context.cast::<SweepEnds>();
         if collector.ids.len() >= SWEEP_HIT_CAP {
-            if !collector.reported {
-                collector.reported = true;
-                ferroan_diag::refuse(
-                    ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS,
-                    ferroan_diag::Kind::Hard,
-                    SWEEP_HIT_CAP as u64,
-                    SWEEP_HIT_CAP as u64 + 1,
-                    "physics.sweep",
-                );
-            }
+            collector.dropped = collector.dropped.saturating_add(1);
             return;
         }
         collector.ids.push((*result).bodyID2);
@@ -10400,6 +10406,30 @@ mod tests {
             max_x = max_x.max(state.position[0]);
             last_velocity = state.velocity;
         }
+        // The production path's mass: the placed-prim path takes the one
+        // product `volume × physical_density()` the pin's `ComputeMass`
+        // takes — the sim units' 1000 scaled by 0.01 is exactly 10 as f32 —
+        // so the placed ball's records carry the recording's own `ball_mass`
+        // bits, and the test ties the production path to the fixture, not
+        // only the backend test's builder.
+        let ball_mass = u32::from_str_radix(
+            fixture_word(
+                include_str!("../../../fixtures/jolt-record/fast-body.txt"),
+                "ball_mass",
+            ),
+            16,
+        )
+        .expect("the fixture's ball mass");
+        let state = physics
+            .scene_prim_state(5)
+            .expect("state")
+            .expect("the ball is held");
+        assert_eq!(state.mass.to_bits(), ball_mass, "the placed ball's mass");
+        assert_eq!(
+            state.body_mass.to_bits(),
+            ball_mass,
+            "the placed ball's body mass"
+        );
         let crossings = physics.scene_sensor_crossings().expect("crossings");
         assert!(
             crossings >= 1,
@@ -10467,6 +10497,204 @@ mod tests {
         assert!(
             max_x <= 130.0 + 0.5,
             "the ball tunneled the wall to {max_x}"
+        );
+    }
+
+    /// The `drop`-action counter for a limit id, the `contact_drops` read
+    /// generalised to any bound.
+    fn drop_count(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The id's most recent event line from the diag render — the log line
+    /// carries the configured, observed and route fields the counter does
+    /// not. `None` when the id never fired or the per-id 60 s log rate
+    /// suppressed the line (the counter still counts).
+    fn limit_event(id: &str) -> Option<String> {
+        ferroan_diag::render()
+            .lines()
+            .rfind(|line| line.starts_with(&format!("limit {id} ")))
+            .map(str::to_owned)
+    }
+
+    /// The pair cap's count and report: 257 marks in one update keep 256,
+    /// count the 257th and refuse to hold it, and the update's clear reports
+    /// `physics.sensor-sweep-pairs` once with the real observed count and
+    /// route — not a fixed overshoot. The cleared set takes a new mark. This
+    /// test is the only one that fires the pair id, so its event line is
+    /// deterministically its own.
+    #[test]
+    fn the_sweep_pair_cap_counts_its_drops_and_reports_once() {
+        let _limits = crate::terrain::test_refusal_lock();
+        let law = ContactLaw::new(std::ptr::null_mut(), GRAVITY_Z, 0.02, 0.36);
+        let id = ferroan_diag::PHYSICS_SENSOR_SWEEP_PAIRS;
+        let before = drop_count(id);
+        for n in 0..SWEEP_PAIR_CAP as u32 {
+            assert!(
+                law.mark_sensor_pair(1_000 + n, 7),
+                "mark {n} was refused under the cap"
+            );
+        }
+        assert!(
+            !law.mark_sensor_pair(2_000, 7),
+            "the mark past the cap was held"
+        );
+        law.clear_sensor_pairs();
+        assert_eq!(
+            drop_count(id),
+            before + 1,
+            "the clear did not report the pair cap once"
+        );
+        let event = limit_event(id).expect("the pair report left no event line");
+        assert!(
+            event.starts_with(&format!(
+                "limit {id} hard drop configured={} observed={} route=physics.sweep",
+                SWEEP_PAIR_CAP,
+                SWEEP_PAIR_CAP + 1
+            )),
+            "the pair report read {event}"
+        );
+        assert!(
+            law.mark_sensor_pair(3_000, 7),
+            "the cleared set did not take a new mark"
+        );
+    }
+
+    /// The collectors' own bound, on fabricated results: joltc hands every
+    /// result over and the callback cannot stop the query, so a run past the
+    /// cap keeps exactly [`SWEEP_HIT_CAP`] and counts the rest — the count
+    /// [`finish_sensor_sweep`] reports. Both collectors, no physics system
+    /// and no diagnostic involved.
+    #[test]
+    fn the_sweep_collectors_stop_at_the_cap_and_count_the_rest() {
+        let total = (SWEEP_HIT_CAP + 44) as u32;
+        let mut kept: Vec<SweepCastHit> = Vec::new();
+        let mut collector = SweepCastHits {
+            hits: &mut kept,
+            dropped: 0,
+        };
+        for n in 0..total {
+            // SAFETY: the zeroed result is this frame's stack local of plain
+            // data — integers, floats, a false bool and null face pointers —
+            // and `assume_init` over `MaybeUninit::zeroed` is valid for it.
+            let mut result =
+                unsafe { std::mem::MaybeUninit::<JPH_ShapeCastResult>::zeroed().assume_init() };
+            result.bodyID2 = 1_000 + n;
+            // SAFETY:
+            // Ownership: the collector is this frame's stack local and the
+            // result the next one's; the callback copies the three fields out
+            // and takes nothing.
+            // Lifetime: both outlive the call, which runs inside them.
+            // Threading: no physics system is involved; the callback touches
+            // only the two locals.
+            // Bounds: the callback keeps at most `SWEEP_HIT_CAP` and counts
+            // the rest; the only reads are the one result passed.
+            unsafe {
+                on_sweep_cast_hit((&raw mut collector).cast(), &raw const result);
+            }
+        }
+        let cast_dropped = collector.dropped;
+        assert_eq!(
+            kept.len(),
+            SWEEP_HIT_CAP,
+            "the cast collector kept past its cap"
+        );
+        assert_eq!(cast_dropped, 44, "the cast collector miscounted its drops");
+        let mut ids: Vec<u32> = Vec::new();
+        let mut ends = SweepEnds {
+            ids: &mut ids,
+            dropped: 0,
+        };
+        for n in 0..total {
+            // SAFETY: as above for the cast result: plain data, zeroed, and
+            // the null face pointers are never read.
+            let mut result =
+                unsafe { std::mem::MaybeUninit::<JPH_CollideShapeResult>::zeroed().assume_init() };
+            result.bodyID2 = 2_000 + n;
+            // SAFETY: as the cast callback's: the collector and the result
+            // are this frame's stack locals, the callback copies the id out,
+            // no physics system is involved, and the only reads are the one
+            // result passed.
+            unsafe {
+                on_sweep_end((&raw mut ends).cast(), &raw const result);
+            }
+        }
+        let end_dropped = ends.dropped;
+        assert_eq!(
+            ids.len(),
+            SWEEP_HIT_CAP,
+            "the end collector kept past its cap"
+        );
+        assert_eq!(end_dropped, 44, "the end collector miscounted its drops");
+    }
+
+    /// The hit cap end to end: a ball shot at 50 m/s crosses a wall of 260
+    /// sensor slabs a millimetre apart in one update, so the path cast meets
+    /// all 260 and runs past [`SWEEP_HIT_CAP`]. The update completes: the
+    /// collector keeps 256, the sweep raises all 256 begins, and
+    /// `physics.sensor-sweep-hits` reports once with the real dropped total
+    /// (260 observed). Every substep start falls clear of the wall — the
+    /// first 0.198 m short of it, the second 0.096 m past it — so the engine
+    /// raises no sensor report, marks no pair, and the pair cap stays quiet;
+    /// the marks' drops, when a later update clears them, belong to the pair
+    /// test above.
+    #[test]
+    fn the_sweep_completes_past_its_hit_cap() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let hits_id = ferroan_diag::PHYSICS_SENSOR_SWEEP_HITS;
+        let pairs_id = ferroan_diag::PHYSICS_SENSOR_SWEEP_PAIRS;
+        let hits_before = drop_count(hits_id);
+        let pairs_before = drop_count(pairs_id);
+        let crossings = run_scene(move |scene| {
+            // The wall: 260 sensor slabs, 2 mm thick, 1 mm apart, from
+            // x = 127.0 to 127.261 — wholly inside the ball's 4.545 m path
+            // and clear of all six substep starts.
+            for n in 0..260u32 {
+                let x = 127.0 + n as f32 * 0.001;
+                scene.add_scenario_static(
+                    [0.001, 3.0, 3.0],
+                    [x, 128.0, 28.0],
+                    LAYER_SENSOR,
+                    true,
+                )?;
+            }
+            let ball = scene.add_scenario_sphere(0.1, [126.7, 128.0, 28.0], [0.0; 3], true)?;
+            scene.activate_more();
+            assert!(
+                scene.set_more_linear(ball, [50.0, 0.0, 0.0]),
+                "the shot was refused"
+            );
+            scene.update(heartbeat, 6)?;
+            Ok(scene.sensor_crossings())
+        });
+        assert_eq!(
+            crossings, 256,
+            "the sweep did not raise the 256 kept begins"
+        );
+        assert_eq!(
+            drop_count(hits_id),
+            hits_before + 1,
+            "the hit cap did not report once"
+        );
+        assert_eq!(
+            drop_count(pairs_id),
+            pairs_before,
+            "the quiet pair cap reported"
+        );
+        let event = limit_event(hits_id).expect("the hit report left no event line");
+        assert!(
+            event.starts_with(&format!(
+                "limit {hits_id} hard drop configured={} observed={} route=physics.sweep",
+                SWEEP_HIT_CAP,
+                SWEEP_HIT_CAP + 4
+            )),
+            "the hit report read {event}"
         );
     }
 
