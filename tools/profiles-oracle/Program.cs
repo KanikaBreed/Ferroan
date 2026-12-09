@@ -65,9 +65,7 @@ if (args.Length == 1 && args[0] == "conv")
 {
     try
     {
-        string convText = Console.In.ReadToEnd();
-        if (convText.Length > 1024 * 1024)
-            throw new InvalidOperationException("json is larger than 1 MiB");
+        string convText = ReadProbeBody();
         JsonArray inputs = JsonNode.Parse(convText) as JsonArray
             ?? throw new InvalidOperationException("conv wants a json array of strings");
         Write(StoreProbe.Conversions(inputs));
@@ -98,9 +96,7 @@ if (backend.Length == 0 || ado.Length == 0)
 
 try
 {
-    string text = Console.In.ReadToEnd();
-    if (text.Length > 1024 * 1024)
-        throw new InvalidOperationException("json is larger than 1 MiB");
+    string text = ReadProbeBody();
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
     IProfilesData plugin = Store.Open(backend, ado);
     Write(args[0] == "get" ? Store.Read(plugin, body) : Store.Write(plugin, body));
@@ -112,6 +108,32 @@ catch (Exception error)
 }
 
 return 0;
+
+// The store refuses a row whose text passes 1 MiB (`profiles.row-bytes`), so a
+// probe body past that is not one the store would answer, and the oracle must
+// not record an answer for it. Reading the pipe in fixed pieces is what makes
+// that bound real: `Console.In.ReadToEnd()` buffers the whole of it first, so
+// the check would have run after the allocation it is meant to cap. The pieces
+// come from `Console.In` itself, so the encoding and the decoder state are the
+// ones `ReadToEnd` had, and so is the predicate — more than 1 MiB of input,
+// counted in characters as `ReadToEnd` counted it — which is why no recorded
+// fixture moves.
+static string ReadProbeBody()
+{
+    const int limit = 1024 * 1024;
+    var buffer = new char[limit + 1];
+    int read = 0;
+    while (read < buffer.Length)
+    {
+        int got = Console.In.ReadBlock(buffer, read, buffer.Length - read);
+        if (got == 0)
+            break;
+        read += got;
+    }
+    if (read > limit)
+        throw new InvalidOperationException("json is larger than 1 MiB");
+    return new string(buffer, 0, read);
+}
 
 static void Write(JsonNode node) =>
     Console.WriteLine(node.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));

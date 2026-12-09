@@ -51,6 +51,11 @@ FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Vers
 `FERROAN_PROFILES_BACKEND` is `sqlite`, `mysql` or `postgres`; the connection
 string stays in the environment and is never printed.
 
+`get`, `store` and `conv` each read their stdin body in fixed pieces and
+refuse it past 1 MiB, so the cap binds before the buffer does: the store
+refuses a row whose text passes that many bytes (`profiles.row-bytes`), and a
+body larger than it is not one the store would answer.
+
 `get` takes `creator`, `user`, `target`, `target_two`, `pick`, `tag`,
 `classified_info` and `classified_info_two`; each key it finds becomes one entry
 of the reply, in `Store.Read`'s own order. Every model entry carries `found`,
