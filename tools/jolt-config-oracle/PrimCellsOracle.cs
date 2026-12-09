@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The hole a physical prim of shape type PRIM keeps, on the rate-0 harness
 // (P3.71). Four one-metre prims at z=40 over flat 25 m terrain, buoyancy 1
