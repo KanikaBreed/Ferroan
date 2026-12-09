@@ -532,30 +532,30 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q295 | P4.S1: replaced by P4.F1.1–P4.F1.10 | BLOCKED (replaced) |
 | Q296 | P4.S2: replaced by P4.F2.1–P4.F2.7 | BLOCKED (replaced) |
 | Q297 | P4.S3: replaced by P4.F3.1–P4.F3.6 | BLOCKED (replaced) |
-| Q298 | P4.S4: 13 `llLinksetData*` methods; `llMessageLinked` is P4.F3.7 | SPLIT into Q440 to Q442 |
-| Q299 | P4.S5: XML-RPC and experience; the HTTP eight are P4.F3.8–P4.F3.10 | SPLIT into Q443 to Q446 |
-| Q300 | P4.S6: give, rez and transfer; the notecard reads are P4.F3.11 and P4.F3.12 | SPLIT into Q447 to Q452 |
-| Q301 | P4.S7: `ll` land, estate, region and environment | SPLIT into Q453 to Q463 |
-| Q302 | P4.S8: `ll` physics-backed | SPLIT into Q464 to Q474 |
-| Q303 | P4.S9: `ll` avatars, animation, camera, permissions, money | SPLIT into Q475 to Q486 |
-| Q304 | P4.S10: `ll` sound and media | SPLIT into Q487 to Q492 |
-| Q305 | P4.S11: `ll` sensors and detect | SPLIT into Q493 to Q494 |
-| Q306 | P4.S12: `ll` object, prim and script control | SPLIT into Q495 to Q510 |
+| Q298 | P4.S4: 13 `llLinksetData*` methods; `llMessageLinked` is P4.F3.7 | BLOCKED (split into Q440 to Q442) |
+| Q299 | P4.S5: XML-RPC and experience; the HTTP eight are P4.F3.8–P4.F3.10 | BLOCKED (split into Q443 to Q446) |
+| Q300 | P4.S6: give, rez and transfer; the notecard reads are P4.F3.11 and P4.F3.12 | BLOCKED (split into Q447 to Q452) |
+| Q301 | P4.S7: `ll` land, estate, region and environment | BLOCKED (split into Q453 to Q463) |
+| Q302 | P4.S8: `ll` physics-backed | BLOCKED (split into Q464 to Q474) |
+| Q303 | P4.S9: `ll` avatars, animation, camera, permissions, money | BLOCKED (split into Q475 to Q486) |
+| Q304 | P4.S10: `ll` sound and media | BLOCKED (split into Q487 to Q492) |
+| Q305 | P4.S11: `ll` sensors and detect | BLOCKED (split into Q493 to Q494) |
+| Q306 | P4.S12: `ll` object, prim and script control | BLOCKED (split into Q495 to Q510) |
 | Q307 | P4.S13: replaced by the pure `os` rows | BLOCKED (replaced) |
-| Q308 | P4.S14: `os` avatars, teleport, attach, groups | SPLIT into Q511 to Q516 |
-| Q309 | P4.S15: `os` land, estate, region, sun, terrain | SPLIT into Q517 to Q521 |
-| Q310 | P4.S16: `os` drawing | SPLIT into Q522 to Q525 |
-| Q311 | P4.S17: `os` NPC | SPLIT into Q526 to Q529 |
-| Q312 | P4.S18: `os` physics, wind, health | SPLIT into Q530 to Q534 |
-| Q313 | P4.S19: inventory names that remain; the three notecard reads are P4.F3.12 | SPLIT into Q535 to Q537 |
-| Q314 | P4.S20: `os` sound | SPLIT into Q538 to Q539 |
-| Q315 | P4.S21: `os` object, prim, sit, particles, script engine | SPLIT into Q540 to Q543 |
-| Q316 | P4.S22: `os` grid and simulator queries | SPLIT into Q544 to Q545 |
-| Q317 | P4.S23: `os` time and creation stamps | SPLIT into Q546 to Q547 |
+| Q308 | P4.S14: `os` avatars, teleport, attach, groups | BLOCKED (split into Q511 to Q516) |
+| Q309 | P4.S15: `os` land, estate, region, sun, terrain | BLOCKED (split into Q517 to Q521) |
+| Q310 | P4.S16: `os` drawing | BLOCKED (split into Q522 to Q525) |
+| Q311 | P4.S17: `os` NPC | BLOCKED (split into Q526 to Q529) |
+| Q312 | P4.S18: `os` physics, wind, health | BLOCKED (split into Q530 to Q534) |
+| Q313 | P4.S19: inventory names that remain; the three notecard reads are P4.F3.12 | BLOCKED (split into Q535 to Q537) |
+| Q314 | P4.S20: `os` sound | BLOCKED (split into Q538 to Q539) |
+| Q315 | P4.S21: `os` object, prim, sit, particles, script engine | BLOCKED (split into Q540 to Q543) |
+| Q316 | P4.S22: `os` grid and simulator queries | BLOCKED (split into Q544 to Q545) |
+| Q317 | P4.S23: `os` time and creation stamps | BLOCKED (split into Q546 to Q547) |
 | Q318 | P4.S24: replaced by P4.F3.9 and P4.F3.10 | BLOCKED (replaced) |
 | Q319 | P4.S25: replaced by P4.F3.3 and P4.F3.7 | BLOCKED (replaced) |
-| Q320 | P4.S26: `bot` | SPLIT into Q548 to Q556 |
-| Q321 | P4.S27: the 57 `iw*` names those plans leave | SPLIT into Q557 to Q567 |
+| Q320 | P4.S26: `bot` | BLOCKED (split into Q548 to Q556) |
+| Q321 | P4.S27: the 57 `iw*` names those plans leave | BLOCKED (split into Q557 to Q567) |
 | Q322 | P4.34: regex parse errors |  DONE (#381) |
 | Q323 | P4.34b: regex groups |  DONE (#387) |
 | Q324 | P4.34c: regex classes, backreferences and lookaround |  DONE (#395) |
