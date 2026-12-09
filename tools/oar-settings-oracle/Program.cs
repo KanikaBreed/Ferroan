@@ -276,6 +276,36 @@ static class Program
                 + "junk\n  <Telehub>\n    <TelehubObject>" + MemberTelehub + "</TelehubObject>\n  </Telehub>\n"))],
             Estate: true, EnvVersion: SeedEnvVersion)));
 
+        // A bare water and sky frame: every SkyData and WaterData field keeps
+        // its C# initializer, and DayCycle.ToOSD writes the frames — water
+        // first, then sky — into the stored row, defaults included.
+        cases.Add(Observe(index++, new CaseSpec(
+            "sky-water-frames", false, SingleControl(),
+            [Settings("sky-water-frames", Member(General("") + Ground("") + Terrain("")
+                + "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{'day_cycle':{'name':'f','frames':{'w1':{'type':'water'},'s1':{'type':'sky'}},'tracks':[[],[],[],[],[]]},'day_length':i14400}</data>\n  </Environment>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // A frames entry that is not a map: `tracks` lands inside `frames`,
+        // the pin's `as OSDMap` answers null, `v.TryGetValue` throws, the
+        // catch in `FromOSDString` answers null, and `StoreOnRegion(null)`
+        // removes the row and resets the counter — while the member itself
+        // still parses, applies and shakes hands.
+        cases.Add(Observe(index++, new CaseSpec(
+            "frames-entry-not-a-map", false, SingleControl(),
+            [Settings("frames-entry-not-a-map", Member(General("") + Ground("") + Terrain("")
+                + "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{'day_cycle':{'frames':{'s1':{'type':'sky','absorption_config':[{'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5},{'constant_term':r6,'exp_scale':r7,'exp_term':r8,'linear_term':r9,'width':r10}],'mie_config':[{'anisotropy':r0.25,'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5}]},'tracks':[[],[],[],[],[]]}},'day_length':i7200}</data>\n  </Environment>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
+        // Explicit coefficients: both absorption_config elements parse into
+        // abscoefA (the double-parse quirk), abscoefB keeps its defaults, the
+        // mie element replaces the default, and a cycle without a name key
+        // stores the DayCycle branch.
+        cases.Add(Observe(index++, new CaseSpec(
+            "frame-coefficients", false, SingleControl(),
+            [Settings("frame-coefficients", Member(General("") + Ground("") + Terrain("")
+                + "  <Environment>\n    <data>&lt;? llsd/notation ?&gt;{'day_cycle':{'frames':{'s1':{'type':'sky','absorption_config':[{'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5},{'constant_term':r6,'exp_scale':r7,'exp_term':r8,'linear_term':r9,'width':r10}],'mie_config':[{'anisotropy':r0.25,'constant_term':r1,'exp_scale':r2,'exp_term':r3,'linear_term':r4,'width':r5}]}},'tracks':[[],[],[],[],[]]},'day_length':i7200}</data>\n  </Environment>\n"))],
+            Estate: true, EnvVersion: SeedEnvVersion)));
+
         var fixture = new { revision = args[3], cases };
         string json = JsonSerializer.Serialize(
             fixture,
