@@ -233,7 +233,10 @@ enum PrimShape {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapeCost {
     pub count: u32,
-    pub mass_volume: Option<f32>,
+    /// `_massVolume` (`JoltPrim.cs` 369): the real volume at this size, a
+    /// `double` the actor keeps; every use casts it to `float` where Pin9
+    /// casts (`OwnVolume` 1320, `ShapeMassFactorOf` 1339-1343).
+    pub mass_volume: Option<f64>,
 }
 
 impl ShapeCost {
