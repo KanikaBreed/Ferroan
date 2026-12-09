@@ -1,0 +1,1135 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The MySQL half of the inventory store: the two-way cross-read against the
+//! pinned `MySQLXInventoryData`, and the answers that differ from SQLite or
+//! from the store's own SQLite tests.
+//!
+//! `cargo xtask inventory cross mysql` runs this against the shared MySQL
+//! server the other cross-reads use, with `FERROAN_INVENTORY_ORACLE` and
+//! `FERROAN_INVENTORY_MYSQL_CROSS=1` set; it skips with a printed reason when
+//! that command has not run it. The rows are scoped to the test's own agents
+//! and both tables are wiped before and after, so a run leaves the server as
+//! it found it. The expectations are the ones
+//! `Source/OpenSim.Data.MySQL/MySQLXInventoryData.cs` and
+//! `Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs` produce at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, plus the probes recorded in
+//! `docs/found/Q28b.md`: the bit test on `flags`, the `bit_or` aggregate's
+//! answers, the matched-row move, the swallowed write error, and the uuid
+//! spellings the fixture schema's `varchar(36)` and `char(36)` columns can
+//! hold.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::model::{Folder, Item};
+use super::store::{InventoryStore, StoreError};
+
+const AGENT: &str = "11111111-1111-4111-8111-111111111111";
+const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+const ROOT: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CHILD: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const MISSING: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const ZERO: &str = "00000000-0000-0000-0000-000000000000";
+const ASSET: &str = "2a4880b6-b7a3-690a-2049-bfbe38eafb9f";
+const OTHER_ASSET: &str = "99999999-9999-4999-8999-999999999999";
+/// The gesture with `flags` 1, active on both backends.
+const GESTURE: &str = "11111111-2222-4222-8222-222222222201";
+/// The gesture with `flags` 3: `flags & 1` answers it on MySQL, `flags = 1`
+/// does not on SQLite. This is the bit test's one observable row.
+const GESTURE_ODD: &str = "11111111-2222-4222-8222-222222222202";
+/// The gesture with `flags` 2: no test on either backend answers it.
+const GESTURE_EVEN: &str = "11111111-2222-4222-8222-222222222203";
+const ITEM_ONE: &str = "11111111-2222-4222-8222-222222222204";
+const ITEM_TWO: &str = "11111111-2222-4222-8222-222222222205";
+const PIN_ROOT: &str = "deadbeef-dead-4ead-8ead-deadbeefdead";
+const PIN_CHILD: &str = "feedface-feed-4ead-8ead-feedfaceface";
+const PIN_ITEM: &str = "0badc0de-0bad-4c0d-8c0d-0badc0dec0de";
+/// The agents of the raw rows the phases below seed: no store operation writes
+/// a NULL cell, an oversized `new_parent` or a spelling the schema refuses, so
+/// each phase's rows stay inside their own agent.
+const SPELLING_AGENT: &str = "97979797-4444-4444-8444-444444444444";
+const SPELLING_PARENT: &str = "97979797-6666-4666-8666-979797979797";
+const PERM_AGENT: &str = "88888888-6666-4666-8666-888888888888";
+const PERM_PARENT: &str = "88888888-6666-4666-8666-888888888889";
+const NULL_AGENT: &str = "aaaaaaaa-8888-4888-8888-aaaaaaaaaaaa";
+const NULL_ITEM: &str = "aaaaaaaa-8888-4888-8888-000000000001";
+
+/// A character outside the BMP, two UTF-16 code units.
+const STAR: char = '\u{1F600}';
+/// What the pin stores for the high half of a pair its cut split (TB82).
+const REPLACEMENT: char = '\u{FFFD}';
+
+fn filled(ch: char, units: usize) -> String {
+    (0..units).map(|_| ch).collect()
+}
+
+fn uuid(text: &str) -> Uuid {
+    Uuid::parse_str(text).expect("a uuid")
+}
+
+fn folder(id: &str, name: &str, version: i32, parent: &str) -> Folder {
+    Folder {
+        folder_name: name.to_string(),
+        kind: 8,
+        version,
+        folder_id: uuid(id),
+        agent_id: uuid(AGENT),
+        parent_folder_id: uuid(parent),
+    }
+}
+
+fn item(id: &str, parent: &str) -> Item {
+    Item {
+        asset_id: uuid(ASSET),
+        asset_type: 1,
+        inventory_name: "item".to_string(),
+        inventory_description: "description".to_string(),
+        inventory_next_permissions: 0,
+        inventory_current_permissions: 0,
+        inv_type: 0,
+        creator_id: "creator".to_string(),
+        inventory_base_permissions: 0,
+        inventory_everyone_permissions: 0,
+        sale_price: 99,
+        sale_type: 0,
+        creation_date: 2000,
+        group_id: uuid(ZERO),
+        group_owned: 0,
+        flags: 0,
+        inventory_id: uuid(id),
+        parent_folder_id: uuid(parent),
+        avatar_id: uuid(AGENT),
+        inventory_group_permissions: 0,
+        experience_id: uuid(ZERO),
+    }
+}
+
+/// One folder row, or a panic naming how many came back.
+async fn one_folder(store: &InventoryStore, field: &str, val: &str) -> Folder {
+    let rows = store
+        .get_folders(&[field], &[val])
+        .await
+        .expect("get folders");
+    assert_eq!(rows.len(), 1, "{field} = {val} matched {}", rows.len());
+    rows.into_iter().next().expect("one row")
+}
+
+async fn one_item(store: &InventoryStore, field: &str, val: &str) -> Item {
+    let rows = store.get_items(&[field], &[val]).await.expect("get items");
+    assert_eq!(rows.len(), 1, "{field} = {val} matched {}", rows.len());
+    rows.into_iter().next().expect("one row")
+}
+
+async fn version(store: &InventoryStore, id: &str) -> i32 {
+    let rows = store
+        .get_folders(&["folderID"], &[id])
+        .await
+        .expect("version");
+    match rows.first() {
+        Some(row) => row.version,
+        None => -1,
+    }
+}
+
+fn folder_json(row: &Folder) -> Value {
+    json!({
+        "folderName": row.folder_name,
+        "type": row.kind,
+        "version": row.version,
+        "folderID": row.folder_id.to_string(),
+        "agentID": row.agent_id.to_string(),
+        "parentFolderID": row.parent_folder_id.to_string(),
+    })
+}
+
+fn item_json(row: &Item) -> Value {
+    json!({
+        "assetID": row.asset_id.to_string(),
+        "assetType": row.asset_type,
+        "inventoryName": row.inventory_name,
+        "inventoryDescription": row.inventory_description,
+        "inventoryNextPermissions": row.inventory_next_permissions,
+        "inventoryCurrentPermissions": row.inventory_current_permissions,
+        "invType": row.inv_type,
+        "creatorID": row.creator_id,
+        "inventoryBasePermissions": row.inventory_base_permissions,
+        "inventoryEveryOnePermissions": row.inventory_everyone_permissions,
+        "salePrice": row.sale_price,
+        "saleType": row.sale_type,
+        "creationDate": row.creation_date,
+        "groupID": row.group_id.to_string(),
+        "groupOwned": row.group_owned,
+        "flags": row.flags,
+        "inventoryID": row.inventory_id.to_string(),
+        "avatarID": row.avatar_id.to_string(),
+        "parentFolderID": row.parent_folder_id.to_string(),
+        "inventoryGroupPermissions": row.inventory_group_permissions,
+        "experienceID": row.experience_id.to_string(),
+    })
+}
+
+/// Compare the pin's rows with Rust's as sets, keyed by `key`: neither engine
+/// promises an order, and the SQLite cross-read's order agreement is its own
+/// observation, not a guarantee either side keeps.
+fn assert_same_rows<T>(pin: &Value, expected: &[T], json_of: fn(&T) -> Value, key: &str) {
+    let rows = pin["rows"].as_array().expect("rows");
+    assert_eq!(pin["count"], json!(expected.len()), "the row count");
+    assert_eq!(rows.len(), expected.len(), "the rows");
+    let by_id = rows_by(pin, key);
+    for want in expected {
+        let want = json_of(want);
+        let id = want[key].as_str().expect("the id").to_string();
+        let row = by_id
+            .get(&id)
+            .unwrap_or_else(|| panic!("the pin read no row for {id}"));
+        assert_eq!(row, &want, "one row, whichever order each read it in");
+    }
+}
+
+fn rows_by(reply: &Value, key: &str) -> BTreeMap<String, Value> {
+    let mut map = BTreeMap::new();
+    for row in reply["rows"].as_array().expect("rows") {
+        let id = row[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("a row without {key}"))
+            .to_string();
+        let previous = map.insert(id.clone(), row.clone());
+        assert!(previous.is_none(), "the pin returned {id} twice");
+    }
+    map
+}
+
+/// A second connection, for the rows the store cannot write: NULL cells, a
+/// spelling the column holds, a permission past int32.
+async fn raw_pool() -> sqlx::mysql::MySqlPool {
+    let url =
+        std::env::var("FERROAN_MYSQL_URL").unwrap_or_else(|_| panic!("FERROAN_MYSQL_URL is unset"));
+    let pool = ferroan_db::Pool::connect_sqlx_url(&url)
+        .await
+        .unwrap_or_else(|error| panic!("MySQL connect: {error}"));
+    pool.require_stores(&["InventoryStore"])
+        .await
+        .unwrap_or_else(|error| panic!("MySQL InventoryStore schema: {error}"));
+    pool.mysql().cloned().expect("a mysql pool")
+}
+
+async fn open_store() -> InventoryStore {
+    let url =
+        std::env::var("FERROAN_MYSQL_URL").unwrap_or_else(|_| panic!("FERROAN_MYSQL_URL is unset"));
+    let pool = ferroan_db::Pool::connect_sqlx_url(&url)
+        .await
+        .unwrap_or_else(|error| panic!("MySQL connect: {error}"));
+    pool.require_stores(&["InventoryStore"])
+        .await
+        .unwrap_or_else(|error| panic!("MySQL InventoryStore schema: {error}"));
+    InventoryStore::open(pool).expect("store")
+}
+
+async fn wipe(pool: &sqlx::mysql::MySqlPool) {
+    sqlx::query("DELETE FROM inventoryfolders")
+        .execute(pool)
+        .await
+        .expect("wipe folders");
+    sqlx::query("DELETE FROM inventoryitems")
+        .execute(pool)
+        .await
+        .expect("wipe items");
+}
+
+/// One raw item row whose `assetID` and `groupID` cells are text or NULL, for
+/// the spelling phase. Everything else is a value the store writes too.
+async fn seed_spelling_row(
+    raw: &sqlx::mysql::MySqlPool,
+    id: &str,
+    asset_id: Option<&str>,
+    group_id: Option<&str>,
+) {
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, 0, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(asset_id)
+    .bind(group_id)
+    .bind(id)
+    .bind(SPELLING_PARENT)
+    .bind(SPELLING_AGENT)
+    .bind(ZERO)
+    .execute(raw)
+    .await
+    .expect("seed a raw spelling row");
+}
+
+/// One raw item row whose `inventoryCurrentPermissions` is text or NULL, for
+/// the `bit_or` phase.
+async fn seed_perm_row(raw: &sqlx::mysql::MySqlPool, id: &str, asset_id: &str, perms: Option<i64>) {
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, ?, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(asset_id)
+    .bind(perms)
+    .bind(ZERO)
+    .bind(id)
+    .bind(PERM_PARENT)
+    .bind(PERM_AGENT)
+    .bind(ZERO)
+    .execute(raw)
+    .await
+    .expect("seed a raw permission row");
+}
+
+/// `cargo xtask inventory cross mysql` runs this. Rust writes rows and the
+/// pinned plugin reads them, then the plugin writes and Rust reads, then each
+/// reads what the other changed underneath it, and the phases below pin the
+/// answers the MySQL backend differs on: the `flags & 1` bit test, the
+/// `bit_or` aggregate's NULL and overflow answers, the case-insensitive
+/// lookup, the matched-row no-op move, the swallowed write error, the empty
+/// field list, and the uuid spellings the columns can hold.
+#[tokio::test]
+async fn inventory_mysql_plugins_cross_read() {
+    let Ok(oracle) = std::env::var("FERROAN_INVENTORY_ORACLE") else {
+        eprintln!("FERROAN_INVENTORY_ORACLE is unset; the MySQL inventory cross-read was not run");
+        return;
+    };
+    if oracle.is_empty()
+        || std::env::var("FERROAN_INVENTORY_MYSQL_CROSS")
+            .ok()
+            .as_deref()
+            != Some("1")
+    {
+        eprintln!(
+            "FERROAN_INVENTORY_MYSQL_CROSS is unset; the MySQL inventory cross-read was not run"
+        );
+        return;
+    }
+    let Ok(ado) = std::env::var("FERROAN_INVENTORY_ADO_MYSQL") else {
+        eprintln!(
+            "FERROAN_INVENTORY_ADO_MYSQL is unset; the MySQL inventory cross-read was not run"
+        );
+        return;
+    };
+
+    let raw = raw_pool().await;
+    wipe(&raw).await;
+
+    // Rust writes, the pin reads. The version arithmetic: ROOT gains one per
+    // store under it (the child folder and the three gestures) and CHILD one
+    // per item stored under it.
+    let store = open_store().await;
+    assert!(
+        store
+            .store_folder(&folder(ROOT, "Rust Root", 0, MISSING))
+            .await
+            .expect("the rust root")
+    );
+    assert!(
+        store
+            .store_folder(&folder(
+                CHILD,
+                &format!("{}{STAR}", filled('x', 63)),
+                0,
+                ROOT
+            ))
+            .await
+            .expect("the rust child")
+    );
+    let mut gesture = item(GESTURE, ROOT);
+    gesture.asset_type = 21;
+    gesture.flags = 1;
+    gesture.inventory_current_permissions = 4;
+    gesture.inventory_name = format!("{}{STAR}", filled('n', 63));
+    assert!(store.store_item(&gesture).await.expect("the rust gesture"));
+    let mut odd = item(GESTURE_ODD, ROOT);
+    odd.asset_type = 21;
+    odd.flags = 3;
+    assert!(store.store_item(&odd).await.expect("the flags-3 gesture"));
+    let mut even = item(GESTURE_EVEN, ROOT);
+    even.asset_type = 21;
+    even.flags = 2;
+    assert!(store.store_item(&even).await.expect("the flags-2 gesture"));
+    let mut one = item(ITEM_ONE, CHILD);
+    one.inventory_current_permissions = 16;
+    assert!(store.store_item(&one).await.expect("the rust item"));
+    let mut two = item(ITEM_TWO, CHILD);
+    two.asset_id = uuid(OTHER_ASSET);
+    assert!(store.store_item(&two).await.expect("the other-asset item"));
+    assert_eq!(version(&store, ROOT).await, 4, "ROOT after four stores");
+    assert_eq!(version(&store, CHILD).await, 2, "CHILD after two items");
+
+    let rust_folders = store
+        .get_folders(&["agentID"], &[AGENT])
+        .await
+        .expect("rust folders");
+    let rust_items = store
+        .get_items(&["avatarID"], &[AGENT])
+        .await
+        .expect("rust items");
+    let rust_gestures = store
+        .get_active_gestures(uuid(AGENT))
+        .await
+        .expect("rust gestures");
+    let rust_permissions = store
+        .get_asset_permissions(uuid(AGENT), uuid(ASSET))
+        .await
+        .expect("rust permissions");
+    store.close().await;
+
+    let pin_folders = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["agentID"], "vals": [AGENT]}),
+    );
+    let pin_items = csharp(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [AGENT]}),
+    );
+    let pin_gestures = csharp(
+        &oracle,
+        &ado,
+        "get-active-gestures",
+        &json!({"principal_id": AGENT}),
+    );
+    let pin_permissions = csharp(
+        &oracle,
+        &ado,
+        "get-asset-permissions",
+        &json!({"principal_id": AGENT, "asset_id": ASSET}),
+    );
+    assert_same_rows(&pin_folders, &rust_folders, folder_json, "folderID");
+    assert_same_rows(&pin_items, &rust_items, item_json, "inventoryID");
+    assert_same_rows(&pin_gestures, &rust_gestures, item_json, "inventoryID");
+    assert_eq!(pin_permissions["permissions"], json!(rust_permissions));
+    assert_eq!(rust_permissions, 20, "the bit test's OR: 4 | 16");
+    // The bit test itself: `flags & 1` answers the flags-3 gesture and not
+    // the flags-2 one, on both readers, and the SQLite backend's `flags = 1`
+    // would drop the middle one.
+    let gesture_ids: BTreeSet<String> = rust_gestures
+        .iter()
+        .map(|row| row.inventory_id.to_string())
+        .collect();
+    assert_eq!(
+        gesture_ids,
+        BTreeSet::from([GESTURE.to_string(), GESTURE_ODD.to_string()]),
+        "the active gestures are the odd-`flags` ones"
+    );
+    assert_eq!(
+        rows_by(&pin_gestures, "inventoryID")
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<String>>(),
+        gesture_ids,
+        "the pin's bit test answers the same two"
+    );
+    // The cut Rust made is the cut the pin makes: the same bytes reach the
+    // database either way, and the pin reads them back as text.
+    assert_eq!(
+        rows_by(&pin_folders, "folderID")[CHILD]["folderName"],
+        json!(format!("{}{REPLACEMENT}", filled('x', 63))),
+        "a folder name past the 64-unit cut"
+    );
+    assert_eq!(
+        rows_by(&pin_items, "inventoryID")[GESTURE]["inventoryName"],
+        json!(filled('n', 63)),
+        "an item name past the 64-unit cut"
+    );
+    // The table's collation matches a lookup without case: an uppercase
+    // identifier finds the row here, where SQLite's byte comparison finds
+    // nothing (the SQLite cross-read asserts the 0).
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "get-folders",
+            &json!({"fields": ["folderID"], "vals": [ROOT.to_uppercase()]})
+        )["count"],
+        json!(1),
+        "the collation matches the uppercase identifier"
+    );
+    let store = open_store().await;
+    let upper = ROOT.to_uppercase();
+    assert_eq!(
+        store
+            .get_folders(&["folderID"], &[upper.as_str()])
+            .await
+            .expect("the uppercase lookup")
+            .len(),
+        1,
+        "Rust's lookup matches the uppercase identifier too"
+    );
+    store.close().await;
+    // An empty field list answers an empty result on MySQL, whose `Get` and
+    // `Delete` return before building a statement, where SQLite's statement is
+    // a syntax error and the store refuses the call.
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "get-items",
+            &json!({"fields": [], "vals": []})
+        )["count"],
+        json!(0),
+        "the pin answers an empty field list with no rows"
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "delete-items",
+            &json!({"fields": [], "vals": []})
+        )["deleted"],
+        json!(false),
+        "the pin's empty delete answers false"
+    );
+    let store = open_store().await;
+    assert!(
+        store
+            .get_items(&[], &[])
+            .await
+            .expect("an empty field list")
+            .is_empty(),
+        "Rust answers the empty read with no rows"
+    );
+    assert!(
+        !store.delete_items(&[], &[]).await.expect("an empty delete"),
+        "Rust answers the empty delete with false"
+    );
+    store.close().await;
+
+    // The pin writes on top of Rust's rows, then reads them itself.
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "store-folder",
+            &json!({"folder": {
+                "folderName": format!("{}{STAR}tail", filled('x', 63)),
+                "type": 8, "version": 3, "folderID": PIN_ROOT,
+                "agentID": AGENT, "parentFolderID": MISSING
+            }})
+        )["folderName_utf8_hex"],
+        json!(format!("{}EFBFBD", hex(&filled('x', 63)))),
+        "the pin cut the folder name to 64 units, ending in U+FFFD"
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "store-folder",
+            &json!({"folder": {
+                "folderName": "Pin Child", "type": 8, "version": 0,
+                "folderID": PIN_CHILD, "agentID": AGENT, "parentFolderID": PIN_ROOT
+            }})
+        )["stored"],
+        json!(true)
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "store-item",
+            &json!({"item": {
+                "assetID": OTHER_ASSET, "assetType": 21,
+                "inventoryName": format!("{}{STAR}", filled('n', 63)),
+                "inventoryDescription": format!("{}{STAR}", filled('d', 127)),
+                "inventoryNextPermissions": 0, "inventoryCurrentPermissions": 16,
+                "invType": 0, "creatorID": "pin", "inventoryBasePermissions": 0,
+                "inventoryEveryOnePermissions": 0, "salePrice": 7, "saleType": 0,
+                "creationDate": 1234, "groupID": ZERO, "groupOwned": 0, "flags": 1,
+                "inventoryID": PIN_ITEM, "parentFolderID": PIN_CHILD, "avatarID": AGENT,
+                "inventoryGroupPermissions": 0, "experienceID": ZERO
+            }})
+        )["inventoryDescription_units"],
+        json!(127),
+        "the pin cut the description to 127 units"
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "move-item",
+            &json!({"id": ITEM_ONE, "new_parent": PIN_CHILD})
+        )["moved"],
+        json!(true),
+        "the pin moves an item Rust wrote"
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "move-folder",
+            &json!({"id": PIN_CHILD, "new_parent": ROOT})
+        )["moved"],
+        json!(true)
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "delete-items",
+            &json!({"fields": ["avatarID"], "vals": [OTHER]})
+        )["deleted"],
+        json!(false),
+        "the other principal has no items"
+    );
+
+    let pin_folders = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["agentID"], "vals": [AGENT]}),
+    );
+    let pin_items = csharp(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [AGENT]}),
+    );
+    let pin_gestures = csharp(
+        &oracle,
+        &ado,
+        "get-active-gestures",
+        &json!({"principal_id": AGENT}),
+    );
+    let pin_permissions = csharp(
+        &oracle,
+        &ado,
+        "get-asset-permissions",
+        &json!({"principal_id": AGENT, "asset_id": OTHER_ASSET}),
+    );
+
+    // Rust reads what the pin wrote.
+    let store = open_store().await;
+    let rust_folders = store
+        .get_folders(&["agentID"], &[AGENT])
+        .await
+        .expect("rust folders");
+    let rust_items = store
+        .get_items(&["avatarID"], &[AGENT])
+        .await
+        .expect("rust items");
+    let rust_gestures = store
+        .get_active_gestures(uuid(AGENT))
+        .await
+        .expect("rust gestures");
+    let rust_permissions = store
+        .get_asset_permissions(uuid(AGENT), uuid(OTHER_ASSET))
+        .await
+        .expect("rust permissions");
+    let moved = one_item(&store, "inventoryID", ITEM_ONE).await;
+    let pin_root = one_folder(&store, "folderID", PIN_ROOT).await;
+    let pin_item = one_item(&store, "inventoryID", PIN_ITEM).await;
+    let child_version = version(&store, CHILD).await;
+    let root_version = version(&store, ROOT).await;
+    let pin_child_version = version(&store, PIN_CHILD).await;
+    store.close().await;
+
+    assert_same_rows(&pin_folders, &rust_folders, folder_json, "folderID");
+    assert_same_rows(&pin_items, &rust_items, item_json, "inventoryID");
+    assert_same_rows(&pin_gestures, &rust_gestures, item_json, "inventoryID");
+    assert_eq!(pin_permissions["permissions"], json!(rust_permissions));
+    assert_eq!(
+        moved.parent_folder_id,
+        uuid(PIN_CHILD),
+        "the pin's move is stored"
+    );
+    assert_eq!(
+        pin_root.folder_name,
+        format!("{}{REPLACEMENT}", filled('x', 63))
+    );
+    assert_eq!(
+        pin_root.version, 5,
+        "stored at 3, its parent absent, then the child stored under it and \
+         the folder moved out of it"
+    );
+    assert_eq!(pin_item.inventory_name, filled('n', 63));
+    assert_eq!(pin_item.inventory_description, filled('d', 127));
+    assert_eq!(pin_item.sale_price, 7);
+    assert_eq!(pin_item.creation_date, 1234);
+    assert_eq!(pin_item.creator_id, "pin");
+    assert_eq!(
+        child_version, 3,
+        "the two items stored under it and the pin's item move in"
+    );
+    assert_eq!(
+        root_version, 5,
+        "Rust's four stores, the pin's move-folder in, and its two no-op \
+         moves still to come"
+    );
+    assert_eq!(
+        pin_child_version, 2,
+        "the pin's item stored under it and Rust's item move in"
+    );
+
+    // Each reads what the other changed underneath it.
+    let store = open_store().await;
+    let mut replaced = folder(PIN_ROOT, "Rust replaces the pin", 9, MISSING);
+    replaced.agent_id = uuid(OTHER);
+    assert!(
+        store
+            .store_folder(&replaced)
+            .await
+            .expect("replace the pin folder")
+    );
+    // The one-field delete adds one to the folder's version exactly once:
+    // the pin's commented-out call would have counted it twice
+    // (`MySQLXInventoryData.cs` 142-143), and the row's claim that the
+    // one-field delete leaves the version alone contradicts the delegation
+    // both backends make (`MySQLGenericTableHandler.cs` 341-344).
+    assert!(
+        store
+            .delete_item("inventoryID", PIN_ITEM)
+            .await
+            .expect("Rust deletes the pin's item")
+    );
+    store.close().await;
+
+    let replaced = csharp(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["folderID"], "vals": [PIN_ROOT]}),
+    );
+    assert_eq!(replaced["count"], json!(1));
+    assert_eq!(
+        replaced["rows"][0]["folderName"],
+        json!("Rust replaces the pin")
+    );
+    assert_eq!(replaced["rows"][0]["version"], json!(9));
+    assert_eq!(replaced["rows"][0]["agentID"], json!(OTHER));
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "get-items",
+            &json!({"fields": ["inventoryID"], "vals": [PIN_ITEM]})
+        )["count"],
+        json!(0),
+        "the pin reads the row Rust deleted"
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "get-asset-permissions",
+            &json!({"principal_id": AGENT, "asset_id": OTHER_ASSET})
+        )["permissions"],
+        json!(0)
+    );
+    let store = open_store().await;
+    assert_eq!(
+        version(&store, PIN_CHILD).await,
+        3,
+        "the one-field delete added exactly one"
+    );
+    store.close().await;
+
+    // The no-op move: a move to the folder the row is already in reports the
+    // matched row on both drivers, answers true, and adds one to that folder's
+    // version twice, once for the old parent and once for the new.
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "move-item",
+            &json!({"id": GESTURE, "new_parent": ROOT})
+        )["moved"],
+        json!(true),
+        "the pin's no-op move reports the matched row"
+    );
+    let store = open_store().await;
+    assert!(
+        store
+            .move_item(GESTURE_ODD, ROOT)
+            .await
+            .expect("Rust's no-op move"),
+        "Rust's no-op move reports the matched row"
+    );
+    assert_eq!(
+        version(&store, ROOT).await,
+        9,
+        "five, then the pin's no-op move and Rust's no-op move, two each"
+    );
+    store.close().await;
+
+    // The uuid spellings the columns can hold. The braced, `urn:uuid:` and
+    // tab-padded cells the SQLite cross-read seeds are 37 to 47 characters
+    // and `STRICT_TRANS_TABLES` refuses them at the seed itself; what fits
+    // here is what a mixed grid can actually hold in these columns. Each row's
+    // `groupID` is checked against the pin's own parse, so the comparison
+    // above is bound to the spelling's semantics and not only to the two
+    // readers agreeing.
+    let spellings = [
+        (
+            "77777777-5555-4555-8555-000000000000",
+            Some(ASSET),
+            Some("2a4880b6b7a3690a2049bfbe38eafb9f"),
+            ASSET,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000001",
+            Some(ASSET),
+            Some("2A4880B6-B7A3-690A-2049-BFBE38EAFB9F"),
+            ASSET,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000002",
+            Some(ASSET),
+            Some("not-a-uuid"),
+            ZERO,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000003",
+            Some(ASSET),
+            Some(""),
+            ZERO,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000004",
+            Some(ASSET),
+            Some("   "),
+            ZERO,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000005",
+            Some(ASSET),
+            Some(" 2a4880b6b7a3690a2049bfbe38eafb9f "),
+            ASSET,
+        ),
+        // The NULL uuid cell, on `assetID`, which the schema leaves nullable.
+        (
+            "77777777-5555-4555-8555-000000000006",
+            None,
+            Some(ASSET),
+            ASSET,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000007",
+            Some(ASSET),
+            Some(ASSET),
+            ASSET,
+        ),
+        (
+            "77777777-5555-4555-8555-000000000008",
+            Some(ASSET),
+            Some("zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz"),
+            ZERO,
+        ),
+    ];
+    for (id, asset_id, group_id, _) in &spellings {
+        seed_spelling_row(&raw, id, *asset_id, *group_id).await;
+    }
+    let store = open_store().await;
+    let rust_spellings = store
+        .get_items(&["avatarID"], &[SPELLING_AGENT])
+        .await
+        .expect("the rust spelling rows");
+    store.close().await;
+    let pin_spellings = csharp(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [SPELLING_AGENT]}),
+    );
+    assert_same_rows(&pin_spellings, &rust_spellings, item_json, "inventoryID");
+    let by_id = rows_by(&pin_spellings, "inventoryID");
+    for (id, _, _, expected) in &spellings {
+        assert_eq!(
+            by_id[*id]["groupID"],
+            json!(expected),
+            "the pin's own parse of the raw spelling of {id}"
+        );
+        assert_eq!(
+            by_id[*id]["assetID"],
+            json!(if id.ends_with("000006") { ZERO } else { ASSET }),
+            "the NULL assetID cell reads as the zero uuid"
+        );
+    }
+
+    // The `bit_or` aggregate's four answers: two rows OR, a value past int32
+    // the pin's `Convert.ToInt32` throws on, a group whose cells are partly
+    // NULL, and a group whose every cell is NULL — which MySQL 8.4's `bit_or`
+    // answers 0 for rather than NULL, so neither reader throws.
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000001",
+        "aa000001-0000-4000-8000-000000000001",
+        Some(4),
+    )
+    .await;
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000002",
+        "aa000001-0000-4000-8000-000000000001",
+        Some(16),
+    )
+    .await;
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000003",
+        "aa000002-0000-4000-8000-000000000002",
+        Some(2147483648),
+    )
+    .await;
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000004",
+        "aa000003-0000-4000-8000-000000000003",
+        None,
+    )
+    .await;
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000005",
+        "aa000003-0000-4000-8000-000000000003",
+        Some(4),
+    )
+    .await;
+    seed_perm_row(
+        &raw,
+        "88888888-6666-4666-8666-000000000006",
+        "aa000004-0000-4000-8000-000000000004",
+        None,
+    )
+    .await;
+    for (asset, expected) in [
+        ("aa000001-0000-4000-8000-000000000001", 20),
+        ("aa000003-0000-4000-8000-000000000003", 4),
+        ("aa000004-0000-4000-8000-000000000004", 0),
+        ("aa999999-0000-4000-8000-000000000009", 0),
+    ] {
+        let store = open_store().await;
+        let rust = store
+            .get_asset_permissions(uuid(PERM_AGENT), uuid(asset))
+            .await
+            .expect("the rust permissions");
+        store.close().await;
+        let pin = csharp(
+            &oracle,
+            &ado,
+            "get-asset-permissions",
+            &json!({"principal_id": PERM_AGENT, "asset_id": asset}),
+        );
+        assert_eq!(
+            pin["permissions"],
+            json!(rust),
+            "the pin ORs what Rust ORed"
+        );
+        assert_eq!(rust, expected, "the aggregate of {asset}");
+    }
+    // The aggregate past int32: the pin's `Convert.ToInt32` throws, and the
+    // store refuses the row rather than answering a truncated permission.
+    let store = open_store().await;
+    assert!(
+        matches!(
+            store
+                .get_asset_permissions(
+                    uuid(PERM_AGENT),
+                    uuid("aa000002-0000-4000-8000-000000000002")
+                )
+                .await,
+            Err(StoreError::Row(_))
+        ),
+        "the store refuses the aggregate past int32"
+    );
+    store.close().await;
+    let overflow = csharp_status(
+        &oracle,
+        &ado,
+        "get-asset-permissions",
+        &json!({"principal_id": PERM_AGENT, "asset_id": "aa000002-0000-4000-8000-000000000002"}),
+    );
+    assert!(
+        !overflow.status.success(),
+        "the pin's Convert.ToInt32 throws on the aggregate past int32"
+    );
+    assert!(
+        scrub(&overflow.stderr).contains("OverflowException"),
+        "the pin threw an OverflowException: {}",
+        scrub(&overflow.stderr)
+    );
+
+    // The NULL cells: MySQL's converter skips a NULL before the field keeps
+    // its default, so every integer reads 0 on both sides, and the pin answers
+    // a JSON null for a NULL text cell — which this model's `String` cannot
+    // carry, so the store refuses the row instead. The divergence is the
+    // model's, not a read difference: no store operation can write a NULL text
+    // cell, and the pin's own `Store` refuses a null field before it binds.
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, NULL, NULL, NULL, NULL, NULL, NULL, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(ZERO)
+    .bind(NULL_ITEM)
+    .bind(NULL_AGENT)
+    .bind(NULL_AGENT)
+    .bind(ZERO)
+    .execute(&raw)
+    .await
+    .expect("seed the NULL-cell row");
+    let pin_nulls = csharp(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["inventoryID"], "vals": [NULL_ITEM]}),
+    );
+    assert_eq!(pin_nulls["count"], json!(1));
+    assert_eq!(pin_nulls["rows"][0]["inventoryName"], Value::Null);
+    assert_eq!(pin_nulls["rows"][0]["inventoryDescription"], Value::Null);
+    assert_eq!(pin_nulls["rows"][0]["assetType"], json!(0));
+    assert_eq!(pin_nulls["rows"][0]["invType"], json!(0));
+    assert_eq!(
+        pin_nulls["rows"][0]["inventoryCurrentPermissions"],
+        json!(0)
+    );
+    let store = open_store().await;
+    assert!(
+        matches!(
+            store.get_items(&["avatarID"], &[NULL_AGENT]).await,
+            Err(StoreError::Row(_))
+        ),
+        "the store refuses the NULL text cell"
+    );
+    store.close().await;
+
+    // The oversized `new_parent`: `STRICT_TRANS_TABLES` refuses the
+    // `char(36)` column under both readers, and the answers differ in shape —
+    // the pin's `ExecuteNonQuery` swallows the statement error and answers
+    // false (`MySQLFramework.cs` 89-107), while this propagates the database
+    // error. The row is unchanged either way.
+    let braced = format!("{{{ASSET}}}");
+    let store = open_store().await;
+    assert!(
+        matches!(
+            store.move_item(GESTURE_EVEN, &braced).await,
+            Err(StoreError::Db(_))
+        ),
+        "the store propagates the refused move"
+    );
+    store.close().await;
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "move-item",
+            &json!({"id": GESTURE_EVEN, "new_parent": braced})
+        )["moved"],
+        json!(false),
+        "the pin's swallowed statement error answers false"
+    );
+    let store = open_store().await;
+    assert_eq!(
+        one_item(&store, "inventoryID", GESTURE_EVEN)
+            .await
+            .parent_folder_id,
+        uuid(ROOT),
+        "the refused move changed nothing"
+    );
+    store.close().await;
+
+    wipe(&raw).await;
+    let left = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventoryitems")
+        .fetch_one(&raw)
+        .await
+        .expect("count");
+    assert_eq!(left, 0, "the run left the server as it found it");
+}
+
+/// The UTF-8 bytes of `text` in upper-case hex, the spelling the oracle
+/// reports with `Convert.ToHexString`.
+fn hex(text: &str) -> String {
+    text.bytes().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// One call against the pinned plugin. The connection string stays in the
+/// environment and the reply is one JSON object on stdout.
+fn csharp(oracle: &str, ado: &str, op: &str, body: &Value) -> Value {
+    let output = csharp_status(oracle, ado, op, body);
+    assert!(
+        output.status.success(),
+        "csharp {op} failed: {}",
+        scrub(&output.stderr)
+    );
+    parse_json(&output.stdout)
+}
+
+struct CommandOutput {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn csharp_status(oracle: &str, ado: &str, op: &str, body: &Value) -> CommandOutput {
+    let mut child = std::process::Command::new("dotnet")
+        .arg(oracle)
+        .arg(op)
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("MSBUILDDISABLENODEREUSE", "1")
+        .env("FERROAN_INVENTORY_BACKEND", "mysql")
+        .env("FERROAN_INVENTORY_ADO", ado)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("dotnet");
+    serde_json::to_writer(child.stdin.as_mut().expect("stdin"), body).expect("json");
+    let output = child.wait_with_output().expect("wait");
+    CommandOutput {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn parse_json(stdout: &str) -> Value {
+    let line = stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    serde_json::from_str(line).unwrap_or_else(|error| panic!("json {error}: {}", scrub(stdout)))
+}
+
+fn scrub(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(at) = lower.find("password") else {
+            result.push_str(rest);
+            break;
+        };
+        result.push_str(&rest[..at + "password".len()]);
+        rest = &rest[at + "password".len()..];
+        let trimmed = rest.trim_start();
+        result.push_str(&rest[..rest.len() - trimmed.len()]);
+        rest = trimmed;
+        if let Some(stripped) = rest.strip_prefix('=') {
+            result.push_str("=redacted");
+            let end = stripped
+                .find(|ch: char| ch == ';' || ch.is_whitespace())
+                .unwrap_or(stripped.len());
+            rest = &stripped[end..];
+        }
+    }
+    result
+}
