@@ -60,7 +60,8 @@
 //                    P4.F2.6: the same string through llJson2List.
 //   json-set.txt     P4.F2.7's JSON setter cases (Q361): one llSay line per
 //                    case, in the order the script says them — llJsonSetValue
-//                    and llList2Json. The Rust compare in
+//                    and llList2Json, plus the two getters read through the
+//                    key specifier the boundary renders. The Rust compare in
 //                    crates/ferroan-scripting/src/json.rs mirrors the same
 //                    table. json-set.lsl is the script.
 //
@@ -629,7 +630,8 @@ internal static class Program
         """;
 
     // The JSON setters of P4.F2.7 (Q361): llJsonSetValue and llList2Json, one
-    // llSay line per case. The bodies follow Phlox's LSLSystemAPI.cs at the
+    // llSay line per case, plus the two getters read through the same
+    // specifier boundary. The bodies follow Phlox's LSLSystemAPI.cs at the
     // pin (7dbaf74dd6): llJsonSetValue at 17885-17905 with its node tree,
     // JsonSetAtPath, JsonBuildRest and JsonValueToNode; llList2Json at
     // 18133-18167 with JsonValueFromObject and IsFramedJson. The cases carry
@@ -637,7 +639,13 @@ internal static class Program
     // JSON_INVALID, object member order is kept — and the arms that differ
     // from the getters: the first-match duplicate key, the float specifier's
     // text, the bare JSON number value, the untrimmed quote, and the key
-    // element, which the pin's lists hold as a string (16128-16129).
+    // element, which the pin's lists hold as a string (16128-16129). s40 and
+    // s41 read a member by that key specifier through llJsonGetValue and
+    // llJsonValueType, so the recording pins the shared key-to-text mapping
+    // on the getter path too; s42 sets a quoted-string value, which
+    // JsonValueToNode (17999-18009) frames only as an object or an array and
+    // so quotes — unlike IsFramedJson (18196-18202), which llList2Json's
+    // string arm uses and which does accept a parseable quoted string.
     private static readonly string JsonSetScript = """
         // JSON setters (P4.F2.7, Q361). One llSay line per case, in order.
         // The helpers are top-level functions and each loop variable is
@@ -713,6 +721,9 @@ internal static class Program
                 llSay(0, "s37 " + llJsonSetValue("[[1, 2], [3, 4]]", [0, 1], "x"));
                 llSay(0, "s38 " + llJsonSetValue("[10, 20]", [" 1 "], "x"));
                 llSay(0, "s39 " + llJsonSetValue("{\"a\": 1}", [2], "x"));
+                llSay(0, "s40 " + llJsonGetValue("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
+                llSay(0, "s41 " + llJsonValueType("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
+                llSay(0, "s42 " + llJsonSetValue("{\"a\": 0}", ["a"], "\"q\""));
                 llSay(0, "L01 " + llList2Json(JSON_ARRAY, [1, 2.5, "hi", JSON_NULL]));
                 llSay(0, "L02 " + llList2Json(JSON_ARRAY, []));
                 llSay(0, "L03 " + llList2Json(JSON_OBJECT, ["a", 1, "b", "two"]));

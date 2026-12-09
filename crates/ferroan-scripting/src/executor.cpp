@@ -709,6 +709,11 @@ void marshal_specifiers(lua_State *L, int index, std::vector<FerroanJsonSpecifie
     if (len <= 0) {
         return;
     }
+    // The length names a list the engine already holds: every element is
+    // charged against the script's 128 KiB memory budget (SLua's
+    // kDefaultMemoryLimit, enforced by its allocation hook), so this resize
+    // stays proportional to the committed memory (docs/LIMITS.md,
+    // script.json-bytes).
     out.resize(static_cast<size_t>(len));
     luaL_checkstack(L, 3, "llJsonSetValue specifiers");
     for (int i = 0; i < len; i++) {
@@ -876,6 +881,11 @@ void marshal_values(lua_State *L, int index, std::vector<FerroanJsonListValue> &
     if (len <= 0) {
         return;
     }
+    // The length names a list the engine already holds: every element is
+    // charged against the script's 128 KiB memory budget (SLua's
+    // kDefaultMemoryLimit, enforced by its allocation hook), so this resize
+    // stays proportional to the committed memory (docs/LIMITS.md,
+    // script.json-bytes).
     out.resize(static_cast<size_t>(len));
     luaL_checkstack(L, 4, "llList2Json values");
     for (int i = 0; i < len; i++) {

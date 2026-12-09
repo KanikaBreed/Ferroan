@@ -1281,12 +1281,15 @@ fn json_node_serialize(root: &JNode) -> String {
 
 /// `JsonValueToNode` (17992–18012): the setter's value argument as a leaf.
 /// `null` writes `null` (17994); the true, false and null constants and the
-/// plain words are literals (17995–17997); text framed as an object, an array
-/// or a quoted string parses and keeps its structure, and a framed-looking
-/// text that will not parse falls through to the string (17999–18009); a JSON
-/// number is written bare, trimmed (18010); anything else — quoted values
-/// included — is [`json_quote`] of the *untrimmed* value (18011: the probe's
-/// `" x "` reads `"\" x \""`, spaces kept inside the quotes).
+/// plain words are literals (17995–17997); text framed as an object or an
+/// array parses and keeps its structure, and a framed-looking text that will
+/// not parse falls through to the string (17999–18009). This framing test is
+/// narrower than [`is_framed_json`]'s (18196–18202), which `llList2Json`'s
+/// string arm uses and which also keeps a parseable quoted string as it is:
+/// a quoted-string value is quoted here, kept there (s42 holds the case). A
+/// JSON number is written bare, trimmed (18010); anything else — quoted
+/// values included — is [`json_quote`] of the *untrimmed* value (18011: the
+/// probe's `" x "` reads `"\" x \""`, spaces kept inside the quotes).
 fn json_value_to_node(value: Option<&str>) -> JNode {
     let Some(value) = value else {
         return JNode::Raw("null".to_owned());
@@ -3503,10 +3506,10 @@ mod tests {
         );
     }
 
-    /// The 63 recorded says of json-set.txt, decoded once from the capture and
+    /// The 66 recorded says of json-set.txt, decoded once from the capture and
     /// written down here, so the expectation side of the match below is
     /// independent of the code under test.
-    const RECORDED_SET_SAYS: [&str; 63] = [
+    const RECORDED_SET_SAYS: [&str; 66] = [
         // s01-s39: llJsonSetValue.
         "s01 \u{FDD0}",
         "s02 [\"x\"]",
@@ -3547,6 +3550,12 @@ mod tests {
         "s37 [[1,\"x\"],[3,4]]",
         "s38 [10,\"x\"]",
         "s39 {\"a\":1,\"2\":\"x\"}",
+        // s40-s42: both getters read the member by the key specifier — the
+        // pin's lists hold keys as strings (16128-16129), so TryJsonFind's
+        // string arm matches — and a quoted-string value stays quoted.
+        "s40 1",
+        "s41 \u{FDD3}",
+        "s42 {\"a\":\"\\\"q\\\"\"}",
         // L01-L24: llList2Json.
         "L01 [1,2.5,\"hi\",null]",
         "L02 []",
@@ -3578,7 +3587,7 @@ mod tests {
     /// throw — the pin's bare catch (17904, 18166) answers its runtime's
     /// exceptions with JSON_INVALID — so the whole script ran and said every
     /// case: one say per case, no death fixture. [`RECORDED_SET_SAYS`] holds
-    /// those 63 says, decoded once from the capture and written down here; the
+    /// those 66 says, decoded once from the capture and written down here; the
     /// say lines the recording holds and the answers [`setter_says`] build are
     /// each compared with them, so the expectation is independent of the code
     /// under test and a reader can see what the pin said. The two cases whose
@@ -3618,7 +3627,7 @@ mod tests {
         }
     }
 
-    /// The 63 cases of json-set.lsl, in the order the pin said them, each
+    /// The 66 cases of json-set.lsl, in the order the pin said them, each
     /// answer built by the Rust functions the recording tests, in the shape the
     /// pin said it. This is the side under test: it is compared with
     /// [`RECORDED_SET_SAYS`], never the other way round. The float elements of
@@ -3791,6 +3800,29 @@ mod tests {
         cases.push(format!(
             "s39 {}",
             json_set_value("{\"a\": 1}", &[sidx(2)], Some("x"))
+        ));
+        // s40-s41: the two getters read a member by the key specifier, the
+        // text the boundary renders the key element as; s42: a quoted-string
+        // value, which this framing test leaves quoted.
+        cases.push(format!(
+            "s40 {}",
+            json_get_value(
+                "{\"12345678-1234-1234-1234-123456789abc\": 1}",
+                &[Specifier::Key(key)]
+            )
+            .unwrap_or_else(|_| JSON_INVALID.to_owned())
+        ));
+        cases.push(format!(
+            "s41 {}",
+            json_value_type(
+                "{\"12345678-1234-1234-1234-123456789abc\": 1}",
+                &[Specifier::Key(key)]
+            )
+            .unwrap_or_else(|_| JSON_INVALID.to_owned())
+        ));
+        cases.push(format!(
+            "s42 {}",
+            json_set_value("{\"a\": 0}", &[skey("a")], Some("\"q\""))
         ));
         // L01-L24: llList2Json.
         cases.push(format!(

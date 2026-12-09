@@ -40,7 +40,7 @@ fn unhex(text: &str) -> Vec<u8> {
 }
 
 /// The say lines the pin recorded for `json-set.lsl`, in the order the script
-/// says them: s01-s39, then L01-L24.
+/// says them: s01-s42, then L01-L24.
 fn recorded_says() -> Vec<Vec<u8>> {
     let text = include_str!("../../../fixtures/script-oracle/json-set.txt");
     assert!(
@@ -60,7 +60,7 @@ fn recorded_says() -> Vec<Vec<u8>> {
     says
 }
 
-/// The recording's 63 cases in its order, joined into one say. The two engine
+/// The recording's 66 cases in its order, joined into one say. The two engine
 /// readings the fixture spells `llChar` arrive as the raw bytes: s25's
 /// byte-order mark as the three bytes the mark encodes to, in a literal of
 /// its own (the engine's lexer refuses a mark joined with escapes and
@@ -147,6 +147,9 @@ default
         out = out + "s37 " + llJsonSetValue("[[1, 2], [3, 4]]", [0, 1], "x");
         out = out + "s38 " + llJsonSetValue("[10, 20]", [" 1 "], "x");
         out = out + "s39 " + llJsonSetValue("{\"a\": 1}", [2], "x");
+        out = out + "s40 " + llJsonGetValue("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]);
+        out = out + "s41 " + llJsonValueType("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]);
+        out = out + "s42 " + llJsonSetValue("{\"a\": 0}", ["a"], "\"q\"");
         out = out + "L01 " + llList2Json(JSON_ARRAY, [1, 2.5, "hi", JSON_NULL]);
         out = out + "L02 " + llList2Json(JSON_ARRAY, []);
         out = out + "L03 " + llList2Json(JSON_OBJECT, ["a", 1, "b", "two"]);
@@ -182,13 +185,13 @@ default
 #[test]
 fn the_recorded_setter_cases_match_the_recording() {
     let says = recorded_says();
-    assert_eq!(says.len(), 63, "one say per case");
+    assert_eq!(says.len(), 66, "one say per case");
     let expected: Vec<u8> = says.concat();
     let mut thread = ScriptThread::start().unwrap();
     let (say, _) = thread.run_script(&setter_script(), true).unwrap();
     thread.stop().unwrap();
     assert_eq!(say.channel, 0);
-    assert_eq!(say.message, expected, "the 63 setter cases, byte for byte");
+    assert_eq!(say.message, expected, "the 66 setter cases, byte for byte");
 }
 
 #[test]

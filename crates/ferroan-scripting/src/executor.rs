@@ -1981,6 +1981,11 @@ pub unsafe extern "C" fn ferroan_json_get(
         write_json_err(err, err_cap, "json call with a negative specifier count");
         return JSON_INTERNAL;
     }
+    // The count names a list the engine already holds: every element is
+    // charged against the script's 128 KiB memory budget (SLua's
+    // `kDefaultMemoryLimit`, enforced by its allocation hook), so this
+    // capacity and the copies below stay proportional to the committed
+    // memory (docs/LIMITS.md, `script.json-bytes`).
     let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
     if specs.is_null() && count != 0 {
         write_json_err(err, err_cap, "json call without specifier blocks");
@@ -2304,6 +2309,11 @@ pub unsafe extern "C" fn ferroan_json_set(
         write_json_err(err, err_cap, "json call with a malformed value flag");
         return JSON_INTERNAL;
     }
+    // The count names a list the engine already holds: every element is
+    // charged against the script's 128 KiB memory budget (SLua's
+    // `kDefaultMemoryLimit`, enforced by its allocation hook), so this
+    // capacity and the copies below stay proportional to the committed
+    // memory (docs/LIMITS.md, `script.json-bytes`).
     let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
     if specs.is_null() && count != 0 {
         write_json_err(err, err_cap, "json call without specifier blocks");
@@ -2419,6 +2429,11 @@ pub unsafe extern "C" fn ferroan_json_list2json(
         write_json_err(err, err_cap, "json call with a malformed list flag");
         return JSON_INTERNAL;
     }
+    // The count names a list the engine already holds: every element is
+    // charged against the script's 128 KiB memory budget (SLua's
+    // `kDefaultMemoryLimit`, enforced by its allocation hook), so this
+    // capacity and the copies below stay proportional to the committed
+    // memory (docs/LIMITS.md, `script.json-bytes`).
     let count = usize::try_from(value_count).unwrap_or(usize::MAX);
     if values.is_null() && count != 0 {
         write_json_err(err, err_cap, "json call without value blocks");

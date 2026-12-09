@@ -72,6 +72,9 @@ default
         llSay(0, "s37 " + llJsonSetValue("[[1, 2], [3, 4]]", [0, 1], "x"));
         llSay(0, "s38 " + llJsonSetValue("[10, 20]", [" 1 "], "x"));
         llSay(0, "s39 " + llJsonSetValue("{\"a\": 1}", [2], "x"));
+        llSay(0, "s40 " + llJsonGetValue("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
+        llSay(0, "s41 " + llJsonValueType("{\"12345678-1234-1234-1234-123456789abc\": 1}", [k]));
+        llSay(0, "s42 " + llJsonSetValue("{\"a\": 0}", ["a"], "\"q\""));
         llSay(0, "L01 " + llList2Json(JSON_ARRAY, [1, 2.5, "hi", JSON_NULL]));
         llSay(0, "L02 " + llList2Json(JSON_ARRAY, []));
         llSay(0, "L03 " + llList2Json(JSON_OBJECT, ["a", 1, "b", "two"]));
