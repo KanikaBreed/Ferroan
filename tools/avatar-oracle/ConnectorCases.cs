@@ -155,10 +155,11 @@ static class ConnectorCases
     static readonly byte[] JobParams = { 9, 8, 7 };
     static readonly float JobHeight = 1.95f;
 
-    /// <summary>The stored row of the flagged test's shape: the default BODY
-    /// and SKIN wearable rows a new account's record carries, and a short
-    /// visual-parameter list. The seed's own values are the pinned C#
-    /// constants, so every UUID in the capture traces to the reference.</summary>
+    /// <summary>The stored row of the flagged test's shape: two default
+    /// wearable rows (BODY and SKIN, the pinned constants) and a short
+    /// visual-parameter list. Every UUID in the seed therefore traces to the
+    /// reference, and the two empty slots the pinned `ToAvatarAppearance`
+    /// fills are the point of the scenario.</summary>
     static AvatarAppearance PartialSeed()
     {
         var seed = new AvatarAppearance();
