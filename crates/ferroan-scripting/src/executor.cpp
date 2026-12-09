@@ -144,19 +144,22 @@ bool tailslide_init_builtins_from_data(const char *data);
 // same entry `llSubStringIndex` uses, which dispatches on arity. S1.2 of
 // SLUA_TRANQUILLITY.md replaces this with a compiler hook.
 //
-// The last two are P4.F1.9's (Q343). builtins.txt declares the six `ll*` hash
+// The last one is P4.F1.9's (Q343). builtins.txt declares the six `ll*` hash
 // names (lines 39, 241, 244, 308 and 395-396 at the pin) and no `os*` or
-// `iw*` one, so `osSHA256` and `iwSHA256String` fail to compile against it
-// alone; the same strip-two-characters import resolves them to `ll.SHA256`
-// and `ll.SHA256String`, entries the hash family installs below.
+// `iw*` one, so `iwSHA256String` fails to compile against it alone; the same
+// strip-two-characters import resolves it to `ll.SHA256String`, an entry the
+// hash family installs below. The row's `osSHA256` declaration came out in
+// the review round of 9 December: D10 puts the OSSL surface on `ossl`, and
+// the manager's standing order of 8 December holds the os* halves of mixed
+// rows until the Q418 compiler patch merges, so a script calling `osSHA256`
+// is refused at compile until then (docs/found/Q343.md).
 const char *const FERROAN_EXTRA_BUILTINS =
     "\n// Ferroan (P4.F1.7): the four iw declarations the embedded file lacks.\n"
     "integer iwSubStringIndex( string source, string pattern, integer offset, integer isCaseSensitive )\n"
     "string iwReverseString( string src )\n"
     "integer iwChar2Int( string src, integer index )\n"
     "string iwInt2Char( integer num )\n"
-    "\n// Ferroan (P4.F1.9): the two hash declarations the embedded file lacks.\n"
-    "string osSHA256( string input )\n"
+    "\n// Ferroan (P4.F1.9): the hash declaration the embedded file lacks.\n"
     "string iwSHA256String( string src )\n";
 
 namespace {
@@ -2848,10 +2851,15 @@ int ll_sha256_string(lua_State *L) {
     return 1;
 }
 
-int ll_sha256_plain(lua_State *L) {
-    // LSLSystemAPI.cs 12436-12439: osSHA256, the ungated one-argument hex —
-    // the same value llSHA256String(src) writes. It imports ll.SHA256, its
-    // own entry because the imported name differs from SHA256String's.
+// The held osSHA256 body (Q343, review round of 9 December). LSLSystemAPI.cs
+// 12436-12439: osSHA256, the ungated one-argument hex — the same value
+// llSHA256String(src) writes. It is not installed: D10 puts the OSSL surface
+// on `ossl`, and the manager's standing order of 8 December holds the os*
+// halves of mixed rows until the Q418 compiler patch merges. The row that
+// registers this body under `ossl.osSHA256` replays the recording's pending
+// `os_sha256_abc` case against the same bytes (docs/found/Q343.md). Unused
+// until then, so the attribute keeps every host's build warning-free.
+[[maybe_unused]] int ll_sha256_plain(lua_State *L) {
     size_t src_len = 0;
     const char *src = luaL_checklstring(L, 1, &src_len);
     char hex[2 * 64 + 1];
@@ -2991,8 +2999,6 @@ void register_hashes(lua_State *L, const char *table) {
         lua_rawsetfield(L, -2, "SHA1String");
         lua_pushcfunction(L, ll_sha256_string, "SHA256String");
         lua_rawsetfield(L, -2, "SHA256String");
-        lua_pushcfunction(L, ll_sha256_plain, "SHA256");
-        lua_rawsetfield(L, -2, "SHA256");
         lua_pushcfunction(L, ll_compute_hash, "ComputeHash");
         lua_rawsetfield(L, -2, "ComputeHash");
         lua_pushcfunction(L, ll_hmac, "HMAC");
@@ -3007,8 +3013,11 @@ void register_hashes(lua_State *L, const char *table) {
 // (Q336's pattern), at the same three sites: the default-script run, the
 // region start and the quanta sessions. The imported names are the LSL
 // names minus their first two characters (LSLCompiler.cpp 2066-2071):
-// MD5String, SHA1String, SHA256String, SHA256 (osSHA256), ComputeHash,
-// HMAC and Hash.
+// MD5String, SHA1String, SHA256String, ComputeHash, HMAC and Hash. The
+// seventh entry, SHA256 (osSHA256), is held out of the review round of
+// 9 December until the ossl routing (Q418) merges; its body stays above,
+// unused, for the row that binds it under `ossl.osSHA256`
+// (docs/found/Q343.md).
 void populate_hashes(IEnvironment &, lua_State *L) {
     register_hashes(L, "ll");
     register_hashes(L, "llcompat");

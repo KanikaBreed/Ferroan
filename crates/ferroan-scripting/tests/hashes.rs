@@ -17,7 +17,13 @@
 //! alone and a second equal declaration would make the compiler's symbol
 //! lookup platform-dependent (docs/found/Q343.md). Those two are replayed
 //! through the SLua path the engine can run, against the same recorded bytes.
-//! Two later tests cover the entries the production path uses: the
+//! The one `osSHA256` case is recorded-but-pending: the review round of
+//! 9 December held the row's os* half out until the `ossl` routing (Q418)
+//! merges (D10; the manager's standing order of 8 December), so the replay
+//! skips it by exact name, [`the_pending_skip_is_pinned_to_the_recorded_os_cases`]
+//! pins the skip to the recording's os* cases in both directions, and the
+//! row that registers the held body under `ossl` replays it against the same
+//! bytes. Two later tests cover the entries the production path uses: the
 //! scheduled quanta entry and the region start see the family through both
 //! builtin tables, and the region start records the shouts and the says in
 //! the pin's order with the script alive afterwards.
@@ -28,7 +34,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, HostSay, RegionNote, RegionSink, ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScriptThread,
 };
 use uuid::Uuid;
 
@@ -44,6 +50,33 @@ const SETTLE: Duration = Duration::from_millis(200);
 
 /// The two cases the engine's LSL compiler cannot express (docs/found/Q343.md).
 const NONCE_CASES: [&str; 2] = ["sha256_nonce_empty", "sha256_nonce_abc"];
+
+/// The one case the held `osSHA256` records (docs/found/Q343.md). The row's
+/// os* half waits on the `ossl` routing until Q418 merges, so the declaration
+/// and the `ll.SHA256`/`llcompat.SHA256` entries are out and a script calling
+/// `osSHA256` is refused at compile; the case is skipped by exact name, and
+/// [`the_pending_skip_is_pinned_to_the_recorded_os_cases`] pins the skip to
+/// the recording in both directions. The row that registers the held body
+/// under `ossl` replays these against the same bytes.
+const PENDING: [&str; 1] = ["os_sha256_abc"];
+
+/// The os* name the pending case records; the skip list is pinned to the
+/// recording's cases of it.
+const PENDING_FUNCTION: &str = "osSHA256";
+
+/// The seven LSL names the default-script replay compiles, one per installed
+/// entry (`llMD5String` … `llHash`, `iwSHA256String` sharing the family's
+/// `SHA256String`): every one of them must keep at least one replayed case,
+/// so a widened skip list cannot retire an entry's comparisons silently.
+const INSTALLED: [&str; 7] = [
+    "llMD5String",
+    "llSHA1String",
+    "llSHA256String",
+    "iwSHA256String",
+    "llComputeHash",
+    "llHMAC",
+    "llHash",
+];
 
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -187,13 +220,16 @@ fn hash_recording() -> HashRecording {
     HashRecording { cases: out }
 }
 
-/// Every LSL-expressible case, replayed on the Ferroan engine: the
-/// default-script run says the recorded text byte for byte, and a shouted
-/// case's first chat is the pin's shout — the recorded bytes, on the
-/// recorded channel. The two nonce cases compile on the pin's compiler only
-/// and are replayed through the SLua path in their own test. The recording
-/// is the pin's, and the digest covers the whole recording set, so the
-/// comparison is against Phlox's own answers, not a Ferroan round trip.
+/// Every installed case, replayed on the Ferroan engine: the default-script
+/// run says the recorded text byte for byte, and a shouted case's first chat
+/// is the pin's shout — the recorded bytes, on the recorded channel. The two
+/// nonce cases compile on the pin's compiler only and are replayed through
+/// the SLua path in their own test; the one pending `osSHA256` case is
+/// skipped by exact name until the `ossl` routing lands, and the count
+/// assertion at the end proves the replay walked every case neither skip
+/// carries. The recording is the pin's, and the digest covers the whole
+/// recording set, so the comparison is against Phlox's own answers, not a
+/// Ferroan round trip.
 #[test]
 fn the_hash_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -222,10 +258,12 @@ fn the_hash_cases_match_the_phlox_recording() {
 
     let recording = hash_recording();
     let mut worker = ScriptThread::start().unwrap();
+    let mut replayed = 0;
     for case in &recording.cases {
-        if NONCE_CASES.contains(&case.name) {
+        if NONCE_CASES.contains(&case.name) || PENDING.contains(&case.name) {
             continue;
         }
+        replayed += 1;
         let source = format!(
             "default{{state_entry(){{llSay(0, \"{} \" + (string)({}));}}}}",
             case.name, case.expr
@@ -263,6 +301,123 @@ fn the_hash_cases_match_the_phlox_recording() {
                 String::from_utf8_lossy(&case.say)
             );
         }
+    }
+    worker.stop().unwrap();
+    // The skip lists can neither go stale nor widen silently: a name added
+    // to PENDING or NONCE_CASES that the recording does not hold skips
+    // nothing, and this count fails against it. The pinning test below
+    // checks the names themselves in both directions.
+    assert_eq!(
+        replayed,
+        recording.cases.len() - NONCE_CASES.len() - PENDING.len(),
+        "the replay did not walk every installed case"
+    );
+}
+
+/// The skip list is pinned to the recording in both directions and to the
+/// installed set — the pattern Q355's list-edit row set for its nine pending
+/// `osOldList2ListStrided` cases: every name in [`PENDING`] must be one of
+/// the recording's `osSHA256` cases, every recorded case of that function
+/// must be in [`PENDING`], and every LSL name the default-script replay
+/// compiles must keep at least one replayed case, so neither a stale nor a
+/// widened skip list, and no retired entry, leaves the suite green.
+#[test]
+fn the_pending_skip_is_pinned_to_the_recorded_os_cases() {
+    let recording = hash_recording();
+    let os_prefix = format!("{PENDING_FUNCTION}(");
+    let os_cases: Vec<&str> = recording
+        .cases
+        .iter()
+        .filter(|case| case.expr.starts_with(&os_prefix))
+        .map(|case| case.name)
+        .collect();
+    assert!(
+        !os_cases.is_empty(),
+        "the recording holds no {PENDING_FUNCTION} case for the skip to be pinned to"
+    );
+    for name in PENDING {
+        assert!(
+            os_cases.contains(&name),
+            "PENDING skips {name}, which is not one of the recording's {PENDING_FUNCTION} cases"
+        );
+    }
+    for name in &os_cases {
+        assert!(
+            PENDING.contains(name),
+            "the recording holds the {PENDING_FUNCTION} case {name}, which PENDING does not skip"
+        );
+    }
+    for function in INSTALLED {
+        let prefix = format!("{function}(");
+        assert!(
+            recording.cases.iter().any(|case| {
+                !PENDING.contains(&case.name)
+                    && !NONCE_CASES.contains(&case.name)
+                    && case.expr.starts_with(&prefix)
+            }),
+            "no replayed case exercises {function}, so the skip retired it"
+        );
+    }
+}
+
+/// The held entry stays out of both builtin tables: `ll.SHA256` and
+/// `llcompat.SHA256` read as nil through the SLua path the scheduled entry
+/// runs, so re-installing the os* half before the `ossl` routing (Q418)
+/// merges — against D10 and the manager's standing order of 8 December —
+/// fails here and not only in review.
+#[test]
+fn the_held_sha256_entry_is_not_installed() {
+    let source = b"print(tostring(ll.SHA256 == nil))\n\
+                   print(tostring(llcompat.SHA256 == nil))\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines.len(), 2, "printed: {:?}", slice.printed);
+    for line in &lines {
+        assert_eq!(
+            *line, "true",
+            "the held os* entry is installed again: ll.SHA256 or llcompat.SHA256 is not nil"
+        );
+    }
+    worker.stop().unwrap();
+}
+
+/// The held declaration stays out too: a script calling `osSHA256` is refused
+/// at compile with the engine's own undeclared diagnostic until the `ossl`
+/// routing lands, which is what pins the removed `FERROAN_EXTRA_BUILTINS`
+/// line — a declaration back in place without its entry would compile the
+/// script and fail at run time instead, and both back with the entry would
+/// answer the recorded hex. The pin's C# engine answers the call through the
+/// OSSL surface (LSLSystemAPI.cs 12436-12439) and the engine patch queued as
+/// Q418 declares the name in the compiler's builtins; until then the refused
+/// compile is this row's held behavior (docs/found/Q343.md).
+#[test]
+fn an_os_sha256_script_is_refused_at_compile_until_the_ossl_routing() {
+    let source = "default{state_entry(){llSay(0, (string)(osSHA256(\"abc\")));}}";
+    let mut worker = ScriptThread::start().unwrap();
+    match worker.run_script(source.as_bytes(), true) {
+        Ok((run, _)) => panic!(
+            "the refused osSHA256 script ran: channel {}, message {:?}",
+            run.channel,
+            String::from_utf8_lossy(&run.message)
+        ),
+        Err(ExecError::Engine(message)) => {
+            assert!(
+                message.contains("osSHA256") && message.contains("undeclared"),
+                "the refusal is not the engine's undeclared diagnostic: {message}"
+            );
+        }
+        Err(other) => panic!("the refusal is not the engine's compile error: {other:?}"),
     }
     worker.stop().unwrap();
 }
@@ -315,10 +470,10 @@ fn the_nonce_cases_match_through_the_slua_path() {
 /// The scheduled entry sees the family through both builtin tables
 /// (`populate_print` installs it where `begin_script` and `run_quanta` build
 /// their environment). A recorded value per shape: the two nonce-free digest
-/// entries, the osSHA256 entry (`ll.SHA256`, the name the compiler imports
-/// for `osSHA256`), the iwSHA256String entry (the same `ll.SHA256String` the
+/// entries, the iwSHA256String entry (the same `ll.SHA256String` the
 /// one-argument `llSHA256String` imports), the `md5_sha1` form, the base64
-/// HMAC and the integer hash.
+/// HMAC and the integer hash. The held `osSHA256` entry is not among them —
+/// `the_held_sha256_entry_is_not_installed` pins it out of both tables.
 #[test]
 fn a_scheduled_script_sees_the_phlox_hash_values() {
     let recording = hash_recording();
@@ -326,7 +481,6 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
         "md5_abc_zero",
         "sha1_abc",
         "sha256_abc",
-        "os_sha256_abc",
         "iw_sha256_abc",
         "compute_md5_sha1",
         "hmac_sha256",
@@ -347,7 +501,6 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
         "print(ll.MD5String(\"abc\", 0))",
         "print(ll.SHA1String(\"abc\"))",
         "print(ll.SHA256String(\"abc\"))",
-        "print(ll.SHA256(\"abc\"))",
         "print(ll.SHA256String(\"abc\"))",
         "print(ll.ComputeHash(\"abc\", \"md5_sha1\"))",
         "print(ll.HMAC(\"abc\", \"key\", \"sha256\"))",
@@ -375,8 +528,8 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
         slice.printed
     );
     let lines: Vec<&str> = slice.printed.lines().collect();
-    // The nine selected values plus the llcompat repeat of the first.
-    assert_eq!(lines.len(), 10, "printed: {:?}", slice.printed);
+    // The eight selected values plus the llcompat repeat of the first.
+    assert_eq!(lines.len(), 9, "printed: {:?}", slice.printed);
     let mut want: Vec<String> = selected.iter().map(|case| case.value()).collect();
     want.push(selected[0].value());
     for (line, expected) in lines.iter().zip(want.iter()) {
@@ -389,18 +542,21 @@ fn a_scheduled_script_sees_the_phlox_hash_values() {
 }
 
 /// The region start sees the whole family in the production order: every
-/// LSL-expressible case in list order, the shout of a flagged case recorded
+/// installed case in list order, the shout of a flagged case recorded
 /// before the case's own say, the session held after the start as any
 /// finished start is, and nothing killed inside the settle window — the pin
 /// shouts and keeps running (LSLSystemAPI.cs 658-662). The two nonce cases
-/// are not in the script; the SLua test above carries their recorded values.
+/// are not in the script; the SLua test above carries their recorded values,
+/// and the one pending `osSHA256` case is held out with them until the
+/// `ossl` routing lands (its declaration is out, so the script would not
+/// compile with it).
 #[test]
 fn a_region_start_sees_the_phlox_hash_values() {
     let recording = hash_recording();
     let selected: Vec<&HashCase> = recording
         .cases
         .iter()
-        .filter(|case| !NONCE_CASES.contains(&case.name))
+        .filter(|case| !NONCE_CASES.contains(&case.name) && !PENDING.contains(&case.name))
         .collect();
     let mut source = String::from("default\n{\n    state_entry()\n    {\n");
     for case in &selected {
