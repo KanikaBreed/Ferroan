@@ -5779,7 +5779,6 @@ impl Scene {
                 false,
                 &mut || Uuid::new_v4(),
                 &mut || self.local_ids.allocate(),
-                rez::unix_seconds(),
                 clients,
             );
             // The copy persists and inherits the source group's inventory
@@ -14605,7 +14604,8 @@ mod tests {
         root.last_owner_id = last_owner;
         root.rezzer_id = rezzer;
         root.creation_date = 12_345;
-        let child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let mut child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        child.creation_date = 7_777;
         let frame = link_test_frame(
             link_parcels(owner),
             vec![
@@ -14655,8 +14655,10 @@ mod tests {
         assert_eq!(frame.objects.live_prim_count(), 2);
 
         // The delinked part leaves on its world pose: its group position is
-        // where it stood, its offset and parent clear, and the old root's
-        // last owner, rezzer and rezzed clock come with it.
+        // where it stood, its offset and parent clear, the old root's last
+        // owner and rezzer come with it, and it keeps its own creation date
+        // (C# carries the old root's `Rezzed`, which Ferroan does not model,
+        // docs/found/Q71.md).
         let delinked = frame.objects.view(child_id).expect("delinked").part;
         assert_eq!(delinked.group_position, [130.0, 128.0, 30.0]);
         assert_eq!(delinked.offset, [0.0, 0.0, 0.0]);
@@ -14664,7 +14666,7 @@ mod tests {
         assert_eq!(delinked.link_num, 0);
         assert_eq!(delinked.last_owner_id, last_owner);
         assert_eq!(delinked.rezzer_id, rezzer);
-        assert_eq!(delinked.creation_date, 12_345);
+        assert_eq!(delinked.creation_date, 7_777);
         // The remainder renumbers its root to a solo and keeps the group's
         // metadata; the new group starts without any.
         let remainder = frame.objects.view(root_id).expect("remainder").part;
@@ -14686,13 +14688,12 @@ mod tests {
 
     /// A duplicate builds a distinct group beside an unchanged source: a fresh
     /// uuid and local id at the offset position, the sale copied rather than
-    /// reset, the masks trimmed and re-owned, and the source part byte-for-byte
-    /// what it was. `CreateSelected` selects the copy's root; the plain
-    /// duplicate leaves it unselected.
+    /// reset, the root's masks trimmed at the copy, and the source part
+    /// byte-for-byte what it was. `CreateSelected` selects the copy's root;
+    /// the plain duplicate leaves it unselected.
     #[test]
     fn duplicate_builds_a_distinct_group_beside_an_unchanged_source() {
         use crate::rez::CREATE_SELECTED;
-        use ferroan_types::PERM_EXPORT;
 
         let _limits = crate::parcels::limits_lock();
         let owner = Uuid::from_u128(90);
@@ -14753,8 +14754,11 @@ mod tests {
             })
             .expect("the selected copy");
 
-        // The plain copy: distinct from the source, at the offset, rezzed by
-        // the duplicating agent, sale copied, masks trimmed and re-owned.
+        // The plain copy: distinct from the source, at the offset, with the
+        // duplicating agent as its rezzer, sale and creation date copied, and
+        // the root's masks trimmed at the copy. The agent owns the source, so
+        // no re-own and no propagation touch the copy — the pin records the
+        // same (fixtures/link, duplicate-own-solo).
         let copy = frame.objects.view(plain_id).expect("copy").part;
         let before = frame.objects.view(source_id).expect("source").part;
         assert_ne!(copy.uuid, before.uuid);
@@ -14762,20 +14766,13 @@ mod tests {
         assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
         assert_eq!(copy.owner_id, owner);
         assert_eq!(copy.rezzer_id, owner);
-        assert!(copy.creation_date > before.creation_date);
+        assert_eq!(copy.creation_date, before.creation_date);
         assert_eq!(copy.sale_type, 2);
         assert_eq!(copy.sale_price, 500);
-        // The next-owner masks apply through the propagation: the owner keeps
-        // move and transfer, and the base keeps them plus export — the copy
-        // bit falls away with the next-owner mask that lacks it.
-        assert_eq!(
-            copy.owner_mask,
-            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER
-        );
-        assert_eq!(
-            copy.base_mask,
-            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER | PERM_EXPORT
-        );
+        // `TrimPermissions` on the copied root: the wide base mask keeps only
+        // what a user-exposed copy may carry.
+        assert_eq!(copy.base_mask, ferroan_types::PERM_ALL_AND_EXPORT);
+        assert_eq!(copy.owner_mask, ferroan_types::PERM_ALL_AND_EXPORT);
         assert_eq!(copy.group_mask, 0);
         assert_eq!(copy.link_num, 0);
         assert_eq!(copy.parent_id, 0);

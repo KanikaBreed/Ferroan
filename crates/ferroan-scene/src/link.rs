@@ -750,15 +750,15 @@ fn working_index(working: &[(u32, Vec<ObjectPart>)], id: u32) -> Option<usize> {
 }
 
 /// `DelinkFromGroup`: take one part out of its group and make it the root of
-/// a new group at its world transform. The group's remaining parts renumber;
-/// the new part carries the old root's `Rezzed`. `AddNewSceneObject(group,
-/// true)` schedules the new group's update here; the physics actor removal,
-/// `GiveDelinkedPartTheLinksetMotion` and the LINK event stay on their rows
-/// (D147, scripts).
+/// a new group at its world transform. The group's remaining parts renumber.
+/// C# hands the part the old root's `Rezzed` here; Ferroan models no rezzed
+/// date, and the part keeps its own `CreationDate` (docs/found/Q71.md).
+/// `AddNewSceneObject(group, true)` schedules the new group's update here;
+/// the physics actor removal, `GiveDelinkedPartTheLinksetMotion` and the LINK
+/// event stay on their rows (D147, scripts).
 fn delink_part(group: &mut Vec<ObjectPart>, part_id: u32, sched: &mut Sched) -> Option<ObjectPart> {
-    // The old root's `Rezzed` and its frame, both before the part leaves.
-    let rezzed = group.first()?.creation_date;
-    let root = group[0].clone();
+    // The old root's frame, read before the part leaves.
+    let root = group.first()?.clone();
     let index = group.iter().position(|part| part.local_id == part_id)?;
     let removed = group.remove(index);
     let world_pos = world_position(&removed, &root);
@@ -780,7 +780,6 @@ fn delink_part(group: &mut Vec<ObjectPart>, part_id: u32, sched: &mut Sched) -> 
     new_part.group_position = world_pos;
     new_part.offset = [0.0; 3];
     new_part.rotation = world_rot;
-    new_part.creation_date = rezzed;
     // `AddNewSceneObject(newGroup, true)`: the new group's update schedule.
     sched.schedule_group_update(std::slice::from_ref(&new_part));
     Some(new_part)
@@ -806,7 +805,6 @@ pub fn plan_duplicate(
     bypass: bool,
     mut uuid: impl FnMut() -> Uuid,
     mut local_id: impl FnMut() -> u32,
-    now: i32,
     clients: bool,
 ) -> DuplicatePlan {
     if source.is_empty() {
@@ -849,10 +847,11 @@ pub fn plan_duplicate(
     // of the two the duplicate takes.
     sched.schedule_group_update(&parts);
     // `copy.AbsolutePosition += offset`: the root's group position moves; the
-    // children ride along through the root. The copy's root is rezzed now, by
-    // the duplicating agent.
+    // children ride along through the root. C# stamps the copy's root
+    // `Rezzed = UtcNow` and `RezzerID = AgentID` here and keeps its
+    // `CreationDate`; Ferroan models no rezzed date, so the rezzer lands and
+    // the creation date stays the source's (docs/found/Q71.md).
     parts[0].group_position = add(parts[0].group_position, offset);
-    parts[0].creation_date = now;
     parts[0].rezzer_id = agent;
     if owner != agent {
         // `SetOwner`: every part takes the agent and the folded rez group,
@@ -871,14 +870,16 @@ pub fn plan_duplicate(
             apply_next_owner(&mut parts);
         }
         sched.schedule_full(&[parts[0].local_id]);
-    }
-    if propagate && !bypass {
-        // `PropagatePermissions`: every item takes the agent, keeping the
-        // previous owner, and the next-owner masks apply per part. The OWNER
-        // script events stay with scripts.
-        for part in parts.iter_mut() {
-            change_inventory_owner(part, agent);
-            apply_next_owner(std::slice::from_mut(part));
+        // `PropagatePermissions` sits inside the ownership change: an agent
+        // duplicating their own prim keeps the copy's masks untouched
+        // (fixtures/link, duplicate-own-solo). Every item takes the agent,
+        // keeping the previous owner, and the next-owner masks apply per
+        // part. The OWNER script events stay with scripts.
+        if propagate && !bypass {
+            for part in parts.iter_mut() {
+                change_inventory_owner(part, agent);
+                apply_next_owner(std::slice::from_mut(part));
+            }
         }
     }
     // `SceneGraph.DuplicateObject` ends with the second schedule.
@@ -1259,7 +1260,7 @@ mod tests {
     }
 
     #[test]
-    fn delink_makes_a_solo_at_the_world_pose_with_the_old_rezzed() {
+    fn delink_makes_a_solo_at_the_world_pose() {
         let mut root = part(1, owner());
         root.group_position = [4.0, 0.0, 0.0];
         root.creation_date = 111;
@@ -1285,8 +1286,9 @@ mod tests {
         assert_eq!(new_part.offset, [0.0; 3]);
         assert_eq!(new_part.parent_id, 0);
         assert_eq!(new_part.link_num, 0);
-        // The new part carries the old root's `Rezzed`.
-        assert_eq!(new_part.creation_date, 111);
+        // The part keeps its own creation date; C# carries the old root's
+        // `Rezzed`, which Ferroan does not model (docs/found/Q71.md).
+        assert_eq!(new_part.creation_date, 222);
         // The solo takes the new-group schedule and the anim update: two steps,
         // sent, no animations bit without animations.
         let plan = &solo.schedules[0];
@@ -1436,7 +1438,6 @@ mod tests {
                 next_id += 1;
                 next_id
             },
-            777,
             true,
         );
         assert_eq!(plan.parts.len(), 2);
@@ -1453,9 +1454,10 @@ mod tests {
             root.group_position,
             add(source[0].group_position, [1.0, 0.0, 0.0])
         );
-        // The root is rezzed now by the duplicating agent; the child keeps its
-        // copy of the source values.
-        assert_eq!(root.creation_date, 777);
+        // The copy keeps the source's creation date; C#'s `Rezzed = UtcNow`
+        // has no Ferroan counterpart, and only the root takes the duplicating
+        // agent as its rezzer (docs/found/Q71.md).
+        assert_eq!(root.creation_date, source[0].creation_date);
         assert_eq!(root.rezzer_id, owner());
         assert_eq!(child.rezzer_id, source[1].rezzer_id);
         // The sale copied, not reset.
@@ -1489,7 +1491,6 @@ mod tests {
             false,
             || Uuid::from_u128(1),
             || 900,
-            1,
             true,
         );
         let root = &plan.parts[0];
@@ -1530,7 +1531,6 @@ mod tests {
                 Uuid::from_u128(9000 + draws)
             },
             || 901,
-            1,
             true,
         );
         let root = &plan.parts[0];
@@ -1570,7 +1570,6 @@ mod tests {
             false,
             || Uuid::from_u128(7),
             || 902,
-            1,
             true,
         );
         let root = &plan.parts[0];
@@ -1601,7 +1600,6 @@ mod tests {
             false,
             || Uuid::from_u128(3),
             || 903,
-            1,
             true,
         );
         assert_eq!(source, before);
