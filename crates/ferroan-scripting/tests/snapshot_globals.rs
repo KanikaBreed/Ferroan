@@ -711,17 +711,21 @@ fn shared_list_stream() -> Vec<u8> {
 }
 
 /// A blob of exactly [`SNAPSHOT_BYTES`]: the count and 42,799 entries of 196
-/// bytes each. Every entry is a null under the same 193-byte name, so the
-/// shim parses it, writes 42,799 nils into one global and the script runs.
+/// bytes each. Every entry is an integer under the same 189-byte name, so the
+/// shim parses it, writes 42,799 integers into one global and the script runs.
+/// Nulls would not do: write_globals skips a null to keep the staged main's
+/// typed default, so a null-only blob reaches the cap without exercising the
+/// write path at all.
 fn at_cap_blob() -> Vec<u8> {
-    let name = format!("_g{}", "x".repeat(191));
-    assert_eq!(name.len(), 193);
+    let name = format!("_g{}", "x".repeat(187));
+    assert_eq!(name.len(), 189);
     let mut out = Vec::with_capacity(usize::try_from(SNAPSHOT_BYTES).expect("cap"));
     out.extend_from_slice(&42_799u32.to_le_bytes());
     for _ in 0..42_799 {
-        out.extend_from_slice(&193u16.to_le_bytes());
+        out.extend_from_slice(&189u16.to_le_bytes());
         out.extend_from_slice(name.as_bytes());
-        out.push(0); // kind null
+        out.push(1); // kind integer
+        out.extend_from_slice(&7i32.to_le_bytes());
     }
     assert_eq!(
         out.len(),
