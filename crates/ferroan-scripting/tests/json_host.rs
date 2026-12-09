@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.F2.6 (Q360) as scripts see it: the three JSON getters through the
 //! script host, against the Phlox recording and the two death fixtures.
@@ -460,13 +460,14 @@ fn a_scheduled_script_sees_the_json_getters() {
 fn a_region_start_sees_the_json_getters() {
     let mut worker = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x36001);
+    let asset = Uuid::from_u128(0x36002);
     let (tx, _rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
     let source = br#"default { state_entry() { llSay(0, "g " + llJsonGetValue("{\"greeting\": \"hello\"}", ["greeting"]) + " t " + llJsonValueType("{\"a\": 1}", []) + " j " + llList2String(llJson2List("[1, 2.5]"), 1)); } }"#;
     let start = worker
-        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .region_start(item, asset, source, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");

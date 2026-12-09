@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build D17's separately executed test client without changing a reference
 //! checkout or adding it to the Ferroan dependency graph.

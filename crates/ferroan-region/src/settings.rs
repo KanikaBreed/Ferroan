@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Apply stored region settings to the handshake and keep the spawn points.
 //!
@@ -96,17 +96,9 @@ mod tests {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    fn copied_store() -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+    fn copied_store() -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-settings");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -119,7 +111,7 @@ mod tests {
     #[tokio::test]
     async fn the_handshake_matches_the_csharp_region() {
         let dump = dump();
-        let (dir, connection) = copied_store();
+        let (_dir, connection) = copied_store();
         let region = Uuid::parse_str(REGION).unwrap();
         let mut handshake = HandshakeConfig::for_region(region);
         handshake.sim_name = "Named".to_owned();
@@ -231,6 +223,5 @@ mod tests {
         assert_eq!(untouched.region_flags, before);
         assert_ne!(untouched.cache_id, cache);
         assert_eq!(untouched.water_height, 20.0);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

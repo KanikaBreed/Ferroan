@@ -4,8 +4,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// Ported from JoltScene.cs (CookPrimShape, CookMeshShapeCore, CookPrimCellsShared),
-// PrimHullCells.cs (Build, MeshVolume) and JoltPhysicsBackend.cs (CreateMeshShape,
+// Ported from JoltScene.cs (CookPrimShape, CookMeshShapeCore, CookPrimCellsShared,
+// CookPrimCells, RealVolumeOf), PrimHullCells.cs (Build, Better, Cook, CookCompound,
+// MeshVolume, AssessMesh) and JoltPhysicsBackend.cs (CreateMeshShape,
 // CreateConvexHullShape, CreateHullCompoundShape), KanikaBreed/OpenSim-Tranquillity
 // at 41f18f983bb2bfc82e033fed410d361ba57d5aa4. The profile cook's size rules
 // follow Meshmerizer.cs MakeMesh (lines 1040-1066) at the same revision, under
@@ -121,11 +122,12 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// carries one native reference the caller destroys. The second value is
 /// `massVolume`: the real volume, at the size, a part cooked as cells
 /// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
-/// other cook.
+/// other cook. It is the `double` `_massVolume` keeps (`JoltPrim.cs` 369),
+/// not its `float` cast: every use in Pin9 casts where it casts.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
-) -> Option<(*mut JPH_Shape, Option<f32>)> {
+) -> Option<(*mut JPH_Shape, Option<f64>)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -161,7 +163,7 @@ pub(super) fn cook_profile(
             } else {
                 (rings.clone(), [1.0; 3])
             };
-            physical(&unit, volume(&unit), scale)
+            physical(&unit, volume(&unit), signed_volume(&unit), scale)
                 .map(|(shape, cost)| (shape, cost.mass_volume))
                 .or_else(|| hull(&points).map(|shape| (shape, None)))
         }
@@ -278,36 +280,245 @@ fn volume(rings: &PrimRings) -> f64 {
     sum.abs() / 6.0
 }
 
-fn physical(rings: &PrimRings, mesh_volume: f64, scale: [f32; 3]) -> Option<(Shape, ShapeCost)> {
-    use crate::hull_cells::{build_candidates, fine_candidate, materialize_cells};
-    let fine = fine_candidate(rings)?;
-    let mut best = None;
-    let mut error = f64::INFINITY;
-    let mut count = 0;
-    for candidate in build_candidates(rings) {
+/// `MeshOverCellsTolerance` (`JoltScene.cs` 1931): a mesh volume above the
+/// cells' by more than this fraction is not believed — the cells hold the
+/// whole solid.
+const MESH_OVER_CELLS_TOLERANCE: f64 = 0.005;
+
+/// `AssessMesh`'s signed volume (`PrimHullCells.cs` 508-540): the divergence
+/// sum with each triangle divided by six before it accumulates, signed
+/// rather than absolute. This is what a prim cooked as cells weighs when
+/// the mesh is trusted (`RealVolumeOf`, `JoltScene.cs` 1934-1948); [`volume`]
+/// is the `MeshVolume` (680-696) `Build` measures its candidates against,
+/// and the two can differ in the last bits (`hull-cells.txt` records both).
+fn signed_volume(rings: &PrimRings) -> f64 {
+    let mut sum = 0.0;
+    for &[a, b, c] in &rings.faces {
+        let [ax, ay, az] = rings.vertices[a as usize].map(f64::from);
+        let [bx, by, bz] = rings.vertices[b as usize].map(f64::from);
+        let [cx, cy, cz] = rings.vertices[c as usize].map(f64::from);
+        sum +=
+            (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx)) / 6.0;
+    }
+    sum
+}
+
+/// The winning candidate of [`accept`], as `PrimHullCellSet` carries it
+/// (`PrimHullCells.cs` 40-70): the identity of the pair that cooked, its
+/// cells and the volume bits. The cells are returned so the caller cooks
+/// them itself — Build keeps nothing it cooks (`PrimHullCells.cs` 117-121).
+pub(super) struct CellWinner {
+    /// `SectorDegrees`: the profile sector the cells were cut with. The
+    /// set's identity fields are what the recording reads them by; the
+    /// scene cooks from `cells`, `cells_volume` and `volume_ratio` alone.
+    #[cfg(test)]
+    pub sector_degrees: f64,
+    /// `SpanDegrees`: the path span the cells were cut with.
+    #[cfg(test)]
+    pub span_degrees: f64,
+    /// `Pieces`: the convex pieces of the profile.
+    #[cfg(test)]
+    pub pieces: usize,
+    /// `Spans`: the spans of the path.
+    #[cfg(test)]
+    pub spans: usize,
+    /// `Cells`: the points of each cell, in layer order.
+    pub cells: Vec<Vec<[f32; 3]>>,
+    /// `CellsVolume`: the volume of the cells as one compound, the `float`
+    /// Jolt measured widened to `double` (`Cook` 416-438).
+    pub cells_volume: f64,
+    /// `VolumeRatio`: `CellsVolume` over `MeshVolume`.
+    pub volume_ratio: f64,
+}
+
+/// What [`accept`] returns: the state of the `PrimHullCellSet` `Build`
+/// hands back, success or failure.
+pub(super) struct CellBuild {
+    /// `Success`: a candidate cooked and was measured.
+    pub success: bool,
+    /// `Failure`: empty when it succeeded, otherwise the pinned text.
+    /// Pin9 turns it into a notice; the scene keeps its one hull instead.
+    #[cfg(test)]
+    pub failure: String,
+    /// The winning candidate, when one cooked.
+    pub winner: Option<CellWinner>,
+    /// `PairsCooked`: how many candidates the loop asked the backend to
+    /// cook, the failed ones included (`Build` 145-160 counts every `Cook`).
+    #[cfg(test)]
+    pub pairs_cooked: usize,
+    /// `Coarsened`: the fine split was over the cell limit.
+    #[cfg(test)]
+    pub coarsened: bool,
+    /// `MeshVolume`: the volume the candidates were measured against.
+    #[cfg(test)]
+    pub mesh_volume: f64,
+}
+
+/// `PrimHullCells.Build` (`PrimHullCells.cs` 123-171): the backend-driven
+/// acceptance. Every candidate of [`build_candidates`] is cooked as one
+/// compound and measured; the fine pair wins at once when it fits and
+/// cooks, else the closest volume ratio wins, `Better` (173-179) breaking a
+/// tie on the cell count. Nothing cooked is kept.
+pub(super) fn accept(rings: &PrimRings, mesh_volume: f64) -> CellBuild {
+    use crate::hull_cells::{
+        MAX_CELLS, build_candidates, fine_candidate, materialize_cells, rings_problem,
+    };
+    // Pin9 turns the failure text into a notice and the loop counters into
+    // the set's readout; the recording reads them, the scene keeps its one
+    // hull instead. Outside tests the text is computed and dropped.
+    let empty = |failure: String| {
+        #[cfg(not(test))]
+        drop(failure);
+        CellBuild {
+            success: false,
+            #[cfg(test)]
+            failure,
+            winner: None,
+            #[cfg(test)]
+            pairs_cooked: 0,
+            #[cfg(test)]
+            coarsened: false,
+            #[cfg(test)]
+            mesh_volume,
+        }
+    };
+    // `CheckRings` (224-235) and the mesh volume check run before any cook.
+    if let Some(problem) = rings_problem(rings) {
+        return empty(problem.to_owned());
+    }
+    if mesh_volume.is_nan() || mesh_volume <= 0.0 || mesh_volume.is_infinite() {
+        return empty("the mesh has no volume".to_owned());
+    }
+    let Some(fine) = fine_candidate(rings) else {
+        // Unreachable after `rings_problem`: `split` only fails on the rings.
+        return empty("the rings are not a profile swept along a path".to_owned());
+    };
+    let fits = fine.count() <= MAX_CELLS;
+    let candidates = build_candidates(rings);
+    let listed = !candidates.is_empty();
+    #[cfg(test)]
+    let mut pairs = 0;
+    let mut best: Option<CellWinner> = None;
+    for candidate in candidates {
+        // `CellPoints` cannot fail for a listed candidate: the rings passed
+        // `CheckRings` and no candidate is past the cell limit.
         let Some(cells) = materialize_cells(rings, &candidate) else {
             continue;
         };
-        let Some(shape) = compound(&cells) else {
+        #[cfg(test)]
+        {
+            pairs += 1;
+        }
+        let Some(cells_volume) = cook_attempt(&cells) else {
             continue;
         };
-        // SAFETY: the owner thread reads one scalar from its live, owned compound.
-        // There are no borrowed outputs or indices and the read takes no reference.
-        let cells_volume = f64::from(unsafe { JPH_Shape_GetVolume(shape.0.as_ptr()) });
-        if !(cells_volume > 0.0 && mesh_volume > 0.0) {
-            continue;
-        }
-        let distance = (cells_volume / mesh_volume - 1.).abs();
-        if distance < error - 1e-9 || ((distance - error).abs() <= 1e-9 && cells.len() < count) {
-            count = cells.len();
-            error = distance;
-            best = Some((shape, cells_volume));
-        }
-        if candidate == fine {
+        let winner = CellWinner {
+            #[cfg(test)]
+            sector_degrees: candidate.sector_degrees,
+            #[cfg(test)]
+            span_degrees: candidate.span_degrees,
+            #[cfg(test)]
+            pieces: candidate.pieces.len(),
+            #[cfg(test)]
+            spans: candidate.spans.len(),
+            cells,
+            cells_volume,
+            volume_ratio: cells_volume / mesh_volume,
+        };
+        // The fine split is used when it fits and cooks (152-160).
+        if fits && candidate == fine {
+            best = Some(winner);
             break;
         }
+        let replace = match &best {
+            None => true,
+            Some(current) => better(&winner, current),
+        };
+        if replace {
+            best = Some(winner);
+        }
     }
-    let (base, cells_volume) = best?;
+    let Some(winner) = best else {
+        return empty(if listed {
+            "no split of the prim cooks into convex hulls".to_owned()
+        } else {
+            format!("no split of the prim is within {MAX_CELLS} cells")
+        });
+    };
+    CellBuild {
+        success: true,
+        #[cfg(test)]
+        failure: String::new(),
+        winner: Some(winner),
+        #[cfg(test)]
+        pairs_cooked: pairs,
+        #[cfg(test)]
+        coarsened: !fits,
+        #[cfg(test)]
+        mesh_volume,
+    }
+}
+
+/// `Better` (`PrimHullCells.cs` 173-179): the closer volume ratio wins; a
+/// tie within 1e-9 goes to the smaller cell count.
+fn better(a: &CellWinner, b: &CellWinner) -> bool {
+    let ea = (a.volume_ratio - 1.0).abs();
+    let eb = (b.volume_ratio - 1.0).abs();
+    if (ea - eb).abs() > 1e-9 {
+        return ea < eb;
+    }
+    a.cells.len() < b.cells.len()
+}
+
+/// `Cook` (416-438) over `CookCompound` (445-473): the cells as one shape,
+/// measured and released. One cell is its lone hull; any cell that does not
+/// cook rejects the candidate; a volume that is not positive or is infinite
+/// rejects it too. `None` is the failed attempt.
+fn cook_attempt(cells: &[Vec<[f32; 3]>]) -> Option<f64> {
+    let shape = if cells.len() == 1 {
+        hull(cells.first()?)?
+    } else {
+        compound(cells)?
+    };
+    // SAFETY: the owner thread reads one scalar from its live, owned shape.
+    // There are no borrowed outputs or indices and the read takes no
+    // reference; the shape is destroyed below, before this returns.
+    let volume = f64::from(unsafe { JPH_Shape_GetVolume(shape.0.as_ptr()) });
+    drop(shape);
+    if volume.is_nan() || volume <= 0.0 || volume.is_infinite() {
+        None
+    } else {
+        Some(volume)
+    }
+}
+
+fn physical(
+    rings: &PrimRings,
+    mesh_volume: f64,
+    signed: f64,
+    scale: [f32; 3],
+) -> Option<(Shape, ShapeCost)> {
+    let build = accept(rings, mesh_volume);
+    // `CookPrimCells` (JoltScene.cs 1898-1901): a build that did not
+    // succeed keeps one hull of the mesher's points, which the caller's
+    // fallback builds.
+    if !build.success {
+        return None;
+    }
+    let Some(winner) = build.winner else {
+        // An internal invariant: `accept` carries a winner exactly when the
+        // build succeeded.
+        return None;
+    };
+    // `CookPrimCells` (JoltScene.cs 1903-1904) rejects a one-cell set: a
+    // convex prim keeps its one hull, which the caller's fallback builds
+    // from the mesher's points, and weighs no mass volume.
+    if winner.cells.len() < 2 {
+        return None;
+    }
+    // Build keeps nothing it cooks (117-121): the caller cooks the chosen
+    // cells itself (`CookPrimCells` 1906).
+    let base = compound(&winner.cells)?;
     let scaled = if scale == [1.; 3] {
         base
     } else {
@@ -323,14 +534,27 @@ fn physical(rings: &PrimRings, mesh_volume: f64, scale: [f32; 3]) -> Option<(Sha
         };
         Shape(NonNull::new(scaled.cast())?)
     };
-    // An uncut sphere has a closed, consistently wound surface. Pin9 uses its
-    // signed volume unless it exceeds the volume of the cooked cells.
+    // `RealVolumeOf` (`JoltScene.cs` 1934-1948): the mesh's signed volume
+    // when the assessment trusts it and it is not above the cells' by more
+    // than MeshOverCellsTolerance, else zero — and a zero weight falls back
+    // to the shape's own cells (`OwnVolume`, `JoltPrim.cs` 1315-1322). The
+    // method sets no magnitude floor: Pin9's empty refusal arrives through
+    // the assessment's trust (`AssessMesh` marks an empty or open mesh
+    // untrusted), which the port does not carry — the mesher's profile
+    // meshes are closed and every recorded case is trusted (`hull-cells.txt`
+    // `build assess`). The `1e-9` floor below is Ferroan's stand-in for that
+    // empty refusal: a signed volume at or below it weighs nothing, as an
+    // untrusted assessment's zero does, and no recorded mesh comes near it.
+    // The trust of a twisted, self-crossing mesh stays with the row that
+    // records one.
     let sides = scale.into_iter().map(f64::from).product::<f64>();
-    let mass_volume = (mesh_volume <= cells_volume * 1.005).then_some((mesh_volume * sides) as f32);
+    let mass_volume = (signed > 1e-9
+        && signed <= winner.cells_volume * (1.0 + MESH_OVER_CELLS_TOLERANCE))
+        .then_some(signed * sides);
     Some((
         scaled,
         ShapeCost {
-            count: count as u32,
+            count: winner.cells.len() as u32,
             mass_volume,
         },
     ))
@@ -381,7 +605,7 @@ impl FlagWorld {
         }
         let cooked = if dynamic {
             let scale = if shared { size } else { [1.; 3] };
-            physical(&rings, volume(surface), scale).or_else(|| {
+            physical(&rings, volume(surface), signed_volume(surface), scale).or_else(|| {
                 let scaled: Vec<_> = surface
                     .vertices
                     .iter()
@@ -426,5 +650,465 @@ impl FlagWorld {
             );
         }
         Some(cost)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::{
+        ProfileCook, accept, cook_profile, physical, profile_rings, signed_volume, volume,
+    };
+    use crate::prim_rings::{
+        CircularPrim, PrimRings, StraightPrim, circular_rings, straight_rings,
+    };
+    use oxijolt_sys::JPH_Shape_Destroy;
+
+    /// The C# recording of `PrimHullCells.Build`'s acceptance at Pin9: the
+    /// five shapes' mesh and signed volumes, the winning candidate's identity,
+    /// cells, digest and volume bits, the pairs cooked and the coarsened flag
+    /// (`tools/jolt-config-oracle/HullCellsOracle.cs`).
+    const HULL_CELLS: &str = include_str!("../../../../fixtures/jolt-record/hull-cells.txt");
+
+    /// The C# recording of the four scene prims at Pin9: their mass bits and
+    /// the rays each answers (`tools/jolt-config-oracle/PrimCellsOracle.cs`).
+    const PRIM_CELLS: &str = include_str!("../../../../fixtures/jolt-record/prim-cells.txt");
+
+    /// Held on the calling thread for a whole cook test, like the shapes and
+    /// native tests' locks. The physics thread does not take it.
+    fn hold_cooks() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `work` on a physics thread, where Jolt shapes are created. The
+    /// thread's own [`PhysicsSystem`] brings the process foundation shape
+    /// creation needs (`JPH_Init` runs once per process); the shapes `work`
+    /// makes are standalone and destroyed inside it.
+    fn on_physics<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        physics
+            .on_thread(move || {
+                let _system =
+                    crate::native::PhysicsSystem::new().expect("physics system on the thread");
+                work()
+            })
+            .expect("physics thread")
+    }
+
+    /// One case's lines, from its `case <name>` line to the next.
+    fn case_text(name: &str) -> String {
+        let mut out = String::new();
+        let mut inside = false;
+        for line in HULL_CELLS.lines() {
+            if let Some(rest) = line.strip_prefix("case ") {
+                inside = rest == name;
+                continue;
+            }
+            if inside {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        assert!(!out.is_empty(), "the recording has no case {name}");
+        out
+    }
+
+    /// The first `key value` line's value. A key never matches a longer key
+    /// that starts with it, because the space is required.
+    fn field(text: &str, key: &str) -> String {
+        for line in text.lines() {
+            if let Some(value) = line
+                .strip_prefix(key)
+                .and_then(|rest| rest.strip_prefix(' '))
+            {
+                return value.to_string();
+            }
+        }
+        panic!("{key} is missing from the recording");
+    }
+
+    fn hex(value: &str) -> u32 {
+        u32::from_str_radix(value, 16).unwrap_or_else(|error| panic!("{value}: {error}"))
+    }
+
+    fn hex64(value: &str) -> u64 {
+        u64::from_str_radix(value, 16).unwrap_or_else(|error| panic!("{value}: {error}"))
+    }
+
+    /// The rings the recorded parameters name: a straight sweep (path curve
+    /// 16 or 128) or the circular arm, as [`profile_rings`] tells them
+    /// apart. Every recorded case is a `CreateBox` variant or one of the two
+    /// builder shapes, so the shear, twist, taper, skew, radius offset and
+    /// revolutions are zero.
+    fn case_rings(text: &str) -> PrimRings {
+        let size_word = field(text, "size");
+        let words: Vec<u32> = size_word.split_whitespace().map(hex).collect();
+        assert_eq!(words.len(), 3, "the recorded size is not three words");
+        let size = [
+            f32::from_bits(words[0]),
+            f32::from_bits(words[1]),
+            f32::from_bits(words[2]),
+        ];
+        let lod = field(text, "lod").parse::<i32>().expect("lod") as f32;
+        let profile_begin = field(text, "profile_begin").parse().expect("profile_begin");
+        let profile_end = field(text, "profile_end").parse().expect("profile_end");
+        let path_begin = field(text, "path_begin").parse().expect("path_begin");
+        let path_end = field(text, "path_end").parse().expect("path_end");
+        let profile_curve = field(text, "profile_curve").parse().expect("profile_curve");
+        let path_curve = field(text, "path_curve").parse().expect("path_curve");
+        let hollow = field(text, "hollow").parse().expect("hollow");
+        let scale_x = field(text, "path_scale_x").parse().expect("path_scale_x");
+        let scale_y = field(text, "path_scale_y").parse().expect("path_scale_y");
+        if path_curve == 16 || path_curve == 128 {
+            straight_rings(&StraightPrim {
+                profile_begin,
+                profile_end,
+                path_begin,
+                path_end,
+                profile_curve,
+                path_curve,
+                profile_hollow: hollow,
+                path_scale_x: scale_x,
+                path_scale_y: scale_y,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                size,
+                lod,
+            })
+            .expect("straight rings")
+        } else {
+            circular_rings(&CircularPrim {
+                profile_begin,
+                profile_end,
+                path_begin,
+                path_end,
+                profile_curve,
+                path_curve,
+                path_scale_x: scale_x,
+                path_scale_y: scale_y,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                profile_hollow: hollow,
+                size,
+                lod,
+            })
+            .expect("circular rings")
+        }
+    }
+
+    /// The digest scheme the recorder writes (`HullCellsOracle`'s
+    /// `CellsDigest`, which `hull_cells`'s test proves equal on both sides).
+    fn cells_digest(candidates: &[Vec<Vec<[f32; 3]>>]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for cells in candidates {
+            put_i32(&mut hasher, cells.len());
+            for cell in cells {
+                put_i32(&mut hasher, cell.len());
+                for point in cell {
+                    for value in point {
+                        hasher.update(value.to_le_bytes());
+                    }
+                }
+            }
+        }
+        format!("{:X}", hasher.finalize())
+    }
+
+    fn put_i32(hasher: &mut impl sha2::Digest, value: usize) {
+        let value = i32::try_from(value).expect("len");
+        hasher.update(value.to_le_bytes());
+    }
+
+    /// Q191's acceptance evidence: [`accept`] against the recording's five
+    /// `Build` cases, every line bit for bit. The mesher's `MeshVolume` and
+    /// `AssessMesh` signed volume are checked first — the hollow box's two
+    /// differ by two ulps, and `Build` measures its candidates against the
+    /// `MeshVolume` while the mass rule weighs the signed one. Then the
+    /// winning candidate's identity (sector, span, pieces, spans), its cells
+    /// and digest, the volume bits, the pairs the loop cooked and the
+    /// coarsened flag: the circle with a square hole wins its fine split at
+    /// once (one pair), the torus coarsens and its six coarse candidates
+    /// compete (six pairs, the 60-degree, 45-degree winner).
+    #[test]
+    fn build_acceptance_matches_the_recording() {
+        let _hold = hold_cooks();
+        let mut cases = Vec::new();
+        for name in [
+            "box",
+            "cut-box",
+            "box-hollow",
+            "circle-square-hollow",
+            "torus-hollow",
+        ] {
+            let text = case_text(name);
+            // The port carries the volume gate and the empty refusal. The
+            // assessment's trust is the recording's: every recorded mesh is
+            // trusted, which is what the mass rule's gate assumes.
+            let trust_line = field(&text, "build assess trusted");
+            let trust: Vec<&str> = trust_line.split_whitespace().collect();
+            assert_eq!(trust[0], "1", "{name}: the recording trusts the mesh");
+            cases.push((name, case_rings(&text), text));
+        }
+        on_physics(move || {
+            for (name, rings, text) in cases {
+                let mesh = volume(&rings);
+                assert_eq!(
+                    mesh.to_bits(),
+                    hex64(&field(&text, "build mesh_volume")),
+                    "{name}: MeshVolume bits"
+                );
+                assert_eq!(
+                    signed_volume(&rings).to_bits(),
+                    hex64(&field(&text, "build signed_volume")),
+                    "{name}: AssessMesh signed volume bits"
+                );
+                let build = accept(&rings, mesh);
+                let success = field(&text, "build success");
+                let row: Vec<&str> = success.split_whitespace().collect();
+                assert_eq!(row[0], "1", "{name}: recorded a failed build");
+                assert!(build.success, "{name}: Build failed with {}", build.failure);
+                assert!(build.failure.is_empty(), "{name}: failure text");
+                assert_eq!(
+                    build.mesh_volume.to_bits(),
+                    hex64(&field(&text, "build mesh_volume")),
+                    "{name}: build mesh volume"
+                );
+                assert_eq!(
+                    build.pairs_cooked,
+                    field(&text, "build pairs_cooked")
+                        .parse::<usize>()
+                        .expect("pairs"),
+                    "{name}: pairs cooked"
+                );
+                assert_eq!(
+                    build.coarsened,
+                    field(&text, "build coarsened") == "1",
+                    "{name}: coarsened"
+                );
+                let winner = build.winner.expect("winner");
+                let winner_row = field(&text, "build winner");
+                let row: Vec<&str> = winner_row.split_whitespace().collect();
+                assert_eq!(
+                    winner.sector_degrees.to_bits(),
+                    hex64(row[1]),
+                    "{name}: winner sector"
+                );
+                assert_eq!(
+                    winner.span_degrees.to_bits(),
+                    hex64(row[3]),
+                    "{name}: winner span"
+                );
+                assert_eq!(
+                    winner.pieces,
+                    row[5].parse::<usize>().expect("pieces"),
+                    "{name}: pieces"
+                );
+                assert_eq!(
+                    winner.spans,
+                    row[7].parse::<usize>().expect("spans"),
+                    "{name}: spans"
+                );
+                assert_eq!(
+                    winner.cells.len(),
+                    row[9].parse::<usize>().expect("cells"),
+                    "{name}: cells"
+                );
+                assert_eq!(
+                    cells_digest(std::slice::from_ref(&winner.cells)),
+                    field(&text, "build cells_digest"),
+                    "{name}: winner cells"
+                );
+                let volume_row = field(&text, "build cells_volume");
+                let row: Vec<&str> = volume_row.split_whitespace().collect();
+                assert_eq!(
+                    winner.cells_volume.to_bits(),
+                    hex64(row[0]),
+                    "{name}: cells volume bits"
+                );
+                assert_eq!(
+                    hex64(row[2]),
+                    hex64(&field(&text, "build mesh_volume")),
+                    "{name}: volume row mesh"
+                );
+                assert_eq!(
+                    winner.volume_ratio.to_bits(),
+                    hex64(row[4]),
+                    "{name}: volume ratio bits"
+                );
+            }
+        });
+    }
+
+    /// `CookPrimCells`'s one-cell refusal (JoltScene.cs 1903-1904) and the
+    /// mass rule's gate: the box's winning candidate is the one hull, which a
+    /// cells cook refuses and its prim keeps; the cut box and the hollow box
+    /// weigh their mesh's signed volume — the hollow box's `MeshVolume` and
+    /// signed volume differ by two ulps and only the signed one is the
+    /// weight, bits and all.
+    #[test]
+    fn a_one_cell_winner_is_refused_and_cells_weigh_their_signed_mesh() {
+        let _hold = hold_cooks();
+        let mut cases = Vec::new();
+        for name in ["box", "cut-box", "box-hollow"] {
+            let text = case_text(name);
+            let rings = case_rings(&text);
+            let mesh = hex64(&field(&text, "build mesh_volume"));
+            let signed = hex64(&field(&text, "build signed_volume"));
+            let winner_row = field(&text, "build winner");
+            let row: Vec<&str> = winner_row.split_whitespace().collect();
+            let cells = row[9].parse::<usize>().expect("cells");
+            cases.push((name, rings, mesh, signed, cells));
+        }
+        on_physics(move || {
+            for (name, rings, mesh, signed, cells) in cases {
+                let mesh = f64::from_bits(mesh);
+                let signed = f64::from_bits(signed);
+                let build = accept(&rings, mesh);
+                assert_eq!(
+                    build.winner.expect("winner").cells.len(),
+                    cells,
+                    "{name}: winner cells"
+                );
+                let cooked = physical(&rings, mesh, signed, [1.0; 3]);
+                if cells > 1 {
+                    let (_shape, cost) = cooked.expect("the cells cook");
+                    assert_eq!(cost.count as usize, cells, "{name}: cost count");
+                    assert_eq!(
+                        cost.mass_volume.map(f64::to_bits),
+                        Some(signed.to_bits()),
+                        "{name}: the weight is the signed mesh volume"
+                    );
+                } else {
+                    assert!(
+                        cooked.is_none(),
+                        "{name}: a one-cell winner is no cells cook"
+                    );
+                }
+            }
+        });
+    }
+
+    /// The four scene prims' mass bits (prim-cells.txt), through the scene's
+    /// own cook: each prim's `_massVolume` double bits, `_massFactor` float
+    /// bits and hull count. The two PRIM parts weigh the unit mesh's signed
+    /// volume times the sides and take their winning candidate's cell count
+    /// as their hulls; the two CONVEX parts are one hull of the mesher's
+    /// points and weigh nothing. The kind strings the recording carries are
+    /// Pin9's own labels; the count and the bits are what it reads them from.
+    #[test]
+    fn scene_mass_bits_match_the_recording() {
+        let _hold = hold_cooks();
+        let mut prims = Vec::new();
+        for line in PRIM_CELLS.lines() {
+            let Some(rest) = line.strip_prefix("shape ") else {
+                continue;
+            };
+            let tokens: Vec<&str> = rest.split_whitespace().collect();
+            let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+            let word = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+            let triple = |name: &str| {
+                [
+                    word(name),
+                    f32::from_bits(hex(tokens[at(name) + 1])),
+                    f32::from_bits(hex(tokens[at(name) + 2])),
+                ]
+            };
+            let u8_at = |name: &str| tokens[at(name)].parse().expect(name);
+            let u16_at = |name: &str| tokens[at(name)].parse().expect(name);
+            let local: u32 = tokens[0].parse().expect("local");
+            let profile = super::super::ProfilePrim {
+                profile_begin: u16_at("begin"),
+                profile_end: u16_at("end"),
+                path_begin: 0,
+                path_end: 0,
+                profile_curve: u8_at("profile"),
+                path_curve: u8_at("path"),
+                profile_hollow: u16_at("hollow"),
+                path_scale_x: u8_at("scale"),
+                path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                size: triple("size"),
+            };
+            prims.push((local, profile, tokens[at("convex")] == "1"));
+        }
+        assert_eq!(prims.len(), 4, "the recording has four prims");
+        // Each mass line's tokens: local, hulls, the count, volume, the
+        // double bits, factor, the float bits, then the kind's words.
+        let masses: Vec<Vec<&str>> = PRIM_CELLS
+            .lines()
+            .filter_map(|line| line.strip_prefix("mass "))
+            .map(|rest| rest.split_whitespace().collect())
+            .collect();
+        assert_eq!(masses.len(), 4, "the recording has four mass lines");
+        on_physics(move || {
+            for (local, profile, convex) in prims {
+                let row = masses
+                    .iter()
+                    .find(|tokens| tokens[0] == local.to_string())
+                    .unwrap_or_else(|| panic!("no mass line for {local}"));
+                assert_eq!(row[1], "hulls");
+                assert_eq!(row[3], "volume");
+                assert_eq!(row[5], "factor");
+                let hulls: usize = row[2].parse().expect("hulls");
+                let volume_bits = hex64(row[4]);
+                let factor_bits = hex(row[6]);
+                let cook = if convex {
+                    ProfileCook::Hull
+                } else {
+                    ProfileCook::Cells
+                };
+                let (shape, mass) =
+                    cook_profile(&profile, cook).expect("the scene cook gives a shape");
+                assert_eq!(
+                    mass.map(f64::to_bits).unwrap_or(0),
+                    volume_bits,
+                    "{local}: _massVolume bits"
+                );
+                // The ported `_massFactor` itself (`ShapeMassFactorOf`,
+                // JoltPrim.cs 1339-1343), so the recorded bits are checked
+                // against the scene's rule and not a copy of it in the test.
+                // SAFETY: the owner thread calls this on the cook's live
+                // shape, which it owns and destroys below and no body holds
+                // yet; the call takes no reference and no indices.
+                let factor = unsafe { super::super::mass_factor(shape, mass.unwrap_or(0.0)) };
+                assert_eq!(factor.to_bits(), factor_bits, "{local}: _massFactor bits");
+                let got = if convex {
+                    assert_eq!(hulls, 1, "{local}: the convex hull count");
+                    1
+                } else {
+                    // The winning candidate's cell count, the unit cook the
+                    // shared path basis carries (JoltScene.cs 1425-1431).
+                    let unit = profile_rings(&profile, [1.0; 3]).expect("unit rings");
+                    let build = accept(&unit, volume(&unit));
+                    assert!(build.success, "{local}: unit build failed");
+                    build.winner.expect("unit winner").cells.len()
+                };
+                assert_eq!(got, hulls, "{local}: hull count");
+                // SAFETY: this wrapper owns the one native reference the cook
+                // returned and nothing else borrows it. The owner thread
+                // destroys it here, before this test returns.
+                unsafe { JPH_Shape_Destroy(shape) };
+            }
+        });
     }
 }

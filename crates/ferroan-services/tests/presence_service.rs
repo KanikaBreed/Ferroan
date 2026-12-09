@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replay the HTTP sequence in its own process. Null shares sessions across instances.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

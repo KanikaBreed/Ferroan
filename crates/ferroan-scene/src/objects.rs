@@ -57,7 +57,7 @@
 //   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity `develop` @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Scalar prims and shapes from a SQLite region store.
 //!
@@ -4473,14 +4473,8 @@ mod tests {
 
     #[tokio::test]
     async fn regionstore_missing_file_is_empty() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-regionstore-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-regionstore-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("Data Source={};Version=3", path.display());
         let groups = open_objects(
             &connection,

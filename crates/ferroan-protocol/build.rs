@@ -30,7 +30,7 @@
 // This file is a clean rewrite for the MIT relicense (Q406) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Generates `$OUT_DIR/messages.rs` from `message_template.msg`.
 //!

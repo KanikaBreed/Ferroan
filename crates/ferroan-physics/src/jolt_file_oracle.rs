@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Checks the structure of `fixtures/jolt-file`, the pinned
 //! `JoltScene.NoteDilationSample` record. [`crate::DilationWindow`] replays

@@ -26,7 +26,7 @@
 // Ported from OpenMetaverse.Types/{Vector2,Vector3,Quaternion}.cs at
 // OpenSim-NGC/libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Acceptance and values of the string components consumed by the parcel
 //! environment and by the OAR parcel reader (`Vector3.Parse`).
