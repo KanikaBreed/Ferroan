@@ -2004,11 +2004,14 @@ mod tests {
         // traveller onward, as on a hop home from a neighbour.
         assert_eq!(create["caps_path"], received);
         // The dictionary is the store itself: no enable pass ran here, so no
-        // own entry and no claim join it.
+        // own entry and no claim join it. The handle is the literal
+        // (1 << 40) | (1 << 8) = 1099511628032, not wire_handle(1, 1), so a
+        // wrong shift or mask in wire_handle turns this red instead of moving
+        // the expectation together with the output.
         assert_eq!(
             create["children_seeds"],
             serde_json::json!([
-                {"handle": dest_handle.to_string(), "seed": received},
+                {"handle": "1099511628032", "seed": received},
             ])
         );
         let event = poll_finish(&opened).await;
@@ -2076,11 +2079,13 @@ mod tests {
         assert_eq!(hits.len(), 3);
         let create: Value = serde_json::from_slice(&plain(&hits[1])).unwrap();
         assert_eq!(create["caps_path"], seed);
+        // The destination handle is the literal (1 << 40) | (1 << 8), not
+        // wire_handle(1, 1), so the expectation stands on its own.
         assert_eq!(
             create["children_seeds"],
             serde_json::json!([
                 {"handle": "0", "seed": "a1a1a1a1-1111-1111-1111-111111111111"},
-                {"handle": dest_handle.to_string(), "seed": seed},
+                {"handle": "1099511628032", "seed": seed},
             ])
         );
     }
