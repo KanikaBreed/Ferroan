@@ -452,8 +452,20 @@ fn drop_recording_keeps_the_pinned_structure() {
         .position(|w| bits_of(w[0], "kinematic") == 0 && bits_of(w[1], "kinematic") == 1)
         .map(|i| window + i + 1)
         .unwrap_or_else(|| panic!("the physical run never came back kinematic"));
-    assert!(window > 0, "the physical window starts the run");
+    // The scan that found `window` starts at beat 0 and returns an index plus one,
+    // so it is never 0 and `window > 0` could not fire. What the comparisons below
+    // read is `before`, and a run whose window opens on its first beat has no
+    // kinematic beat before it to read the actor's `ax` from.
+    assert!(
+        window > 1,
+        "the physical window opens the run, with no kinematic beat before it"
+    );
     let before = physical_beats[window - 1];
+    assert_eq!(
+        bits_of(before, "kinematic"),
+        1,
+        "{before} the beat before the window is not a kinematic one"
+    );
     for beat in &physical_beats[window..back_at] {
         assert_eq!(
             bits_of(beat, "series"),
