@@ -123,11 +123,14 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// `massVolume`: the real volume, at the size, a part cooked as cells
 /// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
 /// other cook. It is the `double` `_massVolume` keeps (`JoltPrim.cs` 369),
-/// not its `float` cast: every use in Pin9 casts where it casts.
+/// not its `float` cast: every use in Pin9 casts where it casts. The third
+/// value is `hullCount`, the count `CookPrimShape` passes out and the actor
+/// keeps as `_hullCount` (`JoltPrim.cs` 422): the cells of a cells cook, or
+/// 1 for every other cook this scene makes.
 pub(super) fn cook_profile(
     prim: &super::ProfilePrim,
     cook: ProfileCook,
-) -> Option<(*mut JPH_Shape, Option<f64>)> {
+) -> Option<(*mut JPH_Shape, Option<f64>, u32)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -150,9 +153,9 @@ pub(super) fn cook_profile(
     }
     let shape = match cook {
         ProfileCook::Mesh { two_sided } => {
-            mesh(&points, &faces, two_sided).map(|shape| (shape, None))
+            mesh(&points, &faces, two_sided).map(|shape| (shape, None, 1))
         }
-        ProfileCook::Hull => hull(&points).map(|shape| (shape, None)),
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, None, 1)),
         ProfileCook::Cells => {
             // `CookPrimCellsShared`: the cells of the unit shape, scaled to
             // the size. `ScaleReusable` holds once every side is at least
@@ -164,11 +167,14 @@ pub(super) fn cook_profile(
                 (rings.clone(), [1.0; 3])
             };
             physical(&unit, volume(&unit), signed_volume(&unit), scale)
-                .map(|(shape, cost)| (shape, cost.mass_volume))
-                .or_else(|| hull(&points).map(|shape| (shape, None)))
+                .map(|(shape, cost)| (shape, cost.mass_volume, cost.count))
+                // `CookPrimCells`' one-hull fallback (JoltScene.cs
+                // 1898–1901): a build that did not succeed keeps one hull of
+                // the mesher's points, and its count is 1.
+                .or_else(|| hull(&points).map(|shape| (shape, None, 1)))
         }
     };
-    shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
+    shape.map(|(shape, mass_volume, hulls)| (shape.into_raw(), mass_volume, hulls))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {
@@ -1077,7 +1083,7 @@ mod tests {
                 } else {
                     ProfileCook::Cells
                 };
-                let (shape, mass) =
+                let (shape, mass, hull_count) =
                     cook_profile(&profile, cook).expect("the scene cook gives a shape");
                 assert_eq!(
                     mass.map(f64::to_bits).unwrap_or(0),
@@ -1104,6 +1110,14 @@ mod tests {
                     build.winner.expect("unit winner").cells.len()
                 };
                 assert_eq!(got, hulls, "{local}: hull count");
+                // The count the cook passes out and the actor keeps as
+                // `_hullCount` (`JoltPrim.cs` 422), which the complexity
+                // check sums: the recording's own number, not this test's
+                // recomputation of it.
+                assert_eq!(
+                    hull_count as usize, hulls,
+                    "{local}: the scene cook's hull count"
+                );
                 // SAFETY: this wrapper owns the one native reference the cook
                 // returned and nothing else borrows it. The owner thread
                 // destroys it here, before this test returns.

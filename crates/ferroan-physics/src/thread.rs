@@ -997,6 +997,17 @@ impl Physics {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
     }
 
+    /// The complexity refusals `CheckComplexityLimit` (`JoltPrim.cs`
+    /// 318–332) has raised since the last drain: the objects whose compound
+    /// hull count crossed `[Jolt] MaxPhysicalComplexity`, each with the
+    /// count, the configured limit and the detail `RaiseComplexityError`
+    /// carries (`JoltPrim.cs` 330). The frame drains them after every sync
+    /// that can raise one. A refusal past the ring cap is counted as
+    /// `physics.complexity-refusals` and not held.
+    pub fn scene_complexity_refusals(&self) -> Result<Vec<crate::ComplexityRefusal>, NativeError> {
+        self.with_scene(|scene| Ok(scene.drain_complexity_refusals()))
+    }
+
     /// Create a static analytic prim with the local identifier used in query replies.
     pub fn add_scene_static(
         &self,
@@ -1128,6 +1139,9 @@ impl Engine {
                     settings
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        // `[Jolt] MaxPhysicalComplexity` (`JoltConfig.cs`
+                        // 110–113, read by `JoltScene.cs` 92): 0 is no limit.
+                        .with_max_physical_complexity(loaded.config.max_physical_complexity)
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
