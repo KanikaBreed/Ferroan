@@ -17,6 +17,7 @@ uuid = "1.27.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 

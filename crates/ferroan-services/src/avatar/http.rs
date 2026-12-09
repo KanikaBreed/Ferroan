@@ -59,6 +59,12 @@ impl AvatarHttp {
         self.service.pool_occupancy()
     }
 
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.service.closer()
+    }
+
     pub(crate) fn service(&self) -> Arc<AvatarService> {
         Arc::clone(&self.service)
     }
