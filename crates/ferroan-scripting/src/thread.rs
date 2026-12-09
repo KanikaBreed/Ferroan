@@ -3266,9 +3266,11 @@ mod tests {
     /// 256 bytes over — and is dropped, and the 17th would make the same total
     /// again and is dropped with it. The count cap of 64 is nowhere near, so
     /// what bites is the byte bound and not the count bound. The mutation that
-    /// drops the aggregate check delivers all seventeen events and fails on the
-    /// sixteenth say; the one that never adds to the total delivers them all
-    /// too.
+    /// drops the aggregate check delivers all seventeen and fails at
+    /// `assert_quiet`, which sees the sixteenth and seventeenth says arrive
+    /// after the sixteen this expects; the mutation that puts the old 131,072
+    /// total back fails the next test at its 32nd say, and the one that removes
+    /// the give-back fails the one after that, whose 17th say never arrives.
     #[test]
     fn the_lane_event_byte_cap_drops_the_event_that_crosses_it() {
         use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
@@ -3413,7 +3415,7 @@ mod tests {
                         // maximum the store allows (:20571).
                         let mut data = Vec::with_capacity(2 + 4_095);
                         data.extend_from_slice(b"1,");
-                        data.extend(std::iter::repeat(b'x').take(4_095));
+                        data.extend(std::iter::repeat_n(b'x', 4_095));
                         Ok(LaneOutcome {
                             value: LaneAnswer::Void,
                             delay_ms: 0,
