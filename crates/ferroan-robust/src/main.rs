@@ -47,8 +47,7 @@ use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
-    authorization_router, listen_address,
-    network_port, open_authorization,
+    authorization_router, listen_address, network_port, open_authorization,
 };
 
 mod status;
