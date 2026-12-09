@@ -258,10 +258,22 @@ static class StoreProbe
             return JsonSerializer.SerializeToNode(text);
 
         // Cut whole characters until the bound holds, so the remainder is still
-        // valid text and the recorded byte count is the original's.
-        int end = text.Length;
-        while (end > 0 && Encoding.UTF8.GetByteCount(text.AsSpan(0, end)) > MaxTextBytes)
-            end--;
+        // valid text and the recorded byte count is the original's. The prefix
+        // byte count is monotonic in `end`, so the largest prefix that fits is
+        // found by bisection: measuring a shrinking prefix one character at a
+        // time is quadratic in the cell's length, and `dump` reads whatever file
+        // the ADO string names.
+        int low = 0;
+        int high = text.Length;
+        while (low < high)
+        {
+            int mid = low + (high - low + 1) / 2;
+            if (Encoding.UTF8.GetByteCount(text.AsSpan(0, mid)) <= MaxTextBytes)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+        int end = low;
         return new JsonObject
         {
             ["$text"] = text.AsSpan(0, end).ToString(),
