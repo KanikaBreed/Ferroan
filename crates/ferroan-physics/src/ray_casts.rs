@@ -797,18 +797,19 @@ mod tests {
     /// names, and the clock it names, with one heartbeat before the casts as the
     /// harness runs one step before its heartbeat-1 input (`BeginRayCastBudget` is
     /// the first thing `Simulate` does, `JoltScene.cs` 2794).
-    fn scene(header: &Header, run: &Run) -> crate::Physics {
+    /// The clock comes back with the scene: the replay compares what a cast
+    /// charged against the port's own reading of it, and how far the clock moved
+    /// against the recording's `moved`, so neither half of the arithmetic is
+    /// checked against the recording alone.
+    fn scene(header: &Header, run: &Run) -> (crate::Physics, Arc<StepClock>) {
         let config = ferroan_config::Config::parse(&format!(
             "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastBudgetMs = {:.9}\nRayCastSimulatorBudgetMs = {:.9}\n",
             run.script_ms, run.simulator_ms
         ))
         .expect("config");
-        let physics = crate::Physics::start_with_clock(
-            &config,
-            1.0 / 11.0,
-            Arc::new(StepClock::new(header.step)),
-        )
-        .expect("thread");
+        let clock = Arc::new(StepClock::new(header.step));
+        let physics =
+            crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock.clone()).expect("thread");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![header.terrain; cells])
@@ -846,7 +847,7 @@ mod tests {
             physics.sync_scene_prims(Vec::new(), placed).expect("prims");
         }
         physics.heartbeat(1.0 / 11.0).expect("first heartbeat");
-        physics
+        (physics, clock)
     }
 
     fn cast_one(
@@ -988,7 +989,7 @@ mod tests {
         );
 
         for run in &runs {
-            let physics = scene(&header, run);
+            let (physics, clock) = scene(&header, run);
             let quiet = Counters {
                 raycasts: 0,
                 refused: 0,
@@ -1006,7 +1007,20 @@ mod tests {
                 &format!("{} start", run.name),
             );
             for recorded in &run.casts {
+                // How far the clock moved across the cast, measured on the clock
+                // the replay drives: every reading the port took, whether or not
+                // the charge covers it. The recording's `moved` is the same
+                // quantity, so a read outside the charged window — before `start`
+                // or after the last one — fails here even though `charged` below
+                // still matches.
+                let read_before = clock.readings();
                 let (status, hits, spent, message) = cast_one(&physics, recorded);
+                assert_eq!(
+                    clock.readings() - read_before,
+                    recorded.moved,
+                    "{}: the clock's own movement",
+                    recorded.name
+                );
                 if recorded.status == "nocast" {
                     // The module answered before the backend — a clip that leaves no
                     // part of the ray in the region, a kind the caller did not ask
@@ -1227,6 +1241,11 @@ mod tests {
     /// last, and the recording's own invariant is that every reading but the last
     /// moved the clock inside it (`RayCastAndPushLimitTests.cs` 510–524). A cast
     /// that did not run, or that was refused, moved it not at all.
+    ///
+    /// This test keeps the recording self-consistent; the replay keeps the port
+    /// honest against it, comparing the recorded `moved` with the clock the replay
+    /// drives. Between them a read the charge does not cover cannot pass: the
+    /// replay's `charged` would still match, and `moved` would not.
     #[test]
     fn the_recorded_charges_are_the_readings_the_clock_made() {
         let (header, runs) = recording();
