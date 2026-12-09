@@ -59,8 +59,11 @@
 //!   decimal, so `Powers` keeps `18446744073709551615` where the SQLite
 //!   store's saturating `Int64` read answers `9223372036854775807`. This port
 //!   reads every column through `CAST(col AS CHAR)`, which reproduces that
-//!   rendering for the other five kinds, and branches only on `Kind::Char36`,
-//!   because a `Guid` is not text. `docs/found/Q33b.md` records both.
+//!   rendering for `Text`, `Int32`, `UInt32` and `UInt64`, and branches only on
+//!   `Kind::Char36`, because a `Guid` is not text. The fifth non-`Char36` kind
+//!   is the invite's `TMStamp`, where the cast does not reproduce the plugin:
+//!   it answers a current-culture `DateTime` and this store answers the stored
+//!   `YYYY-MM-DD HH:MM:SS`. `docs/found/Q33b.md` records all three.
 //! * `MySQLFramework.ExecuteNonQueryWithConnection` (`MySQLFramework.cs`
 //!   89-114) catches every exception, logs it and answers 0, so a write the
 //!   server refuses answers `false` instead of failing. This store reports
@@ -133,12 +136,14 @@ pub fn search_pattern(text: &str) -> String {
 /// CLR type, and `DoQueryWithConnection` renders `Data` through
 /// `reader[col].ToString()` (`MySQLGenericTableHandler.cs` 267).
 ///
-/// `cell` consults only [`Kind::Char36`]. The port reads every column through
-/// `CAST(col AS CHAR)`, which reproduces the plugin's rendering for the other
-/// five, so those variants record the migration's type and the reason each one
-/// differs from the SQLite store's read rather than selecting a decoder. The
-/// arms of [`kind`] are exhaustive over the eight tables' columns, which is
-/// also what makes `cell` refuse a column those tables do not have.
+/// `cell` consults only `Kind::Char36`. The port reads every column through
+/// `CAST(col AS CHAR)`, which reproduces the plugin's rendering for `Text`,
+/// `Int32`, `UInt32` and `UInt64`. `Timestamp` is the exception: the plugin
+/// answers a current-culture `DateTime` and this store answers the stored
+/// `YYYY-MM-DD HH:MM:SS`. The variants record the migration's type and the
+/// reason each one differs from the SQLite store's read rather than selecting a
+/// decoder. The arms of [`kind`] are exhaustive over the eight tables' columns,
+/// which is also what makes `cell` refuse a column those tables do not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// `char(36)`: a `Guid`, written as lowercase dashed text.
@@ -1131,9 +1136,12 @@ fn first<T>(
 }
 
 /// Every column, cast to the text its MySQL type answers. The cast keeps one
-/// decode path for the six kinds and gives each column the same decimal or
-/// text the plugin's reader writes; the `char(36)` columns are then rendered
-/// through `char36`, because a `Guid` is not text.
+/// decode path and gives each column the decimal or text the plugin's reader
+/// writes for `Text`, `Int32`, `UInt32` and `UInt64`; the `char(36)` columns
+/// are then rendered through `char36`, because a `Guid` is not text, and the
+/// invite's `timestamp` is the one column the cast does not reproduce, where
+/// `retrieve_invitation` answers the stored text and the plugin answers a
+/// current-culture `DateTime`.
 fn projection(spec: &Table) -> String {
     spec.columns
         .iter()
