@@ -125,6 +125,11 @@ pub struct TextureApply {
 /// `converted`, and `changed` is set). The current entry is read back from its
 /// `GetBakesBytes`, which round-trips.
 ///
+/// An absent incoming face is not "the default": `GetFace` builds it from the
+/// incoming entry's own default texture, so its id is that default's, or
+/// `Uuid::nil()` when the entry decoded from fewer than 16 bytes and has no
+/// default face. Both differ from `DEFAULT_AVATAR_TEXTURE` and are copied.
+///
 /// `current` is the look's texture bytes; `incoming` is the packet payload,
 /// already bounded by `texture.bytes` inside `TextureEntry::from_bytes`.
 ///
@@ -146,11 +151,20 @@ pub fn apply_texture_entries(current: &[u8], incoming: &[u8]) -> Result<TextureA
     let mut converted = TextureEntry::new(DEFAULT_AVATAR_TEXTURE);
     let mut changed = false;
     for index in 0..TEXTURE_COUNT {
-        // `GetFace(i)` on an absent face reads the default id, so an absent
-        // incoming face is the default and is not copied.
+        // `GetFace(i)` does not report an absent face: it creates one from the
+        // entry's own `DefaultTexture`, so its `TextureID` is that default's id,
+        // which is `DEFAULT_AVATAR_TEXTURE` only while the entry's default is.
+        // A viewer that packs the default from its last face (a BOM avatar's
+        // `TEX_AUX3_BAKED`) therefore sends an entry whose absent faces carry a
+        // real bake id, and C# copies that id onto all of them. An entry decoded
+        // from fewer than 16 bytes has no default face at all; C# then builds
+        // the face from a null default and its `TextureID` is `UUID.Zero`, which
+        // is not the default either, so all 45 faces are written and `changed`
+        // is set.
         let new_id = incoming_entry
             .face_view(index)
-            .map_or(DEFAULT_AVATAR_TEXTURE, |face| face.texture_id);
+            .or_else(|| incoming_entry.default_view())
+            .map_or(Uuid::nil(), |face| face.texture_id);
         let cur = current_entry.face_view(index);
         if new_id == DEFAULT_AVATAR_TEXTURE {
             if let Some(cur) = cur
@@ -318,6 +332,125 @@ mod tests {
             section["bakes_hex_again"].as_str().unwrap()
         );
         assert_eq!(again.texture, apply.texture);
+    }
+
+    /// An absent incoming face is the **incoming entry's** default face, not
+    /// `DEFAULT_AVATAR_TEXTURE`. `TextureEntry.GetFace(i)` does not report an
+    /// absent face: it creates one from the entry's own `DefaultTexture`, so
+    /// the id the loop reads is that default's, and `SetTextureEntries` copies
+    /// it onto every absent face. Two recorded cases pin it, both measured by
+    /// `AbsentFaceFacts` in `tools/viewer-bakes-oracle` on the pinned C#:
+    ///
+    /// * `absent_default` — a viewer that packs the default from its last face
+    ///   (a BOM avatar's last face is `TEX_AUX3_BAKED`) sends an entry whose
+    ///   default is a real bake id. All 45 faces are copied and `changed` is
+    ///   true, so a look that had the default bake is rewritten.
+    /// * `short_stub` — an entry of 2 to 15 bytes leaves `DefaultTexture` null,
+    ///   so every face is built from a null default and its `TextureID` is
+    ///   `UUID.Zero`, which is not the default either: all 45 faces are copied
+    ///   with the null id and `changed` is true.
+    ///
+    /// Reading either as the global default changes nothing and writes nothing,
+    /// which is what this port did before; the recorded id, the recorded face
+    /// count and the recorded `changed` are the evidence that it did.
+    ///
+    /// The comparison is the decision, not the encoded bytes. The two pinned
+    /// encoders of the same converted entry disagree once most faces share one
+    /// id (`GetBakesBytes` 287 bytes against `GetBytes` 141 for
+    /// `absent_default`), and Ferroan stores the `GetBytes` form the shipped
+    /// case's 136 bytes also come from; `docs/found/Q52.md` records the gap.
+    /// What is read back below is Ferroan's own output, and every expected
+    /// value in it is the C# run's.
+    #[test]
+    fn an_absent_face_takes_the_incoming_default_face() {
+        let section = &fixture()["set_appearance"];
+
+        for name in ["absent_default", "short_stub"] {
+            let case = &section[name];
+            let incoming = unhex(case["incoming_hex"].as_str().unwrap());
+            assert_eq!(
+                case["bytes"].as_u64(),
+                Some(incoming.len() as u64),
+                "{name}: the recorded length is the recorded bytes"
+            );
+
+            // The entry decodes to the default face C# found, or to none.
+            let entry = TextureEntry::from_bytes(&incoming).unwrap();
+            assert_eq!(
+                entry.default_view().is_some(),
+                case["has_default_face"].as_bool().unwrap(),
+                "{name}: a default face exists exactly where C# has one"
+            );
+            match case["default_face_id"].as_str() {
+                Some(id) => assert_eq!(
+                    entry.default_view().map(|face| face.texture_id),
+                    Some(Uuid::parse_str(id).unwrap()),
+                    "{name}: the decoded default face is the id C# recorded"
+                ),
+                None => assert!(
+                    case["default_face_id"].is_null(),
+                    "{name}: no default id is recorded"
+                ),
+            }
+
+            // Face 0 is one the viewer never sent, so the id the port reads for
+            // it is the one C#'s `GetFace(0)` reported.
+            assert!(
+                entry.face_view(0).is_none(),
+                "{name}: face 0 is absent in the entry"
+            );
+            let absent = Uuid::parse_str(case["absent_face_id"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                entry
+                    .default_view()
+                    .map_or(Uuid::nil(), |face| face.texture_id),
+                absent,
+                "{name}: an absent face reads the id C# recorded, not the global default"
+            );
+            if name == "absent_default" {
+                assert_ne!(
+                    absent, DEFAULT_AVATAR_TEXTURE,
+                    "this case only bites while the entry's default is not the global one"
+                );
+            } else {
+                assert_eq!(
+                    absent,
+                    Uuid::nil(),
+                    "a stub's faces are built from a null default, which reads as zero"
+                );
+            }
+
+            // The conversion copies that many faces and reports C#'s change.
+            let apply = apply_texture_entries(&default_bake(), &incoming).unwrap();
+            assert!(!apply.fell_back, "{name}: the default look is readable");
+            assert_eq!(
+                case["changed"].as_bool(),
+                Some(apply.changed),
+                "{name}: the recorded changed holds"
+            );
+            assert!(
+                apply.changed,
+                "{name}: copying absent faces is a change, so the look is rewritten"
+            );
+            let written = TextureEntry::from_bytes(&apply.texture).unwrap();
+            let copied = (0..ferroan_types::MAX_FACES)
+                .filter(|index| {
+                    written
+                        .face_view(*index)
+                        .is_some_and(|face| face.texture_id != DEFAULT_AVATAR_TEXTURE)
+                })
+                .count();
+            assert_eq!(
+                copied as u64,
+                case["copied_faces"].as_u64().unwrap(),
+                "{name}: Ferroan writes the faces C# copied"
+            );
+            assert_ne!(
+                apply.texture,
+                default_bake(),
+                "{name}: the look is not left as the default entry"
+            );
+        }
     }
 
     /// Bytes `TextureEntry::from_bytes` refuses: the recorded wire entry,
