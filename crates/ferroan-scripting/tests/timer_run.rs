@@ -360,8 +360,8 @@ impl Run {
         let report = self.thread.set_region_clock(Some(self.now)).unwrap();
         assert!(
             !report.capped,
-            "the drain hit the pass cap after {} passes",
-            report.passes
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
         );
         let state = self
             .thread

@@ -122,10 +122,10 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, REGION_HELD, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, Schedule, ScheduleError,
-    ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError,
-    Wake,
+    DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES,
+    REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP,
+    Schedule, ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME,
+    TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

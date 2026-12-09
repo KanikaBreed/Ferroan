@@ -90,7 +90,9 @@
 //! script's call and `CheckAndResetTimer` re-arms at the delivery. The
 //! clock is frozen for verification with [`ScriptThread::set_region_clock`],
 //! the pin's testing clock source, and a frozen drain reports the
-//! `script.region-pump-passes` cap when sessions stay runnable.
+//! `script.region-pump-passes` or `script.region-pump-drives` cap when
+//! sessions stay runnable — the passes bound the rounds, the drives bound
+//! the script time they cost.
 //!
 //! The script stats account lives on this thread too (P4.17). Every default
 //! script run is one dispatched event, `AddScriptEvents(1)` after YEngine's
@@ -118,7 +120,7 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_PASSES,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES,
     SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
     SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
@@ -324,8 +326,13 @@ pub struct SessionState {
 pub struct RegionPump {
     /// The scheduler passes the drain ran.
     pub passes: u64,
-    /// The drain stopped at [`REGION_PUMP_PASSES`] with sessions still
-    /// runnable; the `script.region-pump-passes` readout names the cap.
+    /// The drives the drain ran: one per runnable session per pass, each
+    /// worth up to [`REGION_START_SLICES`] × 2.5 ms. This is the work the
+    /// passes cost, and [`REGION_PUMP_DRIVES`] the bound on it.
+    pub drives: u64,
+    /// The drain stopped at [`REGION_PUMP_PASSES`] or at
+    /// [`REGION_PUMP_DRIVES`] with sessions still runnable; the readout of
+    /// the cap that stopped it names it.
     pub capped: bool,
 }
 
@@ -905,7 +912,31 @@ fn timer_interval_ms(raw_seconds: f64) -> i64 {
 /// (`script.region-pump-passes`). The pin's master loop has no cap; the
 /// drain stops so a session that never finishes cannot spin the script
 /// thread inside one command, and the readout says so.
+///
+/// A pass is not a unit of work: it drives every runnable session once, so
+/// this bound alone leaves the drain's wall time at passes × the sessions
+/// it faces. [`REGION_PUMP_DRIVES`] is the work half of the bound.
 pub const REGION_PUMP_PASSES: u64 = 256;
+
+/// The drives one frozen-clock drain runs before it stops and reports
+/// (`script.region-pump-drives`). One drive is one scheduler pass's work for
+/// one session, worth up to [`REGION_START_SLICES`] × 2.5 ms
+/// (`script.region-start-slices`), so this is the drain's wall-time bound:
+/// the pass count alone scales with the runnable sessions, and at
+/// [`REGION_HELD`] busy ones 256 passes are 16,384 drives — about five
+/// minutes of the script thread inside a single `set_region_clock` command,
+/// with `region_start`, `post_listen`, `derez` and `stop` queued behind it.
+///
+/// The value keeps the pass bound reachable for the drain the boundary test
+/// builds: one session runs one drive per pass, so the 256-pass stop spends
+/// 256 drives, and twice that leaves the pass cap firing first there while
+/// capping a many-session drain at about ten seconds of script time. The
+/// pin has no counterpart to either bound — its master loop goes round again
+/// at once (`PhloxMasterScheduler.cs` `WorkLoop`) — and its own harness
+/// pumps one `DoWork` per iteration from outside, under a wall-time cap
+/// (`SchedulerHarness.PumpUntilIdle`); the drain runs inside one command, so
+/// it needs the bound the loop does not.
+pub const REGION_PUMP_DRIVES: u64 = 512;
 
 /// The `script.region-pump-passes` readout: a frozen drain used every pass
 /// it had and sessions are still runnable. The observed value is the pass
@@ -916,6 +947,21 @@ fn report_pump_cap(passes: u64) {
         kind: Kind::Hard,
         configured: REGION_PUMP_PASSES,
         observed: passes.saturating_add(1),
+        action: Action::Delay,
+        route: "script region pump",
+        agent_id: None,
+    });
+}
+
+/// The `script.region-pump-drives` readout: a frozen drain used every drive
+/// it had and sessions are still runnable. The observed value is the drive
+/// the drain would have run next.
+fn report_pump_drives(drives: u64) {
+    hit(&Hit {
+        id: SCRIPT_REGION_PUMP_DRIVES,
+        kind: Kind::Hard,
+        configured: REGION_PUMP_DRIVES,
+        observed: drives.saturating_add(1),
         action: Action::Delay,
         route: "script region pump",
         agent_id: None,
@@ -1208,13 +1254,17 @@ fn drive_held(
 /// The wake check reads the clock once at the pass's start, as
 /// `CheckSleepingScripts` does; each drive reads it again for its own
 /// sleep's deadline and its timer's arm.
+///
+/// Returns the drives the pass ran, which is how much work the pass was:
+/// the thread's own loop ignores it, and the frozen drain charges it against
+/// [`REGION_PUMP_DRIVES`].
 fn region_work(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
     epoch: Instant,
     clock_override: Option<u64>,
-) {
+) -> usize {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
     let (_, fired, _) = host.tick(current_clock(clock_override, epoch));
@@ -1231,9 +1281,11 @@ fn region_work(
         }
     }
     let runnable = std::mem::take(&mut host.running);
+    let drives = runnable.len();
     for held_id in runnable {
         drive_held(started, host, account, held_id, epoch, clock_override);
     }
+    drives
 }
 
 fn earliest(sleeping: &[Entry]) -> Option<usize> {
@@ -1892,10 +1944,15 @@ impl ScriptThread {
     /// Freeze the region sessions' clock at `now`, or lift the freeze with
     /// `None`, and drain the scheduler at the reading (P4.6's verification
     /// seam, the pin's `Clock.SetSourceForTesting` with the harness's pump).
-    /// The drain runs the scheduler's passes until nothing is runnable or
-    /// [`REGION_PUMP_PASSES`] stops it, and reports the passes and whether
-    /// the cap stopped it; a capped drain leaves the runnable sessions for
-    /// the thread's own passes, which keep driving them.
+    /// The drain runs the scheduler's passes until nothing is runnable or a
+    /// cap stops it — [`REGION_PUMP_PASSES`] rounds, or [`REGION_PUMP_DRIVES`]
+    /// drives, whichever comes first — and reports the passes, the drives and
+    /// whether a cap stopped it; a capped drain leaves the runnable sessions
+    /// for the thread's own passes, which keep driving them.
+    ///
+    /// The drain runs inside this one command, so both caps are what bound
+    /// how long the script thread is held: a pass drives every runnable
+    /// session, and the drive cap is the wall-time half of the bound.
     pub fn set_region_clock(&self, now: Option<u64>) -> Result<RegionPump, ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::SetRegionClock { now, reply })?;
@@ -2415,19 +2472,26 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::SetRegionClock { now, reply } => {
                 clock_override = now;
                 // The drain: run the scheduler's passes at the reading
-                // until nothing is runnable or the cap stops it, as the
+                // until nothing is runnable or a cap stops it, as the
                 // recording's harness pumps the master loop until its
-                // condition holds.
+                // condition holds. Two caps, because a pass is not a unit
+                // of work: the passes bound the rounds, and the drives
+                // bound the script time those rounds cost however many
+                // sessions each one drives. Without the second, 256 passes
+                // against REGION_HELD busy sessions are 16,384 drives —
+                // minutes of the script thread inside this one command,
+                // with every other command queued behind it.
                 let mut passes = 0u64;
+                let mut drives = 0u64;
                 let mut capped = false;
                 loop {
-                    region_work(
+                    drives += region_work(
                         &mut started,
                         &mut region_host,
                         &account,
                         epoch,
                         clock_override,
-                    );
+                    ) as u64;
                     passes += 1;
                     if region_host.running.is_empty() {
                         break;
@@ -2437,9 +2501,18 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                         report_pump_cap(passes);
                         break;
                     }
+                    if drives >= REGION_PUMP_DRIVES {
+                        capped = true;
+                        report_pump_drives(drives);
+                        break;
+                    }
                 }
                 note(&ran);
-                let _ = reply.send(Ok(RegionPump { passes, capped }));
+                let _ = reply.send(Ok(RegionPump {
+                    passes,
+                    drives,
+                    capped,
+                }));
             }
             Command::Rez {
                 id,
@@ -3305,6 +3378,94 @@ mod tests {
             .unwrap()
             .expect("the session is held");
         assert!(!state.finished, "the capped drain finished the start");
+        thread.stop().unwrap();
+        assert_quiet(&notes);
+    }
+
+    /// A pass is not a unit of work: it drives every runnable session once,
+    /// so the pass bound alone scales with the sessions the drain faces — at
+    /// [`REGION_HELD`] busy ones, 256 passes are 16,384 drives, minutes of
+    /// the script thread inside one `set_region_clock` command with
+    /// `region_start`, `post_listen`, `derez` and `stop` queued behind it.
+    /// [`REGION_PUMP_DRIVES`] is the work half of the bound, and this pins
+    /// its boundary: four never-ending sessions reach it at a quarter of the
+    /// pass cap, so the drain that stopped is the one bounded by work and the
+    /// readout names it.
+    ///
+    /// The four sessions must all stay runnable for the arithmetic to be
+    /// exact — each drive of each leaves its start unfinished, so each goes
+    /// back on the run queue and every pass runs four drives. A session the
+    /// engine parked (a window that overran three times its quanta, slua
+    /// `Script.cpp` `tryYield`) would make the passes uneven; the script's
+    /// windows are open for microseconds, as in the pass-cap test above.
+    #[test]
+    fn a_frozen_drain_stops_at_the_drive_cap() {
+        const SESSIONS: u128 = 4;
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { state ping; }\
+        }\
+        state ping {\
+            state_entry() { state pong; }\
+        }\
+        state pong {\
+            state_entry() { state ping; }\
+        }";
+        let (tx, notes) = mpsc::channel::<RegionNote>();
+        thread.set_region_clock(Some(PUMP_T0)).unwrap();
+        for id in 0..SESSIONS {
+            let sender = tx.clone();
+            let sink: RegionSink = Box::new(move |note| {
+                let _ = sender.send(note);
+            });
+            let start = thread
+                .region_start(
+                    item(250 + id),
+                    asset(250 + id),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    sink,
+                )
+                .unwrap();
+            assert!(
+                !start.finished,
+                "the first drive finished a start that never ends"
+            );
+        }
+        let report = thread.set_region_clock(Some(PUMP_T0)).unwrap();
+        assert!(
+            report.capped,
+            "the drain ran {} passes and {} drives with sessions still runnable",
+            report.passes, report.drives
+        );
+        assert_eq!(
+            report.drives, REGION_PUMP_DRIVES,
+            "the drain did not stop at the work bound"
+        );
+        assert_eq!(
+            report.passes,
+            REGION_PUMP_DRIVES / SESSIONS as u64,
+            "the work bound is not four drives per pass"
+        );
+        assert!(
+            report.passes < REGION_PUMP_PASSES,
+            "the pass bound stopped this drain, not the work bound"
+        );
+        // The bound's readout: a capped drain always leaves one.
+        assert!(
+            ferroan_diag::metrics().contains("script.region-pump-drives"),
+            "the capped drain left no readout"
+        );
+        // Nothing was lost by stopping: every session is still held, and a
+        // fault or a kill would have taken it out of the map.
+        for id in 0..SESSIONS {
+            let state = thread
+                .region_state(item(250 + id))
+                .unwrap()
+                .expect("the session is held");
+            assert!(!state.finished, "the capped drain finished a start");
+        }
         thread.stop().unwrap();
         assert_quiet(&notes);
     }
