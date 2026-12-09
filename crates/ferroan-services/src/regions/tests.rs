@@ -19,6 +19,9 @@ use super::{
     like_matcher, overlaps, unescape_like,
 };
 
+/// A limit refusal, whose `maximum` the tests compare with the figure published
+/// in [docs/LIMITS.md](../../../LIMITS.md) rather than with the constant that
+/// filled it, so raising a cap fails a test.
 fn limit_of(error: RegionStoreError) -> RegionLimit {
     match error {
         RegionStoreError::Limit(limit) => limit,
@@ -365,7 +368,7 @@ async fn the_null_provider_refuses_a_row_past_its_bounds() {
         .unwrap_err();
     let limit = limit_of(err);
     assert_eq!(limit.id, "regions.fields");
-    assert_eq!(limit.maximum, MAX_FIELDS);
+    assert_eq!(limit.maximum, 64); // docs/LIMITS.md
     assert_eq!(limit.observed, MAX_FIELDS + 1);
 
     let mut heavy = BTreeMap::new();
@@ -385,7 +388,7 @@ async fn the_null_provider_refuses_a_row_past_its_bounds() {
         .unwrap_err();
     let limit = limit_of(err);
     assert_eq!(limit.id, "regions.row-bytes");
-    assert_eq!(limit.maximum, MAX_ROW_BYTES);
+    assert_eq!(limit.maximum, 16 * 1024); // docs/LIMITS.md
     assert!(limit.observed > MAX_ROW_BYTES);
 
     // Neither refusal left a row behind.
@@ -447,7 +450,7 @@ async fn the_null_provider_refuses_a_lookup_past_its_result_bound() {
     // Every name answers the pattern, and the bound refuses the 1,025th match.
     let error = limit_of(store.get_by_name("Bulk%", Uuid::nil()).await.unwrap_err());
     assert_eq!(error.id, "regions.results");
-    assert_eq!(error.maximum, MAX_RESULTS);
+    assert_eq!(error.maximum, 1024); // docs/LIMITS.md
     assert_eq!(error.observed, MAX_RESULTS + 1);
 
     // The refusal is on the lookup and not on the rows: what is held stays, and
@@ -480,7 +483,7 @@ async fn the_null_provider_refuses_a_box_search_past_its_bound() {
             .unwrap_err(),
     );
     assert_eq!(error.id, "regions.results");
-    assert_eq!(error.maximum, MAX_RESULTS);
+    assert_eq!(error.maximum, 1024); // docs/LIMITS.md
     assert_eq!(error.observed, MAX_RESULTS + 1);
 }
 
@@ -497,7 +500,7 @@ async fn the_null_provider_refuses_a_region_past_its_bound() {
             .unwrap_err(),
     );
     assert_eq!(error.id, "regions.null-regions");
-    assert_eq!(error.maximum, MAX_NULL_REGIONS);
+    assert_eq!(error.maximum, 4096); // docs/LIMITS.md
     assert_eq!(error.observed, MAX_NULL_REGIONS + 1);
 
     // The rows already held stay, and the refused one is not in.

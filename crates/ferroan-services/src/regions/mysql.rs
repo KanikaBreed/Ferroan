@@ -232,20 +232,29 @@ fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
 }
 
 /// One `select` with the result bound the way `RunCommand` bounds it: every
-/// row is read, and the lookup is refused past [`MAX_RESULTS`].
+/// row is read, and the lookup is refused past [`MAX_RESULTS`]. The rows are
+/// decoded as they arrive, so a row past [`MAX_ROW_BYTES`] stops the read
+/// instead of joining a result set the driver has already buffered in full.
 async fn rows(
     pool: &MySqlPool,
     sql: &str,
     binds: &[Option<String>],
 ) -> Result<Vec<Arc<RegionData>>, RegionStoreError> {
+    use futures_util::TryStreamExt;
+
     let bounded = format!("{sql} limit ?");
     let mut query = sqlx::query(&bounded);
     for bind in binds {
         query = query.bind(bind.as_deref());
     }
-    let found = query.bind((MAX_RESULTS + 1) as u32).fetch_all(pool).await?;
-    check(REGIONS_RESULTS, MAX_RESULTS, found.len())?;
-    found.iter().map(decode).collect()
+    let mut conn = pool.acquire().await?;
+    let mut stream = query.bind((MAX_RESULTS + 1) as u32).fetch(&mut *conn);
+    let mut found = Vec::new();
+    while let Some(row) = stream.try_next().await? {
+        check(REGIONS_RESULTS, MAX_RESULTS, found.len() + 1)?;
+        found.push(decode(&row)?);
+    }
+    Ok(found)
 }
 
 impl RegionStore for MySqlRegionData {

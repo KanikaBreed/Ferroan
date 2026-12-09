@@ -581,7 +581,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     match err {
         RegionStoreError::Limit(limit) => {
             assert_eq!(limit.id, "regions.results");
-            assert_eq!(limit.maximum, MAX_RESULTS);
+            assert_eq!(limit.maximum, 1024); // docs/LIMITS.md
             assert_eq!(limit.observed, MAX_RESULTS + 1);
         }
         other => panic!("expected a limit refusal, got {other:?}"),
@@ -609,7 +609,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     {
         Err(RegionStoreError::Limit(limit)) => {
             assert_eq!(limit.id, "regions.row-bytes");
-            assert_eq!(limit.maximum, MAX_ROW_BYTES);
+            assert_eq!(limit.maximum, 16 * 1024); // docs/LIMITS.md
             assert_eq!(limit.observed, MAX_ROW_BYTES + 1);
         }
         other => panic!("expected a limit refusal, got {other:?}"),
@@ -635,7 +635,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     match store.get_specific("Wide Region", scope).await {
         Err(RegionStoreError::Limit(limit)) => {
             assert_eq!(limit.id, "regions.row-bytes");
-            assert_eq!(limit.maximum, MAX_ROW_BYTES);
+            assert_eq!(limit.maximum, 16 * 1024); // docs/LIMITS.md
             assert!(limit.observed > MAX_ROW_BYTES);
         }
         other => panic!("expected a limit refusal, got {other:?}"),

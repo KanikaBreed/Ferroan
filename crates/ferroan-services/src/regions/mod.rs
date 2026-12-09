@@ -46,14 +46,13 @@
 //! [docs/found/Q29a.md](../../../docs/found/Q29a.md). There is no SQLite
 //! regions store at the pin either.
 //!
-//! Two shapes differ between the providers and the recording keeps both:
-//!
-//! * `Get(string regionName, UUID scopeID)` answers `null` when nothing
-//!   matches on Null (`NullRegionData.cs` 134) and an empty list on MySQL
-//!   (`MySQLRegionData.cs` 80), so [`RegionStore::get_by_name`] returns an
-//!   [`Option`].
-//! * `Get(int startX, ...)` answers an empty list on both
-//!   ([`RegionStore::get_range`]).
+//! One shape differs between the providers, and the recording keeps it:
+//! `Get(string regionName, UUID scopeID)` answers `null` when nothing matches
+//! on Null (`NullRegionData.cs` 134) and an empty list on MySQL
+//! (`MySQLRegionData.cs` 80), so [`RegionStore::get_by_name`] returns an
+//! [`Option`] of a list. That is the only difference of shape. The box search,
+//! [`RegionStore::get_range`], and the flag lists answer an empty list on both
+//! providers where nothing matched.
 //!
 //! `Store` mutates the caller's row on MySQL: it removes the nine reserved
 //! keys from the field map and truncates an over-long name to 128 UTF-16 code
@@ -337,7 +336,11 @@ pub trait RegionStore: Send + Sync {
     ) -> RegionFuture<'_, Option<Arc<RegionData>>>;
 
     /// `Get(int startX, int startY, int endX, int endY, UUID ScopeID)`
-    /// (`MySQLRegionData.cs` 166). Both providers answer an empty list.
+    /// (`MySQLRegionData.cs` 166). Both providers keep the rows that overlap
+    /// the box and answer an empty list where nothing matched; the SQL providers
+    /// widen the query down by [`MAXIMUM_REGION_SIZE`] and let the same filter
+    /// drop the rest, which the Null provider need not do because it visits
+    /// every row anyway.
     fn get_range(
         &self,
         start_x: i32,
