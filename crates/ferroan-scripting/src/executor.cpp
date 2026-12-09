@@ -719,6 +719,15 @@ static int ferroan_lane_call(lua_State *L) {
     }
     // Read the arguments. A host call runs at the call's base, so the call's
     // arguments sit at 1 and beyond.
+    //
+    // The loop takes whatever arity the stack carries and bounds nothing but
+    // each argument's own bytes. That holds because the arity is fixed by the
+    // signature the compiler declared: region sessions compile LSL only
+    // (`luau_lsl_compile_asset`, :1271), and a declared LSL function's argument
+    // count is part of its source, which the engine's memory account charges.
+    // A later path that reaches this closure from Luau source would not have
+    // that, and repeated references to one string are not charged to the
+    // account, so this loop needs a bound on `top` before any such path exists.
     int top = lua_gettop(L);
     std::vector<uint8_t> wire;
     wire.resize(4);
