@@ -1,10 +1,15 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// Calls the pinned jolt console formatters and the charframe handler.
-// Registered names, capacity text and metrics text come from fixed counts.
-// Process RSS and the process thread count are masked. Queries that need a
-// body are not called. JoltScene.cs 626-647, 665-675, 751-759 and 2836-2874.
+// Calls the pinned jolt console formatters, the charframe handler and the
+// terrain probe handler. Registered names, capacity text and metrics text
+// come from fixed counts. Process RSS and the process thread count are
+// masked. The terrain probes (terraintest, probe, heights) run through the
+// pinned HandleJoltConsole against a recording RayCast stub: every cast is
+// recorded with its filter, origin, direction, max distance and answer, so a
+// different order, filter or parameter cannot match. The diagnostics
+// assembly is not loaded, so heights prints no drop lines.
+// JoltScene.cs 626-647, 665-675, 697-725, 751-759, 780-801 and 2836-2874.
 // CapacityReport.cs 1-141. JoltMetrics.cs 96-109 and 166-189.
 using System.Globalization;
 using System.Reflection;
@@ -12,6 +17,8 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using OpenSim.Framework;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.PhysicsModules.Jolt;
 using OpenSim.Region.PhysicsModules.Jolt.Backend;
 
@@ -127,6 +134,9 @@ static class ConsoleOracle
         cases.Add(("charframe-nul-before-end", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", "2 \0" })));
         cases.Add(("charframe-nul-then-space", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", "2\0 " })));
 
+        TerrainCases(scene, console, cases);
+        SetBackend(scene, backend);
+
         console.Clear();
         Handle(scene, new[] { "jolt", "nope" });
         cases.Add(("usage-unknown", JoinLines(console.Lines)));
@@ -203,6 +213,112 @@ static class ConsoleOracle
         return text.ToString();
     }
 
+    // ---- Q182: the terrain probes (terraintest, probe, heights) ----
+    //
+    // Every case runs the pinned HandleJoltConsole. The backend is a recording
+    // RayCast stub and the heights scene heightmap a recording ITerrainChannel
+    // stub, so the recorded casts and reads pin the order, the filter, the
+    // origin, the direction, the max distance and the cell the handler chose.
+    // The script answers a hit for a finite origin inside [0,256] x [0,256]
+    // and a miss outside it or for a non-finite origin; the All and Terrain
+    // filters answer different heights, so a swapped filter cannot match.
+
+    static void TerrainCases(JoltScene scene, CapturingConsole console, List<(string Name, string Body)> cases)
+    {
+        if (Field(scene, "_diagnostics") != null)
+            throw new InvalidOperationException("the diagnostics assembly is loaded; heights would print drop lines");
+
+        cases.Add(TerrainCastCase(scene, console, "terrain-terraintest-256", 256, 256, new[] { "jolt", "terraintest" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-terraintest-257", 257, 256, new[] { "jolt", "terraintest" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-terraintest-extra", 256, 256, new[] { "jolt", "terraintest", "extra" }));
+
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-hit", 256, 256, new[] { "jolt", "probe", "30", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-miss", 256, 256, new[] { "jolt", "probe", "300", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-comma", 256, 256, new[] { "jolt", "probe", "1,024", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-comma-short", 256, 256, new[] { "jolt", "probe", "1,02", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-exp", 256, 256, new[] { "jolt", "probe", "2.5e1", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-space", 256, 256, new[] { "jolt", "probe", " 30 ", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nul", 256, 256, new[] { "jolt", "probe", "30\0", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-nan", 256, 256, new[] { "jolt", "probe", "NaN", "NaN" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-inf", 256, 256, new[] { "jolt", "probe", "Infinity", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-huge", 256, 256, new[] { "jolt", "probe", "1e38", "1e38" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-tiny", 256, 256, new[] { "jolt", "probe", "1e-40", "1e-40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-neg", 256, 256, new[] { "jolt", "probe", "-12.5", "10" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-negzero", 256, 256, new[] { "jolt", "probe", "-0", "40" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-dot", 256, 256, new[] { "jolt", "probe", ".5", "5." }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-one-coord", 256, 256, new[] { "jolt", "probe", "30" }));
+        cases.Add(TerrainCastCase(scene, console, "terrain-probe-bad", 256, 256, new[] { "jolt", "probe", "a", "b" }));
+
+        // heights reads the region scene: the heightmap cell and the water plane.
+        Scene region = PhysicsEnabledOracle.OpenScene("TerrainProbe", false);
+        SetMember(typeof(JoltScene), scene, "_scene", region);
+        try
+        {
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-in", new[] { "jolt", "heights", "30", "40" }, true, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-round", new[] { "jolt", "heights", "2.5", "40" }, true, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-out", new[] { "jolt", "heights", "255.7", "10" }, true, 0.0));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-null", new[] { "jolt", "heights", "30", "40" }, false, 12.5));
+            cases.Add(TerrainHeightsCase(scene, console, region, "terrain-heights-miss", new[] { "jolt", "heights", "300", "40" }, true, 12.5));
+            cases.Add(TerrainCastCase(scene, console, "terrain-heights-bad", 256, 256, new[] { "jolt", "heights", "x", "y" }));
+        }
+        finally
+        {
+            SetMember(typeof(JoltScene), scene, "_scene", null);
+            region.Heightmap = null;
+        }
+    }
+
+    static (string Name, string Body) TerrainCastCase(JoltScene scene, CapturingConsole console, string name, int sizeX, int sizeY, string[] cmd)
+    {
+        SetMember(typeof(JoltScene), scene, "_regionSizeX", sizeX);
+        SetMember(typeof(JoltScene), scene, "_regionSizeY", sizeY);
+        TerrainProbeStub.Reset();
+        IPhysicsBackend backend = DispatchProxy.Create<IPhysicsBackend, TerrainProbeStub>();
+        SetBackend(scene, backend);
+        console.Clear();
+        Handle(scene, cmd);
+        var text = new StringBuilder();
+        text.Append("region ").Append(sizeX.ToString(CultureInfo.InvariantCulture)).Append('x').Append(sizeY.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        AppendCastLog(text);
+        text.Append(JoinLines(console.Lines));
+        return (name, text.ToString());
+    }
+
+    static (string Name, string Body) TerrainHeightsCase(JoltScene scene, CapturingConsole console, Scene region, string name, string[] cmd, bool heightmap, double water)
+    {
+        SetMember(typeof(JoltScene), scene, "_regionSizeX", 256);
+        SetMember(typeof(JoltScene), scene, "_regionSizeY", 256);
+        TerrainProbeStub.Reset();
+        TerrainHeightmapStub.Reset();
+        IPhysicsBackend backend = DispatchProxy.Create<IPhysicsBackend, TerrainProbeStub>();
+        SetBackend(scene, backend);
+        ITerrainChannel map = DispatchProxy.Create<ITerrainChannel, TerrainHeightmapStub>();
+        region.Heightmap = heightmap ? map : null;
+        region.RegionInfo.RegionSettings.WaterHeight = water;
+        console.Clear();
+        Handle(scene, cmd);
+        var text = new StringBuilder();
+        text.Append("region 256x256\n");
+        AppendCastLog(text);
+        text.Append("reads ").Append(TerrainHeightmapStub.Reads.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        for (int i = 0; i < TerrainHeightmapStub.Reads.Count; i++)
+        {
+            text.Append("read ").Append(i.ToString(CultureInfo.InvariantCulture))
+                .Append(" x=").Append(TerrainHeightmapStub.Reads[i].X.ToString(CultureInfo.InvariantCulture))
+                .Append(" y=").Append(TerrainHeightmapStub.Reads[i].Y.ToString(CultureInfo.InvariantCulture))
+                .Append('\n');
+        }
+        text.Append(JoinLines(console.Lines));
+        return (name, text.ToString());
+    }
+
+    static void AppendCastLog(StringBuilder text)
+    {
+        text.Append("casts ").Append(TerrainProbeStub.Casts.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (string line in TerrainProbeStub.Casts)
+            text.Append(line).Append('\n');
+    }
+
     static string Format(List<(string Name, string Body)> cases)
     {
         var body = new StringBuilder();
@@ -211,7 +327,9 @@ static class ConsoleOracle
         body.Append("native unloaded\n");
         body.Append("clock injected\n");
         body.Append("masked rss process-threads\n");
-        body.Append("body_queries not_called\n");
+        body.Append("body_queries scripted\n");
+        body.Append("terrain script edge 256\n");
+        body.Append("diagnostics not_loaded\n");
         foreach (var item in cases)
         {
             byte[] raw = Encoding.UTF8.GetBytes(item.Body);
@@ -574,6 +692,140 @@ public class ConsoleIdleScene : DispatchProxy
     protected override object Invoke(MethodInfo targetMethod, object[] args)
     {
         throw new InvalidOperationException("scene " + targetMethod.Name);
+    }
+}
+
+/// <summary>
+/// The recording RayCast stub the terrain probes run against. Every cast is
+/// recorded with its filter, origin, direction, max distance and the answer
+/// it got; any other backend call throws, so a handler that queried more
+/// than the ray fails the capture. The script: a finite origin inside
+/// [0,256] x [0,256] hits, everything else misses; the All filter answers
+/// z=25.0625 with normal (-0.125, 0.375, 0.921875), the Terrain filter
+/// answers z=20.5 with normal (0, 0, 1). The hit values are format ties on
+/// purpose: 25.0625 at three decimals and -0.125 at two round away from
+/// zero under the custom "0.000" and "0.00" specifiers.
+/// </summary>
+public class TerrainProbeStub : DispatchProxy
+{
+    // The DispatchProxy instance the caller holds is the interface; the stub
+    // records through this static list, which every case resets first.
+    public static readonly List<string> Casts = new List<string>();
+
+    public static void Reset()
+    {
+        Casts.Clear();
+    }
+
+    public TerrainProbeStub()
+    {
+    }
+
+    protected override object Invoke(MethodInfo targetMethod, object[] args)
+    {
+        if (targetMethod.Name != "RayCast" || args.Length != 5)
+            throw new InvalidOperationException("backend " + targetMethod.Name);
+        var origin = (System.Numerics.Vector3)args[0];
+        var direction = (System.Numerics.Vector3)args[1];
+        float maxDistance = (float)args[2];
+        var filter = (QueryFilter)args[3];
+        float x = origin.X;
+        float y = origin.Y;
+        bool hit = float.IsFinite(x) && float.IsFinite(y)
+            && x >= 0f && y >= 0f && x <= 256f && y <= 256f;
+        RayHit rayHit = default;
+        if (hit)
+        {
+            if (filter == QueryFilter.All)
+            {
+                rayHit = new RayHit
+                {
+                    Point = new System.Numerics.Vector3(x, y, 25.0625f),
+                    Normal = new System.Numerics.Vector3(-0.125f, 0.375f, 0.921875f),
+                    Distance = 4974.9375f,
+                };
+            }
+            else if (filter == QueryFilter.Terrain)
+            {
+                rayHit = new RayHit
+                {
+                    Point = new System.Numerics.Vector3(x, y, 20.5f),
+                    Normal = new System.Numerics.Vector3(0f, 0f, 1f),
+                    Distance = 4979.5f,
+                };
+            }
+            else
+            {
+                hit = false;
+            }
+        }
+        Casts.Add(CastLine(Casts.Count, filter, origin, direction, maxDistance, hit, rayHit));
+        args[4] = rayHit;
+        return hit;
+    }
+
+    static string CastLine(int index, QueryFilter filter, System.Numerics.Vector3 origin, System.Numerics.Vector3 direction, float maxDistance, bool hit, RayHit rayHit)
+    {
+        var text = new StringBuilder();
+        text.Append("cast ").Append(index.ToString(CultureInfo.InvariantCulture));
+        text.Append(" filter=").Append(filter);
+        text.Append(" mask=").Append(((uint)filter).ToString("X8"));
+        text.Append(" origin=").Append(Bits(origin.X)).Append(',').Append(Bits(origin.Y)).Append(',').Append(Bits(origin.Z));
+        text.Append(" direction=").Append(Bits(direction.X)).Append(',').Append(Bits(direction.Y)).Append(',').Append(Bits(direction.Z));
+        text.Append(" max=").Append(Bits(maxDistance));
+        if (hit)
+        {
+            text.Append(" hit body=").Append(rayHit.Body.Value.ToString(CultureInfo.InvariantCulture));
+            text.Append(" user_data=").Append(rayHit.UserData.ToString(CultureInfo.InvariantCulture));
+            text.Append(" child_user_data=").Append(rayHit.ChildUserData.ToString(CultureInfo.InvariantCulture));
+            text.Append(" point=").Append(Bits(rayHit.Point.X)).Append(',').Append(Bits(rayHit.Point.Y)).Append(',').Append(Bits(rayHit.Point.Z));
+            text.Append(" normal=").Append(Bits(rayHit.Normal.X)).Append(',').Append(Bits(rayHit.Normal.Y)).Append(',').Append(Bits(rayHit.Normal.Z));
+            text.Append(" distance=").Append(Bits(rayHit.Distance));
+        }
+        else
+        {
+            text.Append(" miss");
+        }
+        return text.ToString();
+    }
+
+    internal static string Bits(float value)
+    {
+        return BitConverter.ToUInt32(BitConverter.GetBytes(value), 0).ToString("X8");
+    }
+}
+
+/// <summary>
+/// The recording heightmap the heights line (b) reads. Every indexer read is
+/// recorded with its cell; any other member throws. The value of cell (x, y)
+/// is x * 256 + y, so a wrong cell or a wrong rounding mode answers a
+/// different height.
+/// </summary>
+public class TerrainHeightmapStub : DispatchProxy
+{
+    // The DispatchProxy instance the caller holds is the interface; the stub
+    // records through this static list, which every case resets first.
+    public static readonly List<(int X, int Y)> Reads = new List<(int, int)>();
+
+    public static void Reset()
+    {
+        Reads.Clear();
+    }
+
+    public TerrainHeightmapStub()
+    {
+    }
+
+    protected override object Invoke(MethodInfo targetMethod, object[] args)
+    {
+        if (targetMethod.Name == "get_Item" && args.Length == 2)
+        {
+            int x = (int)args[0];
+            int y = (int)args[1];
+            Reads.Add((x, y));
+            return (float)(x * 256 + y);
+        }
+        throw new InvalidOperationException("heightmap " + targetMethod.Name);
     }
 }
 

@@ -59,8 +59,11 @@
 //! replay is P3.20a.
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! text from fixed counts. Process RSS and the process thread count are
-//! masked. `charframe` keeps a step window. Body queries are later rows. No
-//! command is added to the Ferroan console.
+//! masked. `charframe` keeps a step window. P3.62 records the three terrain
+//! probes — `terraintest`, `probe` and `heights` — against a recording ray
+//! surface and heightmap; a coordinate token past 64 bytes is refused as
+//! `physics.probe-token-bytes`. The sensor, avatar, sit and vehicle queries
+//! are later rows. No command is added to the Ferroan console.
 //! P3.58 records an interval with physics disabled. The constructor reads the
 //! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
 //! debug request and the console physics key change it later. `UpdatePhysics`
@@ -118,6 +121,7 @@ mod substep;
 mod target_body;
 mod targets;
 mod terrain;
+mod terrain_probe;
 mod thread;
 mod vehicle_body;
 mod vehicle_laws;
@@ -220,6 +224,10 @@ pub use targets::{
     move_to_velocity,
 };
 pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
+pub use terrain_probe::{
+    MAX_PROBE_TOKEN_BYTES, TerrainProbeBackend, TerrainProbeFilter, TerrainProbeHeightmap,
+    TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
+};
 pub use thread::{
     BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
     Step, StockBox,
