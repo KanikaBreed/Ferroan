@@ -81,11 +81,11 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction,
-    JPH_Body_GetID, JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity,
-    JPH_Body_GetRestitution, JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic,
-    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
-    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
+    JPH_Activation_DontActivate, JPH_BackFaceMode_CollideWithBackFaces,
+    JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction, JPH_Body_GetID,
+    JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity, JPH_Body_GetRestitution,
+    JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3,
+    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
     JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
     JPH_BodyCreationSettings_SetIsSensor, JPH_BodyCreationSettings_SetLinearDamping,
@@ -147,6 +147,7 @@ use oxijolt_sys::{
 
 use crate::jolt_config::BasicForces;
 use crate::materials::PrimSet;
+use crate::ray_budget::{RayCastBudget, RayCastStatus, RayClock};
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
 ///
@@ -464,8 +465,13 @@ const QUERY_STATIC: u32 = 1 << 1;
 const QUERY_DYNAMIC: u32 = 1 << 2;
 const QUERY_AVATAR: u32 = 1 << 3;
 const QUERY_SENSOR: u32 = 1 << 4;
+/// `QueryFilter.Default`: terrain, static, dynamic and avatar, phantom and
+/// sensor excluded. The four-argument `RaycastWorld` casts with it
+/// (`JoltScene.cs` 2276, 2254–2255).
+pub(crate) const QUERY_DEFAULT_BITS: u32 =
+    QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
 #[cfg(test)]
-const QUERY_DEFAULT: u32 = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
+const QUERY_DEFAULT: u32 = QUERY_DEFAULT_BITS;
 /// `CoincidentEpsilonSq`. Same body and this distance squared collapse to one hit.
 const COINCIDENT_EPSILON_SQ: f32 = 1.0e-6;
 /// A shorter direction, or a non-positive distance, is no hit.
@@ -632,6 +638,12 @@ struct HeldPrim {
     weld: Option<WeldPart>,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
+    /// The part's `RayFilterFlags` kind bits (`JoltScene.cs` 2303–2307):
+    /// physical or nonphysical, plus phantom and volume detect. [`RaycastActor`]
+    /// answers a part only when its kind is in the flags the caller asked for,
+    /// so the bits are kept from the placed part rather than read back off the
+    /// body, whose layer does not say which of the two a static part was.
+    kind: u32,
     /// The actor's stored material and gravity fields, which the live setters
     /// read and write (`JoltPrim.cs` 1292–1309, 1382–1400 and 1436–1447).
     actor: ActorFields,
@@ -692,6 +704,8 @@ struct WeldedChild {
     local: u32,
     shape: *mut JPH_Shape,
     part: WeldPart,
+    /// The child's own [`HeldPrim::kind`], which the weld moves here with it.
+    kind: u32,
     /// The child actor's stored fields (`JoltPrim` of the child), which its
     /// own setters read and write.
     actor: ActorFields,
@@ -743,6 +757,18 @@ struct WeldPart {
     layer: JPH_ObjectLayer,
     /// `_isVolumeDetect`.
     sensor: bool,
+}
+
+/// Which of a body's hits [`RegionScene::ray_cast_limited`] counts for one part
+/// (`RayCastBounded`'s `byPart`, `JoltPhysicsBackend.RayCasts.cs` 259–269).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PartFilter {
+    /// Not a welded compound: the whole body answers.
+    Whole,
+    /// A welded compound holding the part at this index, under this mask.
+    Child { mask: u32, index: u32 },
+    /// A welded compound that does not hold the part: no hits.
+    Absent,
 }
 
 /// One welded linkset body: the compound's child user data in sub-shape
@@ -1258,6 +1284,31 @@ impl ContactLaw {
                 true
             }
             None => false,
+        }
+    }
+
+    /// `RayCastBounded`'s compound-child resolution (`JoltPhysicsBackend.RayCasts.cs`
+    /// 259–269): which sub-shape indices a hit on this body must carry for the
+    /// part named by `part`. A body that is not a welded compound answers its
+    /// whole self; one that is and does not hold the part answers nothing, as
+    /// `if (at < 0) return 0;` does.
+    fn part_filter(&self, body: JPH_BodyID, part: u32) -> PartFilter {
+        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(welded) = parts.get(&body) else {
+            // `_shapes.TryGet(...) && shapeRec.CompoundChildUserData != null`
+            // fails: the shape is not a compound, so `byPart` stays false.
+            return PartFilter::Whole;
+        };
+        match welded.users.iter().position(|user| *user == part) {
+            Some(at) => PartFilter::Child {
+                mask: if welded.bits >= 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << welded.bits) - 1u32
+                },
+                index: u32::try_from(at).unwrap_or(u32::MAX),
+            },
+            None => PartFilter::Absent,
         }
     }
 
@@ -2212,6 +2263,7 @@ impl RegionScene {
                 local,
                 shape: held.shape,
                 part,
+                kind: held.kind,
                 actor: held.actor,
                 place: held.place,
                 offset,
@@ -2610,6 +2662,11 @@ impl RegionScene {
                             pending: prim.dynamics.is_some(),
                             weld,
                             link_root: prim.link_root,
+                            kind: crate::ray_casts::kind_bits(
+                                prim.physical,
+                                prim.phantom,
+                                prim.sensor,
+                            ),
                             actor,
                             place,
                         },
@@ -3319,7 +3376,7 @@ impl RegionScene {
         };
         // The root's actor fields now and the child's place on the object,
         // copied out before the scene is edited.
-        let (root_part, offset, relative, shape, part, actor, mut place) =
+        let (root_part, offset, relative, shape, part, kind, actor, mut place) =
             match self.prims.get(&root) {
                 Some(held) => match self.current_part(held) {
                     Some(root_part) => {
@@ -3332,6 +3389,7 @@ impl RegionScene {
                             child.relative,
                             child.shape,
                             child.part,
+                            child.kind,
                             child.actor,
                             child.place,
                         )
@@ -3430,6 +3488,7 @@ impl RegionScene {
                 pending: true,
                 weld: Some(moved),
                 link_root: local,
+                kind,
                 actor,
                 place,
             },
@@ -4290,21 +4349,29 @@ impl RegionScene {
         Ok(n)
     }
 
-    /// `RayCastLimited` with `RayCastBudget.None`
-    /// (`JoltPhysicsBackend.RayCasts.cs` 222–224, 234–305, 316–341). A convex
-    /// shape is not solid, so a ray that starts inside a box goes on to what
-    /// lies beyond. The collector keeps the closest `hits.len()` hits, collapses
-    /// coincident hits on one body, and stops Jolt past the furthest kept hit
-    /// once it is full. Past `stop`, the cast is cut short and keeps nothing. Kept hits are sorted by fraction.
+    /// `RayCastLimited` and `RayCastBody` (`JoltPhysicsBackend.RayCasts.cs`
+    /// 222–233, `RayCastBounded` 236–363). A convex shape is not solid, so a ray
+    /// that starts inside a box goes on to what lies beyond. The collector keeps
+    /// the closest `hits.len()` hits, collapses coincident hits on one body, and
+    /// stops Jolt past the furthest kept hit once it is full. Past `stop`, the
+    /// cast is cut short and keeps nothing. Kept hits are sorted by fraction.
+    ///
+    /// The budget is admitted, read and charged here, inside the native lock and
+    /// in Pin9's order: the input checks and the body resolution answer before
+    /// the budget is read, so neither counts a cast nor reads its clock; a
+    /// refused cast is counted and not charged; and [`RayCastBudget::None`] is
+    /// counted nowhere but is still cut short at the simulator budget's time.
     pub(crate) fn ray_cast_limited(
         &mut self,
         origin: [f32; 3],
         direction: [f32; 3],
         max_distance: f32,
         stop: CastStop,
+        account: &mut crate::ray_casts::RayCastAccount<'_>,
         hits: &mut [SceneRayHit],
     ) -> Result<LimitedCast, NativeError> {
         let filter = stop.filter;
+        // `_system == null || hits.Length == 0` (240).
         if hits.is_empty() || hits.len() > RAY_COLLECT_CAP {
             return Ok(LimitedCast::default());
         }
@@ -4326,24 +4393,70 @@ impl RegionScene {
             hits.len()
         ));
         let _guard = system_lock();
+        // `TryResolve(onlyBody, ...)` and the compound child's index (254–270),
+        // before the budget is read: a cast on a body the scene no longer holds
+        // is not counted, and a part that is not in this linkset answers nothing.
+        let mut by_part = false;
+        let mut part_mask = 0u32;
+        let mut part_index = 0u32;
+        if stop.only_body != INVALID_BODY {
+            if !self.handles.contains_key(&stop.only_body) {
+                self.note(format!("RayCastLimited body gone body={}", stop.only_body));
+                return Ok(LimitedCast::default());
+            }
+            if stop.part_user_data != 0 {
+                match self.sink.law().map_or(PartFilter::Whole, |law| {
+                    law.part_filter(stop.only_body, stop.part_user_data)
+                }) {
+                    PartFilter::Whole => {}
+                    PartFilter::Child { mask, index } => {
+                        part_mask = mask;
+                        part_index = index;
+                        by_part = true;
+                    }
+                    // `if (at < 0) return 0;` — no such part in this linkset.
+                    PartFilter::Absent => {
+                        self.note(format!(
+                            "RayCastLimited part not in linkset body={} part={:X}",
+                            stop.only_body, stop.part_user_data
+                        ));
+                        return Ok(LimitedCast::default());
+                    }
+                }
+            }
+        }
+        // `Casts++`, then `used >= allowed` refuses (277–284).
+        let Some(admission) = account.budgets.begin_cast(stop.budget, account.config) else {
+            self.note(format!(
+                "RayCastLimited refused budget={:?} used={} allowed={}",
+                stop.budget,
+                account.budgets.used(stop.budget),
+                crate::ray_budget::allowed_ticks(stop.budget, account.config)
+            ));
+            return Ok(LimitedCast {
+                status: RayCastStatus::Refused,
+                ..LimitedCast::default()
+            });
+        };
         // `long start = clock.GetTimestamp()` and `start + (allowed - used)`
         // run after the lock is taken, so time spent waiting for it is not
         // charged to this cast.
-        let started = std::time::Instant::now();
-        let deadline = started.checked_add(stop.budget).unwrap_or(started);
+        let started = account.clock.now();
+        let deadline = admission.deadline_after(started);
         // SAFETY:
         // Ownership: the filter object is created for this call and destroyed
         // before it returns. The collector lives on this stack frame. The query
         // pointer belongs to `system`.
         // Lifetime: joltc calls `on_ray_limited` only inside `CastRay2`, before
         // this frame returns, and the filter bits stay on the stack until the
-        // filter is destroyed.
+        // filter is destroyed. The collector's clock pointer is `account.clock`,
+        // which the caller outlives this call.
         // Threading: the physics thread holds `system_lock` across the cast and
         // the normal reads. The callbacks run on this thread and take no lock.
         // Bounds: the collector writes at most `hits.len()` (at most
         // [`RAY_COLLECT_CAP`]) results into its fixed array, and this call
         // copies at most that many into `hits`.
-        let cast = unsafe {
+        let mut cast = unsafe {
             cast_limited(
                 self.system,
                 self.bodies,
@@ -4354,6 +4467,12 @@ impl RegionScene {
                     filter: stop.filter,
                     max_tested: stop.max_tested,
                     deadline,
+                    clock: account.clock,
+                    only_body: stop.only_body,
+                    by_part,
+                    part_mask,
+                    part_index,
+                    back_faces: stop.back_faces,
                 },
                 hits,
             )?
@@ -4362,11 +4481,43 @@ impl RegionScene {
             self.resolve_hit(hit);
         }
         if cast.cut_short {
+            account.budgets.note_cut_short(stop.budget);
+            cast.status = RayCastStatus::CutShort;
             self.note("RayCastLimited cut short");
         } else {
             self.note(format!("RayCastLimited hits={}", cast.kept));
         }
+        // `long spent = clock.GetTimestamp() - start;` and the three totals
+        // (354–360). `RayCastBudget.None` returns before it, so it is charged
+        // nowhere; a refused cast never read the clock.
+        if stop.budget != RayCastBudget::None {
+            let spent = account.clock.now().saturating_sub(started);
+            account.budgets.charge(stop.budget, spent);
+            cast.spent = spent;
+        }
         Ok(cast)
+    }
+
+    /// `RaycastActor`'s part lookup (`JoltScene.cs` 2296–2307): the body the
+    /// part's hits are on and the kind bits its physical, phantom and
+    /// volume-detect state give. `None` for a part the scene does not hold, which
+    /// covers `prim.IsRemoved`, and for one whose body is gone.
+    pub(crate) fn prim_actor(&self, local: u32) -> Option<crate::ray_casts::PrimActor> {
+        if let Some(held) = self.prims.get(&local) {
+            return (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
+                body: held.id,
+                kind: held.kind,
+            });
+        }
+        // `PartBody => IsWeldedChild ? _linkRoot._body : _body`
+        // (`JoltPrim.cs` 177): a welded child's hits are on its root's compound.
+        let root = *self.linked_to.get(&local)?;
+        let held = self.prims.get(&root)?;
+        let child = held.children.iter().find(|child| child.local == local)?;
+        (held.id != INVALID_BODY).then_some(crate::ray_casts::PrimActor {
+            body: held.id,
+            kind: child.kind,
+        })
     }
 
     /// One static analytic prim. The cylinder's body rotation is the quarter
@@ -5358,25 +5509,46 @@ unsafe fn cast_all(
     Ok(bucket.count)
 }
 
-/// The layer filter of [`RegionScene::ray_cast_limited`] and when it stops:
-/// `RayCastMaxTestedHits` reported hits, or the clock past the remaining
-/// ray-cast time. The time starts once the cast holds the native lock, as
-/// Pin9 reads `start` inside `lock (_simLock)`
+/// The layer filter of [`RegionScene::ray_cast_limited`], the budget it is
+/// charged to and when it stops: `RayCastMaxTestedHits` reported hits, or the
+/// clock past the remaining ray-cast time. The time starts once the cast holds
+/// the native lock, as Pin9 reads `start` inside `lock (_simLock)`
 /// (`JoltPhysicsBackend.RayCasts.cs` 249 and 287–290).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CastStop {
+    /// The `QueryFilter` layer mask. Zero with [`Self::only_body`] valid, as
+    /// `RayCastBody` passes `QueryFilter.None` and lets the collector take that
+    /// body's hits alone (232, 310).
     pub filter: u32,
     pub max_tested: u32,
-    pub budget: std::time::Duration,
+    /// Which per-heartbeat allowance the cast is charged to.
+    pub budget: RayCastBudget,
+    /// `RayCastBody`'s one body: the native body id, or [`INVALID_BODY`] for
+    /// every layer.
+    pub only_body: u32,
+    /// `RayCastBody`'s `partUserData`: the struck part's local id, which picks
+    /// the compound child a hit must carry. Zero answers the whole body.
+    pub part_user_data: u32,
+    /// `RaycastActor`'s `backFaces` (2323): back faces count unless the caller
+    /// asked to cull them.
+    pub back_faces: bool,
 }
 
 /// The layer filter and the collector's stop conditions once the cast holds
 /// the native lock.
-#[derive(Clone, Copy, Debug)]
-struct Limits {
+struct Limits<'a> {
     filter: u32,
     max_tested: u32,
-    deadline: std::time::Instant,
+    /// `start + (allowed - used)`, in clock ticks (290).
+    deadline: i64,
+    /// The budget's clock. Every hit reads it, as `ClosestHits.Add` does, so a
+    /// driven clock charges the cast for the readings it takes.
+    clock: &'a dyn RayClock,
+    only_body: u32,
+    by_part: bool,
+    part_mask: u32,
+    part_index: u32,
+    back_faces: bool,
 }
 
 /// What [`RegionScene::ray_cast_limited`] kept.
@@ -5386,6 +5558,12 @@ pub(crate) struct LimitedCast {
     pub kept: usize,
     /// `RayCastStatus.CutShort`: nothing is kept.
     pub cut_short: bool,
+    /// `RayCastStatus`: [`RayCastStatus::Refused`] answers no hits and reads no
+    /// clock, and [`RayCastStatus::Ok`] is what an input refusal answers.
+    pub status: RayCastStatus,
+    /// What the cast charged its budget, in clock ticks. Zero when it was
+    /// refused, and when it is charged to no budget.
+    pub spent: i64,
 }
 
 /// Jolt's `CastRayCollector` starts at `1 + FLT_EPSILON`. Returning it leaves
@@ -5393,20 +5571,32 @@ pub(crate) struct LimitedCast {
 const INITIAL_EARLY_OUT: f32 = 1.0 + f32::EPSILON;
 
 /// `ClosestHits` (`JoltPhysicsBackend.RayCasts.cs` 62–153).
-struct ClosestBucket {
+struct ClosestBucket<'a> {
     origin: [f32; 3],
     ray_dir: [f32; 3],
     want: usize,
     max_tested: u32,
     tested: u32,
-    deadline: std::time::Instant,
+    deadline: i64,
+    /// The budget's clock, as a raw pointer because the native callback that
+    /// calls [`ClosestBucket::add`] takes no Rust reference. See
+    /// [`ClosestBucket::past_deadline`] for what keeps it valid.
+    clock: *const (dyn RayClock + 'a),
+    /// `RayCastBody`: only hits on this native body count, and with
+    /// [`Self::by_part`] only on the compound child whose index the hit's
+    /// `SubShapeID2` carries in its low bits (77–83). [`INVALID_BODY`] is every
+    /// body.
+    only_body: u32,
+    by_part: bool,
+    part_mask: u32,
+    part_index: u32,
     cut_short: bool,
     early_out: f32,
     kept: [JPH_RayCastResult; RAY_COLLECT_CAP],
     count: usize,
 }
 
-impl ClosestBucket {
+impl ClosestBucket<'_> {
     fn point(&self, fraction: f32) -> [f32; 3] {
         std::array::from_fn(|axis| self.origin[axis] + self.ray_dir[axis] * fraction)
     }
@@ -5421,12 +5611,38 @@ impl ClosestBucket {
         far
     }
 
+    /// Whether the clock is past the deadline. A separate call so the `||` in
+    /// [`ClosestBucket::add`] short-circuits as Pin9's does and a hit past the
+    /// tested-hits limit reads no clock.
+    ///
+    /// SAFETY:
+    /// Ownership: `clock` points at the `&dyn RayClock` the caller of
+    /// [`RegionScene::ray_cast_limited`] holds; nothing here takes or frees it.
+    /// Lifetime: the bucket lives on `cast_limited`'s stack frame and joltc calls
+    /// the callback only inside `JPH_NarrowPhaseQuery_CastRay2`, before that frame
+    /// returns, so the clock outlives every reading.
+    /// Threading: the callback runs on the physics thread inside the cast, which
+    /// holds `system_lock`, and the clock takes no lock.
+    /// Bounds: one `i64` read and one comparison.
+    fn past_deadline(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { (*self.clock).now() > self.deadline }
+    }
+
     /// `ClosestHits.Add`. Returns the new early-out fraction.
     fn add(&mut self, result: JPH_RayCastResult) -> f32 {
         self.tested = self.tested.saturating_add(1);
-        if self.tested > self.max_tested || std::time::Instant::now() > self.deadline {
+        if self.tested > self.max_tested || self.past_deadline() {
             self.cut_short = true;
             self.early_out = -f32::MAX;
+            return self.early_out;
+        }
+        // Another body, or another part of this one: passed through, and the
+        // early-out stays where it was (113–114).
+        if self.only_body != INVALID_BODY
+            && (result.bodyID != self.only_body
+                || (self.by_part && (result.subShapeID2 & self.part_mask) != self.part_index))
+        {
             return self.early_out;
         }
         let point = self.point(result.fraction);
@@ -5487,14 +5703,23 @@ unsafe fn cast_limited(
     origin: [f32; 3],
     ray_dir: JPH_Vec3,
     max_distance: f32,
-    stop: Limits,
+    stop: Limits<'_>,
     out: &mut [SceneRayHit],
 ) -> Result<LimitedCast, NativeError> {
     let mut bits = stop.filter;
-    let object_filter = open_query_filter(&mut bits)?;
+    // `IntPtr objectFilter = onlyBody.IsValid ? IntPtr.Zero : FilterFor(filter).Handle;`
+    // (310): a one-body cast sees every layer and the collector takes that body's
+    // hits alone, so no filter object is created.
+    let object_filter = if stop.only_body == INVALID_BODY {
+        Some(open_query_filter(&mut bits)?)
+    } else {
+        None
+    };
     let query = JPH_PhysicsSystem_GetNarrowPhaseQuery(system);
     if query.is_null() {
-        JPH_ObjectLayerFilter_Destroy(object_filter);
+        if let Some(filter) = object_filter {
+            JPH_ObjectLayerFilter_Destroy(filter);
+        }
         return Err(NativeError::System);
     }
     let origin_v = JPH_Vec3 {
@@ -5502,9 +5727,18 @@ unsafe fn cast_limited(
         y: origin[1],
         z: origin[2],
     };
+    // `var settings = new RayCastSettings { TreatConvexAsSolid = false };` and,
+    // for `RaycastActor`'s `backFaces`, both back-face modes set to collide with
+    // back faces (303–308). A convex shape is not solid, so a ray that starts
+    // inside a box goes on to what lies beyond.
+    let back = if stop.back_faces {
+        JPH_BackFaceMode_CollideWithBackFaces
+    } else {
+        JPH_BackFaceMode_IgnoreBackFaces
+    };
     let settings = JPH_RayCastSettings {
-        backFaceModeTriangles: JPH_BackFaceMode_IgnoreBackFaces,
-        backFaceModeConvex: JPH_BackFaceMode_IgnoreBackFaces,
+        backFaceModeTriangles: back,
+        backFaceModeConvex: back,
         treatConvexAsSolid: false,
     };
     let mut bucket = ClosestBucket {
@@ -5514,6 +5748,11 @@ unsafe fn cast_limited(
         max_tested: stop.max_tested,
         tested: 0,
         deadline: stop.deadline,
+        clock: std::ptr::from_ref(stop.clock),
+        only_body: stop.only_body,
+        by_part: stop.by_part,
+        part_mask: stop.part_mask,
+        part_index: stop.part_index,
         cut_short: false,
         early_out: INITIAL_EARLY_OUT,
         kept: [JPH_RayCastResult {
@@ -5529,17 +5768,19 @@ unsafe fn cast_limited(
         &ray_dir,
         &settings,
         Some(on_ray_limited),
-        (&mut bucket as *mut ClosestBucket).cast(),
+        (&mut bucket as *mut ClosestBucket<'_>).cast(),
         std::ptr::null(),
-        object_filter,
+        object_filter.map_or(std::ptr::null_mut(), |filter| filter),
         std::ptr::null(),
         std::ptr::null(),
     );
-    JPH_ObjectLayerFilter_Destroy(object_filter);
+    if let Some(filter) = object_filter {
+        JPH_ObjectLayerFilter_Destroy(filter);
+    }
     if bucket.cut_short {
         return Ok(LimitedCast {
-            kept: 0,
             cut_short: true,
+            ..LimitedCast::default()
         });
     }
     let kept = &mut bucket.kept[..bucket.count];
@@ -5553,7 +5794,7 @@ unsafe fn cast_limited(
     }
     Ok(LimitedCast {
         kept: bucket.count,
-        cut_short: false,
+        ..LimitedCast::default()
     })
 }
 
@@ -10608,6 +10849,17 @@ mod tests {
             });
             held_rx.recv().expect("lock taken");
             let mut hits = [SceneRayHit::default(); 4];
+            let clock = crate::ray_budget::SystemClock::new();
+            let mut budgets = crate::ray_budget::RayBudgets::new();
+            let mut account = crate::ray_casts::RayCastAccount {
+                clock: &clock,
+                budgets: &mut budgets,
+                config: crate::ray_budget::RayBudgetConfig {
+                    script_ms: 5.0,
+                    simulator_ms: 5.0,
+                    frequency: clock.frequency(),
+                },
+            };
             let found = scene.ray_cast_limited(
                 [64.5, 64.5, 50.0],
                 [0.0, 0.0, -1.0],
@@ -10615,8 +10867,12 @@ mod tests {
                 CastStop {
                     filter: crate::camera_ray::CAMERA_FILTER_BITS,
                     max_tested: 1024,
-                    budget: std::time::Duration::from_millis(5),
+                    budget: crate::ray_budget::RayCastBudget::None,
+                    only_body: INVALID_BODY,
+                    part_user_data: 0,
+                    back_faces: false,
                 },
+                &mut account,
                 &mut hits,
             )?;
             holder.join().expect("holder");

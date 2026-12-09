@@ -295,6 +295,7 @@ pub(crate) fn landing_cast(
     length: f32,
     count: u32,
     limits: CastLimits,
+    account: &mut crate::ray_casts::RayCastAccount<'_>,
 ) -> Vec<LandingHit> {
     let Some(scene) = scene else {
         return Vec::new();
@@ -313,15 +314,12 @@ pub(crate) fn landing_cast(
         .unwrap_or(usize::MAX)
         .clamp(1, limits.max_hits);
     let mut hits = vec![crate::native::SceneRayHit::default(); want];
-    let budget_ms = if limits.simulator_budget_ms > 0.0 {
-        limits.simulator_budget_ms
-    } else {
-        crate::camera_ray::DEFAULT_SIMULATOR_BUDGET_MS
-    };
-    // The deadline is set inside `ray_cast_limited`, once it holds the lock,
-    // as `RayCastBounded` reads the clock after `_simLock` (305–312).
-    let budget =
-        std::time::Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0).unwrap_or_default();
+    // The arrival cast is the five-argument entry's, so it is charged to the
+    // simulator's budget and counted against what this heartbeat has already
+    // spent on it (`JoltScene.cs` 2266–2271 and 2283–2284, `BudgetFor` 2359).
+    // The deadline and the charge are set inside `ray_cast_limited`, once it
+    // holds the lock, as `RayCastBounded` reads the clock after `_simLock`
+    // (305–312 and 354–360).
     let Ok(found) = scene.ray_cast_limited(
         start,
         unit,
@@ -329,8 +327,12 @@ pub(crate) fn landing_cast(
         crate::native::CastStop {
             filter: LANDING_FILTER_BITS,
             max_tested: limits.max_tested,
-            budget,
+            budget: crate::ray_budget::RayCastBudget::Simulator,
+            only_body: crate::native::INVALID_BODY,
+            part_user_data: 0,
+            back_faces: false,
         },
+        account,
         &mut hits,
     ) else {
         return Vec::new();
