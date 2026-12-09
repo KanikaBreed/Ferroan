@@ -61,7 +61,7 @@ using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
 // The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
+// crates/ferroan-scripting/src/functions/strings.rs, and the C entry the trampolines
 // below call is in crates/ferroan-scripting/src/executor.rs, the D123
 // boundary that marshals the Lua values. The ids and the status codes match
 // the constants in that file.
