@@ -26,6 +26,9 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes keyframed.txt: repeated position sets moved over the covered
+// time of a substepping heartbeat, a heartbeat that takes no step, and the
+// series that ends in a jump (KeyframedOracle.cs).
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
 // mesh, and a two-hull linkset compound (HullCellsOracle.cs).
@@ -168,6 +171,7 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("keyframed").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
         manifest.Append("camera-fall").Append('\n');
@@ -223,6 +227,9 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string keyframed = KeyframedText();
+        RejectMachinePaths(keyframed, reference);
+        File.WriteAllText(Path.Combine(directory, "keyframed.txt"), keyframed);
         string cameraCast = CameraCastText();
         RejectMachinePaths(cameraCast, reference);
         File.WriteAllText(Path.Combine(directory, "camera-cast.txt"), cameraCast);
