@@ -47,12 +47,15 @@ use uuid::Uuid;
 /// characters with hyphens at indexes 8, 13, 18 and 23, or 32 hex digits. Only
 /// ASCII spaces may follow. Braces, a URN prefix and any other whitespace fail.
 ///
-/// Both halves are measured, not assumed. The friends fixture records a leading
-/// space and a trailing space each finding the row, on all three backends; the
-/// two together, two of each and a tab are not in it. `OpenMetaverse.Types.dll`
-/// 1.2.9 — the package the pin's `Directory.Build.props` line 31 names, and the
-/// assembly `UUID` is in, not `OpenMetaverse.dll` — answers the same for every
-/// case the test below lists.
+/// Both halves are recorded, not measured by hand. The friends fixture asks the
+/// pin's own handler about a leading space, a trailing space, a space at each
+/// end, two spaces at each end, a tab at either end, a space then a letter and
+/// the flat 32 hex spelling with a trailing space, each against a row that
+/// exists, on SQLite, MySQL and PostgreSQL; the Rust replay sends the same
+/// bodies and compares the replies. The rule itself is `UUID.TryParse` of
+/// UtopiaSkye.OpenMetaverse.Types 1.2.9 — the package the pin's
+/// `Directory.Build.props` line 31 names, and the assembly `UUID` is in, not
+/// `OpenMetaverse.dll`.
 pub fn parse_uuid(raw: &str) -> Option<Uuid> {
     let rest = raw.trim_start_matches(' ');
     let chars: Vec<char> = rest.chars().collect();
@@ -179,11 +182,15 @@ mod tests {
             Uuid::parse_str("11111111-1111-4111-8111-111111111111").ok()
         );
         assert!(parse_uuid("11111111111141118111111111111111").is_some());
-        // The fixture records a leading space and a trailing space each finding
-        // the row, against an empty table and after one. The two together and
-        // two of each are not in it, and neither is a tab; those were measured
-        // against the pinned assembly, which agrees with the function below on
-        // every case here.
+        // The spaces, the tabs and the tail below are each a recorded step of
+        // the friends fixture, asked against a row that exists on all three
+        // backends: `FriendSteps` in tools/friends-oracle/ServiceCases.cs
+        // records what the pin's handler answers, and the replay in
+        // crates/ferroan-services/tests/friends_service.rs sends the same body
+        // to this function's caller and compares the reply. The braced, the
+        // uppercase and the two 32 hex spellings are recorded too. The last two
+        // lines are lengths no step asks about, both under the 32 characters the
+        // parser needs.
         assert!(parse_uuid(" 11111111-1111-4111-8111-111111111111").is_some());
         assert!(parse_uuid("11111111-1111-4111-8111-111111111111 ").is_some());
         assert!(parse_uuid(" 11111111-1111-4111-8111-111111111111 ").is_some());

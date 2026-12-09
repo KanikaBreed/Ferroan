@@ -261,6 +261,21 @@ static class ServiceCases
         post("get a principal with a leading space", "METHOD=getfriends&PRINCIPALID=%20" + AgentA);
         post("get a principal with a trailing space", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%20");
         post("get a 32 hex principal as text", "METHOD=getfriends_string&PRINCIPALID=11111111111141118111111111111111");
+        // The spaces and tabs the steps above leave out, each recorded against a
+        // row that exists: `UUID.TryParse` of the pinned
+        // UtopiaSkye.OpenMetaverse.Types 1.2.9 skips leading ASCII spaces and
+        // allows only ASCII spaces after the body, so a principal carrying a tab
+        // or a letter stays `UUID.Zero` and answers null while the two-spaces and
+        // space-pair spellings find the row. A port that trims every whitespace
+        // character, or that accepts a tail, answers differently here. The flat
+        // spelling with a trailing space is the last one, because the step above
+        // records the flat spelling without one.
+        post("get a principal with a space at each end", "METHOD=getfriends&PRINCIPALID=%20" + AgentA + "%20");
+        post("get a principal with two spaces at each end", "METHOD=getfriends&PRINCIPALID=%20%20" + AgentA + "%20%20");
+        post("get a principal with a trailing tab", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%09");
+        post("get a principal with a leading tab", "METHOD=getfriends&PRINCIPALID=%09" + AgentA);
+        post("get a principal with a space and a letter", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%20x");
+        post("get a 32 hex principal with a trailing space", "METHOD=getfriends&PRINCIPALID=11111111111141118111111111111111%20");
         // One key twice, and the `name[]` form. `ServerUtils.ParseQueryString`
         // keeps the first value of a plain repeat (its `!ContainsKey` branch) and
         // builds a `List<string>` for a `[]` name, whose `ToString` is the list's
