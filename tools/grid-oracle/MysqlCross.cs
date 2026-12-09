@@ -238,6 +238,24 @@ static class MysqlCross
                     bare = e.GetType().Name;
                 }
                 Check(bare == "InvalidCastException", "a NULL position throws on the pin");
+                // Written behind the provider's back with a ScopeID cell that
+                // is not a uuid. The column is char(36), so the connector
+                // parses the cell as a Guid and a malformed one throws
+                // (measured against MySqlConnector 2.6.2, the package the pin
+                // resolves): the whole lookup is refused, the way a NULL
+                // position is above. Ferroan's identifier reads the cell as a
+                // string and refuses it the same way; the Rust side asserts
+                // that after this phase.
+                string badScope = null;
+                try
+                {
+                    store.Get(Id(17), UUID.Zero);
+                }
+                catch (FormatException e)
+                {
+                    badScope = e.GetType().Name;
+                }
+                Check(badScope == "FormatException", "a malformed ScopeID throws on the pin");
                 // The caller's map still carried the nine reserved keys; the
                 // pinned Store removes them, so the row holds the other 33.
                 var reserved = store.Get(Id(14), UUID.Zero);

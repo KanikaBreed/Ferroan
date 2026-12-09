@@ -492,6 +492,28 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
         .await
         .unwrap();
 
+    // One more row written behind the provider's back, whose `ScopeID` cell
+    // is not a uuid. The column is `char(36)`, so MySqlConnector parses the
+    // cell as a Guid and a malformed one throws `FormatException: Could not
+    // parse CHAR(36) value as Guid` — measured against the 2.6.2 package the
+    // pin resolves — and the pin refuses the whole lookup; the read-rust
+    // plugin phase checks it. Ferroan reads the cell as a string and
+    // `identifier` parses it, so it refuses the same way, asserted below: a
+    // reader that defaulted a bad scope to the nil UUID the way the `uuid`
+    // cell does would answer this row and nowhere else in the cross-read.
+    // The flags bit stays off, so the online list is untouched, and the
+    // position sits outside every box the checks search.
+    let bad_scope = format!(
+        "insert into `{realm}` (`uuid`, `regionHandle`, `regionName`, `Token`, `ScopeID`, `locX`, `locY`, `flags`) \
+         values (?, 1, 'Bad Scope Region', 'token', ?, 20000, 20000, 0)"
+    );
+    sqlx::query(&bad_scope)
+        .bind(id(17).to_string())
+        .bind("not-a-scope")
+        .execute(pool)
+        .await
+        .unwrap();
+
     // A caller's map that still carries the nine reserved keys. The pinned
     // Store removes them before it builds either statement (293–301), so the
     // insert does not name `uuid` twice and fail.
@@ -534,6 +556,13 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             Err(RegionStoreError::Row)
         ),
         "a row with no position is not readable"
+    );
+    assert!(
+        matches!(
+            store.get_by_id(id(17), Uuid::nil()).await,
+            Err(RegionStoreError::Row)
+        ),
+        "a malformed ScopeID cell is not readable"
     );
 
     // The bad-uuid rows the plugin answered above: the garbage cell reads as
