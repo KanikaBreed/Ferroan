@@ -165,8 +165,14 @@ fn field_text(field: &Field) -> Result<String, SaveError> {
 mod tests {
     use super::*;
 
-    /// The `result` map a `getavatar` reply carries, with the six default
-    /// wearables Robust gives a new account, is read back as the record.
+    /// The `result` map a `getavatar` reply carries is read back as the
+    /// record. A constructed reply: the two wearable rows carry the pinned
+    /// `DEFAULT_BODY_ITEM`/`DEFAULT_SKIN_ITEM` pairs (`AvatarWearable.cs`
+    /// 78–85), and the `VisualParams` list is a short synthetic one — the
+    /// pinned default (`SetDefaultParams`) is the long array
+    /// `ferroan_types::DEFAULT_VISUAL_PARAMS` carries, which the
+    /// connector-capture test in `fixtures/avatar/connector.json` exercises
+    /// for real.
     #[test]
     fn a_getavatar_reply_reads_as_the_stored_record() {
         let reply: FieldMap = FieldMap::from([(
@@ -227,13 +233,16 @@ mod tests {
     const RESULTLESS: u128 = 103;
     const UNREADABLE: u128 = 104;
 
-    /// The stored row the stub reads back, in the wire form the pinned C#
-    /// writes: `AvatarServerPostHandler.GetAvatar` puts `avatar.ToKeyValuePairs()`
-    /// in a `result` element typed `List`, and `ServerUtils.BuildXmlData`
-    /// (441) encodes every element name with `XmlConvert.EncodeLocalName`, so
-    /// the space and colon of `Wearable 0:0` travel as `_x0020_` and `_x003a_`
-    /// — the escaping `parse_xml_response` decodes back. The long
-    /// `VisualParams` is the Robust default the record test above reads.
+    /// A constructed stored row the stub reads back for the failure-path
+    /// tests, in the wire form the pinned C# writes:
+    /// `AvatarServerPostHandler.GetAvatar` puts `avatar.ToKeyValuePairs()` in
+    /// a `result` element typed `List`, and `ServerUtils.BuildXmlData` (441)
+    /// encodes every element name with `XmlConvert.EncodeLocalName`, so the
+    /// space and colon of `Wearable 0:0` travel as `_x0020_` and `_x003a_` —
+    /// the escaping `parse_xml_response` decodes back. Its row content is
+    /// synthetic; the pinned-form test serves the capture's `stored_reply`
+    /// instead, and `fixtures/avatar/connector.json` is the reference for the
+    /// row's real shape.
     const STORED_XML: &str = concat!(
         "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">",
         "<AvatarType>1</AvatarType><Serial>0</Serial><AvatarHeight>1.9</AvatarHeight>",
@@ -253,17 +262,27 @@ mod tests {
     struct Stub {
         /// The `setavatar` forms received, decoded, in arrival order.
         posts: Vec<Vec<(String, String)>>,
+        /// The `getavatar` forms received, decoded, in arrival order.
+        reads: Vec<Vec<(String, String)>>,
         /// The agents whose `setavatar` reply is the failure form.
         refuse: Vec<String>,
         /// The agents whose `setavatar` reply carries no `result` field.
         resultless: Vec<String>,
         /// The agents whose `getavatar` reply carries no record.
         unreadable: Vec<String>,
+        /// The `getavatar` reply the pinned-form test serves instead of
+        /// `STORED_XML`: the capture's `stored_reply`.
+        stored_reply: Option<String>,
+        /// The `setavatar` reply it serves instead of the built-in forms: the
+        /// capture's `write_reply`.
+        write_reply: Option<String>,
     }
 
-    /// A stub avatar service on loopback. `getavatar` reads back `STORED_XML`,
-    /// except for an `unreadable` agent. `setavatar` is recorded and answered
-    /// with the pinned reply forms — `SUCCESS_XML`/`FAILURE_XML`, the
+    /// A stub avatar service on loopback. `getavatar` reads back
+    /// `STORED_XML` (or the `stored_reply` override the pinned-form test
+    /// supplies), except for an `unreadable` agent. `setavatar` is recorded —
+    /// with its form — and answered with the pinned reply forms,
+    /// `SUCCESS_XML`/`FAILURE_XML` (or the `write_reply` override), the
     /// `Util.DocToBytes` of `<result>Success</result>` / `<result>Failure</result>`
     /// that `AvatarServerPostHandler`'s `SuccessResult` (224) and
     /// `FailureResult` (246) build, and that the connector accepts at
@@ -294,11 +313,13 @@ mod tests {
                                 .unreadable
                                 .iter()
                                 .any(|agent| *agent == value("UserID"));
+                            state.reads.push(fields);
+                            let stored = state.stored_reply.clone();
                             drop(state);
                             if unreadable {
                                 NO_RESULT_XML.to_owned()
                             } else {
-                                STORED_XML.to_owned()
+                                stored.unwrap_or_else(|| STORED_XML.to_owned())
                             }
                         }
                         "setavatar" => {
@@ -306,13 +327,14 @@ mod tests {
                             state.posts.push(fields);
                             let refused = state.refuse.contains(&user);
                             let resultless = state.resultless.contains(&user);
+                            let write = state.write_reply.clone();
                             drop(state);
                             if refused {
                                 FAILURE_XML.to_owned()
                             } else if resultless {
                                 NO_RESULT_XML.to_owned()
                             } else {
-                                SUCCESS_XML.to_owned()
+                                write.unwrap_or_else(|| SUCCESS_XML.to_owned())
                             }
                         }
                         _ => NO_RESULT_XML.to_owned(),
@@ -360,65 +382,174 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    /// `save()` posts the `setavatar` form the connector posts
-    /// (`AvatarServicesConnector.cs` 142: VERSIONMIN, VERSIONMAX, METHOD,
-    /// UserID, then the row's key-value pairs): the re-read stored row is kept
-    /// — `Serial`, the two stored wearable rows and the defaults that fill the
-    /// empty slots — while the job's visual parameters and height replace the
-    /// stored ones. A `Success` reply is accepted.
-    #[tokio::test]
-    async fn a_save_posts_the_setavatar_form_and_takes_success() {
-        let (uri, stub, task) = spawn_stub(Stub::default()).await;
-        let agent = uuid::Uuid::from_u128(WRITTEN);
-        let job = AppearanceSave {
-            agent,
-            visual_params: vec![9, 8, 7],
-            height: 1.95,
-        };
-        save(&uri, &job).await.unwrap();
-        task.abort();
+    /// The `fixtures/avatar/connector.json` capture, with its pin: the
+    /// recorded forms, replies and rows the pinned connector ran against the
+    /// pinned Robust avatar service.
+    fn connector_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/avatar/connector.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        fixture
+    }
 
-        let posts = stub
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .posts
-            .clone();
-        assert_eq!(posts.len(), 1, "the read posts nothing; one write arrives");
-        let fields = &posts[0];
-        let value = |name: &str| {
-            fields
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.as_str())
-        };
-        assert_eq!(value("METHOD"), Some("setavatar"));
-        assert_eq!(value("VERSIONMIN"), Some("1"));
-        assert_eq!(value("VERSIONMAX"), Some("1"));
-        assert_eq!(value("UserID"), Some(agent.to_string().as_str()));
-        assert_eq!(value("AvatarType"), Some("1"));
-        assert_eq!(value("Serial"), Some("0"));
-        // The job replaced the stored height and parameters.
-        assert_eq!(value("AvatarHeight"), Some("1.95"));
-        assert_eq!(value("VisualParams"), Some("9,8,7"));
-        // The stored wearable rows survived the round trip, and the defaults
-        // filled the empty slots, exactly as the record read them.
-        assert_eq!(
-            value("Wearable 0:0"),
-            Some("66c41e39-38f9-f75a-024e-585989bfaba9:66c41e39-38f9-f75a-024e-585989bfab73")
-        );
-        assert_eq!(
-            value("Wearable 1:0"),
-            Some("77c41e39-38f9-f75a-024e-585989bfabc9:77c41e39-38f9-f75a-024e-585989bbabbb")
-        );
-        assert_eq!(
-            value("Wearable 2:0"),
-            Some("d342e6c1-b9d2-11dc-95ff-0800200c9a66:d342e6c0-b9d2-11dc-95ff-0800200c9a66")
-        );
-        assert_eq!(
-            value("Wearable 3:0"),
-            Some("cdc31054-eed8-4021-994f-4e0c6e861b50:4bb6fa4d-1cd2-498a-a84c-95c1a0e745a7")
-        );
-        assert_eq!(fields.len(), 12, "the form carries no other field");
+    /// A recorded form's `fields` as ordered (name, value) pairs.
+    fn pairs(value: &serde_json::Value) -> Vec<(String, String)> {
+        value
+            .as_array()
+            .expect("a recorded form's fields")
+            .iter()
+            .map(|pair| {
+                (
+                    pair[0].as_str().expect("a field name").to_owned(),
+                    pair[1].as_str().expect("a field value").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// `save()` posts the `setavatar` form the pinned connector posts
+    /// (`AvatarServicesConnector.cs` 142: VERSIONMIN, VERSIONMAX, METHOD,
+    /// UserID, then the row's key-value pairs), field for field, in the
+    /// connector's order and count, and takes its `Success` reply.
+    ///
+    /// The expectations are the reference's, not this run's: the stub serves
+    /// the capture's `stored_reply` and `write_reply`, and the worker's read
+    /// and write forms must equal the capture's `read_form` and `write_form`
+    /// exactly. The capture is recorded by `cargo xtask avatar
+    /// connector-generate`: the pinned `AvatarServicesConnector`, pointed at
+    /// a recording handler in front of the pinned Robust avatar service
+    /// (`AvatarServerPostHandler` + `AvatarService` + the SQLite plugin) at
+    /// Pin10 `7dbaf74dd6`, runs the deferred-save scenario end to end — seed
+    /// the row, read it back, apply the packet's visual parameters and size,
+    /// write it back, read it back — so the stored wearable rows, the default
+    /// slots C#'s `ToAvatarAppearance` fills, the field count and the reply
+    /// bytes are all the pinned C#'s own. A worker that wrote a form the
+    /// pinned service would reject, or one that dropped or added a field,
+    /// diverges from the capture and fails here. The two scenarios differ:
+    /// "partial" stores only the two default wearable rows, so the form must
+    /// carry the HAIR and EYES defaults C# fills into the empty slots;
+    /// "defaults" stores the whole default appearance, so every stored row
+    /// must survive and no slot be filled.
+    #[tokio::test]
+    async fn a_save_posts_the_pinned_setavatar_form_and_takes_success() {
+        let fixture = connector_fixture();
+        let scenarios = fixture["scenarios"].as_array().expect("the scenarios");
+        assert_eq!(scenarios.len(), 2, "two recorded scenarios");
+        for scenario in scenarios {
+            let name = scenario["name"].as_str().expect("a scenario name");
+            assert_eq!(
+                scenario["write_accepted"],
+                serde_json::json!(true),
+                "{name}: the pinned service did not accept its own captured form"
+            );
+            let agent = uuid::Uuid::parse_str(scenario["agent"].as_str().expect("the agent"))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let job = AppearanceSave {
+                agent,
+                visual_params: scenario["job"]["visual_params"]
+                    .as_array()
+                    .expect("the job's visual parameters")
+                    .iter()
+                    .map(|value| value.as_u64().expect("a parameter byte") as u8)
+                    .collect(),
+                height: scenario["job"]["height"]
+                    .as_f64()
+                    .expect("the job's height") as f32,
+            };
+            let stub = Stub {
+                stored_reply: Some(
+                    scenario["stored_reply"]
+                        .as_str()
+                        .expect("the captured stored reply")
+                        .to_owned(),
+                ),
+                write_reply: Some(
+                    scenario["write_reply"]
+                        .as_str()
+                        .expect("the captured write reply")
+                        .to_owned(),
+                ),
+                ..Default::default()
+            };
+            let (uri, stub, task) = spawn_stub(stub).await;
+            save(&uri, &job)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: the save failed: {error}"));
+            task.abort();
+
+            let state = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(state.reads.len(), 1, "{name}: one read arrives");
+            assert_eq!(state.posts.len(), 1, "{name}: one write arrives");
+            assert_eq!(
+                state.reads[0],
+                pairs(&scenario["read_form"]["fields"]),
+                "{name}: the getavatar form differs from the connector's"
+            );
+            let write = &scenario["write_form"];
+            assert_eq!(
+                write["method"].as_str(),
+                Some("setavatar"),
+                "{name}: the capture's write form is not a setavatar"
+            );
+            assert_eq!(
+                state.posts[0].len(),
+                write["count"].as_u64().expect("the count") as usize,
+                "{name}: the form count differs from the connector's"
+            );
+            assert_eq!(
+                state.posts[0],
+                pairs(&write["fields"]),
+                "{name}: the setavatar form differs from the connector's"
+            );
+            // The service stored the captured form: the row it reads back
+            // carries the job's height and parameters. Parsed, not searched,
+            // so a substring elsewhere in the reply cannot pass for it.
+            let after = ferroan_http::parse_xml_response(
+                &scenario["stored_after_reply"]
+                    .as_str()
+                    .expect("the captured stored-after reply"),
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let after = match after.get("result") {
+                Some(Field::Map(map)) => map,
+                other => panic!("{name}: the stored-after reply has no result map: {other:?}"),
+            };
+            let value = |name: &str| match after.get(name) {
+                Some(Field::Str(text)) => Some(text.as_str()),
+                _ => None,
+            };
+            assert_eq!(
+                value("AvatarHeight"),
+                Some(
+                    scenario["job"]["height"]
+                        .as_f64()
+                        .expect("the job's height")
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}: the stored row lost the job's height"
+            );
+            assert_eq!(
+                value("VisualParams").map(|text| text.to_owned()),
+                Some(
+                    scenario["job"]["visual_params"]
+                        .as_array()
+                        .expect("the job's visual parameters")
+                        .iter()
+                        .map(|value| value.as_u64().expect("a parameter byte").to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                "{name}: the stored row lost the job's parameters"
+            );
+        }
     }
 
     /// A refused write (the `Failure` form) and a write reply with no `result`
