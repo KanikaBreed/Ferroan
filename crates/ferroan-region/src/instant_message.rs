@@ -49,7 +49,7 @@ use base64::engine::general_purpose::STANDARD;
 use ferroan_diag::{Kind, refuse};
 use uuid::Uuid;
 
-use crate::control_plane::normalize_address;
+use ferroan_http::control_plane::normalize_address;
 
 /// Ferroan cap. The transfer module does not limit a message.
 pub const MESSAGE_BYTE_CAP: usize = 65_536;
