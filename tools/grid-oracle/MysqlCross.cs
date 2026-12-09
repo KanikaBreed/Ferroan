@@ -221,6 +221,19 @@ static class MysqlCross
                 Check(reserved != null && reserved.Data.Count == 33,
                     "the reserved keys never reached the row");
                 Check(reserved!.RegionName == "Reserved", "the row reads the name it was stored under");
+                // Rust wrote this one under a scope. Get adds `and ScopeID = ?scopeID`
+                // only when the scope it is asked for is not zero, so a zero scope
+                // reads no clause. The same uuid under another scope matches no row in
+                // the update (321–322), the insert collides with the primary key on
+                // `uuid`, and Store answers false.
+                var scopedRow = store.Get(Id(15), scope);
+                Check(scopedRow != null && scopedRow.RegionName == "Scoped Region",
+                    "Rust wrote a row under a scope");
+                Check(scopedRow != null && scopedRow.ScopeID == scope, "the row carries that scope");
+                Check(store.Get(Id(15), UUID.Zero) != null, "a zero scope reads no ScopeID clause");
+                Check(!store.Store(Row(Id(15), "Scoped Region", 8000, 5000, 256, 256, Id(16),
+                                          Fields("4398046542720", 0))),
+                    "a re-store under another scope answers false");
                 Check(store.Delete(Id(11)), "C# deletes the row Rust wrote");
                 break;
 

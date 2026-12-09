@@ -380,6 +380,62 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             .unwrap()
     );
 
+    // A row Rust writes under a scope, and the same uuid written again under
+    // another. The pinned update carries `and ScopeID = ?scopeID` when the
+    // caller's scope is not zero (`MySQLRegionData.cs` 321–322), so the second
+    // write matches nothing, falls through to an insert that collides with the
+    // primary key on `uuid`, and Store answers false. A scope of zero reads no
+    // clause at all, so it answers the row.
+    let scoped = id(15);
+    let other_scope = id(16);
+    assert!(
+        store
+            .store(row(
+                scoped,
+                "Scoped Region",
+                8000,
+                5000,
+                256,
+                256,
+                scope,
+                fields("0")
+            ))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .store(row(
+                scoped,
+                "Scoped Region",
+                8000,
+                5000,
+                256,
+                256,
+                other_scope,
+                fields("0")
+            ))
+            .await
+            .unwrap(),
+        "a re-store under another scope answers false"
+    );
+    assert!(store.get_by_id(scoped, scope).await.unwrap().is_some());
+    assert!(
+        store
+            .get_by_id(scoped, Uuid::nil())
+            .await
+            .unwrap()
+            .is_some(),
+        "a zero scope reads no ScopeID clause"
+    );
+    assert!(
+        store
+            .get_by_id(scoped, other_scope)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     // A row written behind the provider's back, with no position at all. Both
     // sides refuse it next: the pinned reader converts locX with
     // Convert.ToInt32 and DBNull throws.
