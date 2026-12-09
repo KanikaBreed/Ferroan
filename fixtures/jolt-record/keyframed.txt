@@ -3,10 +3,10 @@ channel harness
 scenario keyframed
 baseline det-886e0886-linux-x64
 source_scene JoltScene.cs 3107-3119
-source_step JoltPrim.Kinematic.cs 397-423
+source_step JoltPrim.Kinematic.cs 360-434
 source_set JoltPrim.cs 1046-1082
-source_series JoltPrim.Kinematic.cs 191-257
-source_clock JoltScene.cs 240-272
+source_series JoltPrim.Kinematic.cs 191-258
+source_clock JoltScene.cs 260-273
 carriers 0
 rate_hz 11
 physics_rate_hz 45

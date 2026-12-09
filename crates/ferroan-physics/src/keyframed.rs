@@ -5,7 +5,7 @@
 //! plain position sets moves a fixed support as a kinematic body over the time
 //! the heartbeat's steps cover, and a heartbeat that takes no step leaves the
 //! waiting pose alone (`JoltScene.cs` 3107–3119, `JoltPrim.Kinematic.cs`
-//! 397–423).
+//! 360–434).
 //!
 //! The comparison keeps every value the recording returns that this crate
 //! exposes: the body's pose and velocity, its handle, the actor position, the

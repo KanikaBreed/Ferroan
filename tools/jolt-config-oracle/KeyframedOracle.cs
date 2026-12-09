@@ -5,18 +5,18 @@
 //
 // JoltScene.SimulateSubsteps (3107-3119) takes n = _substeps.Advance(timeStep) steps, returns 1f
 // before StepKinematics when n is 0, and otherwise calls StepKinematics(n * dt): the time the steps
-// of this heartbeat cover. JoltPrim.StepKinematic (397-423) spends that time. A move further than
+// of this heartbeat cover. JoltPrim.StepKinematic (360-434) spends that time. A move further than
 // max(KinematicJumpDistance, KinematicJumpSpeed * seconds) puts the body at the pose with no
 // velocity. A series of plain sets whose mean gap is over KinematicTrackGapBeats heartbeats glides
-// to each pose over the gap (StepMoveSegment, 288-298). One that comes about every heartbeat is
-// followed at the mean of the last KinematicSpeedWindow speeds and kept within KinematicFollowBand
-// of the pose (StepTracked, 316-332). A heartbeat with no new pose coasts once at the speed it had
-// (CoastTracked, 335-350) and then stops at the last pose.
+// to each pose over the gap (StepMoveSegment, 289-299). One that comes about every heartbeat is
+// followed at the mean of the last KinematicSpeedWindow speeds (MeanSpeed, 308-314) and kept within
+// KinematicFollowBand of the pose (StepTracked, 319-332). A heartbeat with no new pose coasts once
+// at the speed it had (CoastTracked, 336-348) and then stops at the last pose.
 //
 // The repeated position set shares that mechanism. The second set of a series makes the body
-// kinematic at the pose it had and leaves the set as a target (JoltPrim.Kinematic.cs 191-257,
+// kinematic at the pose it had and leaves the set as a target (JoltPrim.Kinematic.cs 191-258,
 // JoltPrim.cs 1046-1082); every set after it is only a pose, and the scene clock that judges the
-// gaps advances by the covered time of each heartbeat that steps (JoltScene.cs 240-272). Nothing
+// gaps advances by the covered time of each heartbeat that steps (JoltScene.cs 260-273). Nothing
 // rests on the platform here: support and riders are P3.75.
 //
 // Four runs are recorded, each read twice: plain sets 0.2 s apart, which glide to each pose over
@@ -75,10 +75,10 @@ static partial class RecordOracle
         text.Append("scenario keyframed\n");
         text.Append("baseline ").Append(Baseline).Append('\n');
         text.Append("source_scene JoltScene.cs 3107-3119\n");
-        text.Append("source_step JoltPrim.Kinematic.cs 397-423\n");
+        text.Append("source_step JoltPrim.Kinematic.cs 360-434\n");
         text.Append("source_set JoltPrim.cs 1046-1082\n");
-        text.Append("source_series JoltPrim.Kinematic.cs 191-257\n");
-        text.Append("source_clock JoltScene.cs 240-272\n");
+        text.Append("source_series JoltPrim.Kinematic.cs 191-258\n");
+        text.Append("source_clock JoltScene.cs 260-273\n");
         text.Append("carriers 0\n");
         text.Append("rate_hz 11\n");
         text.Append("physics_rate_hz 45\n");

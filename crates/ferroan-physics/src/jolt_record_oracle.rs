@@ -273,10 +273,10 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&keyframed, "step_seconds "), "3CB60B61");
     assert_eq!(value(&keyframed, "collision_steps "), "2");
     assert!(keyframed.contains("source_scene JoltScene.cs 3107-3119\n"));
-    assert!(keyframed.contains("source_step JoltPrim.Kinematic.cs 397-423\n"));
+    assert!(keyframed.contains("source_step JoltPrim.Kinematic.cs 360-434\n"));
     assert!(keyframed.contains("source_set JoltPrim.cs 1046-1082\n"));
-    assert!(keyframed.contains("source_series JoltPrim.Kinematic.cs 191-257\n"));
-    assert!(keyframed.contains("source_clock JoltScene.cs 240-272\n"));
+    assert!(keyframed.contains("source_series JoltPrim.Kinematic.cs 191-258\n"));
+    assert!(keyframed.contains("source_clock JoltScene.cs 260-273\n"));
     // The mechanism's constants, as Pin9 declares them.
     for (name, bits) in [
         ("jump_distance ", "40800000"),

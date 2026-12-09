@@ -32,7 +32,7 @@
 
 use super::{BodyLayer, Live, ResizeReply, StepOwner};
 
-// The constants of the repeated-set mechanism, `JoltPrim.Kinematic.cs` 44–60 and
+// The constants of the repeated-set mechanism, `JoltPrim.Kinematic.cs` 52–71 and
 // 214–217. `fixtures/jolt-record/keyframed.txt` reads every one of them back.
 // `KinematicSetSlack` is not here: it widens the jump limit only while keyframed
 // motion moves the prim, and Ferroan has no producer of that hint.
@@ -47,7 +47,7 @@ const QUIET_SECONDS: f64 = 0.5;
 const FIRST_SET_SPEED: f32 = 3.0;
 
 /// One moving support: the pose its prim last took, and the state
-/// `StepKinematic` (`JoltPrim.Kinematic.cs` 397–423) keeps between heartbeats.
+/// `StepKinematic` (`JoltPrim.Kinematic.cs` 360–434) keeps between heartbeats.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SupportMove {
     /// The pose the prim last took (`_kinTarget`).
@@ -74,7 +74,7 @@ pub(super) struct SupportMove {
 }
 
 /// The glide from one pose to the next, over the time the sets are apart
-/// (`JoltPrim.Kinematic.cs` 282–301).
+/// (`StepMoveSegment`, `JoltPrim.Kinematic.cs` 289–299).
 #[derive(Clone, Copy, Debug)]
 struct Segment {
     from: [f32; 3],
@@ -89,7 +89,7 @@ struct Segment {
 impl SupportMove {
     /// A body that a series of plain sets just made kinematic, left at the pose
     /// it was created at and waiting for the first covered time (`NoteMoveSet`
-    /// 236–257 with `SyncKinematicBody` 147–168).
+    /// 230–258 with `SyncKinematicBody` 147–169).
     fn waiting(target: [f32; 3], rotation: [f32; 4], gap: f32) -> Self {
         Self {
             target,
@@ -174,14 +174,14 @@ fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-/// `ForgetSpeeds` (303–307).
+/// `ForgetSpeeds` (301–306).
 fn forget_speeds(support: &mut SupportMove) {
     support.speed_count = 0;
     support.speed_next = 0;
     support.coasted = 0;
 }
 
-/// `MeanSpeed` (309–314): the mean of the speeds the last heartbeats asked for.
+/// `MeanSpeed` (308–314): the mean of the speeds the last heartbeats asked for.
 fn mean_speed(support: &SupportMove) -> [f32; 3] {
     let sum = support.speeds[..support.speed_count]
         .iter()
@@ -189,7 +189,7 @@ fn mean_speed(support: &SupportMove) -> [f32; 3] {
     divide(sum, support.speed_count.max(1) as f32)
 }
 
-/// `StepMoveSegment` (291–301).
+/// `StepMoveSegment` (289–299).
 fn move_segment(
     support: &mut SupportMove,
     id: u32,
@@ -213,7 +213,7 @@ fn move_segment(
     }
 }
 
-/// `StepTracked` (313–331): move towards the last pose at the mean of the speeds
+/// `StepTracked` (319–332): move towards the last pose at the mean of the speeds
 /// the last heartbeats asked for, kept within [`FOLLOW_BAND`] of it.
 fn track(
     from: [f32; 3],
@@ -239,7 +239,7 @@ fn track(
     support.moving = true;
 }
 
-/// `CoastTracked` (336–349): no new pose this heartbeat, but the body was
+/// `CoastTracked` (336–348): no new pose this heartbeat, but the body was
 /// following a motion a heartbeat ago. `false` leaves the body to the caller.
 fn coast(
     from: [f32; 3],
@@ -350,7 +350,7 @@ impl StepOwner {
         true
     }
 
-    /// `NoteKinematicPose` (170–189): keep the running mean of the time between
+    /// `NoteKinematicPose` (172–189): keep the running mean of the time between
     /// the sets of a series, then store the pose.
     fn note_kinematic_pose(&mut self, index: usize, position: [f32; 3], rotation: [f32; 4]) {
         let now = self.kinematic_clock;
@@ -380,7 +380,7 @@ impl StepOwner {
         }
     }
 
-    /// `NoteMoveSet` (236–257): a plain set that begins a series. Returns the
+    /// `NoteMoveSet` (230–258): a plain set that begins a series. Returns the
     /// gap the body glides over, or `None` when the set leaves the body fixed.
     ///
     /// The clock is stamped before the jump check, so a set that is not a motion
@@ -454,8 +454,8 @@ impl StepOwner {
         }
     }
 
-    /// `JoltScene.StepKinematics` (260–272) with `JoltPrim.StepKinematic`
-    /// (397–423), over the time one heartbeat's steps cover. The clock takes that
+    /// `JoltScene.StepKinematics` (260–273) with `JoltPrim.StepKinematic`
+    /// (360–434), over the time one heartbeat's steps cover. The clock takes that
     /// time and the heartbeat becomes it, so a burst of steps is judged in whole
     /// heartbeats; a heartbeat that covers nothing leaves every pose waiting.
     pub(crate) fn step_supports(&mut self, seconds: f32) {
@@ -561,7 +561,7 @@ impl StepOwner {
         true
     }
 
-    /// `EndMove` (352–356) with `SyncKinematicBody` (147–168): the fixed body is
+    /// `EndMove` (352–356) with `SyncKinematicBody` (147–169): the fixed body is
     /// created where the object is, not where the body trailed it to.
     fn end_move(&mut self, index: usize, body: Live, target: [f32; 3]) {
         let at = Live {

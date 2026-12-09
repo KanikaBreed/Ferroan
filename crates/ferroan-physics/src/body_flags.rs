@@ -272,7 +272,7 @@ struct Live {
     support: Option<SupportMove>,
     /// `JoltPrim._moveLastClock`: the simulated time of this prim's last set,
     /// and `NEG_INFINITY` before one. A series of plain sets is judged in whole
-    /// heartbeats against it (`JoltPrim.Kinematic.cs` 236–257).
+    /// heartbeats against it (`JoltPrim.Kinematic.cs` 230–258).
     move_clock: f64,
     flags: FlagBody,
     half: [f32; 3],
