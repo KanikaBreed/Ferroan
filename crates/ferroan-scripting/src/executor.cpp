@@ -1556,14 +1556,23 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // `llGetMemoryLimit` returns), because an answer the script's own memory
 // budget could not hold is not one to keep.
 //
-// What the queue retains in total is bounded on the same number, because the
-// per-piece cap does not bound the aggregate: 64 queued events with two pieces
-// each are 16 MiB for one session and about 1 GiB across the held sessions.
-// `lane_event_bytes` carries that total, and an event that would carry it above
-// FERROAN_EXECUTOR_LANE_EVENT_BYTES is dropped — the answer itself still
-// lands, as the pin drops an incoming ordinary event when its queue is full —
-// with `event_bytes_dropped` set to 1 and `event_bytes_seen` carrying the total
-// that event would have made, for the scheduler's report.
+// What the queue retains in total is bounded on a number of its own, because
+// the per-piece cap does not bound the aggregate: 64 queued events with two
+// pieces each are 16 MiB for one session and about 1 GiB across the held
+// sessions. That number is the pin's own worst case for its queue, not one
+// script's memory budget — the pin bounds the queue by count alone
+// (MAX_EVENT_QUEUE_SIZE 64, RuntimeState.cs 23, 477-484) and the longest text
+// its dataserver calls post is 4,097 bytes ("1," on a MAX_EXPERIENCE_VALUE_BYTES
+// 4,095 value, LSLSystemAPI.cs 20571, 20596) or MAX_KEYS_REPLY_CHARS 4,096
+// (:20651) against a 36-character query key (:19545), so 64 queued events are
+// 264,512 bytes there. FERROAN_EXECUTOR_LANE_EVENT_BYTES is 1 MiB, four times
+// that: sizing the aggregate on one script's 131,072 instead drops the 32nd of
+// those events, which the pin delivers. `lane_event_bytes` carries the total,
+// and an event that would carry it above FERROAN_EXECUTOR_LANE_EVENT_BYTES is
+// dropped — the answer itself still lands, as the pin drops an incoming
+// ordinary event when its queue is full — with `event_bytes_dropped` set to 1
+// and `event_bytes_seen` carrying the total that event would have made, for the
+// scheduler's report.
 //
 // `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY;
 // `has_event` with `event_key`/`event_data` is the dataserver event the
@@ -1660,10 +1669,10 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
         } else if (aggregate > FERROAN_EXECUTOR_LANE_EVENT_BYTES) {
             // The per-piece cap left the aggregate open: 64 events with two
             // pieces each are 16 MiB for one session. The bound on what the
-            // queue retains together is the same number, and this event is the
-            // one that would carry it over. Drop it as the pin drops an
-            // incoming event when its queue is full — the answer lands — and
-            // carry the total it would have made for the report.
+            // queue retains together is the pin's own worst case for it, and
+            // this event is the one that would carry it over. Drop it as the
+            // pin drops an incoming event when its queue is full — the answer
+            // lands — and carry the total it would have made for the report.
             *event_bytes_dropped = 1;
         } else {
             record.lane_events.push_back(LaneEventData{

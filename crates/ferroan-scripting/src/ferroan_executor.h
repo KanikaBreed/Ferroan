@@ -55,14 +55,20 @@ extern "C" {
  * FERROAN_EXECUTOR_LANE_ANSWER_BYTES bounds one piece, and the queue holds
  * FERROAN_EXECUTOR_LANE_EVENTS of them, each with two pieces, so one session's
  * queue alone can retain 16 MiB and the 64 held sessions about 1 GiB between
- * them. This is the bound on what the queue holds together, and it is the same
- * number for the same reason: the pin's budget for one script, because a queue
- * of retained events the script's own memory could not hold is not one to
- * keep. An event that would carry the total above it is dropped and counted
+ * them. This is the bound on what the queue holds together, and its number is
+ * the pin's own worst case for that queue, not one script's memory budget: the
+ * pin bounds the queue by count alone (MAX_EVENT_QUEUE_SIZE 64,
+ * RuntimeState.cs 23, 477-484), and the longest text its dataserver calls post
+ * is 4,097 bytes — "1," on a MAX_EXPERIENCE_VALUE_BYTES 4,095 value,
+ * LSLSystemAPI.cs 20571, 20596 — or MAX_KEYS_REPLY_CHARS 4,096 (:20651)
+ * against a 36-character query key (:19545), so 64 queued events are 264,512
+ * bytes there. The 131,072 one script's memory holds is below that: it drops
+ * the 32nd of those events, which the pin delivers, and every later one.
+ * An event that would carry the total above it is dropped and counted
  * for the scheduler's report (the pin drops an incoming ordinary event when
  * its queue is full), and none of it is copied. The total goes back down as
  * events dispatch. */
-#define FERROAN_EXECUTOR_LANE_EVENT_BYTES 131072
+#define FERROAN_EXECUTOR_LANE_EVENT_BYTES 1048576
 
 typedef struct FerroanExecutor FerroanExecutor;
 

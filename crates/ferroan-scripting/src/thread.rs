@@ -3254,46 +3254,36 @@ mod tests {
     /// per-piece cap does not bound what the queue holds together: 64 queued
     /// events with two pieces each at [`executor::LANE_ANSWER_BYTES`] are
     /// 16 MiB for one session and about 1 GiB across the [`REGION_HELD`] held
-    /// sessions, which is the opposite of that cap's own basis. So the shim
-    /// keeps a running total of every queued event's key and data lengths and
-    /// drops the event that would carry it above [`executor::LANE_EVENT_BYTES`],
-    /// reporting on `script.lane-event-bytes` with the total that event would
-    /// have made.
+    /// sessions. So the shim keeps a running total of every queued event's key
+    /// and data lengths and drops the event that would carry it above
+    /// [`executor::LANE_EVENT_BYTES`], reporting on `script.lane-event-bytes`
+    /// with the total that event would have made.
     ///
-    /// Each event here is a 16-byte key and 65536 bytes of data, 65552
-    /// together, so the first fits the 131072 total and the second would carry
-    /// it to 131104 — 32 bytes over — and is dropped, and the third would make
-    /// the same total again and is dropped with it. The count cap of 64 is
-    /// nowhere near, so what bites is the byte bound and not the count bound.
-    /// The mutation that drops the aggregate check delivers all three events
-    /// and fails on the third say; the one that never adds to the total
-    /// delivers them all too.
+    /// The bound is the pin's own worst case for its 64-event queue and not one
+    /// script's memory, so the sizes here straddle it. Each event is a 16-byte
+    /// key and 65,536 bytes of data, 65,552 together: 15 of them are 983,280
+    /// and inside the 1,048,576 total, the 16th would carry it to 1,048,832 —
+    /// 256 bytes over — and is dropped, and the 17th would make the same total
+    /// again and is dropped with it. The count cap of 64 is nowhere near, so
+    /// what bites is the byte bound and not the count bound. The mutation that
+    /// drops the aggregate check delivers all seventeen events and fails on the
+    /// sixteenth say; the one that never adds to the total delivers them all
+    /// too.
     #[test]
     fn the_lane_event_byte_cap_drops_the_event_that_crosses_it() {
         use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
-        use std::sync::atomic::Ordering;
-        // The three recorded keys' raw 16 bytes: a270, b270 and c270.
-        let keys: [Vec<u8>; 3] = [
-            vec![
-                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0xa2, 0x70,
-            ],
-            vec![
-                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0xb2, 0x70,
-            ],
-            vec![
-                0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0xc2, 0x70,
-            ],
+        // The query key's raw 16 bytes, as the pin's dataserver query id is
+        // posted beside the answer (`LSLSystemAPI.cs` 19545).
+        let key: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
         ];
-        // 65536 bytes, the same size `iwMakeNotecard` answers with at the pin,
-        // so one event is inside the per-piece cap and two are not inside the
-        // aggregate one.
+        // 65,536 bytes of data. The engine holds that much — a piece at the
+        // whole 131,072 budget faults the session with `not enough memory`, as
+        // the per-piece cap's own boundary test records — so one event is 65,552
+        // and 15 of them are inside the total while the 16th is not.
         let data = vec![b'x'; 65_536];
         let mut thread = ScriptThread::start().unwrap();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let body_calls = Arc::clone(&calls);
         thread
             .lane_register(
                 "llReadKeyValue",
@@ -3301,15 +3291,11 @@ mod tests {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
                     body: Arc::new(move |_args| {
-                        // The calls park one at a time, so the counter is the
-                        // call's own index, and each answer carries that call's
-                        // key as both its value and its event's query key.
-                        let index = body_calls.fetch_add(1, Ordering::SeqCst);
                         Ok(LaneOutcome {
-                            value: LaneAnswer::Key(keys[index].clone()),
+                            value: LaneAnswer::Void,
                             delay_ms: 0,
                             event: Some(LaneEvent {
-                                key: keys[index].clone(),
+                                key: key.clone(),
                                 data: data.clone(),
                             }),
                         })
@@ -3317,20 +3303,21 @@ mod tests {
                 },
             )
             .unwrap();
-        let source = b"key gA = NULL_KEY;\
-            key gB = NULL_KEY;\
-            key gC = NULL_KEY;\
+        // The handler says a counter and not the answer, so the says stay
+        // inside the drive's 65,536 message-byte outbox (`script.start-says`)
+        // while still naming every event that dispatched, in order.
+        let source = b"integer gSeen;\
             default {\
             state_entry() {\
-                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
-                gB = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
-                gC = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000c270\");\
+                integer i;\
+                for (i = 0; i < 17; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
                 llSay(0, \"done\");\
             }\
             dataserver(key query_id, string data) {\
-                if (query_id == gA) llSay(0, \"ds first\");\
-                if (query_id == gB) llSay(0, \"ds second\");\
-                if (query_id == gC) llSay(0, \"ds third\");\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
             }\
         }";
         let (sink, notes) = channel_sink();
@@ -3347,14 +3334,17 @@ mod tests {
         // The published cap, not the constant under test, as the count cap's
         // probe does: only the literal catches the Rust constant and the C++
         // macro being moved together.
-        assert_eq!(executor::LANE_EVENT_BYTES, 131_072);
-        let says = collect_says(&notes, 2);
+        assert_eq!(executor::LANE_EVENT_BYTES, 1_048_576);
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=15 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
         assert_eq!(
-            says,
-            vec![say(0, b"done"), say(0, b"ds first")],
-            "only the event inside the retained-byte total may dispatch"
+            says, expected,
+            "only the events inside the retained-byte total may dispatch"
         );
-        // The second and third events were dropped at their answers, never
+        // The 16th and 17th events were dropped at their answers, never
         // dispatched. The answers themselves landed, as the pin's full queue
         // leaves the call answered.
         assert_quiet(&notes);
@@ -3363,14 +3353,117 @@ mod tests {
             "the dropped event must report on script.lane-event-bytes"
         );
         // The readout carries the aggregate that crossed the bound and not the
-        // bound: 65552 bytes retained plus the 65552 the dropped event would
+        // bound: 983280 bytes retained plus the 65552 the dropped event would
         // have added. A readout of `configured + 1`, as the count cap's is,
         // would say nowhere near the limit.
         assert_eq!(
             limit_observed("script.lane-event-bytes"),
-            131_104,
+            1_048_832,
             "the readout must carry the retained total the event would have made"
         );
+        thread.stop().unwrap();
+    }
+
+    /// Every dataserver answer the pin delivers from one script's own key-value
+    /// calls dispatches, at the pin's own maximum answer size (P4.21). The pin
+    /// bounds its event queue by count alone — `MAX_EVENT_QUEUE_SIZE` 64,
+    /// `Source/InWorldz.Phlox/VM/RuntimeState.cs` 23, 477-484 — and sizes a
+    /// script's whole saved state for that queue beside its memory budget
+    /// (`MaxCarriedStateBytes` `(MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`,
+    /// `Source/Phlox.ScriptEngine/PhloxEngine.cs` 1648-1653), so a total of one
+    /// script's 131,072 bytes is below what the pin's queue holds and drops
+    /// answers the pin delivers.
+    ///
+    /// The script makes [`executor::LANE_EVENTS`] calls, each answered with the
+    /// pin's own key-value answer shape: `"1,"` on a value at the
+    /// `MAX_EXPERIENCE_VALUE_BYTES` 4,095 maximum (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
+    /// 20571, 20596), so 4,097 bytes beside the 16-byte query key and 263,232
+    /// for the whole queue. The handler says a counter and not the answer,
+    /// because the drive's outbox stops at 65,536 message bytes
+    /// (`script.start-says`) and 64 says of a 4,100-byte answer would truncate
+    /// it and lose the very events this counts.
+    ///
+    /// 64 says arriving is the proof that nothing was dropped, because a dropped
+    /// event never dispatches and so never says; the drop counter is not
+    /// asserted here, being process-global and shared with the boundary test
+    /// above, which reports on the same id. The sizes are proved by mutation,
+    /// not by the test: putting the old 131,072 total back fails this at the
+    /// 32nd event — 31 answer 127,503 bytes and the 32nd would make 131,616 —
+    /// and an answer smaller than the pin's maximum would not. Order is the
+    /// queue's own FIFO, and `the_lane_event_cap_drops_the_sixty_fifth_event`
+    /// proves it with answers whose data names them.
+    #[test]
+    fn the_lane_event_byte_cap_keeps_every_answer_the_pin_delivers() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        // The query key's raw 16 bytes.
+        let key: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The pin's answer: "1," on the stored value
+                        // (`LSLSystemAPI.cs` 20596), the value at the 4,095-byte
+                        // maximum the store allows (:20571).
+                        let mut data = Vec::with_capacity(2 + 4_095);
+                        data.extend_from_slice(b"1,");
+                        data.extend(std::iter::repeat(b'x').take(4_095));
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: key.clone(),
+                                data,
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"integer gSeen;\
+            default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 64; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(113),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        // The published cap, not the constant under test, as the other two
+        // byte-bound tests do: only the literal catches the Rust constant and
+        // the C++ macro being moved together.
+        assert_eq!(executor::LANE_EVENT_BYTES, 1_048_576);
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=64 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "every one of the pin's 64 answers must dispatch, in answer order"
+        );
+        assert_quiet(&notes);
         thread.stop().unwrap();
     }
 
@@ -3380,15 +3473,17 @@ mod tests {
     /// keep every later event dropped for the rest of its life, which is not
     /// the pin's queue and not a bound anyone would publish.
     ///
-    /// The script fills the total with one 65552-byte event, and its
-    /// dataserver handler makes a second lane call whose answer posts another
-    /// 65552-byte event. That second one fits only because the first was given
-    /// back when it dispatched: with the total still standing it would make
-    /// 131104 and be dropped, and the third say never arrives.
+    /// The script fills the total to just under the bound with 15 events of
+    /// 65,552 bytes (983,280 of the 1,048,576), and the first one's dataserver
+    /// handler makes a sixteenth lane call whose answer posts another 65,552-byte
+    /// event while the other 14 are still queued. That sixteenth fits only
+    /// because the first was given back when its handler parked on the call: the
+    /// 14 still queued are 917,728 and the new event makes 983,280, inside the
+    /// bound, while with the first event's bytes still standing the total would
+    /// be 1,048,832 and the event dropped, so the seventeenth say never arrives.
     #[test]
     fn a_dispatched_lane_event_gives_its_bytes_back() {
         use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
-        use std::sync::atomic::Ordering;
         // The two keys' raw 16 bytes: a270 and b270.
         let key_a: Vec<u8> = vec![
             0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -3409,13 +3504,17 @@ mod tests {
                     kind: LaneKind::Service,
                     failure: LaneAnswer::Void,
                     body: Arc::new(move |_args| {
-                        let (value, key) = if body_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                            (LaneAnswer::Key(key_a.clone()), key_a.clone())
-                        } else {
-                            (LaneAnswer::Key(key_b.clone()), key_b.clone())
-                        };
+                        // The calls park one at a time, so the counter is the
+                        // call's own index: the 15 the start makes are 0..14 and
+                        // the handler's own call is 15.
+                        let key =
+                            if body_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 15 {
+                                key_a.clone()
+                            } else {
+                                key_b.clone()
+                            };
                         Ok(LaneOutcome {
-                            value,
+                            value: LaneAnswer::Void,
                             delay_ms: 0,
                             event: Some(LaneEvent {
                                 key,
@@ -3426,20 +3525,19 @@ mod tests {
                 },
             )
             .unwrap();
-        let source = b"key gA = NULL_KEY;\
-            integer gSeen;\
+        let source = b"integer gSeen;\
             default {\
             state_entry() {\
-                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                integer i;\
+                for (i = 0; i < 15; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
                 llSay(0, \"done\");\
             }\
             dataserver(key query_id, string data) {\
-                if (query_id == gA) {\
-                    llSay(0, \"ds first\");\
-                    if (gSeen == 0) { gSeen = 1; llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\"); }\
-                } else {\
-                    llSay(0, \"ds second\");\
-                }\
+                gSeen++;\
+                llSay(0, \"ds \" + (string)gSeen);\
+                if (gSeen == 1) { llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\"); }\
             }\
         }";
         let (sink, notes) = channel_sink();
@@ -3452,10 +3550,13 @@ mod tests {
                 sink,
             )
             .unwrap();
-        let says = collect_says(&notes, 3);
+        let mut expected = vec![say(0, b"done")];
+        for index in 1..=16 {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
         assert_eq!(
-            says,
-            vec![say(0, b"done"), say(0, b"ds first"), say(0, b"ds second"),],
+            says, expected,
             "the event posted after the first dispatched must fit the freed bytes"
         );
         assert_quiet(&notes);
@@ -3532,18 +3633,24 @@ mod tests {
     /// of the next callers, and a region start behind them was refused on
     /// `script.command-queue` with no bound reached.
     ///
-    /// The arithmetic the test turns on is [`REGION_HELD`]: a script parks in
-    /// one call at a time, so 64 held sessions are 64 outstanding calls and one
-    /// sweep answers all of them — one short of the [`JOB_SLOTS`] places the
-    /// channel holds, which leaves the second caller no place at all.
+    /// The arithmetic the test turns on is [`REGION_HELD`] against the places
+    /// the channel holds: a script parks in one call at a time, so 64 held
+    /// sessions are 64 outstanding calls and one sweep answers all of them. The
+    /// channel is [`JOB_SLOTS`] places plus its one wake slot, 66, and an
+    /// uncoalesced sweep queues one wake per answered call — 64 of them — so 64
+    /// wakes plus the three reserved commands below are 67 and the last command
+    /// is refused. That is the state this test must not be able to pass in, and
+    /// it is why there are three senders and not two: with two, 64 wakes plus 2
+    /// commands fill the 66 places exactly and the test stays green with the
+    /// coalescing and the sweep's rouse both reverted.
     ///
     /// It drives the real path. 64 sessions park in a service call whose body
     /// holds it, the injected clock passes the deadline, and one lane step
     /// answers every one of them. Each resumed script says one message and the
     /// sink is a one-place channel the test does not read yet, so the script
     /// thread stops inside the drive with the wakes still queued — the state the
-    /// second caller meets. Two reserved commands then go in at once and both
-    /// must be accepted.
+    /// first caller meets. Three reserved commands then go in at once and all
+    /// three must be accepted.
     #[test]
     fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
         use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
@@ -3632,13 +3739,14 @@ mod tests {
         );
         assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
 
-        // Two reserved commands go in while the script thread is stopped inside
+        // Three reserved commands go in while the script thread is stopped inside
         // the drive. The wait is not a race window: the thread cannot leave the
-        // blocked note send until the test receives, so both senders reach
-        // `try_send` against the wakes the sweep queued.
+        // blocked note send until the test receives, so all three senders reach
+        // `try_send` against the wakes the sweep queued, and three is one more
+        // than the channel has room for beside 64 uncoalesced wakes.
         let accepted = std::thread::scope(|scope| {
             let mut senders = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..3 {
                 senders.push(scope.spawn(|| thread.lane_stats().is_ok()));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -3651,7 +3759,7 @@ mod tests {
         });
         assert_eq!(
             accepted,
-            vec![true, true],
+            vec![true, true, true],
             "a reserved command was refused behind the sweep's wakes"
         );
         released.store(true, Ordering::SeqCst);

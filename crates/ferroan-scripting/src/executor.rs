@@ -123,11 +123,27 @@ pub const LANE_ANSWER_BYTES: u64 = 131_072;
 /// [`LANE_EVENTS`] of them with two pieces each, so the per-piece cap alone
 /// leaves one session retaining 16 MiB of queued events and the
 /// [`REGION_HELD`](crate::REGION_HELD) held sessions about 1 GiB between them.
-/// That contradicts the per-piece cap's own basis, which is the pin's budget
-/// for one script: a queue of retained events the script's memory could not
-/// hold is not one to keep either. So the aggregate carries the same number,
-/// and [`lane_answer`] reports on `script.lane-event-bytes` when an event
-/// would carry the queue past it.
+/// The aggregate therefore carries a number of its own, and [`lane_answer`]
+/// reports on `script.lane-event-bytes` when an event would carry the queue
+/// past it.
+///
+/// That number is the pin's own worst case for its queue, not one script's
+/// memory budget. The pin bounds the queue by count alone —
+/// `MAX_EVENT_QUEUE_SIZE` 64, `Source/InWorldz.Phlox/VM/RuntimeState.cs` 23,
+/// 477-484 — and sizes it for a script's whole budget beside it
+/// (`MaxCarriedStateBytes` `(MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`,
+/// `Source/Phlox.ScriptEngine/PhloxEngine.cs` 1648-1653), so a queue the
+/// script's 131,072-byte memory could not hold is one the pin keeps. The
+/// longest answer text the pin's own dataserver calls post is 4,097 bytes,
+/// `"1,"` on a `MAX_EXPERIENCE_VALUE_BYTES` 4,095 value
+/// (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 20571, 20596), or
+/// `MAX_KEYS_REPLY_CHARS` 4,096 (`:20651`), against a 36-character query key
+/// (`:19545`): [`LANE_EVENTS`] queued events are 264,512 bytes at that worst
+/// case, and 263,232 of the key-value answers alone. One script's 131,072 is
+/// below both, so it drops the 32nd event of that queue and every later one
+/// the pin delivers. 1 MiB is the pin's worst case rounded up to a power of
+/// two with room for a piece at the per-piece cap: four times what the pin's
+/// own queue can hold, and a sixteenth of what the per-piece cap alone allows.
 ///
 /// The action is a drop, not the per-piece cap's refusal: the pin drops an
 /// incoming ordinary event when its event queue is full while the answer itself
@@ -138,7 +154,7 @@ pub const LANE_ANSWER_BYTES: u64 = 131_072;
 ///
 /// `FERROAN_EXECUTOR_LANE_EVENT_BYTES` in `ferroan_executor.h` is the same
 /// number.
-pub const LANE_EVENT_BYTES: u64 = 131_072;
+pub const LANE_EVENT_BYTES: u64 = 1_048_576;
 
 /// The refusal [`ferroan_executor_lane_answer`] returns when a piece is above
 /// [`LANE_ANSWER_BYTES`], distinct from the 1 the contract failures use so the
