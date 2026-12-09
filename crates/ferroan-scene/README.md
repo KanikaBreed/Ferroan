@@ -108,7 +108,7 @@ A stored height blob shorter than eight bytes is `TerrainError::Damaged` before 
 
 ## Environment
 
-`environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one. A write is refused when the value cannot be stored: [`region.environment-bytes`](../../docs/LIMITS.md) on the finished notation, and [`region.environment-frames`](../../docs/LIMITS.md) on the day cycle before its tree and notation are built. A frame is the part of an environment document whose serialized size does not follow its input — `DayCycle.ToOSD` writes every frame's full field map whatever the parsed entry held — so Pin10, which builds the whole value and lets the column refuse, can be driven from a document inside the OAR member cap to a notation many times the byte cap.
+`environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one. A write is refused when the value cannot be stored: [`region.environment-bytes`](../../docs/LIMITS.md) on the finished notation, and [`region.environment-frames`](../../docs/LIMITS.md) on the day cycle before its tree and notation are built. A frame is the part of an environment document whose serialized size does not follow its input — `DayCycle.ToOSD` writes every frame's full field map whatever the parsed entry held — so Pin10, which builds the whole value and lets the column refuse, can be driven from a document inside the OAR member cap to a notation many times the byte cap. Parsing one is linear in the frame count: `viewer_environment.rs` indexes the two frame dictionaries by key, as the pin's `Dictionary` does, instead of rescanning the list per entry.
 
 ## OAR loads
 
