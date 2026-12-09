@@ -841,6 +841,30 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
     }
 
+    /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1221):
+    /// the toggle from static to physical and back, re-cooking the shape and
+    /// carrying the transform and velocity over. `dynamics` is the part's
+    /// material for a toggle to physical; `None` falls back to the entry's
+    /// stored material and then to the actor defaults. Returns what the new
+    /// body reports and what the recreate carried, or `applied: false` when
+    /// the part is not placed, its flag did not change, or it is a welded
+    /// root, whose compound is P3.12b.
+    pub fn set_scene_prim_physical(
+        &self,
+        local: u32,
+        physical: bool,
+        dynamics: Option<crate::PrimDynamics>,
+    ) -> Result<crate::PrimToggle, NativeError> {
+        self.with_scene(move |scene| scene.set_prim_physical(local, physical, dynamics))
+    }
+
+    /// What one placed part's body reports now, or `None` when the part is
+    /// not in the scene: its handle, layer, motion, sensor bit, pose and the
+    /// cook facts its entry stores.
+    pub fn scene_prim_state(&self, local: u32) -> Result<Option<crate::PrimState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_state(local)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {

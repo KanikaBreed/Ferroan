@@ -608,6 +608,17 @@ struct HeldPrim {
     weld: Option<WeldPart>,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
+    /// The descriptor the part was placed with. `RecreateBody` re-cooks from
+    /// the part's own shape, flags and material (`JoltPrim.cs` 1196–1221),
+    /// so the toggle reads them back from here.
+    prim: ScenePrim,
+    /// How the current shape was cooked, and the facts the actor keeps from
+    /// it: `_shapeKind`'s side, `HullCount`, `_massVolume` and
+    /// `_massFactor` (`JoltPrim.cs` 409–424).
+    kind: PrimCookKind,
+    hulls: u32,
+    mass_volume: Option<f64>,
+    mass_factor: f32,
 }
 
 /// A welded child: its own shape, which the root's compound also holds,
@@ -965,6 +976,91 @@ pub struct SceneCounts {
     /// Every registered shape: the terrain wrapper, each part's own, each
     /// welded child's, and each compound.
     pub shapes: usize,
+}
+
+/// How `CookPrimShape` (`JoltScene.cs` 1217–1290) built a placed part's
+/// shape. The recording reads the same facts as `_shapeKind`'s label, the
+/// hull count and the weight; this is the side's own vocabulary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimCookKind {
+    /// The uncut box, sphere or cylinder fast path, or a bounding box a
+    /// mesher cook fell back to.
+    Analytic,
+    /// A non-physical part's triangle mesh, `mesh(mesher)`.
+    Mesh,
+    /// One convex hull, `hull(mesher)`.
+    Hull,
+    /// A physical PRIM part's compound of convex cells, `hulls(prim xN)`.
+    Cells,
+}
+
+/// What one placed part's body reports: its handle, layer, motion, sensor bit
+/// and pose, beside the cook facts its entry stores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimState {
+    /// The scene handle of the body (`BodyHandle`), 0 when none.
+    pub handle: u32,
+    /// The object layer, one of the crate's `LAYER_*` values.
+    pub layer: u32,
+    /// The Jolt motion type value: 0 static, 1 kinematic, 2 dynamic.
+    pub motion: u32,
+    /// The backend sensor bit (`IsSensor`).
+    pub sensor: bool,
+    /// The body is awake (`IsActive`).
+    pub active: bool,
+    /// World position.
+    pub position: [f32; 3],
+    /// Linear velocity.
+    pub velocity: [f32; 3],
+    /// Angular velocity.
+    pub angular: [f32; 3],
+    /// Body orientation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+    /// How the shape was cooked.
+    pub kind: PrimCookKind,
+    /// `HullCount` (`JoltPrim.cs` 266): the winning candidate's cell
+    /// count for a cells cook, else 1.
+    pub hulls: u32,
+    /// `_massVolume` (`JoltPrim.cs` 369) as `f64` bits; 0 when the cook gave
+    /// no weight.
+    pub mass_volume_bits: u64,
+    /// `_massFactor` (`ShapeMassFactorOf`, `JoltPrim.cs` 1339–1343) as
+    /// `f32` bits.
+    pub mass_factor_bits: u32,
+}
+
+/// What a physical toggle read from the old body and wrote into the new
+/// body's descriptor: `RecreateBody` keeps the transform and the velocity
+/// (`JoltPrim.cs` 1196–1221, `CreateBodyInternal` 569–574).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarriedPose {
+    /// The old body's position.
+    pub position: [f32; 3],
+    /// The old body's linear velocity.
+    pub velocity: [f32; 3],
+    /// The old body's angular velocity.
+    pub angular: [f32; 3],
+    /// The old body's rotation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
+}
+
+/// `JoltPrim.IsPhysical`'s answer for one placed part.
+///
+/// `applied` is false when the part is not placed, its physical flag already
+/// holds the value asked for, or it is a welded part whose root's compound is
+/// P3.12b; then nothing changed and both fields below are `None`. A part
+/// whose new body the backend refuses is an `Err` and not a `PrimToggle`:
+/// the scene drops the entry, as the weld sync does for a failed compound
+/// rebuild, where Pin9 leaves a bodyless prim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimToggle {
+    /// The recreate ran and the part's new body is in the scene.
+    pub applied: bool,
+    /// The new body's state, or `None` when the toggle was not applied.
+    pub state: Option<PrimState>,
+    /// What the recreate carried from the old body, or `None` when the toggle
+    /// was not applied.
+    pub carried: Option<CarriedPose>,
 }
 
 /// Frozen contact-law numbers the step listener reads, plus the scene's
@@ -2207,34 +2303,7 @@ impl RegionScene {
     /// part goes through the mesher cook, and the bounding box when that
     /// gives nothing usable (`JoltScene.cs` 1262–1275).
     fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
-        let (kind, size, rotation, axis_correction) = match prim.shape {
-            ScenePrimShape::Analytic(crate::AnalyticShape::Box { half })
-            | ScenePrimShape::Bounds { half } => (
-                Some(AnalyticKind::Box),
-                [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0],
-                prim.rotation,
-                IDENTITY_ROTATION,
-            ),
-            ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius }) => (
-                Some(AnalyticKind::Sphere),
-                [radius * 2.0; 3],
-                prim.rotation,
-                IDENTITY_ROTATION,
-            ),
-            ScenePrimShape::Analytic(crate::AnalyticShape::Cylinder {
-                half_height,
-                radius,
-                axis,
-            }) => (
-                Some(AnalyticKind::Cylinder),
-                [radius * 2.0, radius * 2.0, half_height * 2.0],
-                crate::analytic::numerics_multiply(axis, prim.rotation),
-                axis,
-            ),
-            ScenePrimShape::Profile(profile) => {
-                (None, profile.size, prim.rotation, IDENTITY_ROTATION)
-            }
-        };
+        let (kind, size, rotation, axis_correction) = cook_inputs(prim);
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !prim.position.iter().all(|v| v.is_finite())
             || !rotation.iter().all(|v| v.is_finite())
@@ -2254,16 +2323,8 @@ impl RegionScene {
         };
         // `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262). A profile
         // part is never a mesh asset.
-        let shape_type = if prim.convex { "convex" } else { "prim" };
-        let cook = if crate::cook_select::use_hull_list(prim.physical, shape_type) {
-            ellipsoid::ProfileCook::Cells
-        } else if crate::cook_select::cook_as_hull(prim.physical, shape_type, false, false) {
-            ellipsoid::ProfileCook::Hull
-        } else {
-            ellipsoid::ProfileCook::Mesh {
-                two_sided: self.settings.two_sided_meshes,
-            }
-        };
+        let (cook, cook_kind) =
+            profile_cook(prim.physical, prim.convex, self.settings.two_sided_meshes);
         let gravity_z = self.settings.gravity_z;
         let (friction, restitution) = prim.material();
         let _guard = system_lock();
@@ -2286,18 +2347,32 @@ impl RegionScene {
         let id = unsafe {
             // `_massVolume`: the real volume a concave part cooked as cells
             // weighs (`JoltScene.cs` 1214–1222); 0 for any other cook.
-            let (shape, mass_volume) = match kind {
-                Some(kind) => (cook_analytic(kind, size)?.0, None),
+            // `HullCount` (`JoltPrim.cs` 266): the winning candidate's
+            // cell count, else 1. `_massFactor`
+            // (`ShapeMassFactorOf`, 1339–1343) follows the cook.
+            let (shape, mass_volume, hulls, cook_kind) = match kind {
+                Some(kind) => (
+                    cook_analytic(kind, size)?.0,
+                    None,
+                    1,
+                    PrimCookKind::Analytic,
+                ),
                 None => {
                     let ScenePrimShape::Profile(profile) = prim.shape else {
                         return Err(NativeError::Cook);
                     };
                     match ellipsoid::cook_profile(&profile, cook) {
-                        Some(cooked) => cooked,
-                        None => (cook_analytic(AnalyticKind::Box, size)?.0, None),
+                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cook_kind),
+                        None => (
+                            cook_analytic(AnalyticKind::Box, size)?.0,
+                            None,
+                            1,
+                            PrimCookKind::Analytic,
+                        ),
                     }
                 }
             };
+            let factor = mass_factor(shape, mass_volume.unwrap_or(0.0));
             let pose = PosedStatic {
                 position: JPH_Vec3 {
                     x: prim.position[0],
@@ -2383,6 +2458,11 @@ impl RegionScene {
                             pending: prim.dynamics.is_some(),
                             weld,
                             link_root: prim.link_root,
+                            prim: *prim,
+                            kind: cook_kind,
+                            hulls,
+                            mass_volume,
+                            mass_factor: factor,
                         },
                     );
                     id
@@ -2468,6 +2548,329 @@ impl RegionScene {
             restitution.to_bits()
         ));
         true
+    }
+
+    /// `RecreateBody` for one placed part (`JoltPrim.IsPhysical` 1168–1187,
+    /// `RecreateBody` 1196–1221). A Static-born body has no MotionProperties
+    /// and cannot be promoted (`SetBodyMotionType` throws), so the toggle
+    /// recreates the body: the new shape is cooked first, the old body is
+    /// removed, the new body is created from the carried pose and velocity,
+    /// and the old shape is released last — "Transform + velocity carry
+    /// over". The cook follows [`Self::place_prim`]'s selection, so a hollow
+    /// part becomes its cells when physical and its triangle mesh when not.
+    ///
+    /// The carried pose is the old body's state as Jolt holds it, which is
+    /// what Pin9's per-step drain wrote into `_position`/`_orientation`/
+    /// `_velocity`/`_rotationalVelocity` before the toggle read them (the
+    /// drain, `ApplyStepState` 678–727 at 717–721, and `CreateBodyInternal`
+    /// 569–574). The
+    /// rotation round trip is Pin9's too: the drain removes the axis
+    /// correction (`Conjugate(_axisCorrection) * body`, 693) and
+    /// `CreateBodyInternal` applies it again (`BodyOrientationOf`, 236–237).
+    /// A toggle to physical creates a dynamic body — `IsPhysical` selects
+    /// `Dynamic` outright (581) — with `dynamics` for the material, falling
+    /// back to the entry's stored material and then to the actor defaults
+    /// (`SceneObjectPart.Density` 1000, modifier 1, buoyancy 0). A toggle to
+    /// non-physical creates a static body: the backend gives a Static body no
+    /// velocity, damping or gravity (`JoltPhysicsBackend.cs` `CreateBody`,
+    /// the movable-only branch), so the carried velocity is dropped, and the
+    /// entry stores no dynamics — the material a later toggle reads comes
+    /// from the caller, as `AddToPhysics` re-supplies it on every part.
+    ///
+    /// `dynamics` is the caller's read of the part's material; `None` lets
+    /// those fallbacks choose. A welded root is not applied: its body is the
+    /// compound, whose rebuild is P3.12b. A part that is not placed, or whose
+    /// flag did not change, is not applied either. Pin9 leaves a prim whose
+    /// new body could not be created bodyless; the scene drops the entry
+    /// instead, as the weld sync does for a failed compound rebuild, and the
+    /// next sync re-places it.
+    pub(crate) fn set_prim_physical(
+        &mut self,
+        local: u32,
+        physical: bool,
+        dynamics: Option<PrimDynamics>,
+    ) -> Result<PrimToggle, NativeError> {
+        let untouched = || PrimToggle {
+            applied: false,
+            state: None,
+            carried: None,
+        };
+        let (old_id, old_shape, stored_prim) = {
+            let Some(held) = self.prims.get(&local) else {
+                return Ok(untouched());
+            };
+            if !held.children.is_empty() {
+                return Ok(untouched());
+            }
+            if held.prim.physical == physical {
+                return Ok(untouched());
+            }
+            (held.id, held.shape, held.prim)
+        };
+        let (friction, restitution) = stored_prim.material();
+        // The material the new dynamic body reads: the caller's, else the
+        // entry's stored one, else the actor defaults `AddToPhysics` starts
+        // from (`SceneObjectPart.cs` 5072–5076, `JoltPrim.cs` 1294–1311).
+        let dynamics = dynamics.or(stored_prim.dynamics).unwrap_or(PrimDynamics {
+            density: BODY_DEFAULT_DENSITY,
+            gravity_modifier: 1.0,
+            buoyancy: 0.0,
+        });
+        // `JoltPrim.BodyLayer` (`JoltPrim.cs` 241–245): a volume detector
+        // wins over the phantom, the phantom over the physical layer.
+        let layer = if stored_prim.sensor {
+            LAYER_SENSOR
+        } else if stored_prim.phantom {
+            LAYER_PHANTOM
+        } else if physical {
+            LAYER_DYNAMIC
+        } else {
+            LAYER_STATIC
+        };
+        let (kind, size, _rotation, axis_correction) = cook_inputs(&stored_prim);
+        let gravity_z = self.settings.gravity_z;
+        let (cook, cook_kind) =
+            profile_cook(physical, stored_prim.convex, self.settings.two_sided_meshes);
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the old body and the old shape are each destroyed once —
+        // the body by `RemoveAndDestroyBody`, the shape by `JPH_Shape_Destroy`
+        // after the new body holds the new shape (`RecreateBody`'s order). On
+        // a refused create the entry leaves `prims` and `destroy_held_shapes`
+        // is the one destroy of what it holds. The new shape is owned here
+        // until the entry stores it.
+        // Lifetime: `bodies` lives until `Drop`. The cook's settings objects
+        // are destroyed inside the cook before it returns. `pose` is a local
+        // Jolt copies before the create returns.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the body count does not grow (one leaves before one is
+        // made), so no admission is due; the carried values come from a live
+        // body and are finite. The sizes are the stored part's, validated at
+        // placement, and a mesher cook checks every triangle index.
+        let (carried, state) = unsafe {
+            // `CookOwnShape` first, while the old body is still in the scene.
+            let (shape, mass_volume, hulls, cook_kind) = match kind {
+                Some(analytic) => (
+                    cook_analytic(analytic, size)?.0,
+                    None,
+                    1,
+                    PrimCookKind::Analytic,
+                ),
+                None => {
+                    let ScenePrimShape::Profile(profile) = stored_prim.shape else {
+                        return Err(NativeError::Cook);
+                    };
+                    match ellipsoid::cook_profile(&profile, cook) {
+                        Some(cooked) => (cooked.0, cooked.1, cooked.2, cook_kind),
+                        None => (
+                            cook_analytic(AnalyticKind::Box, size)?.0,
+                            None,
+                            1,
+                            PrimCookKind::Analytic,
+                        ),
+                    }
+                }
+            };
+            // The carried pose: the old body's transform and velocity, which
+            // Pin9's drain had written into the prim's fields.
+            let mut position = zero_vec();
+            let mut rotation = identity_quat();
+            let mut velocity = zero_vec();
+            let mut angular = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, old_id, &mut position);
+            JPH_BodyInterface_GetRotation(self.bodies, old_id, &mut rotation);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, old_id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, old_id, &mut angular);
+            let carried = CarriedPose {
+                position: [position.x, position.y, position.z],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                angular: [angular.x, angular.y, angular.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+            };
+            // `RemoveBody`: the old body and its handle slot leave before the
+            // new body is created (`JoltPrim.cs` 1214–1216), and its contact
+            // record with it (`JoltPhysicsBackend.cs` 2241).
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.release_handle(old_id);
+            if let Some(law) = self.sink.law() {
+                law.clear_parts(old_id);
+            }
+            self.retire_wants(old_id);
+            // The rotation round trip the drain and `CreateBodyInternal`
+            // make between them: the correction off, then on again.
+            let prim_rotation =
+                crate::analytic::numerics_multiply(conjugate(axis_correction), carried.rotation);
+            let body_rotation = crate::analytic::numerics_multiply(axis_correction, prim_rotation);
+            let pose = PosedStatic {
+                position: vec3_of(carried.position),
+                rotation: quat_of(body_rotation),
+                friction,
+                restitution,
+                layer,
+                user_data: u64::from(local),
+                sensor: stored_prim.sensor,
+                kinematic: false,
+            };
+            let mut weld = None;
+            let added = if physical {
+                let density = dynamics.physical_density();
+                let gravity_factor = dynamics.gravity_factor(gravity_z);
+                weld = Some(WeldPart {
+                    position: carried.position,
+                    prim_rotation,
+                    axis: axis_correction,
+                    body_rotation,
+                    linear: carried.velocity,
+                    angular: carried.angular,
+                    density,
+                    mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
+                    friction,
+                    restitution,
+                    gravity_factor,
+                    layer,
+                    sensor: stored_prim.sensor,
+                });
+                // As `place_prim`: `LoneMass` for a part with a mass volume,
+                // else the cooked shape's volume times the density, and never
+                // below `MIN_DYNAMIC_MASS` (`JoltPrim.cs` 586–588, 1322).
+                let volume = match mass_volume {
+                    Some(volume) if volume > 0.0 => volume as f32,
+                    _ => JPH_Shape_GetVolume(shape),
+                };
+                let mass = (volume * density).max(MIN_DYNAMIC_MASS);
+                add_dynamic_posed(
+                    self.bodies,
+                    shape,
+                    &pose,
+                    mass,
+                    gravity_factor,
+                    [carried.velocity, carried.angular],
+                )
+            } else {
+                add_posed_static(self.bodies, shape, &pose)
+            };
+            match added {
+                Ok(id) => {
+                    // `ReleaseShape(old)`: the old shape leaves after the new
+                    // body holds the new one (`JoltPrim.cs` 1217–1218).
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    self.register_handle(id);
+                    self.carry_wants(id);
+                    let factor = mass_factor(shape, mass_volume.unwrap_or(0.0));
+                    let mut position = zero_vec();
+                    let mut rotation = identity_quat();
+                    let mut velocity = zero_vec();
+                    let mut angular = zero_vec();
+                    JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
+                    JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
+                    JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                    JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
+                    let state = PrimState {
+                        handle: self.handle_of(id),
+                        layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, id),
+                        motion: JPH_BodyInterface_GetMotionType(self.bodies, id) as u32,
+                        sensor: JPH_BodyInterface_IsSensor(self.bodies, id),
+                        active: JPH_BodyInterface_IsActive(self.bodies, id),
+                        position: [position.x, position.y, position.z],
+                        velocity: [velocity.x, velocity.y, velocity.z],
+                        angular: [angular.x, angular.y, angular.z],
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                        kind: cook_kind,
+                        hulls,
+                        mass_volume_bits: mass_volume.map_or(0, f64::to_bits),
+                        mass_factor_bits: factor.to_bits(),
+                    };
+                    if let Some(held) = self.prims.get_mut(&local) {
+                        held.id = id;
+                        held.shape = shape;
+                        // `RegisterPendingActivation` for the dynamic body; a
+                        // static one is never woken (`JoltPrim.cs` 632–640).
+                        held.pending = physical;
+                        held.weld = weld;
+                        held.prim = ScenePrim {
+                            physical,
+                            dynamics: if physical { Some(dynamics) } else { None },
+                            ..stored_prim
+                        };
+                        held.kind = cook_kind;
+                        held.hulls = hulls;
+                        held.mass_volume = mass_volume;
+                        held.mass_factor = factor;
+                    }
+                    (carried, state)
+                }
+                Err(error) => {
+                    // The old body is already gone and the new one could not
+                    // be made. Pin9 leaves the prim bodyless; the scene drops
+                    // the entry, as the weld sync does for a failed compound
+                    // rebuild, and the next sync re-places it.
+                    JPH_Shape_Destroy(shape);
+                    if let Some(held) = self.prims.remove(&local) {
+                        Self::destroy_held_shapes(&held, &_guard);
+                    }
+                    self.note(format!(
+                        "RecreateBody refused prim user={local:X} physical={physical}"
+                    ));
+                    return Err(error);
+                }
+            }
+        };
+        self.note(format!(
+            "RecreateBody prim user={local:X} physical={physical} layer={layer} \
+             handle={}",
+            state.handle
+        ));
+        Ok(PrimToggle {
+            applied: true,
+            state: Some(state),
+            carried: Some(carried),
+        })
+    }
+
+    /// What one placed part's body reports now: its handle, layer, motion,
+    /// sensor bit, pose and the cook facts its entry stores. `None` for an id
+    /// that is not placed. The read is the recording's `TryGetBodyState`
+    /// beside the actor's `_shapeKind`, `HullCount`, `_massVolume` and
+    /// `_massFactor` (`JoltPrim.cs` 409–424).
+    pub(crate) fn prim_state(&self, local: u32) -> Option<PrimState> {
+        let Some(held) = self.prims.get(&local) else {
+            return None;
+        };
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls read the body; they neither take nor free it.
+        // Lifetime: `held.id` is a body an entry of `prims` holds; `bodies`
+        // lives until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index; the
+        // out-params are locals.
+        unsafe {
+            let mut position = zero_vec();
+            let mut rotation = identity_quat();
+            let mut velocity = zero_vec();
+            let mut angular = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, held.id, &mut position);
+            JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
+            Some(PrimState {
+                handle: self.handle_of(held.id),
+                layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, held.id),
+                motion: JPH_BodyInterface_GetMotionType(self.bodies, held.id) as u32,
+                sensor: JPH_BodyInterface_IsSensor(self.bodies, held.id),
+                active: JPH_BodyInterface_IsActive(self.bodies, held.id),
+                position: [position.x, position.y, position.z],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                angular: [angular.x, angular.y, angular.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                kind: held.kind,
+                hulls: held.hulls,
+                mass_volume_bits: held.mass_volume.map_or(0, f64::to_bits),
+                mass_factor_bits: held.mass_factor.to_bits(),
+            })
+        }
     }
 
     /// `RemovePrim` for a restored prim (`Destroy`, `JoltPrim.cs` 987–1011).
@@ -3955,6 +4358,65 @@ unsafe fn cook_heightfield(
         return Err(NativeError::Cook);
     }
     Ok((wrapper.cast(), inner.cast()))
+}
+
+/// `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262) for a profile
+/// part: a physical PRIM part is cooked as the cells of its shape
+/// (`CookPrimCells`), a physical CONVEX part as the one hull, and any other
+/// part as its triangle mesh. Returns the backend cook and the side's own
+/// kind. A profile part is never a mesh asset, so the hull-list path does
+/// not apply here.
+fn profile_cook(
+    physical: bool,
+    convex: bool,
+    two_sided: bool,
+) -> (ellipsoid::ProfileCook, PrimCookKind) {
+    let shape_type = if convex { "convex" } else { "prim" };
+    if crate::cook_select::use_hull_list(physical, shape_type) {
+        (ellipsoid::ProfileCook::Cells, PrimCookKind::Cells)
+    } else if crate::cook_select::cook_as_hull(physical, shape_type, false, false) {
+        (ellipsoid::ProfileCook::Hull, PrimCookKind::Hull)
+    } else {
+        (
+            ellipsoid::ProfileCook::Mesh { two_sided },
+            PrimCookKind::Mesh,
+        )
+    }
+}
+
+/// The cook inputs `CookPrimShape` reads from a part (`JoltScene.cs`
+/// 1262–1290): the analytic kind (`None` for a profile, which goes through
+/// the mesher), the size in metres, the rotation the body is created with,
+/// and the axis correction — a cylinder's turn onto Jolt's Y axis, else the
+/// identity. [`RegionScene::place_prim`] and
+/// [`RegionScene::set_prim_physical`] read the same part the same way.
+fn cook_inputs(prim: &ScenePrim) -> (Option<AnalyticKind>, [f32; 3], [f32; 4], [f32; 4]) {
+    match prim.shape {
+        ScenePrimShape::Analytic(crate::AnalyticShape::Box { half })
+        | ScenePrimShape::Bounds { half } => (
+            Some(AnalyticKind::Box),
+            [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0],
+            prim.rotation,
+            IDENTITY_ROTATION,
+        ),
+        ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius }) => (
+            Some(AnalyticKind::Sphere),
+            [radius * 2.0; 3],
+            prim.rotation,
+            IDENTITY_ROTATION,
+        ),
+        ScenePrimShape::Analytic(crate::AnalyticShape::Cylinder {
+            half_height,
+            radius,
+            axis,
+        }) => (
+            Some(AnalyticKind::Cylinder),
+            [radius * 2.0, radius * 2.0, half_height * 2.0],
+            crate::analytic::numerics_multiply(axis, prim.rotation),
+            axis,
+        ),
+        ScenePrimShape::Profile(profile) => (None, profile.size, prim.rotation, IDENTITY_ROTATION),
+    }
 }
 
 struct PosedStatic {
@@ -11239,6 +11701,514 @@ mod tests {
                     ray.name
                 );
             }
+        }
+    }
+
+    /// Q136 (P3.40b): the toggle that re-cooks a cut prim, replayed against
+    /// `fixtures/jolt-record/toggle-cells.txt`. Three one-metre hollow boxes
+    /// (ProfileHollow 25000) placed non-physical at z=40 over flat 25 m
+    /// terrain, tipped (0.5,0.5,0.5,0.5): each closes on a static triangle
+    /// mesh, opens on its convex cells at beat 1 (`RecreateBody`,
+    /// `JoltPrim.cs` 1196–1221), falls four beats, and closes back on a mesh
+    /// at beat 5 at the drained mid-fall pose. The second and third prims
+    /// carry Phantom, and Phantom plus volume detect, so the P3.40 layer
+    /// precedence must survive each re-cook. The recording reads the actor
+    /// cache, the backend body state and the cook facts twice; this replays
+    /// the body side, which is what the scene owns.
+    #[test]
+    fn the_recorded_recook_toggle_matches() {
+        use crate::live_flags::{POSITION_M, VELOCITY_MPS};
+
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/toggle-cells.txt");
+        assert_eq!(fixture_word(recording, "scenario"), "toggle-cells");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("bits");
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        let gravity_z = hex_f32(fixture_word(recording, "gravity_z"));
+        let damping = hex_f32(fixture_word(recording, "linear_damping"));
+        let heartbeat = hex_f32(fixture_word(recording, "heartbeat"));
+        let steps: u32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("steps");
+        let beats: Vec<i32> = fixture_word(recording, "beats")
+            .split_whitespace()
+            .map(|beat| beat.parse().expect("beats"))
+            .collect();
+        assert_eq!(beats.len(), 2, "the toggle lands on and off one beat each");
+        let (on_beat, off_beat) = (beats[0], beats[1]);
+        assert!(on_beat > 0 && off_beat > on_beat, "beats {beats:?}");
+        assert!(
+            gravity_z.is_finite() && gravity_z < 0.0,
+            "gravity {gravity_z}"
+        );
+        assert!(damping.is_finite() && damping >= 0.0, "damping {damping}");
+        assert!(
+            heartbeat.is_finite() && heartbeat > 0.0,
+            "heartbeat {heartbeat}"
+        );
+        assert!(steps >= 1, "collision steps {steps}");
+
+        struct Phase {
+            step: i32,
+            handle: u32,
+            physical: bool,
+            phantom: bool,
+            volume: bool,
+            layer: String,
+            motion: String,
+            active: bool,
+            /// The actor cache the recreate reads: `_position` and
+            /// `_velocity` as the drain left them (`JoltPrim.cs` 717–721).
+            cache: [f32; 3],
+            cache_velocity: [f32; 3],
+        }
+        struct Body {
+            handle: u32,
+            position: [f32; 3],
+            velocity: [f32; 3],
+            rotation: [f32; 4],
+            angular: [f32; 3],
+        }
+        struct Mass {
+            hulls: u32,
+            volume_bits: u64,
+            factor_bits: u32,
+            kind: String,
+        }
+        let mut prims: Vec<ScenePrim> = Vec::new();
+        let mut dynamics: Vec<PrimDynamics> = Vec::new();
+        let mut phase_map: std::collections::BTreeMap<String, Phase> =
+            std::collections::BTreeMap::new();
+        let mut body_map: std::collections::BTreeMap<String, Body> =
+            std::collections::BTreeMap::new();
+        let mut mass_map: std::collections::BTreeMap<(u32, String), Mass> =
+            std::collections::BTreeMap::new();
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse::<u8>().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse::<u16>().expect(name);
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                let local: u32 = tokens[0].parse().expect("local");
+                assert_eq!(tokens[at("physical")], "0", "{local}: placed non-physical");
+                assert_eq!(tokens[at("buoyancy")], "0", "{local}: no buoyancy");
+                prims.push(ScenePrim {
+                    local,
+                    shape: ScenePrimShape::Profile(ProfilePrim {
+                        profile_begin: u16_at("begin"),
+                        profile_end: u16_at("end"),
+                        path_begin: 0,
+                        path_end: 0,
+                        profile_curve: u8_at("profile"),
+                        path_curve: u8_at("path"),
+                        profile_hollow: u16_at("hollow"),
+                        path_scale_x: u8_at("scale"),
+                        path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                        path_shear_x: 0,
+                        path_shear_y: 0,
+                        path_twist: 0,
+                        path_twist_begin: 0,
+                        path_taper_x: 0,
+                        path_taper_y: 0,
+                        path_skew: 0,
+                        path_radius_offset: 0,
+                        path_revolutions: 0,
+                        size: triple("size"),
+                    }),
+                    position: triple("pos"),
+                    rotation: [
+                        f32::from_bits(hex(tokens[at("rot")])),
+                        f32::from_bits(hex(tokens[at("rot") + 1])),
+                        f32::from_bits(hex(tokens[at("rot") + 2])),
+                        f32::from_bits(hex(tokens[at("rot") + 3])),
+                    ],
+                    // The Phantom and volume-detect flags the harness set on
+                    // the actor before the first read; the static phase line
+                    // below carries them.
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: tokens[at("convex")] == "1",
+                    dynamics: None,
+                    link_root: local,
+                    friction: real("friction"),
+                    restitution: real("restitution"),
+                });
+                // The material each part's dynamic body reads, as the
+                // recording read it back from the actor (`JoltPrim.cs` 1292,
+                // 1436; the buoyancy above is 0).
+                dynamics.push(PrimDynamics {
+                    density: real("density"),
+                    gravity_modifier: real("gravity"),
+                    buoyancy: 0.0,
+                });
+            } else if let Some(rest) = line.strip_prefix("phase ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let onoff = |name: &str| tokens[at(name)] == "1";
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                phase_map.insert(
+                    tokens[0].to_owned(),
+                    Phase {
+                        step: tokens[at("step")].parse().expect("step"),
+                        handle: tokens[at("handle")].parse().expect("handle"),
+                        physical: onoff("is_physical"),
+                        phantom: onoff("is_phantom"),
+                        volume: onoff("is_volume"),
+                        layer: tokens[at("layer")].to_owned(),
+                        motion: tokens[at("motion")].to_owned(),
+                        active: onoff("active"),
+                        cache: [real("px"), real("py"), real("pz")],
+                        cache_velocity: [real("vx"), real("vy"), real("vz")],
+                    },
+                );
+            } else if let Some(rest) = line.strip_prefix("body ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                body_map.insert(
+                    tokens[0].to_owned(),
+                    Body {
+                        handle: tokens[at("handle")].parse().expect("handle"),
+                        position: [real("bx"), real("by"), real("bz")],
+                        velocity: [real("bvx"), real("bvy"), real("bvz")],
+                        rotation: [real("qx"), real("qy"), real("qz"), real("qw")],
+                        angular: [real("ax"), real("ay"), real("az")],
+                    },
+                );
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let local: u32 = tokens[0].parse().expect("local");
+                mass_map.insert(
+                    (local, tokens[at("phase")].to_owned()),
+                    Mass {
+                        hulls: tokens[at("hulls")].parse().expect("hulls"),
+                        volume_bits: u64::from_str_radix(tokens[at("volume")], 16).expect("volume"),
+                        factor_bits: u32::from_str_radix(tokens[at("factor")], 16).expect("factor"),
+                        // The kind is the last field, and the cells label
+                        // carries a space ("hulls(prim x4)").
+                        kind: tokens[at("kind")..].join(" "),
+                    },
+                );
+            }
+        }
+        assert_eq!(prims.len(), 3, "the recording has three prims");
+        assert_eq!(dynamics.len(), 3);
+        assert_eq!(phase_map.len(), 9, "three prims, three phases each");
+        assert_eq!(body_map.len(), 9);
+        assert_eq!(mass_map.len(), 9);
+
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        // The Phantom and volume-detect flags come from the static phase
+        // lines, and the placements and tips from the shape lines, before the
+        // descriptors move into the scene.
+        let mut locals: Vec<u32> = Vec::new();
+        let mut placements: Vec<[f32; 3]> = Vec::new();
+        let mut rotations: Vec<[f32; 4]> = Vec::new();
+        for prim in &mut prims {
+            let local = prim.local;
+            let static_phase = phase_map
+                .get(&format!("static-{local}"))
+                .unwrap_or_else(|| panic!("static-{local}"));
+            prim.phantom = static_phase.phantom;
+            prim.sensor = static_phase.volume;
+            locals.push(local);
+            placements.push(prim.position);
+            rotations.push(prim.rotation);
+        }
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            3
+        );
+
+        let layer_value = |name: &str| match name {
+            "Static" => LAYER_STATIC,
+            "Dynamic" => LAYER_DYNAMIC,
+            "Phantom" => LAYER_PHANTOM,
+            "Sensor" => LAYER_SENSOR,
+            other => panic!("unknown layer {other}"),
+        };
+        let motion_value = |name: &str| match name {
+            "Static" => 0,
+            "Kinematic" => 1,
+            "Dynamic" => 2,
+            other => panic!("unknown motion {other}"),
+        };
+        let cook_kind = |kind: &str| {
+            if kind.starts_with("hulls(prim x") {
+                PrimCookKind::Cells
+            } else if kind.starts_with("hull(mesher)") {
+                PrimCookKind::Hull
+            } else if kind.starts_with("mesh(mesher)") {
+                PrimCookKind::Mesh
+            } else if kind.starts_with("bbox(") {
+                PrimCookKind::Analytic
+            } else {
+                panic!("unknown kind {kind}");
+            }
+        };
+        let near = |label: &str, got: [f32; 3], want: [f32; 3], limit: f32| {
+            for (index, (left, right)) in got.iter().zip(want).enumerate() {
+                assert!(
+                    left.is_finite() && right.is_finite() && (left - right).abs() <= limit,
+                    "{label}[{index}] {:08X} vs {:08X}",
+                    left.to_bits(),
+                    right.to_bits()
+                );
+            }
+        };
+        // One phase of one prim: the handle, the layer and motion the
+        // recreated body carries, the pose and spin the body state reads, and
+        // the cook facts. A phase that fell compares its position inside the
+        // free-fall envelope; every other value is bit-exact, as the
+        // non-fall state is.
+        let check = |state: &PrimState, local: u32, phase: &str, fallen: bool| {
+            let line = phase_map
+                .get(&format!("{phase}-{local}"))
+                .unwrap_or_else(|| panic!("{phase}-{local}"));
+            let body = body_map
+                .get(&format!("{phase}-{local}"))
+                .unwrap_or_else(|| panic!("{phase}-{local} body"));
+            let mass = mass_map
+                .get(&(local, phase.to_owned()))
+                .unwrap_or_else(|| panic!("{phase} mass {local}"));
+            let want_step = match phase {
+                "static" => 0,
+                "dynamic" => on_beat,
+                "static2" => off_beat,
+                other => panic!("unknown phase {other}"),
+            };
+            assert_eq!(line.step, want_step, "{phase}-{local}: step");
+            assert_eq!(
+                line.physical,
+                phase == "dynamic",
+                "{phase}-{local}: physical"
+            );
+            // The P3.40 precedence the recording's own flags must win.
+            assert_eq!(
+                crate::live_flags::collision_layer(line.volume, line.phantom, line.physical),
+                line.layer.as_str(),
+                "{phase}-{local}: layer precedence"
+            );
+            assert_eq!(state.handle, line.handle, "{phase}-{local}: handle");
+            assert_eq!(state.handle, body.handle, "{phase}-{local}: body handle");
+            assert_eq!(
+                state.layer,
+                layer_value(&line.layer),
+                "{phase}-{local}: layer"
+            );
+            assert_eq!(
+                state.motion,
+                motion_value(&line.motion),
+                "{phase}-{local}: motion"
+            );
+            assert_eq!(state.sensor, line.volume, "{phase}-{local}: sensor");
+            assert!(!line.active, "{phase}-{local}: recorded active");
+            assert!(
+                !state.active,
+                "{phase}-{local}: the recreated body is asleep"
+            );
+            assert_eq!(
+                state.rotation.map(f32::to_bits),
+                body.rotation.map(f32::to_bits),
+                "{phase}-{local}: orientation"
+            );
+            assert_eq!(
+                state.angular.map(f32::to_bits),
+                body.angular.map(f32::to_bits),
+                "{phase}-{local}: spin"
+            );
+            // A static body holds no velocity (Jolt answers zero without
+            // motion properties), and the dynamic one has not been stepped.
+            assert_eq!(
+                state.velocity.map(f32::to_bits),
+                body.velocity.map(f32::to_bits),
+                "{phase}-{local}: body velocity"
+            );
+            if fallen {
+                near(
+                    &format!("{phase}-{local} position"),
+                    state.position,
+                    body.position,
+                    POSITION_M,
+                );
+            } else {
+                assert_eq!(
+                    state.position.map(f32::to_bits),
+                    body.position.map(f32::to_bits),
+                    "{phase}-{local}: position"
+                );
+            }
+            assert_eq!(
+                state.kind,
+                cook_kind(&mass.kind),
+                "{phase}-{local}: cook kind"
+            );
+            assert_eq!(state.hulls, mass.hulls, "{phase}-{local}: hull count");
+            assert_eq!(
+                state.mass_volume_bits, mass.volume_bits,
+                "{phase}-{local}: mass volume"
+            );
+            assert_eq!(
+                state.mass_factor_bits, mass.factor_bits,
+                "{phase}-{local}: mass factor"
+            );
+        };
+
+        // The static phase: the recording reads it right after the adds,
+        // before any step. The mesh cook, asleep, at the placement.
+        let mut static_handles: Vec<u32> = Vec::new();
+        for local in &locals {
+            let state = physics
+                .scene_prim_state(*local)
+                .expect("read")
+                .expect("placed");
+            static_handles.push(state.handle);
+            check(&state, *local, "static", false);
+        }
+        // The not-applied paths: the same flag, and an id that is not placed.
+        let again = physics
+            .set_scene_prim_physical(locals[0], false, None)
+            .expect("toggle");
+        assert!(!again.applied, "the same physical flag does not recreate");
+        let stranger = physics
+            .set_scene_prim_physical(u32::MAX, true, None)
+            .expect("toggle");
+        assert!(
+            !stranger.applied,
+            "an id that is not placed does not recreate"
+        );
+        assert!(
+            physics.scene_prim_state(u32::MAX).expect("read").is_none(),
+            "an unplaced id reads nothing"
+        );
+
+        // Beat 0's step: the static bodies do not move.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+
+        // Beat 1: the toggle to physical, before that beat's step, which is
+        // where the recording snaps (`JoltPrim.cs` 1168–1221).
+        for (index, local) in locals.iter().enumerate() {
+            let toggle = physics
+                .set_scene_prim_physical(*local, true, Some(dynamics[index]))
+                .expect("toggle");
+            assert!(toggle.applied, "{local}: the toggle recreates");
+            let state = toggle.state.expect("the new body reports");
+            let carried = toggle.carried.expect("the recreate carries a pose");
+            check(&state, *local, "dynamic", false);
+            // The preserved state at the first toggle: the static body never
+            // moved, so the recreate carries the placement at rest, tipped as
+            // it was placed.
+            assert_eq!(
+                carried.position.map(f32::to_bits),
+                placements[index].map(f32::to_bits),
+                "{local}: carried position"
+            );
+            assert_eq!(carried.velocity, [0.0; 3], "{local}: carried velocity");
+            assert_eq!(carried.angular, [0.0; 3], "{local}: carried spin");
+            assert_eq!(
+                carried.rotation.map(f32::to_bits),
+                rotations[index].map(f32::to_bits),
+                "{local}: carried rotation"
+            );
+            // Each recreate takes the slot the removed body freed one
+            // generation on: +0x0100_0000 per toggle.
+            assert_eq!(
+                state.handle,
+                static_handles[index] + 0x0100_0000,
+                "{local}: handle chain"
+            );
+        }
+
+        // Beats 1 to 4: four steps of free fall.
+        for _ in 0..4 {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        }
+
+        // Beat 5: the toggle back, at the drained mid-fall pose.
+        for (index, local) in locals.iter().enumerate() {
+            let toggle = physics
+                .set_scene_prim_physical(*local, false, None)
+                .expect("toggle");
+            assert!(toggle.applied, "{local}: the return toggle recreates");
+            let state = toggle.state.expect("the new body reports");
+            let carried = toggle.carried.expect("the recreate carries a pose");
+            check(&state, *local, "static2", true);
+            assert_eq!(
+                state.handle,
+                static_handles[index] + 0x0200_0000,
+                "{local}: handle chain"
+            );
+            // The preserved state at the return toggle: the body fell four
+            // beats, and the recreate carries where it is and how fast it is
+            // going. The recording's static2 phase line is the actor cache
+            // the recreate read (`JoltPrim.cs` 717–721).
+            let recorded = phase_map
+                .get(&format!("static2-{local}"))
+                .unwrap_or_else(|| panic!("static2-{local}"));
+            near(
+                &format!("{local} carried position"),
+                carried.position,
+                recorded.cache,
+                POSITION_M,
+            );
+            near(
+                &format!("{local} carried velocity"),
+                carried.velocity,
+                recorded.cache_velocity,
+                VELOCITY_MPS,
+            );
+            assert_eq!(
+                carried.rotation.map(f32::to_bits),
+                rotations[index].map(f32::to_bits),
+                "{local}: the fall did not turn the prim"
+            );
+            // It fell: below where it was placed, and straight down.
+            assert!(
+                carried.position[2] < placements[index][2] - POSITION_M,
+                "{local}: the prim fell"
+            );
+            assert!(
+                (carried.position[0] - placements[index][0]).abs() <= POSITION_M
+                    && (carried.position[1] - placements[index][1]).abs() <= POSITION_M,
+                "{local}: the fall moved sideways"
+            );
+            // And the fall is the free flight the recording's own gravity,
+            // damping and beat give.
+            assert!(
+                crate::live_flags::phantom_fall_matches(&crate::live_flags::PhantomFall {
+                    heartbeats: (off_beat - on_beat) as u32,
+                    start: placements[index],
+                    start_velocity: [0.0; 3],
+                    position: carried.position,
+                    velocity: carried.velocity,
+                    gravity_z,
+                    damping,
+                    heartbeat,
+                    collision_steps: steps,
+                }),
+                "{local}: the fall is free flight"
+            );
         }
     }
 }

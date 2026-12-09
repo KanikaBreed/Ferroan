@@ -262,6 +262,39 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(toggle.contains("phase phantom "));
     assert!(toggle.contains("phase through "));
     assert!(toggle.contains("phase sensor "));
+    assert!(manifest.lines().any(|line| line == "toggle-cells"));
+    let toggle_cells = std::fs::read_to_string(root.join("toggle-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!toggle_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&toggle_cells, "format "), "1");
+    assert_eq!(value(&toggle_cells, "channel "), "harness");
+    assert_eq!(value(&toggle_cells, "scenario "), "toggle-cells");
+    assert_eq!(value(&toggle_cells, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&toggle_cells, "rate_hz "), "11");
+    assert_eq!(value(&toggle_cells, "physics_rate_hz "), "0");
+    assert_eq!(value(&toggle_cells, "reads "), "2");
+    assert_eq!(value(&toggle_cells, "beats "), "1 5");
+    // Flat 25 m terrain, and the rate-0 harness's collision steps.
+    assert_eq!(value(&toggle_cells, "terrain "), "41C80000");
+    assert!(toggle_cells.contains("source_physical JoltPrim.cs 1168-1221\n"));
+    assert!(toggle_cells.contains("source_create JoltPrim.cs 531-657\n"));
+    assert!(toggle_cells.contains("source_drain JoltPrim.cs 678-727\n"));
+    assert!(toggle_cells.contains("source_cook JoltScene.cs 1217-1290 1691-1712\n"));
+    // Three prims, three phases each: three shape lines and nine of each read.
+    let count = |prefix: &str| {
+        toggle_cells
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    assert_eq!(count("shape "), 3);
+    assert_eq!(count("phase "), 9);
+    assert_eq!(count("body "), 9);
+    assert_eq!(count("mass "), 9);
+    // The re-cook: the convex cells when physical, the triangle mesh when not.
+    assert!(toggle_cells.contains(" kind hulls(prim x"));
+    assert!(toggle_cells.contains(" kind mesh(mesher)"));
     let resize = std::fs::read_to_string(root.join("resize.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!resize.contains(banned), "{banned}");

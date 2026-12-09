@@ -47,6 +47,10 @@
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
 // (PrimCellsOracle.cs).
+// It also writes toggle-cells.txt: the physical toggle that re-cooks a cut
+// prim, static then dynamic then static for three hollow boxes, with the
+// collision topology, the preserved pose and the layer precedence of each
+// phase (ToggleCellsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -199,6 +203,7 @@ static partial class RecordOracle
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
+        manifest.Append("toggle-cells").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -285,6 +290,9 @@ static partial class RecordOracle
         string primCells = PrimCellsText();
         RejectMachinePaths(primCells, reference);
         File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
+        string toggleCells = ToggleCellsText();
+        RejectMachinePaths(toggleCells, reference);
+        File.WriteAllText(Path.Combine(directory, "toggle-cells.txt"), toggleCells);
     }
 
 
