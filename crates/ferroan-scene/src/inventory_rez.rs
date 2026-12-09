@@ -1,0 +1,934 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/InventoryAccessModule.cs
+//     (RezObject 892–1135, DoPreRezWhenFromItem 1154–1312,
+//      DoPostRezWhenFromItem 1319–1330)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (GetObjectsToRez 3138–3225, RezObject 3269–3286)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (ClearPartAttachmentData 476–490, GetAxisAlignedBoundingBoxRaw 2533–2593,
+//      GetAxisAlignedBoundingBox 2601–2615, ResetIDs 3971–3983, SetGroup 6597–6617)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.Inventory.cs
+//     (ApplyNextOwnerPermissions 477–484)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (ResetIDs 3242–3249, SetGroup 4217–4230, TrimPermissions 4759–4766,
+//      ApplyNextOwnerPermissions 5645–5657)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//     (ResetInventoryIDs 165–204, ChangeInventoryOwner 234–261,
+//      ChangeInventoryGroup 267–292, ApplyNextOwnerPermissions 1820–1831)
+//   Source/OpenSim.Framework/TaskInventoryItem.cs (ResetIDs 163–170)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// and OpenMetaverse.Types/Matrix4.cs (CreateFromQuaternion, AtAxis, LeftAxis,
+// UpAxis) and UtilsConversions.cs (BytesToString) at OpenSim-NGC/libopenmetaverse
+// a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Rez from the agent's own inventory (Q73, P2.8e): the `fromTaskID` zero path
+//! of `Scene.RezObject`, which is `InventoryAccessModule.RezObject` with
+//! `attachment` false. The region's rez worker fetches the item and its asset;
+//! [`plan_rez`] then reads the asset (`GetObjectsToRez`), places the bounding
+//! box with the geometric ray (D38), runs the two `CanRezObject` checks, applies
+//! `DoPreRezWhenFromItem` (renames, sale, next-owner and slam masks), gives
+//! every part new ids, and reports whether `DoPostRezWhenFromItem` consumes a
+//! no-copy item. The frame allocates local ids and adds the groups. Rez from a
+//! prim's inventory (`fromTaskID` non-zero) and attachments are other rows.
+
+use ferroan_types::{
+    PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_FOLDING_SHIFT, PERM_MOVE, PERM_SLAM,
+};
+use uuid::Uuid;
+
+use crate::take::{ITEM_FLAG_HAS_MULTIPLE_ITEMS, ITEM_FLAG_SLAM_PERM};
+use crate::xml::{bounded, check_prim_count, read_original, sanitize_xml, unix_now};
+use crate::{ObjectGroup, ObjectPart};
+
+/// `InventoryItemFlags.ObjectSlamSale` (libopenmetaverse `InventoryManager.cs` 97).
+pub const ITEM_FLAG_SLAM_SALE: u32 = 0x1000;
+/// `InventoryItemFlags.ObjectOverwriteGroup`.
+pub const ITEM_FLAG_OVERWRITE_GROUP: u32 = 0x04_0000;
+/// `InventoryItemFlags.ObjectOverwriteEveryone`.
+pub const ITEM_FLAG_OVERWRITE_EVERYONE: u32 = 0x08_0000;
+/// `InventoryItemFlags.ObjectOverwriteNextOwner`.
+pub const ITEM_FLAG_OVERWRITE_NEXT_OWNER: u32 = 0x10_0000;
+/// `PCode.Primitive`. `ClearPartAttachmentData` runs only for it.
+const PCODE_PRIM: u8 = 9;
+
+/// The inventory item the rez reads, as `GetItem` returned it. `owner` is
+/// already the rezzing agent: `RezObject` overwrites it (924) before anything
+/// reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RezItem {
+    pub id: Uuid,
+    pub asset_id: Uuid,
+    pub folder: Uuid,
+    pub owner: Uuid,
+    pub name: String,
+    pub description: String,
+    pub current_permissions: u32,
+    pub base_permissions: u32,
+    pub next_permissions: u32,
+    pub everyone_permissions: u32,
+    pub group_permissions: u32,
+    pub flags: u32,
+    pub sale_type: u8,
+    pub sale_price: i32,
+}
+
+impl RezItem {
+    fn no_copy(&self) -> bool {
+        self.current_permissions & PERM_COPY == 0
+    }
+
+    fn multiple(&self) -> bool {
+        self.flags & ITEM_FLAG_HAS_MULTIPLE_ITEMS != 0
+    }
+}
+
+/// One `RezObject` packet (`HandlerRezObject`, `LLClientView.cs` 9197–9208)
+/// for the region's rez worker. `RemoveItem` is not read by the pin's rez.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RezObjectRequest {
+    pub agent: Uuid,
+    pub item_id: Uuid,
+    /// `AgentData.GroupID`, before the membership check.
+    pub group: Uuid,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: bool,
+    pub rez_selected: bool,
+}
+
+/// The asset the worker fetched. `Missing` is `AssetService.Get` returning
+/// null, an outage included.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RezAsset {
+    Missing,
+    Data(Vec<u8>),
+}
+
+/// One `RezObject` packet past the circuit, with the region's answers.
+#[derive(Clone, Debug)]
+pub struct RezFromInventory {
+    pub item: RezItem,
+    pub asset: RezAsset,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: bool,
+    pub rez_selected: bool,
+    /// `AgentData.GroupID`. The frame zeroes it unless the agent is a member,
+    /// as `HandlerRezObject` does (`LLClientView.cs` 9200–9202).
+    pub group: Uuid,
+    /// `Permissions.PropagatePermissions()`.
+    pub propagate: bool,
+    /// `Permissions.BypassPermissions()`.
+    pub bypass: bool,
+    /// `m_Scene.Name`, for the per-object refusal alert.
+    pub region_name: String,
+}
+
+/// What `GetObjectsToRez` returned. `single` is its return value; `broken`
+/// marks a coalesced member whose offsets did not parse after the member was
+/// read, where C# indexes past `veclist` and the handler throws before any
+/// object or item changes.
+#[derive(Clone, Debug, Default)]
+pub struct ObjectsToRez {
+    pub single: bool,
+    pub groups: Vec<ObjectGroup>,
+    pub offsets: Vec<[f32; 3]>,
+    pub bbox: [f32; 3],
+    pub offset_height: f32,
+    pub broken: bool,
+}
+
+/// One group ready for the scene: new ids, the rez position on the root, and
+/// the root's `CreateSelected`.
+#[derive(Clone, Debug)]
+pub struct RezzedGroup {
+    pub group: ObjectGroup,
+    pub selected: bool,
+    /// `SceneObjectGroup.FromFolderID`, the item's folder.
+    pub from_folder: Uuid,
+}
+
+/// What one rez did, in the pin's order.
+#[derive(Clone, Debug, Default)]
+pub struct RezPlan {
+    /// `SendAgentAlertMessage(text, false)`: a missing or empty asset.
+    pub agent_alert: Option<String>,
+    /// `SendAlertMessage`: a member the per-object check refused.
+    pub alert: Option<String>,
+    /// `SendBulkUpdateInventory(item)` for a refused no-copy item.
+    pub bulk_update: bool,
+    /// `DoPostRezWhenFromItem` deletes the item.
+    pub consume: bool,
+    pub groups: Vec<RezzedGroup>,
+}
+
+/// The scene inputs a rez reads: `GetNewRezLocation`, `CanRezObject` and the
+/// parcel name of the refusal alert.
+pub trait RezScene {
+    /// `GetNewRezLocation` with `scale` the bounding box.
+    fn place(&mut self, scale: [f32; 3]) -> [f32; 3];
+    /// `Permissions.CanRezObject(count, owner, position)`.
+    fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool;
+    /// `LandChannel.GetLandObject(x, y).LandData.Name`; `None` is "Unknown".
+    fn parcel_name(&self, position: [f32; 3]) -> Option<String>;
+}
+
+/// `GetObjectsToRez` with `isAttachment` false. A single object that does
+/// not parse, or a document C# throws on, is `single` with no groups.
+pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
+    let mut out = ObjectsToRez {
+        single: true,
+        ..ObjectsToRez::default()
+    };
+    if bounded(data.len()).is_none() {
+        return out;
+    }
+    // `Utils.BytesToString` drops one trailing NUL; `Encoding.UTF8` replaces
+    // what does not decode.
+    let bytes = data.strip_suffix(&[0]).unwrap_or(data);
+    let text = sanitize_xml(&String::from_utf8_lossy(bytes));
+    let Ok(root) = ferroan_llsd::xml::parse_document(text.as_bytes()) else {
+        return out;
+    };
+    let now = unix_now();
+    if root.name != "CoalescedObject" {
+        if let Some(group) = read_original(&root, now) {
+            let (bbox, offset_height) = bounding_box(&group);
+            out.groups.push(group);
+            out.offsets.push([0.0; 3]);
+            out.bbox = bbox;
+            out.offset_height = offset_height;
+        }
+        return out;
+    }
+    // `Convert.ToSingle` throws on a missing or malformed size, and the
+    // outer catch returns true with nothing read.
+    let (Some(x), Some(y), Some(z)) = (
+        to_single(root.attr("x")),
+        to_single(root.attr("y")),
+        to_single(root.attr("z")),
+    ) else {
+        return out;
+    };
+    out.bbox = [x, y, z];
+    out.single = false;
+    let mut parts = 0usize;
+    for wrapper in root
+        .elements()
+        .filter(|element| element.name == "SceneObjectGroup")
+    {
+        let member = wrapper.child("SceneObjectGroup").unwrap_or(wrapper);
+        let Some(group) = read_original(member, now) else {
+            continue;
+        };
+        parts = parts.saturating_add(group.parts.len());
+        if check_prim_count(parts, crate::objects::MAX_REGION_OBJECTS).is_none()
+        {
+            out.broken = true;
+            return out;
+        }
+        let (Some(x), Some(y), Some(z)) = (
+            to_single(wrapper.attr("offsetx")),
+            to_single(wrapper.attr("offsety")),
+            to_single(wrapper.attr("offsetz")),
+        ) else {
+            out.broken = true;
+            return out;
+        };
+        out.groups.push(group);
+        out.offsets.push([x, y, z]);
+    }
+    out
+}
+
+/// `Convert.ToSingle(string)`: a missing attribute is the empty string, which
+/// throws, as does text that is not a number.
+fn to_single(text: Option<&str>) -> Option<f32> {
+    text?.trim().parse::<f32>().ok()
+}
+
+/// `GetAxisAlignedBoundingBox`: the box of every part's rotated half scale
+/// around the group position, and the Z offset from the box centre to the
+/// root.
+pub fn bounding_box(group: &ObjectGroup) -> ([f32; 3], f32) {
+    let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let Some(root) = group.parts.first() else {
+        return ([0.0; 3], 0.0);
+    };
+    let absolute = root.group_position;
+    for (index, part) in group.parts.iter().enumerate() {
+        // `GetWorldPosition` and `GetWorldRotation`: the root is its own
+        // pose; a child is the root's pose plus its rotated offset.
+        let (world, rotation) = if index == 0 {
+            (root.group_position, root.rotation)
+        } else {
+            let turned = crate::motion::rotate_by_quat(part.offset, root.rotation);
+            (
+                [
+                    absolute[0] + turned[0],
+                    absolute[1] + turned[1],
+                    absolute[2] + turned[2],
+                ],
+                crate::obb::quat_mul(root.rotation, part.rotation),
+            )
+        };
+        let offset = [
+            world[0] - absolute[0],
+            world[1] - absolute[1],
+            world[2] - absolute[2],
+        ];
+        let half = [
+            part.shape.scale[0] * 0.5,
+            part.shape.scale[1] * 0.5,
+            part.shape.scale[2] * 0.5,
+        ];
+        for (axis, column) in matrix_axes(rotation).into_iter().enumerate() {
+            let a = [column[0].abs(), column[1].abs(), column[2].abs()];
+            let extent = a[0] * half[0] + a[1] * half[1] + a[2] * half[2];
+            let low = offset[axis] - extent;
+            if low < min[axis] {
+                min[axis] = low;
+            }
+            let high = offset[axis] + extent;
+            if high > max[axis] {
+                max[axis] = high;
+            }
+        }
+    }
+    let bbox = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    let lower = -min[2];
+    let offset_height = if lower > max[2] {
+        lower - 0.5 * bbox[2]
+    } else if max[2] > lower {
+        0.5 * bbox[2] - max[2]
+    } else {
+        0.0
+    };
+    (bbox, offset_height)
+}
+
+/// `Matrix4.CreateFromQuaternion(rot)`'s `AtAxis`, `LeftAxis` and `UpAxis`:
+/// the columns `(M11, M21, M31)`, `(M12, M22, M32)` and `(M13, M23, M33)`.
+fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
+    let [x, y, z, w] = rot;
+    let (x2, y2, z2) = (x + x, y + y, z + z);
+    let (wx2, wy2, wz2) = (w * x2, w * y2, w * z2);
+    let (xx2, xy2, xz2) = (x * x2, x * y2, x * z2);
+    let (yy2, yz2, zz2) = (y * y2, y * z2, z * z2);
+    let m11 = 1.0 - yy2 - zz2;
+    let m12 = xy2 + wz2;
+    let m13 = xz2 - wy2;
+    let m21 = xy2 - wz2;
+    let m22 = 1.0 - xx2 - zz2;
+    let m23 = yz2 + wx2;
+    let m31 = xz2 + wy2;
+    let m32 = yz2 - wx2;
+    let m33 = 1.0 - xx2 - yy2;
+    [[m11, m21, m31], [m12, m22, m32], [m13, m23, m33]]
+}
+
+/// `InventoryAccessModule.RezObject` (944–1135) from the asset check on, with
+/// `attachment` false and a non-null item, then `DoPostRezWhenFromItem`.
+pub fn plan_rez(rez: &RezFromInventory, scene: &mut impl RezScene) -> RezPlan {
+    let mut plan = RezPlan::default();
+    let item = &rez.item;
+    // `assetID.IsZero()` (InventoryAccessModule.cs 950) answers before the
+    // asset service is asked: a zero asset rezzes nothing and says nothing.
+    if item.asset_id.is_nil() {
+        return plan;
+    }
+    let data = match &rez.asset {
+        RezAsset::Missing => {
+            plan.agent_alert = Some(format!(
+                "Unable to rez: could not find asset {} for item {}",
+                item.asset_id, item.name
+            ));
+            return plan;
+        }
+        RezAsset::Data(data) if data.is_empty() => {
+            plan.agent_alert = Some(format!(
+                "Unable to rez: missing data in asset {}",
+                item.asset_id
+            ));
+            return plan;
+        }
+        RezAsset::Data(data) => data,
+    };
+    let objects = objects_to_rez(data);
+    if objects.broken {
+        return plan;
+    }
+    let ObjectsToRez {
+        single,
+        mut groups,
+        offsets,
+        bbox,
+        offset_height,
+        ..
+    } = objects;
+    let mut pos = scene.place(bbox);
+    if single {
+        pos[2] += offset_height;
+    } else {
+        pos[0] -= bbox[0] / 2.0;
+        pos[1] -= bbox[1] / 2.0;
+        pos[2] -= bbox[2] / 2.0;
+    }
+    let count = groups.iter().map(|group| group.parts.len()).sum();
+    // The client has already taken a no-copy item out of its folder; a refusal
+    // puts it back (1020–1033) with no alert.
+    if !scene.can_rez(count, pos) {
+        plan.bulk_update = item.no_copy();
+        return plan;
+    }
+    // `DoPreRezWhenFromItem` (1154–1312).
+    let from_user_item = if !rez.bypass {
+        if !item.no_copy() && !item.multiple() {
+            item.id
+        } else {
+            Uuid::nil()
+        }
+    } else if !item.multiple() {
+        item.id
+    } else {
+        Uuid::nil()
+    };
+    for (group, offset) in groups.iter().zip(&offsets) {
+        if !scene.can_rez(group.parts.len(), add(pos, *offset)) {
+            plan.bulk_update = item.no_copy();
+            let parcel = scene
+                .parcel_name(pos)
+                .unwrap_or_else(|| "Unknown".to_owned());
+            plan.alert = Some(format!(
+                "Can't rez object '{}' at <{:.3}, {:.3}, {:.3}> on parcel '{}' in region {}.",
+                item.name, pos[0], pos[1], pos[2], parcel, rez.region_name
+            ));
+            return plan;
+        }
+    }
+    let lone = groups.len() == 1;
+    for group in &mut groups {
+        pre_rez_group(group, item, lone, from_user_item, rez.propagate);
+    }
+    // The placement loop (1038–1127).
+    for (mut group, offset) in groups.into_iter().zip(offsets) {
+        let Some(root) = group.parts.first_mut() else {
+            continue;
+        };
+        if root.shape.state != 0 {
+            root.attached_pos = root.group_position;
+            root.shape.last_attach_point = root.shape.state;
+        }
+        reset_ids(&mut group);
+        let selected = rez.rez_selected;
+        if group
+            .parts
+            .first()
+            .is_some_and(|root| root.shape.pcode == PCODE_PRIM)
+        {
+            for part in &mut group.parts {
+                part.shape.state = 0;
+            }
+        }
+        set_group(&mut group, rez.group);
+        group.rez_parameter = None;
+        let position = add(pos, offset);
+        set_absolute_position(&mut group, position);
+        plan.groups.push(RezzedGroup {
+            group,
+            selected,
+            from_folder: item.folder,
+        });
+    }
+    // `DoPostRezWhenFromItem` (1319–1330).
+    plan.consume = !rez.bypass && item.no_copy();
+    plan
+}
+
+/// The per-object half of `DoPreRezWhenFromItem` (1204–1309).
+fn pre_rez_group(
+    group: &mut ObjectGroup,
+    item: &RezItem,
+    lone: bool,
+    from_user_item: Uuid,
+    propagate: bool,
+) {
+    let Some(root) = group.parts.first_mut() else {
+        return;
+    };
+    // Coalesced members keep their own names (1214–1221).
+    if lone {
+        root.name = item.name.clone();
+        root.description = item.description.clone();
+    }
+    if item.flags & ITEM_FLAG_SLAM_SALE != 0 {
+        root.sale_type = item.sale_type;
+        root.sale_price = item.sale_price;
+    }
+    let slam = root.owner_id != item.owner
+        || item.current_permissions & PERM_SLAM != 0
+        || item.flags & ITEM_FLAG_SLAM_PERM != 0;
+    if slam {
+        root.sale_type = 0;
+        root.sale_price = 10;
+        if propagate {
+            for part in &mut group.parts {
+                part.group_mask = 0;
+                if part.owner_id != part.group_id {
+                    part.last_owner_id = part.owner_id;
+                }
+                part.owner_id = item.owner;
+                part.rezzer_id = item.owner;
+                change_inventory_owner(part, item.owner);
+                let folded = item.base_permissions & PERM_FOLDED_MASK;
+                part.next_owner_mask = if folded != 0 {
+                    (folded << PERM_FOLDING_SHIFT) | PERM_MOVE
+                } else {
+                    item.next_permissions
+                };
+            }
+            for part in &mut group.parts {
+                apply_next_owner_permissions(part);
+            }
+            if !item.multiple() {
+                for part in &mut group.parts {
+                    part.group_mask = item.group_permissions & part.base_mask;
+                    part.everyone_mask = item.everyone_permissions & part.base_mask;
+                    part.next_owner_mask = item.next_permissions & part.base_mask;
+                }
+            }
+        }
+    } else {
+        for part in &mut group.parts {
+            part.from_user_inventory_item_id = from_user_item;
+            if item.flags & ITEM_FLAG_OVERWRITE_EVERYONE != 0 {
+                part.everyone_mask = item.everyone_permissions;
+            }
+            if item.flags & ITEM_FLAG_OVERWRITE_NEXT_OWNER != 0 {
+                part.next_owner_mask = item.next_permissions;
+            }
+            if item.flags & ITEM_FLAG_OVERWRITE_GROUP != 0 {
+                part.group_mask = item.group_permissions;
+            }
+        }
+    }
+    if let Some(root) = group.parts.first_mut() {
+        trim_permissions(root);
+    }
+}
+
+/// `SceneObjectPartInventory.ChangeInventoryOwner` (234–261).
+fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
+    for item in &mut part.items {
+        if owner != item.owner_id {
+            item.last_owner_id = item.owner_id;
+        }
+        item.owner_id = owner;
+    }
+}
+
+/// `SceneObjectPart.ApplyNextOwnerPermissions` (5645–5657) with the
+/// inventory's (1820–1831).
+fn apply_next_owner_permissions(part: &mut ObjectPart) {
+    part.base_mask &= part.next_owner_mask | PERM_EXPORT;
+    part.owner_mask &= part.next_owner_mask;
+    part.everyone_mask &= part.next_owner_mask | PERM_EXPORT;
+    part.group_mask = 0;
+    for item in &mut part.items {
+        item.current_permissions &= item.next_permissions;
+        item.base_permissions &= item.next_permissions;
+        item.everyone_permissions &= item.next_permissions;
+    }
+}
+
+/// `SceneObjectPart.TrimPermissions` (4759–4766), on the root only.
+fn trim_permissions(part: &mut ObjectPart) {
+    part.base_mask &= PERM_ALL | PERM_EXPORT;
+    part.owner_mask &= PERM_ALL | PERM_EXPORT;
+    part.group_mask &= PERM_ALL;
+    part.everyone_mask &= PERM_ALL | PERM_EXPORT;
+    part.next_owner_mask &= PERM_ALL;
+}
+
+/// `SceneObjectGroup.ResetIDs` (3971–3983): every part a random uuid and no
+/// local id, link numbers kept, and every task item a random id parented to
+/// its part's new uuid.
+fn reset_ids(group: &mut ObjectGroup) {
+    for part in &mut group.parts {
+        part.uuid = Uuid::new_v4();
+        part.local_id = 0;
+        for item in &mut part.items {
+            item.item_id = Uuid::new_v4();
+            item.parent_id = part.uuid;
+            item.parent_part_id = part.uuid;
+        }
+    }
+}
+
+/// `SceneObjectGroup.SetGroup` (6597–6617) with each part's inventory.
+fn set_group(group: &mut ObjectGroup, group_id: Uuid) {
+    for part in &mut group.parts {
+        part.group_id = group_id;
+        for item in &mut part.items {
+            item.group_id = group_id;
+        }
+    }
+}
+
+/// `SceneObjectGroup.AbsolutePosition`'s setter: the root's group position,
+/// which every part shares.
+fn set_absolute_position(group: &mut ObjectGroup, position: [f32; 3]) {
+    for part in &mut group.parts {
+        part.group_position = position;
+    }
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[cfg(test)]
+mod tests {
+    //! Replays `fixtures/rez/cases.json`, written by `tools/rez-oracle` from
+    //! the pinned `BasicInventoryAccessModule.RezObject` (`cargo xtask rez
+    //! generate`). The "took" cases' items and assets are the ones the pinned
+    //! `CopyToInventory` wrote, so they are what a C# region took; the other
+    //! assets are the pinned serializer's output for hand-built groups.
+    use super::*;
+    use crate::obb::TracePart;
+    use crate::rez::{Placement, rez_position};
+    use serde_json::Value;
+
+    const REZZER: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/rez/cases.json"))
+            .expect("the rez fixture parses")
+    }
+
+    fn uuid(value: &Value) -> Uuid {
+        Uuid::parse_str(value.as_str().expect("a uuid string")).expect("a uuid")
+    }
+
+    fn u32_of(value: &Value) -> u32 {
+        u32::try_from(value.as_u64().expect("a u32")).expect("fits u32")
+    }
+
+    fn vector(value: &Value) -> [f32; 3] {
+        let list = value.as_array().expect("a vector");
+        [0, 1, 2].map(|index| list[index].as_f64().expect("a float") as f32)
+    }
+
+    /// The scene the oracle built: no physics, a water height, the 2 by 2 by
+    /// 1 target box at (128, 128, 22), and the `CanRezObject` hook.
+    struct FixtureScene {
+        rez: RezRay,
+        deny_at_or_above_x: Option<f32>,
+        checks: Vec<(usize, [f32; 3], bool)>,
+    }
+
+    struct RezRay {
+        start: [f32; 3],
+        end: [f32; 3],
+        intersection: bool,
+        target: bool,
+        water: f32,
+    }
+
+    impl RezScene for FixtureScene {
+        fn place(&mut self, scale: [f32; 3]) -> [f32; 3] {
+            let target = TracePart {
+                position: [128.0, 128.0, 22.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [2.0, 2.0, 1.0],
+            };
+            rez_position(Placement {
+                ray_start: self.rez.start,
+                ray_end: self.rez.end,
+                ray_end_is_intersection: u8::from(self.rez.intersection),
+                target_set: self.rez.target,
+                known: self.rez.target.then_some(&target),
+                scene: &[],
+                water_height: self.rez.water,
+                scale,
+            })
+        }
+
+        fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
+            let allowed = self.deny_at_or_above_x.is_none_or(|limit| position[0] < limit);
+            self.checks.push((count, position, allowed));
+            allowed
+        }
+
+        fn parcel_name(&self, _position: [f32; 3]) -> Option<String> {
+            Some("Fixture Parcel".to_owned())
+        }
+    }
+
+    fn item_of(value: &Value) -> RezItem {
+        RezItem {
+            id: uuid(&value["id"]),
+            asset_id: uuid(&value["assetId"]),
+            folder: uuid(&value["folder"]),
+            // `RezObject` sets the owner to the rezzer before reading it.
+            owner: Uuid::parse_str(REZZER).expect("rezzer"),
+            name: value["name"].as_str().expect("name").to_owned(),
+            description: value["description"].as_str().expect("description").to_owned(),
+            current_permissions: u32_of(&value["currentPermissions"]),
+            base_permissions: u32_of(&value["basePermissions"]),
+            next_permissions: u32_of(&value["nextPermissions"]),
+            everyone_permissions: u32_of(&value["everyOnePermissions"]),
+            group_permissions: u32_of(&value["groupPermissions"]),
+            flags: u32_of(&value["flags"]),
+            sale_type: u8::try_from(value["saleType"].as_u64().expect("sale type")).expect("u8"),
+            sale_price: i32::try_from(value["salePrice"].as_i64().expect("price")).expect("i32"),
+        }
+    }
+
+    fn asset_of(assets: &Value, key: &Value) -> RezAsset {
+        let Some(key) = key.as_str() else {
+            return RezAsset::Missing;
+        };
+        let asset = &assets[key];
+        let mut data = asset["xml"].as_str().expect("asset xml").as_bytes().to_vec();
+        if asset["nul"].as_bool().expect("nul flag") {
+            data.push(0);
+        }
+        RezAsset::Data(data)
+    }
+
+    fn check_part(name: &str, part: &ObjectPart, want: &Value) {
+        let text = |field: &str| want[field].as_str().expect("text").to_owned();
+        assert!(want["uuidReset"].as_bool().expect("flag"), "{name}: C# reset ids");
+        assert_eq!(part.uuid.get_version_num(), 4, "{name}: a random uuid");
+        assert_eq!(part.local_id, 0, "{name}: no local id before the scene");
+        assert_eq!(part.link_num, want["linkNum"].as_i64().expect("link") as i32, "{name}: link");
+        assert_eq!(part.name, text("name"), "{name}: name");
+        assert_eq!(part.description, text("description"), "{name}: description");
+        assert_eq!(part.owner_id.to_string(), text("ownerId"), "{name}: owner");
+        assert_eq!(part.last_owner_id.to_string(), text("lastOwnerId"), "{name}: last owner");
+        assert_eq!(part.rezzer_id.to_string(), text("rezzerId"), "{name}: rezzer");
+        assert_eq!(part.group_id.to_string(), text("groupId"), "{name}: group");
+        assert_eq!(part.base_mask, u32_of(&want["baseMask"]), "{name}: base");
+        assert_eq!(part.owner_mask, u32_of(&want["ownerMask"]), "{name}: owner mask");
+        assert_eq!(part.group_mask, u32_of(&want["groupMask"]), "{name}: group mask");
+        assert_eq!(part.everyone_mask, u32_of(&want["everyoneMask"]), "{name}: everyone");
+        assert_eq!(part.next_owner_mask, u32_of(&want["nextOwnerMask"]), "{name}: next owner");
+        assert_eq!(i64::from(part.sale_type), want["saleType"].as_i64().expect("sale"), "{name}: sale type");
+        assert_eq!(i64::from(part.sale_price), want["salePrice"].as_i64().expect("price"), "{name}: price");
+        assert_eq!(
+            part.from_user_inventory_item_id.to_string(),
+            text("fromUserInventoryItemId"),
+            "{name}: from user inventory item"
+        );
+        assert_eq!(i64::from(part.shape.state), want["shapeState"].as_i64().expect("state"), "{name}: state");
+        assert_eq!(
+            i64::from(part.shape.last_attach_point),
+            want["lastAttachPoint"].as_i64().expect("point"),
+            "{name}: last attach point"
+        );
+        assert_eq!(part.attached_pos, vector(&want["attachedPos"]), "{name}: attached pos");
+        assert_eq!(part.offset, vector(&want["offsetPosition"]), "{name}: offset");
+        assert_eq!(part.shape.scale, vector(&want["scale"]), "{name}: scale");
+        let rotation = want["rotation"].as_array().expect("rotation");
+        let rotation = [0, 1, 2, 3].map(|index| rotation[index].as_f64().expect("float") as f32);
+        assert_eq!(part.rotation, rotation, "{name}: rotation");
+        let items = want["items"].as_array().expect("items");
+        assert_eq!(part.items.len(), items.len(), "{name}: task item count");
+        for (item, want) in part.items.iter().zip(items) {
+            assert!(want["idReset"].as_bool().expect("flag"), "{name}: C# reset item ids");
+            assert_eq!(item.item_id.get_version_num(), 4, "{name}: item id random");
+            assert!(want["parentIsPart"].as_bool().expect("flag"));
+            assert_eq!(item.parent_id, part.uuid, "{name}: item parent");
+            assert_eq!(item.parent_part_id, part.uuid, "{name}: item parent part");
+            assert_eq!(item.owner_id.to_string(), want["ownerId"].as_str().expect("owner"), "{name}: item owner");
+            assert_eq!(item.last_owner_id.to_string(), want["lastOwnerId"].as_str().expect("last"), "{name}: item last owner");
+            assert_eq!(item.group_id.to_string(), want["groupId"].as_str().expect("group"), "{name}: item group");
+            assert_eq!(item.current_permissions, u32_of(&want["currentPermissions"]), "{name}: item current");
+            assert_eq!(item.base_permissions, u32_of(&want["basePermissions"]), "{name}: item base");
+            assert_eq!(item.everyone_permissions, u32_of(&want["everyonePermissions"]), "{name}: item everyone");
+            assert_eq!(item.next_permissions, u32_of(&want["nextPermissions"]), "{name}: item next");
+            assert_eq!(item.group_permissions, u32_of(&want["groupPermissions"]), "{name}: item group perms");
+        }
+    }
+
+    #[test]
+    fn the_rez_oracle_records_match_ferroan_s_plan() {
+        let fixture = fixture();
+        let assets = &fixture["assets"];
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 26);
+        for case in cases {
+            let input = &case["input"];
+            let want = &case["expected"];
+            let name = input["name"].as_str().expect("name");
+            // A missing item stops the worker before the frame: C# asks the
+            // user inventory, then the library, and rezzes nothing.
+            if want["item"].is_null() {
+                assert_eq!(want["calls"], serde_json::json!(["getItem", "libraryItem"]), "{name}");
+                assert!(want["groups"].as_array().expect("groups").is_empty(), "{name}");
+                continue;
+            }
+            let ray = &input["rez"];
+            let group = if ray["group"].as_bool().expect("group flag") {
+                Uuid::parse_str("00000000-0000-4000-8000-000000000005").expect("group")
+            } else {
+                Uuid::nil()
+            };
+            let rez = RezFromInventory {
+                item: item_of(&want["item"]),
+                asset: asset_of(assets, &want["asset"]),
+                ray_start: vector(&ray["rayStart"]),
+                ray_end: vector(&ray["rayEnd"]),
+                ray_target: Uuid::nil(),
+                ray_end_is_intersection: ray["rayEndIsIntersection"].as_bool().expect("flag"),
+                rez_selected: ray["rezSelected"].as_bool().expect("flag"),
+                group,
+                propagate: ray["propagate"].as_bool().expect("flag"),
+                bypass: ray["bypass"].as_bool().expect("flag"),
+                region_name: "Fixture".to_owned(),
+            };
+            let mut scene = FixtureScene {
+                rez: RezRay {
+                    start: rez.ray_start,
+                    end: rez.ray_end,
+                    intersection: rez.ray_end_is_intersection,
+                    target: ray["target"].as_bool().expect("flag"),
+                    water: ray["waterHeight"].as_f64().expect("water") as f32,
+                },
+                deny_at_or_above_x: ray["denyAtOrAboveX"].as_f64().map(|limit| limit as f32),
+                checks: Vec::new(),
+            };
+            let plan = plan_rez(&rez, &mut scene);
+
+            let checks: Vec<(usize, [f32; 3], bool)> = want["rezChecks"]
+                .as_array()
+                .expect("checks")
+                .iter()
+                .map(|check| {
+                    (
+                        check["count"].as_u64().expect("count") as usize,
+                        vector(&check["position"]),
+                        check["allowed"].as_bool().expect("allowed"),
+                    )
+                })
+                .collect();
+            assert_eq!(scene.checks, checks, "{name}: CanRezObject calls");
+            let alerts: Vec<String> = serde_json::from_value(want["alerts"].clone()).expect("alerts");
+            assert_eq!(plan.alert.into_iter().collect::<Vec<_>>(), alerts, "{name}: alerts");
+            let agent_alerts: Vec<String> =
+                serde_json::from_value(want["agentAlerts"].clone()).expect("agent alerts");
+            assert_eq!(
+                plan.agent_alert.into_iter().collect::<Vec<_>>(),
+                agent_alerts,
+                "{name}: agent alerts"
+            );
+            let bulk: Vec<String> = serde_json::from_value(want["bulkUpdates"].clone()).expect("bulk");
+            let ours: Vec<String> = plan
+                .bulk_update
+                .then(|| rez.item.id.to_string())
+                .into_iter()
+                .collect();
+            assert_eq!(ours, bulk, "{name}: bulk inventory update");
+            let deleted: Vec<String> = serde_json::from_value(want["deleted"].clone()).expect("deleted");
+            let ours: Vec<String> = plan
+                .consume
+                .then(|| format!("{REZZER}:{}", rez.item.id))
+                .into_iter()
+                .collect();
+            assert_eq!(ours, deleted, "{name}: consumed item");
+
+            let groups = want["groups"].as_array().expect("groups");
+            assert_eq!(plan.groups.len(), groups.len(), "{name}: group count");
+            for (rezzed, want) in plan.groups.iter().zip(groups) {
+                assert_eq!(rezzed.selected, want["isSelected"].as_bool().expect("flag"), "{name}: selected");
+                assert_eq!(
+                    rezzed.from_folder.to_string(),
+                    want["fromFolderId"].as_str().expect("folder"),
+                    "{name}: from folder"
+                );
+                assert!(!want["isAttachment"].as_bool().expect("flag"), "{name}: not an attachment");
+                let root = rezzed.group.parts.first().expect("a root");
+                assert_eq!(root.group_position, vector(&want["absolutePosition"]), "{name}: position");
+                assert!(rezzed.group.rez_parameter.is_none(), "{name}: rez parameter cleared");
+                let parts = want["parts"].as_array().expect("parts");
+                assert_eq!(rezzed.group.parts.len(), parts.len(), "{name}: part count");
+                for (part, want) in rezzed.group.parts.iter().zip(parts) {
+                    check_part(name, part, want);
+                    // `CreateSelected` is the root's, and the frame sends it.
+                    assert_eq!(
+                        want["createSelected"].as_bool().expect("flag"),
+                        rezzed.selected && part.link_num <= 1,
+                        "{name}: create selected"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The reverse direction. Every asset the C# rez read is written again by
+    /// Ferroan's own serializer from what Ferroan read, byte for byte, so the
+    /// asset a Ferroan take stores for these objects is the asset the C#
+    /// region rezzed above. The take oracle's replay (`take.rs`) proves the
+    /// take plan around that serializer against the pinned `CopyToInventory`.
+    #[test]
+    fn ferroan_writes_the_assets_the_csharp_rez_read() {
+        let fixture = fixture();
+        let assets = fixture["assets"].as_object().expect("assets");
+        let mut written = 0;
+        for (key, asset) in assets {
+            let xml = asset["xml"].as_str().expect("xml");
+            let ours = if xml.starts_with("<CoalescedObject") {
+                let mut groups = crate::from_coalesced_xml(xml)
+                    .unwrap_or_else(|| panic!("{key}: the coalesced asset reads"));
+                for part in groups.iter_mut().flat_map(|group| group.parts.iter_mut()) {
+                    part.inventory_serial = None;
+                }
+                crate::to_coalesced_xml(&groups).expect("the coalesced asset writes")
+            } else if let Some(mut group) = crate::from_original_xml(xml) {
+                for part in &mut group.parts {
+                    part.inventory_serial = None;
+                }
+                crate::to_original_xml(&group)
+            } else {
+                // The empty and the truncated assets the refusal cases read.
+                assert!(xml.is_empty() || xml.ends_with("<RootPart>"), "{key}: only the refusal assets fail to read");
+                continue;
+            };
+            assert!(asset["nul"].as_bool().expect("nul") || xml.starts_with("<CoalescedObject"), "{key}: C# stores the NUL");
+            assert_eq!(ours, xml, "{key}: Ferroan writes the asset C# rezzed");
+            written += 1;
+        }
+        assert_eq!(written, 10);
+    }
+
+}

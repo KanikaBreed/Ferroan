@@ -98,7 +98,7 @@ pub(crate) const DEFAULT_WATER_HEIGHT: f32 = 20.0;
 /// `Constants.MinSimulationHeight`. The water point starts here.
 const MIN_SIMULATION_HEIGHT: f32 = -100.0;
 /// `AddNewPrim` passes this scale into placement, not the packet scale.
-const PLACEMENT_SCALE_Z: f32 = 0.5;
+pub(crate) const OBJECT_ADD_SCALE: [f32; 3] = [0.5; 3];
 /// `AddNewPrim` sends this when `CanRezObject` refuses the point.
 pub(crate) const DENIED_REZ: &str = "You cannot create objects here.";
 
@@ -161,14 +161,18 @@ pub(crate) struct Placement<'a> {
     pub known: Option<&'a crate::obb::TracePart>,
     pub scene: &'a [crate::obb::TracePart],
     pub water_height: f32,
+    /// The `scale` argument: [`OBJECT_ADD_SCALE`] for `AddNewPrim`, the
+    /// bounding box for a rez from inventory (`InventoryAccessModule.cs` 986).
+    pub scale: [f32; 3],
 }
 
 /// `GetNewRezLocation` without the physics ray.
 ///
 /// `bypass_raycast` is unused. A zero-length ray and an intersection flag fall
-/// through to `RayEnd` plus half of the hard-coded 0.5 placement scale. A known
-/// target that the box hits is the intersection plus the face normal times
-/// 0.25. A miss falls through to that bump. An unknown target uses
+/// through to `RayEnd` plus half the placement scale's Z. A known target that
+/// the box hits is the intersection plus the face normal times half the scale
+/// on the hit face's axis (0.25 for `AddNewPrim`'s 0.5). A miss falls through
+/// to that bump. An unknown target uses
 /// `GetClosestIntersectingPrim`: a hit is the intersection point, and a miss is
 /// `RayEnd` with no bump. Water, when the ray crosses it downward, replaces a
 /// lower point. `basicphysics` does not support the filtered ray, so that
@@ -198,8 +202,20 @@ pub(crate) fn rez_position(place: Placement<'_>) -> [f32; 3] {
             if let Some(hit) =
                 crate::obb::intersect_obb(place.ray_start, direction, known, true, false)
             {
+                // `ScaleOffset`: the scale on the last non-zero axis of the
+                // face's local normal, 0.5 when none is (2617–2625).
+                let mut scale_offset = 0.5f32;
+                if hit.aa_face[0] != 0.0 {
+                    scale_offset = place.scale[0];
+                }
+                if hit.aa_face[1] != 0.0 {
+                    scale_offset = place.scale[1];
+                }
+                if hit.aa_face[2] != 0.0 {
+                    scale_offset = place.scale[2];
+                }
                 let mut pos = hit.ipoint;
-                let offset = PLACEMENT_SCALE_Z / 2.0;
+                let offset = scale_offset.abs() / 2.0;
                 pos[0] += hit.normal[0] * offset;
                 pos[1] += hit.normal[1] * offset;
                 pos[2] += hit.normal[2] * offset;
@@ -213,7 +229,7 @@ pub(crate) fn rez_position(place: Placement<'_>) -> [f32; 3] {
         }
     }
     let mut pos = place.ray_end;
-    pos[2] += PLACEMENT_SCALE_Z / 2.0;
+    pos[2] += place.scale[2] / 2.0;
     higher(pos, water)
 }
 
@@ -367,6 +383,7 @@ mod tests {
             known,
             scene,
             water_height: 20.0,
+            scale: OBJECT_ADD_SCALE,
         })
     }
 
@@ -531,6 +548,7 @@ mod tests {
             known: None,
             scene: &[],
             water_height: DEFAULT_WATER_HEIGHT,
+            scale: OBJECT_ADD_SCALE,
         });
         let built = build(&request, owner, 1, position);
         let update = built.update.expect("default box encodes");

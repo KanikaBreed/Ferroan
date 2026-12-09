@@ -132,6 +132,9 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+    /// `SendAgentAlertMessage(text, false)`: the non-modal alert. The circuit
+    /// adds the leading slash the pin adds (`LLClientView.cs` 3232–3244).
+    AgentAlert(String),
     /// `SendSimStats`: the reporter's packet, sequence still 0.
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
 }

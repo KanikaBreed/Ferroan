@@ -451,6 +451,29 @@ struct PreparedPart {
     snapshot: Arc<ObjectPart>,
 }
 
+/// The queue flags of a part rezzed from inventory, as admission gives a
+/// stored root: `ScheduleGroupForUpdate(FullUpdatewithAnimMatOvr)`
+/// (`InventoryAccessModule.cs` 1117) sends the animations of an animated mesh
+/// root and the material overrides only where the part has them.
+pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
+    let (mesh_flags, probe) = crate::xml::shape_update_entries(&part.shape.extra_params);
+    let mut flags = if part.animations.is_some() && mesh_flags {
+        FULL_UPDATE_WITH_ANIM
+    } else {
+        FULL_UPDATE
+    };
+    let overrides = part
+        .shape
+        .materials
+        .as_ref()
+        .and_then(|materials| materials.overrides.as_ref())
+        .is_some_and(|entries| !entries.is_empty());
+    if overrides && !probe {
+        flags |= MATERIAL_OVR;
+    }
+    flags
+}
+
 /// One rezzed prim for the parcel tally. Sitting is not tracked.
 pub(crate) struct LiveCount {
     pub position: [f32; 3],
@@ -1412,16 +1435,18 @@ impl StoredScene {
     /// Refuse a rez once stored plus runtime prims reach `region.objects`.
     /// Pin8's default modules have no prim-limit check. This is the bound.
     pub(crate) fn room_for_rez(&self) -> bool {
+        self.room_for_parts(1)
+    }
+
+    /// [`Self::room_for_rez`] for `count` new parts: refused when the kept
+    /// prims plus `count` would pass `region.objects`. A count of zero, the
+    /// asset that held no object, always has room.
+    pub(crate) fn room_for_parts(&self, count: usize) -> bool {
         let cap = self.object_cap.0.load(Ordering::Relaxed);
         let kept = self.live_prim_count();
-        if kept >= cap {
-            refuse(
-                REGION_OBJECTS,
-                Kind::Hard,
-                cap,
-                kept.saturating_add(1),
-                "rez",
-            );
+        let wanted = kept.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        if count > 0 && wanted > cap {
+            refuse(REGION_OBJECTS, Kind::Hard, cap, wanted, "rez");
             return false;
         }
         true

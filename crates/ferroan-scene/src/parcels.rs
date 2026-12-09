@@ -400,20 +400,31 @@ impl ParcelMap {
     }
 }
 
+/// One parcel covering a 256 m region, whose owner may rez on it: `flags`
+/// replaces the estate defaults. Region tests compile this crate as a
+/// dependency and build frames with it, so `cfg(test)` would hide the
+/// constructor — the reason [`TerrainFrame::reprioritize_settings`] is
+/// exported the same way. This is a test fixture builder, not a region
+/// input: the live parcel map comes from the parcel store at startup.
+#[doc(hidden)]
+pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let mut parcel = Parcel::estate_land(owner, 1);
+    parcel.flags = flags;
+    parcel.local_id = 1;
+    parcel.area = 256 * 256;
+    parcel.simwide_area = parcel.area;
+    map.parcels.push(parcel);
+    map.cells.fill(1);
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.
     pub(crate) fn test_cover(owner: Uuid, flags: u32) -> Self {
-        let mut map = Self::empty([256, 256]).expect("region");
-        let mut parcel = Parcel::estate_land(owner, 1);
-        parcel.flags = flags;
-        parcel.local_id = 1;
-        parcel.area = 256 * 256;
-        parcel.simwide_area = parcel.area;
-        map.parcels.push(parcel);
-        map.cells.fill(1);
-        map.set_estate(Some(owner), Vec::new(), false);
-        map
+        test_parcel_cover(owner, flags)
     }
 
     /// The single parcel from [`Self::test_cover`] belongs to this group.

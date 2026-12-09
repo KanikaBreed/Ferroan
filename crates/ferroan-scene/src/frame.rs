@@ -73,7 +73,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_INVENTORY_REZ_JOBS, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -100,6 +100,7 @@ use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, P
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
+use crate::inventory_rez;
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
@@ -889,6 +890,13 @@ enum Request {
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
+    /// Rez from the agent's inventory once the worker has the item and the
+    /// asset. The reply is whether the item is consumed.
+    RezInventory {
+        agent: Uuid,
+        rez: Box<inventory_rez::RezFromInventory>,
+        reply: oneshot::Sender<bool>,
+    },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
         id: u64,
@@ -1174,6 +1182,10 @@ pub const REZ_REQUESTS: usize = 64;
 /// the prims stay.
 pub const TAKE_JOBS: usize = 16;
 
+/// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
+/// rez worker. C# runs each on the packet's own handler thread, unqueued.
+pub const INVENTORY_REZ_JOBS: usize = 16;
+
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
 struct RezTicket(Arc<AtomicUsize>);
@@ -1292,6 +1304,11 @@ pub struct TerrainFrame {
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    /// `RezObject` requests for the region's rez worker, bounded by
+    /// [`INVENTORY_REZ_JOBS`].
+    inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
+    inventory_rez_rx:
+        Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1442,6 +1459,8 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let (inventory_rez_tx, inventory_rez_rx) =
+            tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let scene = Scene {
             presences: HashMap::new(),
@@ -1520,6 +1539,8 @@ impl TerrainFrame {
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
+            inventory_rez_tx,
+            inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
@@ -1803,6 +1824,60 @@ impl TerrainFrame {
     /// One inbound slot, no answer.
     pub fn object_add(&self, agent: Uuid, request: RezRequest) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectAdd { agent, request })
+    }
+
+    /// `RezObject` with `FromTaskID` zero. The request goes to the region's
+    /// rez worker, which reads the item and its asset and then calls
+    /// [`Self::rez_from_inventory`]. A full queue refuses and reports
+    /// [`ferroan_diag::REGION_INVENTORY_REZ_JOBS`]; a closed one, with no
+    /// worker, drops the request with a log line. Either way nothing is
+    /// rezzed and the item stays.
+    pub fn rez_object(&self, request: inventory_rez::RezObjectRequest) -> Result<(), TerrainError> {
+        match self.inventory_rez_tx.try_send(request) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_INVENTORY_REZ_JOBS,
+                    Kind::Hard,
+                    INVENTORY_REZ_JOBS as u64,
+                    INVENTORY_REZ_JOBS as u64 + 1,
+                    "inventory rez",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(request)) => {
+                log::warn!(
+                    "ferroan-scene: no rez worker; item {} was not rezzed",
+                    request.item_id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The region's rez worker takes this once.
+    pub fn inventory_rez_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>> {
+        self.inventory_rez_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// Place, check and add what the item's asset holds. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    pub fn rez_from_inventory(
+        &self,
+        agent: Uuid,
+        rez: inventory_rez::RezFromInventory,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezInventory {
+            agent,
+            rez: Box::new(rez),
+            reply,
+        })?;
+        Ok(answer)
     }
 
     /// `ObjectName`. One inbound slot, no answer.
@@ -3083,6 +3158,10 @@ fn answer(
                 let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
             }
         },
+        Request::RezInventory { agent, rez, reply } => {
+            let consumed = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(consumed);
+        }
         Request::DerezScript { id, reply } => {
             let removed = scene
                 .script_clock
@@ -4129,6 +4208,40 @@ fn run(
 }
 
 /// The one rez answer, whichever of the frame or the script thread sends it.
+/// The scene inputs one inventory rez reads, on the frame thread.
+struct FrameRez<'a> {
+    scene: &'a Scene,
+    agent: Uuid,
+    ray_start: [f32; 3],
+    ray_end: [f32; 3],
+    ray_target: Uuid,
+    ray_end_is_intersection: u8,
+}
+
+impl inventory_rez::RezScene for FrameRez<'_> {
+    fn place(&mut self, scale: [f32; 3]) -> [f32; 3] {
+        self.scene.rez_location(
+            self.ray_start,
+            self.ray_end,
+            self.ray_target,
+            self.ray_end_is_intersection,
+            scale,
+        )
+    }
+
+    fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
+        self.scene.can_rez_at(self.agent, position) && self.scene.objects.room_for_parts(count)
+    }
+
+    fn parcel_name(&self, position: [f32; 3]) -> Option<String> {
+        self.scene
+            .parcels
+            .as_ref()?
+            .at_metres(position[0], position[1])
+            .map(|parcel| parcel.name.clone())
+    }
+}
+
 fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
     slot.lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -5148,36 +5261,13 @@ impl Scene {
     /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
-        let target_set = !request.ray_target.is_nil();
-        let known = if target_set {
-            self.objects.trace_of(request.ray_target)
-        } else {
-            None
-        };
-        let delta = [
-            request.ray_end[0] - request.ray_start[0],
-            request.ray_end[1] - request.ray_start[1],
-            request.ray_end[2] - request.ray_start[2],
-        ];
-        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-        let traces = if target_set
-            && known.is_none()
-            && request.ray_end_is_intersection != 1
-            && dist_sq != 0.0
-        {
-            self.objects.trace_parts()
-        } else {
-            Vec::new()
-        };
-        let position = rez::rez_position(rez::Placement {
-            ray_start: request.ray_start,
-            ray_end: request.ray_end,
-            ray_end_is_intersection: request.ray_end_is_intersection,
-            target_set,
-            known: known.as_ref(),
-            scene: &traces,
-            water_height: self.water_height,
-        });
+        let position = self.rez_location(
+            request.ray_start,
+            request.ray_end,
+            request.ray_target,
+            request.ray_end_is_intersection,
+            rez::OBJECT_ADD_SCALE,
+        );
         if !self.can_rez_at(agent, position) {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
@@ -5203,6 +5293,116 @@ impl Scene {
         self.objects
             .insert_runtime(built.part, built.update, FULL_UPDATE, built.selected);
         self.offer_new_prim(id, local_id, placed);
+    }
+
+    /// `GetNewRezLocation` without the physics ray. The scene's parts are
+    /// traced only on the branch that reads them: a target the scene does
+    /// not hold, on a ray that is not an intersection and has a length.
+    fn rez_location(
+        &self,
+        ray_start: [f32; 3],
+        ray_end: [f32; 3],
+        ray_target: Uuid,
+        ray_end_is_intersection: u8,
+        scale: [f32; 3],
+    ) -> [f32; 3] {
+        let target_set = !ray_target.is_nil();
+        let known = if target_set {
+            self.objects.trace_of(ray_target)
+        } else {
+            None
+        };
+        let delta = [
+            ray_end[0] - ray_start[0],
+            ray_end[1] - ray_start[1],
+            ray_end[2] - ray_start[2],
+        ];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        let traces =
+            if target_set && known.is_none() && ray_end_is_intersection != 1 && dist_sq != 0.0 {
+                self.objects.trace_parts()
+            } else {
+                Vec::new()
+            };
+        rez::rez_position(rez::Placement {
+            ray_start,
+            ray_end,
+            ray_end_is_intersection,
+            target_set,
+            known: known.as_ref(),
+            scene: &traces,
+            water_height: self.water_height,
+            scale,
+        })
+    }
+
+    /// `Scene.RezObject` with `fromTaskID` zero (`Scene.Inventory.cs`
+    /// 3278–3285): `InventoryAccessModule.RezObject` once the region's rez
+    /// worker has the item and its asset. The rez group is zeroed unless the
+    /// agent is a member, as `HandlerRezObject` does (`LLClientView.cs`
+    /// 9200–9202). `CanRezObject` is the parcel check `AddNewPrim` uses, with
+    /// the `region.objects` bound folded in as a refusal. The answer is
+    /// whether `DoPostRezWhenFromItem` deletes the item.
+    ///
+    /// The scene holds a post-startup object as one part, so a planned group
+    /// of more than one part — a linked object — is not added: nothing is
+    /// rezzed, the item stays, and the log says so. Scripts in the rezzed
+    /// task inventory do not start (Phase 4), and the refused no-copy item's
+    /// `SendBulkUpdateInventory` has no Ferroan path yet and is logged.
+    fn rez_inventory(&self, agent: Uuid, mut rez: inventory_rez::RezFromInventory) -> bool {
+        if !rez.group.is_nil() && !self.login_groups(agent).contains_key(&rez.group) {
+            rez.group = Uuid::nil();
+        }
+        let mut place = FrameRez {
+            scene: self,
+            agent,
+            ray_start: rez.ray_start,
+            ray_end: rez.ray_end,
+            ray_target: rez.ray_target,
+            ray_end_is_intersection: u8::from(rez.ray_end_is_intersection),
+        };
+        let plan = inventory_rez::plan_rez(&rez, &mut place);
+        if let Some(text) = plan.agent_alert {
+            self.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        if let Some(text) = plan.alert {
+            self.send(&agent, AvatarPacket::Alert(text));
+        }
+        if plan.bulk_update {
+            log::warn!(
+                "ferroan-scene: rez of no-copy item {} was refused; the bulk inventory update is not sent yet",
+                rez.item.id
+            );
+        }
+        if let Some(linked) = plan.groups.iter().find(|rezzed| rezzed.group.parts.len() != 1) {
+            log::warn!(
+                "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
+                rez.item.id,
+                linked.group.parts.len()
+            );
+            return false;
+        }
+        for rezzed in plan.groups {
+            let inventory_rez::RezzedGroup {
+                group, selected, ..
+            } = rezzed;
+            let Some(mut part) = group.parts.into_iter().next() else {
+                continue;
+            };
+            let local_id = self.local_ids.allocate();
+            part.local_id = local_id;
+            part.parent_id = 0;
+            // `AddSceneObject` clamps every part when ClampPrimSize is set.
+            self.objects.clamp_new_part(&mut part);
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, selected);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            let id = part.uuid;
+            let position = part.group_position;
+            self.objects.insert_runtime(part, update, flags, selected);
+            self.offer_new_prim(id, local_id, position);
+        }
+        plan.consume
     }
 
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
@@ -7988,6 +8188,7 @@ mod tests {
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
                 | AvatarPacket::Alert(_)
+                | AvatarPacket::AgentAlert(_)
                 | AvatarPacket::SimStats(_) => None,
             })
             .collect()
@@ -12498,6 +12699,366 @@ mod tests {
         let local_id = frame.objects.runtime_ids()[0];
         let position = frame.objects.view(local_id).unwrap().part.group_position;
         assert_eq!(position, [128.0, 130.0, 30.0]);
+    }
+
+    /// Q73: the whole `RezObject` path at the frame — the queue slot the
+    /// packet's post fills, the item and asset the worker read handed to
+    /// [`TerrainFrame::rez_from_inventory`], the plan the rez oracle records,
+    /// the scene's add and the viewer's first block. A copyable item stays
+    /// and the answer is false; a no-copy item is consumed and the answer is
+    /// true; a coalesced asset lands both of its groups, each keeping its own
+    /// name.
+    #[test]
+    fn an_inventory_rez_travels_from_the_queue_to_the_viewer() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
+        use crate::rez::CREATE_SELECTED;
+        use crate::xml::{blank_part, to_coalesced_xml, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let item_id = Uuid::from_u128(0x51);
+        let asset_id = Uuid::from_u128(0x52);
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x61, "Stored Name")],
+        };
+        let asset = to_original_xml(&group).into_bytes();
+        let rez = |asset: RezAsset, current: u32| RezFromInventory {
+            item: RezItem {
+                id: item_id,
+                asset_id,
+                folder: Uuid::from_u128(0x53),
+                // `RezObject` overwrites the owner with the rezzer (924).
+                owner,
+                name: "Inv Box".into(),
+                description: "from the inventory".into(),
+                current_permissions: current,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: true,
+            group: Uuid::from_u128(0x99),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+
+        // The packet's post fills one queue slot, its fields untouched.
+        frame
+            .rez_object(RezObjectRequest {
+                agent: owner,
+                item_id,
+                group: Uuid::from_u128(0x99),
+                ray_start: [128.0, 128.0, 40.0],
+                ray_end: [128.0, 128.0, 25.0],
+                ray_target: Uuid::from_u128(0xaa),
+                ray_end_is_intersection: true,
+                rez_selected: true,
+            })
+            .unwrap();
+        let mut inbox = frame.inventory_rez_inbox().unwrap();
+        let queued = inbox.try_recv().expect("the request is queued");
+        assert_eq!(queued.item_id, item_id);
+        assert_eq!(queued.group, Uuid::from_u128(0x99));
+        assert_eq!(queued.ray_target, Uuid::from_u128(0xaa));
+        assert!(queued.ray_end_is_intersection);
+
+        // A copyable item rezzes and stays: the rename, the geometric ray
+        // placement, the group a non-member packet loses and the link back to
+        // the item all land on the runtime part, and the viewer's first block
+        // carries the selection.
+        let consumed = frame
+            .rez_from_inventory(owner, rez(RezAsset::Data(asset.clone()), PERM_ALL_AND_EXPORT))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.name, "Inv Box");
+        assert_eq!(part.description, "from the inventory");
+        assert_eq!(part.owner_id, owner);
+        assert_eq!(part.group_position, [128.0, 128.0, 25.25]);
+        assert!(part.group_id.is_nil(), "the frame zeroes a stranger group");
+        assert_eq!(part.from_user_inventory_item_id, item_id);
+        let first = full_flags(&owner_feed, owner);
+        assert_eq!(first.len(), 1, "the viewer gets one full block");
+        assert_ne!(first[0] & CREATE_SELECTED, 0, "the rez arrives selected");
+
+        // A no-copy item is consumed: the answer tells the worker to delete
+        // it, and the object still lands.
+        let second_id = {
+            let consumed = frame
+                .rez_from_inventory(
+                    owner,
+                    rez(
+                        RezAsset::Data(asset.clone()),
+                        PERM_ALL_AND_EXPORT & !PERM_COPY,
+                    ),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert!(consumed, "the no-copy item is consumed");
+            wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| *id != local_id)
+                .expect("the second prim")
+        };
+
+        // A coalesced asset lands both of its groups. The placement subtracts
+        // half the bounding box, and the coalesced members keep their own
+        // names: only a lone rez takes the item's.
+        let pair = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored(0x62, "Box Two")],
+        };
+        let coalesced = to_coalesced_xml(&[group, pair]).expect("two groups coalesce");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(coalesced.into_bytes()), PERM_ALL_AND_EXPORT),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 4);
+        let coalesced_parts: Vec<_> = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .filter(|id| *id != local_id && *id != second_id)
+            .map(|id| {
+                let part = frame.objects.view(id).unwrap().part;
+                (part.name.clone(), part.group_position)
+            })
+            .collect();
+        // The coalesced offsets measure from the bounding box's lower corner
+        // and the placement subtracts half the box, so both members land on
+        // the ray's point like a lone rez does.
+        assert_eq!(
+            coalesced_parts,
+            vec![
+                ("Stored Name".to_owned(), [128.0, 128.0, 25.25]),
+                ("Box Two".to_owned(), [128.0, 128.0, 25.25]),
+            ]
+        );
+    }
+
+    /// Q73: the refusal paths answer false and rezz nothing. The asset the
+    /// service lacks sends the pin's agent alert; a zero asset id is silent,
+    /// as `assetID.IsZero()` (950) answers before the fetch; the object cap
+    /// refuses through `region.objects` with no alert, the module-level
+    /// refusal being the silent one whose no-copy bulk update has no Ferroan
+    /// path yet and is logged; and a linked group the runtime scene cannot
+    /// hold yet is refused before anything lands.
+    #[test]
+    fn an_inventory_rez_refusal_rezzes_nothing_and_answers_false() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::objects::MAX_REGION_OBJECTS;
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(79);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let asset_id = Uuid::from_u128(0x52);
+        let mut simple = blank_part();
+        simple.uuid = Uuid::from_u128(0x64);
+        simple.name = "Simple".into();
+        simple.owner_id = owner;
+        simple.shape.pcode = 9;
+        simple.shape.scale = [0.5; 3];
+        let simple_asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![simple],
+        })
+        .into_bytes();
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x61);
+        root.name = "Root".into();
+        root.owner_id = owner;
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5; 3];
+        root.link_num = 1;
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x63);
+        child.name = "Child".into();
+        child.owner_id = owner;
+        child.shape.pcode = 9;
+        child.shape.scale = [0.25; 3];
+        child.link_num = 2;
+        child.offset = [0.0, 0.0, 1.0];
+        let linked = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        };
+        let linked_asset = to_original_xml(&linked).into_bytes();
+        let rez = |item: RezItem, asset: RezAsset| RezFromInventory {
+            item,
+            asset,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let item = |asset_id: Uuid, current: u32| RezItem {
+            id: Uuid::from_u128(0x51),
+            asset_id,
+            folder: Uuid::from_u128(0x53),
+            owner,
+            name: "Inv Box".into(),
+            description: String::new(),
+            current_permissions: current,
+            base_permissions: PERM_ALL_AND_EXPORT,
+            next_permissions: PERM_MOVE | PERM_TRANSFER,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+        };
+        let agent_alerts = || {
+            owner_feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // The asset the service lacks: the pin's agent alert, verbatim.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(asset_id, PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert_eq!(
+            agent_alerts(),
+            [format!(
+                "Unable to rez: could not find asset {asset_id} for item Inv Box"
+            )]
+        );
+
+        // A zero asset id is silent, before the fetch.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(item(Uuid::nil(), PERM_ALL_AND_EXPORT), RezAsset::Missing),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        assert!(agent_alerts().is_empty(), "a zero asset says nothing");
+
+        // The object cap: the module-level refusal is silent, the bound is
+        // reported, and the no-copy item's bulk update is only logged.
+        frame.objects.set_object_cap(0);
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT & !PERM_COPY),
+                    RezAsset::Data(simple_asset.clone()),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let after = crate::parcels::limit_hits("region.objects", "refuse");
+        drop(_limits);
+        assert!(!consumed);
+        assert!(after > before, "the cap refusal is reported");
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+
+        // A linked group: the runtime scene holds no linkset after startup
+        // yet, so nothing is rezzed and the item stays.
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez(
+                    item(asset_id, PERM_ALL_AND_EXPORT),
+                    RezAsset::Data(linked_asset),
+                ),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "the scene cannot add a linkset yet");
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(agent_alerts().is_empty(), "a refusal sends no alert");
     }
 
     /// Q114: the region's terrain and water inputs reach the worker.

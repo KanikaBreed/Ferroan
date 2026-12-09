@@ -118,8 +118,10 @@ pub use coalesced::{
     first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
 };
 
+pub(crate) use coalesced::check_prim_count;
 #[cfg(test)]
 pub(crate) use xml_read::blank_item;
+pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
 /// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.

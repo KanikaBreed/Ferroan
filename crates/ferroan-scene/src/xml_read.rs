@@ -106,7 +106,7 @@ pub(crate) fn from_original_xml_at(xml: &str, now: u32) -> Option<ObjectGroup> {
     read_original(&root, now)
 }
 
-pub(super) fn bounded(len: usize) -> Option<()> {
+pub(crate) fn bounded(len: usize) -> Option<()> {
     let bytes = u64::try_from(len).unwrap_or(u64::MAX);
     if bytes > MAX_OBJECT_XML_BYTES {
         refuse(
@@ -121,7 +121,7 @@ pub(super) fn bounded(len: usize) -> Option<()> {
     Some(())
 }
 
-pub(super) fn unix_now() -> u32 {
+pub(crate) fn unix_now() -> u32 {
     u32::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -156,7 +156,7 @@ fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
     })
 }
 
-pub(super) fn read_original(root: &Element, now: u32) -> Option<ObjectGroup> {
+pub(crate) fn read_original(root: &Element, now: u32) -> Option<ObjectGroup> {
     if root.name != "SceneObjectGroup" {
         return None;
     }
@@ -899,7 +899,7 @@ fn decode_b64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub(super) fn sanitize_xml(xml: &str) -> String {
+pub(crate) fn sanitize_xml(xml: &str) -> String {
     let Some(start) = xml.find("xmlns:xmlns:") else {
         return xml.to_owned();
     };
@@ -1066,6 +1066,7 @@ pub fn blank_part() -> ObjectPart {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        from_user_inventory_item_id: Uuid::nil(),
     }
 }
 
