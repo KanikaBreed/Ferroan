@@ -34,6 +34,9 @@ const G1: &str = "00000000-0000-4000-8000-000000000001";
 const G2: &str = "00000000-0000-4000-8000-000000000002";
 const G3: &str = "00000000-0000-4000-8000-000000000003";
 const G4: &str = "00000000-0000-4000-8000-000000000004";
+/// The unlisted group `cross_search` stores, so the `ShowInList = 1` clause of
+/// `SearchListed` has a row to exclude.
+const G5: &str = "00000000-0000-4000-8000-000000000005";
 const MISSING: &str = "00000000-0000-4000-8000-000000009999";
 const SIGNIA: &str = "11111111-1111-4111-8111-111111111111";
 const FOUNDER: &str = "22222222-2222-4222-8222-222222222222";
@@ -1272,6 +1275,22 @@ async fn cross_csharp_writes(oracle: &str, ado: &str, store: &MysqlGroupsStore) 
 /// `utf8mb3_general_ci` collation makes, and a text that would end a statement
 /// if it reached the SQL text.
 async fn cross_search(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // An unlisted group whose name five of the patterns below match.
+    // `SearchListed` says `ShowInList=1 AND Name LIKE ?pattern ESCAPE '!'` and
+    // the empty pattern is `Get("ShowInList=1")`, so a store that dropped the
+    // clause answers it on both paths while the plugin does not. Every other
+    // group this cross-read stores is listed, so without this row the clause is
+    // never exercised and a store that dropped it would still match the plugin
+    // on all 24 patterns. The comparison below is what excludes it: `""`, `%`,
+    // `%%`, `off`, `OFF` and `Off` all match its name, and `""` takes the
+    // `Get("ShowInList=1")` path rather than the `LIKE` one.
+    let hidden = group(G5, "unlisted off", "0");
+    assert!(
+        store
+            .store_group(&hidden)
+            .await
+            .expect("store unlisted group")
+    );
     const PATTERNS: [&str; 24] = [
         "",
         "%",
@@ -1312,9 +1331,9 @@ async fn cross_search(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
         );
     }
     // The bound text never reaches the statement. A pattern that is a whole
-    // `WHERE` clause answers nothing on either side, while the unlisted group
+    // `WHERE` clause answers nothing on either side, and the unlisted group
     // stays out of every one of them; an implementation that put the text in
-    // the statement would answer all four rows here.
+    // the statement would answer every listed row here.
     for pattern in ["' OR '1'='1", "x' OR '1'='1", "%' OR 1=1 -- "] {
         let expected = store
             .retrieve_groups(pattern)
