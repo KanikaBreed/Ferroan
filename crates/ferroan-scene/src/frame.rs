@@ -7939,6 +7939,83 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q137: the frame's routing decision. `sync_prim_bodies` compares each root
+    /// against the parts it placed last and sends a root whose parts changed only
+    /// their size or shape to `Physics::recook_scene_prims`, so the body the worker
+    /// holds is not lost (`JoltPrim.Size` and `Shape` 1141–1168, `Rebuild`
+    /// 960–984). `shape_only` is that comparison, and a part's own shape is the one
+    /// field a re-cook may change: a pose, a material, a parent or a part count
+    /// takes the remove-and-place path, where the body is new anyway.
+    #[test]
+    fn only_a_shape_change_is_the_one_the_worker_recooks() {
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let root = scene.objects.physics_roots()[0];
+        let was = scene.objects.physics_prims(root);
+        assert_eq!(was.len(), 1, "the group is one part");
+
+        // The same part at the same pose and the same material with a different
+        // shape: the size a resize leaves behind.
+        let mut now = was.clone();
+        now[0].shape = ferroan_physics::ScenePrimShape::Bounds {
+            half: [0.5, 0.5, 0.25],
+        };
+        assert!(
+            super::shape_only(&was, &now),
+            "a size change is not a re-cook"
+        );
+
+        // Nothing changed is not a re-cook either.
+        assert!(
+            !super::shape_only(&was, &was),
+            "an unchanged part is not a re-cook"
+        );
+
+        // A pose, a material, a parent and a part count all take the
+        // remove-and-place path instead.
+        let mut moved = was.clone();
+        moved[0].position = [129.5, 64.5, 40.0];
+        assert!(!super::shape_only(&was, &moved), "a move is shape-only");
+        let mut rubbed = was.clone();
+        rubbed[0].friction = 0.9;
+        assert!(
+            !super::shape_only(&was, &rubbed),
+            "a material is shape-only"
+        );
+        let mut parented = was.clone();
+        parented[0].link_root = root + 1;
+        assert!(
+            !super::shape_only(&was, &parented),
+            "a parent is shape-only"
+        );
+        let mut dropped = was.clone();
+        dropped.pop();
+        assert!(
+            !super::shape_only(&was, &dropped),
+            "a lost part is shape-only"
+        );
+
+        // A pose and a shape together is not shape-only: the body would be
+        // replaced, and a re-cook would keep the pose the part was placed at.
+        let mut both = now;
+        both[0].position = [129.5, 64.5, 40.0];
+        assert!(
+            !super::shape_only(&was, &both),
+            "a move and a resize are shape-only"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)

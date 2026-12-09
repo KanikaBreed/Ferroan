@@ -13474,6 +13474,69 @@ mod tests {
         );
     }
 
+    /// Q137: `JoltPrim.Size`'s refusal. `NonFiniteGuard.OkSize`
+    /// (`NonFiniteGuard.cs` 53) is finite and strictly positive on every axis,
+    /// and `Size` returns before the assignment when it refuses (`JoltPrim.cs`
+    /// 1146), so a refused size leaves the body, the shape and the pose alone.
+    /// `recook_prim` carries the same three-part guard `sync_prims` already makes
+    /// on placement and refuses before it cooks, so a refused part is reported as
+    /// not applied and the body still answers every ray on the geometry it had.
+    /// `Shape` runs no such guard, so the refusal is the size's alone.
+    #[test]
+    fn a_refused_size_leaves_the_placed_part_alone() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let fixture = resize_fixture(recording);
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        let placed = fixture.placed("lone");
+        assert_eq!(placed.len(), 1, "the lone case places one part");
+        let parts = placed.clone();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            1
+        );
+        compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+
+        // A non-finite axis, a zero one and a negative one, which `OkSize` refuses
+        // all three, and a non-finite pose with them.
+        for bad in [[f32::NAN, 1.0, 1.0], [1.0, 0.0, 1.0], [-1.0, 1.0, 1.0]] {
+            let mut prim = parts[0];
+            if let ScenePrimShape::Profile(profile) = &mut prim.shape {
+                profile.size = bad;
+            } else {
+                panic!("the fixture's part is a profile");
+            }
+            assert_eq!(
+                physics.recook_scene_prims(vec![prim]).expect("recook"),
+                0,
+                "a size of {bad:?} was applied"
+            );
+        }
+        let mut prim = parts[0];
+        prim.position = [f32::NAN, 0.0, 0.0];
+        assert_eq!(
+            physics.recook_scene_prims(vec![prim]).expect("recook"),
+            0,
+            "a non-finite pose was applied"
+        );
+
+        // The part is exactly what it was: no body was replaced, no shape was
+        // swapped, and every ray still answers on the placed geometry bit for bit,
+        // on the same handle and the same points.
+        compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+    }
+
     /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box
     /// welded as a child of a plain box root. A welded part takes
     /// `RecookLinkedShape` (`JoltPrim.cs` 494–509) instead of `Rebuild`: its own
