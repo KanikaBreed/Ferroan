@@ -336,6 +336,18 @@ async fn mysql_groups_store_round_trip() {
         .expect("cased principal")
         .expect("cased member");
     assert_eq!(cased_member.principal_id, AGENT);
+    // `RetrieveMemberships` (118-121) is the same table read by principal, and
+    // the membership written above is its whole answer. The cross-read compares
+    // the plugin's `RetrieveMemberships` with what Rust wrote; this is the
+    // port's own statement, whose column list and bind order nothing else
+    // reads.
+    assert_eq!(
+        store
+            .retrieve_memberships(AGENT)
+            .await
+            .expect("memberships"),
+        vec![member(G1, AGENT)]
+    );
 
     assert!(
         store
@@ -374,6 +386,24 @@ async fn mysql_groups_store_round_trip() {
             .expect("role member count"),
         1
     );
+    // `RetrieveRoleMembers` (185-191) and `RetrieveMemberRoles` (193-199) are
+    // the table's two filtered reads, and the role member written above is each
+    // one's whole answer. Each binds two columns in one statement, so a swapped
+    // pair, a wrong column or a wrong table answers none.
+    assert_eq!(
+        store
+            .retrieve_role_members(uuid(G1), uuid(R1))
+            .await
+            .expect("role members"),
+        vec![role_member(G1, R1, AGENT)]
+    );
+    assert_eq!(
+        store
+            .retrieve_member_roles(uuid(G1), AGENT)
+            .await
+            .expect("member roles"),
+        vec![role_member(G1, R1, AGENT)]
+    );
 
     let principal = PrincipalData {
         principal_id: AGENT.to_string(),
@@ -408,6 +438,27 @@ async fn mysql_groups_store_round_trip() {
     // The plugin answers this column through the current culture; the store
     // answers the stored text and the cross-read compares the instants.
     assert_eq!(read_invite.data["TMStamp"], "2020-01-01 00:00:00");
+    // `RetrieveInvitation(groupID, principalID)` (275-284) is the pair lookup,
+    // and the table's `UNIQUE (GroupID, PrincipalID)` keeps it to the row
+    // written above. The same group with another principal answers none, which
+    // is what proves the second column is bound: a statement that took the
+    // group alone would answer this row for any principal.
+    assert_eq!(
+        store
+            .retrieve_invitation_of(uuid(G2), OTHER)
+            .await
+            .expect("invitation of")
+            .expect("row"),
+        invitation(INV1, G2, "2020-01-01 00:00:00")
+    );
+    assert!(
+        store
+            .retrieve_invitation_of(uuid(G2), AGENT)
+            .await
+            .expect("other principal")
+            .is_none(),
+        "the pair lookup answered another principal's invite"
+    );
 
     assert!(
         store
@@ -422,6 +473,14 @@ async fn mysql_groups_store_round_trip() {
         .expect("row");
     // `int unsigned` answers its own decimal, up to 4294967295.
     assert_eq!(read_notice.data["TMStamp"], "4294967295");
+    // `RetrieveNotices` (315-320) is the table read by group, and its answer
+    // carries all eleven columns the row above was written with. The cross-read
+    // compares the plugin's `RetrieveNotices` with what Rust wrote; this is the
+    // port's own statement.
+    assert_eq!(
+        store.retrieve_notices(uuid(G1)).await.expect("notices"),
+        vec![notice(G1, NOT1, "4294967295")]
+    );
 
     assert!(
         store
@@ -436,6 +495,14 @@ async fn mysql_groups_store_round_trip() {
             .expect("ban")
             .expect("row"),
         ban(G1, BANNED, "2147483647")
+    );
+    // `RetrieveBans` (347) is the table read by group, and the ban written
+    // above is its whole answer — asked here, before the deletes below remove
+    // it. The cross-read compares the plugin's `RetrieveBans` with what Rust
+    // wrote; this is the port's own statement.
+    assert_eq!(
+        store.retrieve_bans(uuid(G1)).await.expect("bans"),
+        vec![ban(G1, BANNED, "2147483647")]
     );
 
     // The two combination lookups answer null, as the plugin's `TODO` does.
@@ -827,7 +894,7 @@ async fn write_base(store: &MysqlGroupsStore) -> Base {
 
     // One invite stamped in 2020 and one left to the column's default, so
     // `DeleteOldInvites` keeps only the second.
-    let invitations = vec![
+    let mut invitations = vec![
         invitation(INV1, G3, "2020-01-01 00:00:00"),
         invitation(INV2, G4, ""),
     ];
@@ -839,6 +906,17 @@ async fn write_base(store: &MysqlGroupsStore) -> Base {
                 .expect("store invitation")
         );
     }
+    // The second invite's stamp is the column's `CURRENT_TIMESTAMP` default, so
+    // the value in the row is the server's and the test does not know it. Carry
+    // what the store reads back, while the store is still open, so phase 1 has a
+    // stored instant to compare the plugin's rendering with instead of stopping
+    // at "answered something".
+    let stored_invite = store
+        .retrieve_invitation(uuid(INV2))
+        .await
+        .expect("stored invite")
+        .expect("stored row");
+    invitations[1].data = stored_invite.data;
 
     let notices = vec![
         notice(G1, NOT1, "1700000000"),
@@ -1031,8 +1109,12 @@ fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
         assert_eq!(found.role_id, expected.role_id);
         assert_eq!(found.principal_id, expected.principal_id);
         if expected.data.is_empty() {
-            // The column's default; both sides answer their own rendering of
-            // the same instant, which the comparison below checks.
+            // An invite whose stored stamp the base does not carry. There is no
+            // instant to compare with below and indexing the empty map would
+            // panic, so all this branch can say is that the column's default
+            // reached the plugin's rendering. The base's default-stamped invite
+            // carries the stamp `write_base` read back, so it is compared below
+            // like any other.
             assert!(
                 !found.data["TMStamp"].is_empty(),
                 "the default stamp answered nothing"
