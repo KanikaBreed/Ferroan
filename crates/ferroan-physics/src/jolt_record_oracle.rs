@@ -260,6 +260,50 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with("span "))
             .all(|line| line == "span 3 1" || line == "span 3 0")
     );
+    assert!(manifest.lines().any(|line| line == "hull-fallback"));
+    let hull_fallback = std::fs::read_to_string(root.join("hull-fallback.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!hull_fallback.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&hull_fallback, "format "), "1");
+    assert_eq!(value(&hull_fallback, "scenario "), "hull-fallback");
+    assert_eq!(value(&hull_fallback, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&hull_fallback, "terrain "), "41C80000");
+    assert_eq!(value(&hull_fallback, "physics_rate_hz "), "0");
+    // Static | Dynamic, as prim-cells: the terrain stays out of the filter.
+    assert_eq!(value(&hull_fallback, "filter "), "6");
+    assert_eq!(value(&hull_fallback, "parts "), "4");
+    let count = |prefix: &str| {
+        hull_fallback
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Four parts each carrying a shape, build, mass and cook line, and
+    // twenty-nine rays each answered by one span: twenty-four hits and the
+    // five the fallback hull and the open notch leave — the prism's four
+    // corner rays miss its hull where its box would answer, and the cut
+    // box's notch ray misses its cells.
+    assert_eq!(count("shape "), 4);
+    assert_eq!(count("build "), 4);
+    assert_eq!(count("mass "), 4);
+    assert_eq!(count("cook "), 4);
+    assert_eq!(count("ray "), 29);
+    assert_eq!(count("span "), 29);
+    assert_eq!(count("hit "), 24);
+    assert!(
+        hull_fallback
+            .lines()
+            .filter(|line| line.starts_with("span "))
+            .all(|line| line == "span 3 1" || line == "span 3 0")
+    );
+    assert_eq!(hull_fallback.matches("kind hull(mesher)").count(), 3);
+    assert_eq!(hull_fallback.matches("kind hulls(prim x2)").count(), 1);
+    assert_eq!(hull_fallback.matches(" cells 1 cells_volume").count(), 3);
+    assert_eq!(hull_fallback.matches(" cells 2 cells_volume").count(), 1);
+    assert!(hull_fallback.contains("span 3 0\n"));
+    assert_eq!(value(&hull_fallback, "cooked "), "1");
+    assert_eq!(value(&hull_fallback, "notices "), "0");
     assert!(manifest.lines().any(|line| line == "convex"));
     let convex = std::fs::read_to_string(root.join("convex.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
