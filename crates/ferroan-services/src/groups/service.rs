@@ -56,7 +56,8 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::model::{
-    BanData, GroupData, MembershipData, NoticeData, RoleData, RoleMembershipData, parse_uuid_strict,
+    BanData, GroupData, MembershipData, NoticeData, RoleData, RoleMembershipData, parse_u64,
+    parse_uuid_strict,
 };
 use super::rules::{self, MEMBER_VISIBLE, owner_role_of, powers_of};
 use super::store::{GroupsStore, StoreError};
@@ -891,10 +892,11 @@ fn int32(data: &BTreeMap<String, String>, key: &str) -> Result<i32, GroupsError>
     })
 }
 
+/// `UInt64.Parse` of a stored powers mask. The same function `rules::powers_of`
+/// uses for `UInt64.TryParse` of the same column, so one spelling cannot be an
+/// ability here and nothing there.
 fn u64_value(data: &BTreeMap<String, String>, key: &str) -> Result<u64, GroupsError> {
-    convert(data, key, "an unsigned integer", |value| {
-        value.trim().parse::<u64>().map_err(|_| ())
-    })
+    convert(data, key, "an unsigned integer", parse_u64)
 }
 
 fn u32_value(data: &BTreeMap<String, String>, key: &str) -> Result<u32, GroupsError> {

@@ -366,6 +366,32 @@ pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
     Err(())
 }
 
+/// `UInt64.TryParse` and `UInt64.Parse` of a stored `Powers` text, which is
+/// what `GroupRules.PowersOf` (`GroupRules.cs` 171) and `GroupsService` (716
+/// and 1089) call. Both service paths read the same column through this one
+/// function, so they cannot answer a spelling differently.
+///
+/// Probed on .NET 10.0.15 under the invariant and the en-US culture over
+/// twenty-eight spellings, and every one agrees: a leading `+` is accepted, a
+/// zero with any number of leading `-` zeros is accepted as 0, a negative
+/// non-zero magnitude overflows, spaces and tabs trim on either side, and an
+/// empty or blank text, `8.0`, `0x8`, `1_000`, `1,000`, `1e3`, `+ 8`, `- 0`
+/// and a fullwidth digit all fail. Rust's `u64` parse agrees on all but the
+/// signed zeros, which it rejects, so those are the branch below.
+pub fn parse_u64(text: &str) -> Result<u64, ()> {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix('-')
+        && !rest.is_empty()
+        && rest.bytes().all(|byte| byte == b'0')
+    {
+        return Ok(0);
+    }
+    if trimmed.starts_with('-') || trimmed.is_empty() {
+        return Err(());
+    }
+    trimmed.parse::<u64>().map_err(|_| ())
+}
+
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a
 /// backslash, because `RetrieveGroups` escapes `LIKE` with `\` (80).
 pub fn escape_like(text: &str) -> String {

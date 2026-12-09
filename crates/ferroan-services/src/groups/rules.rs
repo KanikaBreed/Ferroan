@@ -47,7 +47,7 @@
 
 use uuid::Uuid;
 
-use super::model::{GroupData, RoleData, RoleMembershipData};
+use super::model::{GroupData, RoleData, RoleMembershipData, omv_uuid, parse_u64};
 use super::store::{GroupsStore, StoreError};
 
 /// `GroupRules.AllPowers` (`GroupRules.cs` 42), the viewer's `GP_ALL_POWERS`.
@@ -61,12 +61,16 @@ pub const MEMBER_VISIBLE: u64 = 1 << 47;
 pub const GROUP_BAN_ACCESS: u64 = 1 << 51;
 
 /// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158): the group's own owners
-/// role, or nil when the row has none or its text is not an id.
+/// role, or nil when the row has none or its text is not an id. The pin parses
+/// the text with `UUID.TryParse`, so the acceptance is [`omv_uuid`]'s — ASCII
+/// space padding and compact hex included — and not `Uuid::parse_str`'s, which
+/// refuses both. `service.rs` reads the same column through the store, which
+/// uses `omv_uuid` too, so the two paths answer one spelling alike: a padded
+/// owner id is the owners role here and `AllPowers` follows in [`powers_of`].
 pub fn owner_role_of(group: Option<&GroupData>) -> Uuid {
     group
         .and_then(|data| data.data.get("OwnerRoleID"))
-        .and_then(|text| Uuid::parse_str(text).ok())
-        .unwrap_or(Uuid::nil())
+        .map_or(Uuid::nil(), |text| omv_uuid(text))
 }
 
 /// `GroupRules.PowersOf` (`GroupRules.cs` 161-175): the abilities of the roles
@@ -86,16 +90,6 @@ pub fn powers_of(held: &[RoleMembershipData], roles: &[RoleData], owner_role_id:
         }
     }
     powers
-}
-
-/// `UInt64.Parse` of a stored powers mask, as `GroupRules.PowersOf` 171 calls
-/// it through `TryParse`: surrounding whitespace is allowed and a sign is not.
-fn parse_u64(text: &str) -> Result<u64, ()> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() || trimmed.starts_with('+') || trimmed.starts_with('-') {
-        return Err(());
-    }
-    trimmed.parse::<u64>().map_err(|_| ())
 }
 
 /// The rules for one avatar in one group (`GroupRules.cs` 50-94), from the
@@ -161,15 +155,42 @@ mod tests {
         assert_eq!(ALL_POWERS, u64::MAX);
     }
 
+    /// `GroupRules.OwnerRoleOf` 155 parses with `UUID.TryParse`, so the column
+    /// answers every spelling that one accepts and nil for the rest — compact
+    /// hex and space padding included, which `Uuid::parse_str` refuses. The
+    /// column is a `Data` key and never a declared field, so the store does not
+    /// normalise it on the way here.
     #[test]
     fn owner_role_reads_the_groups_own_column() {
-        let mut data = std::collections::BTreeMap::new();
-        data.insert("OwnerRoleID".to_string(), Uuid::from_u128(7).to_string());
-        let group = GroupData {
-            group_id: Uuid::from_u128(1),
-            data,
-        };
-        assert_eq!(owner_role_of(Some(&group)), Uuid::from_u128(7));
+        let owner = Uuid::from_u128(7);
+        for text in [
+            owner.to_string(),
+            owner.simple().to_string(),
+            format!("  {}  ", owner),
+        ] {
+            let mut data = std::collections::BTreeMap::new();
+            data.insert("OwnerRoleID".to_string(), text.clone());
+            let group = GroupData {
+                group_id: Uuid::from_u128(1),
+                data,
+            };
+            assert_eq!(owner_role_of(Some(&group)), owner, "{text}");
+        }
+        for text in [
+            "",
+            "not-a-uuid",
+            "{00000000-0000-0000-0000-000000000007}",
+            "\t00000000-0000-0000-0000-000000000007",
+            "urn:uuid:00000000-0000-0000-0000-000000000007",
+        ] {
+            let mut data = std::collections::BTreeMap::new();
+            data.insert("OwnerRoleID".to_string(), text.to_string());
+            let group = GroupData {
+                group_id: Uuid::from_u128(1),
+                data,
+            };
+            assert_eq!(owner_role_of(Some(&group)), Uuid::nil(), "{text}");
+        }
         assert_eq!(owner_role_of(None), Uuid::nil());
     }
 
@@ -232,7 +253,20 @@ mod tests {
             },
         ];
         assert_eq!(powers_of(&held, &roles, Uuid::nil()), 8);
-        assert_eq!(parse_u64("+8"), Err(()));
+        // `UInt64.TryParse` on .NET 10 accepts the leading `+` and a signed
+        // zero, and overflows on a negative non-zero magnitude. The twenty-eight
+        // spellings and the two cultures are in `model::parse_u64`'s doc.
+        assert_eq!(parse_u64("+8"), Ok(8));
+        assert_eq!(parse_u64("+0"), Ok(0));
+        assert_eq!(parse_u64("-0"), Ok(0));
+        assert_eq!(parse_u64("-00"), Ok(0));
+        assert_eq!(parse_u64(" 8 "), Ok(8));
         assert_eq!(parse_u64("8\t"), Ok(8));
+        assert_eq!(parse_u64("-8"), Err(()));
+        assert_eq!(parse_u64("-9223372036854775808"), Err(()));
+        assert_eq!(parse_u64("- 0"), Err(()));
+        assert_eq!(parse_u64("+ 8"), Err(()));
+        assert_eq!(parse_u64("8.0"), Err(()));
+        assert_eq!(parse_u64(""), Err(()));
     }
 }
