@@ -675,6 +675,12 @@ mod tests {
     /// the rays each answers (`tools/jolt-config-oracle/PrimCellsOracle.cs`).
     const PRIM_CELLS: &str = include_str!("../../../../fixtures/jolt-record/prim-cells.txt");
 
+    /// The C# recording of the cells linkset at Pin9: the two parts' shape
+    /// lines, their mass bits before and after the weld, the shape densities
+    /// and the rays their compound answers
+    /// (`tools/jolt-config-oracle/LinksetCellsOracle.cs`, Q143).
+    const LINKSET_CELLS: &str = include_str!("../../../../fixtures/jolt-record/linkset-cells.txt");
+
     /// Held on the calling thread for a whole cook test, like the shapes and
     /// native tests' locks. The physics thread does not take it.
     fn hold_cooks() -> MutexGuard<'static, ()> {
@@ -1108,6 +1114,209 @@ mod tests {
                 // returned and nothing else borrows it. The owner thread
                 // destroys it here, before this test returns.
                 unsafe { JPH_Shape_Destroy(shape) };
+            }
+        });
+    }
+
+    /// Q143: the cells linkset's two parts' mass bits
+    /// (linkset-cells.txt), through the scene's own cooks. The root is the
+    /// pin's analytic fast path for an uncut box (`CookPrimShape`
+    /// 1231-1239): one hull, no mass volume, the factor 1, and the shape's
+    /// own volume as its `shapevol`. The child is the cells cook: the
+    /// winning candidate's cell count as its hulls, the unit mesh's signed
+    /// volume times the sides as its `_massVolume`, the ported
+    /// `_massFactor`, and the compound's volume as its `shapevol`. The
+    /// recording carries each part's mass line twice, before and after the
+    /// weld, and the oracle only writes the pair when the re-cook kept the
+    /// cook's identity (`MakeShapePrivate`, JoltPrim.cs 389-399), so this
+    /// test checks the two lines are the one line and compares it once. The
+    /// kind strings are Pin9's own labels and are not reproduced, as
+    /// `scene_mass_bits_match_the_recording` says of prim-cells.txt.
+    #[test]
+    fn linkset_cells_mass_bits_match_the_recording() {
+        let _hold = hold_cooks();
+        /// One part as its `shape` line gives it: the local, the kind, the
+        /// cut fields, the size and the profile's curves and scales.
+        struct Part {
+            local: u32,
+            kind: String,
+            begin: u16,
+            hollow: u16,
+            size: [f32; 3],
+            profile_curve: u8,
+            path_curve: u8,
+            scale_x: u8,
+            scale_y: u8,
+        }
+        /// One `mass` line, parsed: the local, the whole line's words (to
+        /// compare the before and after copies), and the four measured
+        /// fields' bits.
+        struct MassRow {
+            local: u32,
+            words: Vec<String>,
+            hulls: usize,
+            volume_bits: u64,
+            factor_bits: u32,
+            shapevol_bits: u32,
+        }
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let mut parts: Vec<Part> = Vec::new();
+        let mut masses: Vec<MassRow> = Vec::new();
+        for line in LINKSET_CELLS.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                parts.push(Part {
+                    local: tokens[0].parse().expect("local"),
+                    kind: tokens[at("kind")].to_owned(),
+                    begin: tokens[at("begin")].parse().expect("begin"),
+                    hollow: tokens[at("hollow")].parse().expect("hollow"),
+                    size: [
+                        real("size"),
+                        f32::from_bits(hex(tokens[at("size") + 1])),
+                        f32::from_bits(hex(tokens[at("size") + 2])),
+                    ],
+                    profile_curve: tokens[at("profile")].parse().expect("profile"),
+                    path_curve: tokens[at("path")].parse().expect("path"),
+                    scale_x: tokens[at("scale")].parse().expect("scale x"),
+                    scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                });
+            } else if let Some(rest) = line.strip_prefix("mass ") {
+                let words: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
+                // mass <local> hulls <n> volume <d16> factor <f8> shapevol <f8> kind ...
+                assert_eq!(words[1], "hulls");
+                assert_eq!(words[3], "volume");
+                assert_eq!(words[5], "factor");
+                assert_eq!(words[7], "shapevol");
+                masses.push(MassRow {
+                    local: words[0].parse().expect("local"),
+                    hulls: words[2].parse().expect("hulls"),
+                    volume_bits: hex64(&words[4]),
+                    factor_bits: hex(&words[6]),
+                    shapevol_bits: hex(&words[8]),
+                    words,
+                });
+            }
+        }
+        assert_eq!(parts.len(), 2, "the recording places two parts");
+        assert_eq!(masses.len(), 4, "two mass lines per part");
+        on_physics(move || {
+            for part in parts {
+                let rows: Vec<&MassRow> = masses
+                    .iter()
+                    .filter(|row| row.local == part.local)
+                    .collect();
+                assert_eq!(
+                    rows.len(),
+                    2,
+                    "{}: a mass line before and after",
+                    part.local
+                );
+                assert_eq!(
+                    rows[0].words, rows[1].words,
+                    "{}: the weld changed the cook's identity",
+                    part.local
+                );
+                let row = rows[0];
+                let Part {
+                    local,
+                    kind,
+                    begin,
+                    hollow,
+                    size,
+                    profile_curve,
+                    path_curve,
+                    scale_x,
+                    scale_y,
+                } = part;
+                if kind == "box" {
+                    // The analytic fast path (JoltScene.cs 1231-1239): the
+                    // uncut box is one convex hull, weighs no mass volume
+                    // and carries the factor 1, and its shape volume is the
+                    // box's own.
+                    assert_eq!((begin, hollow), (0, 0), "{local}: the box is uncut");
+                    assert_eq!(row.hulls, 1, "{local}: the box's hull count");
+                    assert_eq!(
+                        row.volume_bits, 0,
+                        "{local}: the fast path weighs no volume"
+                    );
+                    // SAFETY: the owner thread runs this cook and owns the
+                    // shape it returns; nothing borrows it until the destroy
+                    // below, and no body holds it yet.
+                    let (shape, _) =
+                        unsafe { super::super::cook_analytic(crate::AnalyticKind::Box, size) }
+                            .expect("the analytic cook gives a shape");
+                    // SAFETY: the cook's own reference, read here on the
+                    // owner thread before the destroy below.
+                    let factor = unsafe { super::super::mass_factor(shape, 0.0) };
+                    assert_eq!(factor.to_bits(), row.factor_bits, "{local}: factor bits");
+                    // SAFETY: as above; the volume read takes no reference.
+                    let volume = unsafe { oxijolt_sys::JPH_Shape_GetVolume(shape) };
+                    assert_eq!(
+                        volume.to_bits(),
+                        row.shapevol_bits,
+                        "{local}: shapevol bits"
+                    );
+                    // SAFETY: this wrapper owns the one native reference the
+                    // cook returned; the owner thread destroys it here.
+                    unsafe { JPH_Shape_Destroy(shape) };
+                } else {
+                    assert_eq!(kind, "cut-box", "{local}: the only other part");
+                    assert_eq!((begin, hollow), (9375, 0), "{local}: the Q191 wedge");
+                    let profile = super::super::ProfilePrim {
+                        profile_begin: begin,
+                        profile_end: 0,
+                        path_begin: 0,
+                        path_end: 0,
+                        profile_curve,
+                        path_curve,
+                        profile_hollow: hollow,
+                        path_scale_x: scale_x,
+                        path_scale_y: scale_y,
+                        path_shear_x: 0,
+                        path_shear_y: 0,
+                        path_twist: 0,
+                        path_twist_begin: 0,
+                        path_taper_x: 0,
+                        path_taper_y: 0,
+                        path_skew: 0,
+                        path_radius_offset: 0,
+                        path_revolutions: 0,
+                        size,
+                    };
+                    let (shape, mass) =
+                        cook_profile(&profile, ProfileCook::Cells).expect("the cells cook");
+                    assert_eq!(
+                        mass.map(f64::to_bits).unwrap_or(0),
+                        row.volume_bits,
+                        "{local}: _massVolume bits"
+                    );
+                    // SAFETY: the cook's own reference, read here on the
+                    // owner thread before the destroy below.
+                    let factor = unsafe { super::super::mass_factor(shape, mass.unwrap_or(0.0)) };
+                    assert_eq!(factor.to_bits(), row.factor_bits, "{local}: factor bits");
+                    // The winning candidate's cell count, as the shared
+                    // basis carries it (JoltScene.cs 1425-1431).
+                    let unit = profile_rings(&profile, [1.0; 3]).expect("unit rings");
+                    let build = accept(&unit, volume(&unit));
+                    assert!(build.success, "{local}: unit build failed");
+                    assert_eq!(
+                        build.winner.expect("unit winner").cells.len(),
+                        row.hulls,
+                        "{local}: hull count"
+                    );
+                    // SAFETY: as above; the volume read takes no reference.
+                    let shape_volume = unsafe { oxijolt_sys::JPH_Shape_GetVolume(shape) };
+                    assert_eq!(
+                        shape_volume.to_bits(),
+                        row.shapevol_bits,
+                        "{local}: shapevol bits"
+                    );
+                    // SAFETY: this wrapper owns the one native reference the
+                    // cook returned; the owner thread destroys it here.
+                    unsafe { JPH_Shape_Destroy(shape) };
+                }
             }
         });
     }

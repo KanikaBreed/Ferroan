@@ -3330,6 +3330,41 @@ impl RegionScene {
         }
     }
 
+    /// `GetShapeDensity` (`JoltPhysicsBackend.cs` 2744–2756) for the shape
+    /// one part holds: a hull compound answers the density of its first
+    /// hull — the pin reads `HullHandles[0]`, and the weld wrote every hull
+    /// of a hull compound the one density (`JoltPrim.cs` 2125 through
+    /// `JoltPhysicsBackend.cs` 2728–2735) — a convex shape answers its own,
+    /// and every other shape answers zero, as the pin answers a record that
+    /// is neither. A welded child answers the shape the weld holds for it.
+    /// None for a local the scene does not hold; the pin answers `0f` for a
+    /// record it does not know.
+    pub(crate) fn shape_density(&self, local: u32) -> Option<f32> {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes no reference and frees nothing. Each
+        // pointer is one an entry of `prims` or a `WeldedChild` holds until
+        // `Drop`.
+        // Lifetime: the shapes live until `Drop`; the out values are stack
+        // locals Jolt fills before the call returns.
+        // Threading: the physics thread holds `system_lock`, outside
+        // `Update2`, so no step, weld or destroy runs during the reads.
+        // Bounds: a shape pointer is one this scene cooked; a compound's
+        // sub-shape count is its own and the read takes index zero only
+        // when the count is above zero.
+        unsafe {
+            let shape = if let Some(root) = self.linked_to.get(&local).copied() {
+                let held = self.prims.get(&root)?;
+                let child = held.children.iter().find(|child| child.local == local)?;
+                child.shape
+            } else {
+                let held = self.prims.get(&local)?;
+                held.shape
+            };
+            Some(shape_density_of(shape))
+        }
+    }
+
     /// The two live counts `Run.Capacity` reports
     /// (`JoltPhysicsBackend.cs` 4995–4996). The terrain is one body and one
     /// registered shape once a heightfield is installed. A welded child's
@@ -4121,11 +4156,15 @@ fn quat_of(q: [f32; 4]) -> JPH_Quat {
     }
 }
 
-/// `SetShapeDensity` (`JoltPhysicsBackend.cs` 2721–2745) for the shapes the
+/// `SetShapeDensity` (`JoltPhysicsBackend.cs` 2721–2742) for the shapes the
 /// region scene cooks: a convex shape (a box, sphere, cylinder or one hull)
-/// takes the density. Any other shape is left at Jolt's default: Pin9 sets a
-/// hull list's hulls, which a prim never cooks, and leaves a decorated or
-/// compound shape alone.
+/// takes the density, and a hull compound — the cells compound the pin's
+/// `HullHandles` record names, and what a welded cut child's cells are
+/// re-cooked into at the weld (`JoltPrim.cs` 2092–2125, `CookPrimCellsCopy`
+/// `JoltScene.cs` 1463–1497) — gives every hull the density, as the pin's
+/// hull-list path does. Any other shape is left at Jolt's default: the pin
+/// leaves a scaled record, a decorated shape or a mesh shape alone, and a
+/// scaled cells compound lands in the same no-op arm here.
 ///
 /// # Safety
 /// The caller holds `system_lock` on the physics thread and owns a
@@ -4134,12 +4173,118 @@ unsafe fn set_shape_density(shape: *mut JPH_Shape, density: f32) {
     if !density.is_finite() || density <= 0.0 {
         return;
     }
-    if oxijolt_sys::JPH_Shape_GetType(shape) != oxijolt_sys::JPH_ShapeType_Convex {
-        return;
+    match oxijolt_sys::JPH_Shape_GetType(shape) {
+        oxijolt_sys::JPH_ShapeType_Convex => set_convex_density(shape, density),
+        oxijolt_sys::JPH_ShapeType_Compound => {
+            // SAFETY:
+            // Ownership: the compound is a hull compound this scene cooked
+            // and the part's entry holds until `Drop`. The walk takes no
+            // reference and frees nothing; each sub-shape pointer belongs
+            // to the compound and lives exactly as long as it does.
+            // Lifetime: `shape` outlives the loop, and the out values are
+            // stack locals Jolt fills before each call returns.
+            // Threading: the caller holds `system_lock`, outside `Update2`,
+            // so no step runs against these shapes.
+            // Bounds: the count is the compound's own — one hull per cell,
+            // which the cook bounded — and every index stays below it.
+            let compound = shape.cast::<oxijolt_sys::JPH_CompoundShape>();
+            let count = oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(compound) as usize;
+            for index in 0..count {
+                let mut sub: *const JPH_Shape = std::ptr::null();
+                let mut position = oxijolt_sys::JPH_Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                let mut rotation = oxijolt_sys::JPH_Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 0.0,
+                };
+                let mut user_data = 0u32;
+                oxijolt_sys::JPH_CompoundShape_GetSubShape(
+                    compound,
+                    index as u32,
+                    &mut sub,
+                    &mut position,
+                    &mut rotation,
+                    &mut user_data,
+                );
+                if !sub.is_null()
+                    && oxijolt_sys::JPH_Shape_GetType(sub) == oxijolt_sys::JPH_ShapeType_Convex
+                {
+                    // The hulls are the compound's own: writing through the
+                    // pointer it handed out sets the same densities the
+                    // pin's `HullHandles` loop writes (2728–2735).
+                    set_convex_density(sub.cast_mut(), density);
+                }
+            }
+        }
+        _ => {}
     }
+}
+
+/// `JPH_ConvexShape_SetDensity` behind the read-then-write guard the pin's
+/// backend uses (`JoltPhysicsBackend.cs` 2731–2740).
+///
+/// # Safety
+/// As for [`set_shape_density`], and `shape` is a live convex shape.
+unsafe fn set_convex_density(shape: *mut JPH_Shape, density: f32) {
     let convex = shape.cast::<oxijolt_sys::JPH_ConvexShape>();
     if oxijolt_sys::JPH_ConvexShape_GetDensity(convex) != density {
         oxijolt_sys::JPH_ConvexShape_SetDensity(convex, density);
+    }
+}
+
+/// The density read behind [`RegionScene::shape_density`]
+/// (`JoltPhysicsBackend.cs` 2744–2756): a hull compound answers its first
+/// hull — the pin reads `HullHandles[0]`, and every hull of a hull compound
+/// carries the density the weld wrote — a convex shape its own, and any
+/// other shape zero, as the pin answers a record that is neither.
+///
+/// # Safety
+/// As for [`set_shape_density`], and `shape` is a shape this scene holds.
+unsafe fn shape_density_of(shape: *mut JPH_Shape) -> f32 {
+    match oxijolt_sys::JPH_Shape_GetType(shape) {
+        oxijolt_sys::JPH_ShapeType_Convex => {
+            oxijolt_sys::JPH_ConvexShape_GetDensity(shape.cast::<oxijolt_sys::JPH_ConvexShape>())
+        }
+        oxijolt_sys::JPH_ShapeType_Compound => {
+            let compound = shape.cast::<oxijolt_sys::JPH_CompoundShape>();
+            if oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(compound) == 0 {
+                return 0.0;
+            }
+            let mut sub: *const JPH_Shape = std::ptr::null();
+            let mut position = oxijolt_sys::JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            let mut rotation = oxijolt_sys::JPH_Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 0.0,
+            };
+            let mut user_data = 0u32;
+            oxijolt_sys::JPH_CompoundShape_GetSubShape(
+                compound,
+                0,
+                &mut sub,
+                &mut position,
+                &mut rotation,
+                &mut user_data,
+            );
+            if !sub.is_null()
+                && oxijolt_sys::JPH_Shape_GetType(sub) == oxijolt_sys::JPH_ShapeType_Convex
+            {
+                oxijolt_sys::JPH_ConvexShape_GetDensity(sub.cast::<oxijolt_sys::JPH_ConvexShape>())
+            } else {
+                0.0
+            }
+        }
+        _ => 0.0,
     }
 }
 
@@ -11240,5 +11385,658 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Q143 (P3.12b): cells in a compound. The recording
+    /// (`fixtures/jolt-record/linkset-cells.txt`) places a 1 m uncut box of
+    /// density 1000 at (64.5, 176.5, 40) and a 1 m cut box (ProfileBegin
+    /// 9375) of density 500 at (66, 176.5, 40), both physical with buoyancy
+    /// 1 on the rate-0 harness, links the child to the root in Setup, and
+    /// reads at the two heartbeats: the lone parts' states, counts, mass
+    /// lines and shape densities before the weld, and after the first
+    /// simulate's drain has welded them the welded states and counts, the
+    /// shape densities the weld wrote, and five backend `RayCastAll` casts
+    /// on the Static|Dynamic filter with the terrain out.
+    ///
+    /// Every state, count, shape density and hit is compared bit for bit,
+    /// and the row's three closes are asserted on the numbers the Rust side
+    /// read:
+    /// - cells inside the compound: the welded counts (two bodies, four
+    ///   shapes — the child's own shape stays registered inside the
+    ///   compound), the child's shape density no longer the cook's default
+    ///   and the root's still it;
+    /// - scalar mass as distinct from whether the cut hole still
+    ///   obstructs: the root's BodyMass is the two parts' own masses added
+    ///   exactly (MassReadoutTests.cs 99-137) and more than the root's own,
+    ///   while the ray down the child's notch and the gap ray between the
+    ///   parts miss everything — the cells still leave the hole open inside
+    ///   the compound;
+    /// - parent and child identity: every hit names the root as the body's
+    ///   user data, the root's own sub-shape answers the root as its child,
+    ///   the child's cells answer the child, and the side ray crosses both
+    ///   parts on one query with the distances increasing.
+    ///
+    /// A weld that skipped the density write leaves the child's shape
+    /// density at the default and fails the shapedensity lines and the
+    /// rule; one that hull-filled the notch fails the notch span and the
+    /// rule; one that answered the body's user data for every struck child
+    /// fails the identity lines; a compound that lost the child's cells
+    /// fails the child-ne hit, the counts and the side ray. The mass bits
+    /// (`hulls`, `volume`, `factor`, `shapevol`) are the cook's own and are
+    /// compared in `linkset_cells_mass_bits_match_the_recording` in
+    /// `native/ellipsoid.rs`; the recording's `kind` labels are Pin9's own
+    /// and are not reproduced.
+    #[test]
+    fn a_cells_linkset_keeps_its_hole_densities_and_identities() {
+        let _hold = hold_jolt();
+        let text = include_str!("../../../fixtures/jolt-record/linkset-cells.txt");
+
+        /// One part's placement, as its `shape` line gives it.
+        struct Placement {
+            local: u32,
+            prim: ScenePrim,
+        }
+        /// One part's actor readout at one beat.
+        struct State {
+            beat: usize,
+            name: String,
+            local: u32,
+            body: bool,
+            welded: bool,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            velocity: [f32; 3],
+            angular: [f32; 3],
+            mass: f32,
+            body_mass: f32,
+            center: [f32; 3],
+        }
+        /// One beat's `counts` line.
+        struct Count {
+            bodies: usize,
+            shapes: usize,
+        }
+        /// One `shapedensity` readout: `GetShapeDensity` of the part's own
+        /// shape at a beat.
+        struct Density {
+            local: u32,
+            bits: u32,
+        }
+        /// One recorded hit.
+        struct Hit {
+            body: u32,
+            user_data: u64,
+            child_user_data: u32,
+            distance_bits: u32,
+            point: [u32; 3],
+            normal: [u32; 3],
+        }
+        /// One ray and the answer the recording carries.
+        struct Ray {
+            name: String,
+            origin: [f32; 3],
+            direction: [f32; 3],
+            length: f32,
+            limit: usize,
+            want: usize,
+            hits: Vec<Hit>,
+        }
+        /// What a beat asked the scene to do, in the order it asked.
+        enum Beat {
+            State(State),
+            Count(Count),
+            Density(Density),
+            Link { child: u32, root: u32 },
+        }
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let bits = |value: f32| value.to_bits();
+        let words: Vec<Vec<&str>> = text.lines().map(|line| line.split(' ').collect()).collect();
+        let field = |line: &[&str], name: &str| -> usize {
+            line.iter()
+                .position(|word| *word == name)
+                .map(|index| index + 1)
+                .unwrap_or_else(|| panic!("the line has no {name}: {line:?}"))
+        };
+        let triple = |line: &[&str], name: &str| -> [f32; 3] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let quad = |line: &[&str], name: &str| -> [f32; 4] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let value = |key: &str| -> String {
+            words
+                .iter()
+                .find(|line| line.first().copied() == Some(key))
+                .map(|line| line[1].to_owned())
+                .unwrap_or_else(|| panic!("no {key} line"))
+        };
+
+        assert_eq!(value("format"), "1");
+        assert_eq!(value("scenario"), "linkset-cells");
+        assert_eq!(value("baseline"), "det-886e0886-linux-x64");
+        let rate_hz: usize = value("rate_hz").parse().expect("rate");
+        assert_eq!(rate_hz, 11);
+        assert_eq!(value("physics_rate_hz"), "0");
+        let heartbeats: usize = value("heartbeats").parse().expect("heartbeats");
+        assert_eq!(heartbeats, 2);
+        let terrain = f32::from_bits(hex(&value("terrain")));
+        let filter: u32 = value("filter").parse().expect("filter");
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+
+        let mut placements: Vec<Placement> = Vec::new();
+        let mut beats: Vec<Vec<Beat>> = (0..heartbeats).map(|_| Vec::new()).collect();
+        let mut rays: Vec<Ray> = Vec::new();
+        let mut mass_lines = 0usize;
+        for line in &words {
+            match line.first().copied() {
+                Some("shape") => {
+                    // The kind decides the cook, as the pin's dispatch does
+                    // (`CookPrimShape` 1228-1237, 1293-1310): the uncut box
+                    // is the analytic fast path, the cut box the cells path.
+                    let kind = line[field(line, "kind")];
+                    let local: u32 = line[1].parse().expect("local");
+                    let size = triple(line, "size");
+                    let begin: u16 = line[field(line, "begin")].parse().expect("begin");
+                    let end: u16 = line[field(line, "end")].parse().expect("end");
+                    let hollow: u16 = line[field(line, "hollow")].parse().expect("hollow");
+                    let shape = if kind == "box" {
+                        assert_eq!((begin, end, hollow), (0, 0, 0), "the box is uncut");
+                        ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
+                        })
+                    } else {
+                        assert_eq!(kind, "cut-box", "the only other part is the cut box");
+                        assert_eq!(begin, 9375, "the Q191 fixture's wedge");
+                        ScenePrimShape::Profile(ProfilePrim {
+                            profile_begin: begin,
+                            profile_end: end,
+                            path_begin: 0,
+                            path_end: 0,
+                            profile_curve: line[field(line, "profile")].parse().expect("profile"),
+                            path_curve: line[field(line, "path")].parse().expect("path"),
+                            profile_hollow: hollow,
+                            path_scale_x: line[field(line, "scale")].parse().expect("scale x"),
+                            path_scale_y: line[field(line, "scale") + 1].parse().expect("scale y"),
+                            path_shear_x: 0,
+                            path_shear_y: 0,
+                            path_twist: 0,
+                            path_twist_begin: 0,
+                            path_taper_x: 0,
+                            path_taper_y: 0,
+                            path_skew: 0,
+                            path_radius_offset: 0,
+                            path_revolutions: 0,
+                            size,
+                        })
+                    };
+                    assert_eq!(line[field(line, "physical")], "1", "{local} is physical");
+                    assert_eq!(
+                        line[field(line, "buoyancy")],
+                        "1",
+                        "{local} holds its place"
+                    );
+                    placements.push(Placement {
+                        local,
+                        prim: ScenePrim {
+                            local,
+                            shape,
+                            position: triple(line, "pos"),
+                            rotation: quad(line, "rot"),
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex: line[field(line, "convex")] == "1",
+                            // The material the recording read back from the
+                            // harness's actor after its add.
+                            dynamics: Some(PrimDynamics {
+                                density: f32::from_bits(hex(line[field(line, "density")])),
+                                gravity_modifier: f32::from_bits(hex(line[field(line, "gravity")])),
+                                buoyancy: 1.0,
+                            }),
+                            // Each part is its own root until the `link`
+                            // line joins them.
+                            link_root: local,
+                            friction: f32::from_bits(hex(line[field(line, "friction")])),
+                            restitution: f32::from_bits(hex(line[field(line, "restitution")])),
+                        },
+                    });
+                }
+                Some("state") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::State(State {
+                        beat,
+                        name: line[2].to_owned(),
+                        local: line[3].parse().expect("local"),
+                        body: line[5] == "1",
+                        welded: line[7] == "1",
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                        velocity: triple(line, "vel"),
+                        angular: triple(line, "ang"),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                        body_mass: f32::from_bits(hex(line[field(line, "bodymass")])),
+                        center: triple(line, "com"),
+                    }));
+                }
+                Some("counts") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Count(Count {
+                        bodies: line[field(line, "bodies")].parse().expect("bodies"),
+                        shapes: line[field(line, "shapes")].parse().expect("shapes"),
+                    }));
+                }
+                // The cook's own bits: compared in the ellipsoid test above.
+                Some("mass") => mass_lines += 1,
+                Some("shapedensity") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Density(Density {
+                        local: line[2].parse().expect("local"),
+                        bits: hex(line[3]),
+                    }));
+                }
+                Some("link") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Link {
+                        child: line[2].parse().expect("child"),
+                        root: line[3].parse().expect("root"),
+                    });
+                }
+                Some("ray") => {
+                    // ray <name> origin <3> dir <3> len <1>
+                    rays.push(Ray {
+                        name: line[1].to_owned(),
+                        origin: triple(line, "origin"),
+                        direction: triple(line, "dir"),
+                        length: f32::from_bits(hex(line[11])),
+                        limit: 0,
+                        want: 0,
+                        hits: Vec::new(),
+                    });
+                }
+                Some("span") => {
+                    let ray = rays.last_mut().expect("a span follows its ray");
+                    ray.limit = line[1].parse().expect("span limit");
+                    ray.want = line[2].parse().expect("span count");
+                }
+                Some("hit") => {
+                    let ray = rays.last_mut().expect("a hit follows its ray");
+                    ray.hits.push(Hit {
+                        body: line[1].parse().expect("body"),
+                        user_data: line[2].parse().expect("user data"),
+                        child_user_data: line[3].parse().expect("child user data"),
+                        distance_bits: hex(line[4]),
+                        point: [hex(line[5]), hex(line[6]), hex(line[7])],
+                        normal: [hex(line[8]), hex(line[9]), hex(line[10])],
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(placements.len(), 2, "the recording places two parts");
+        assert_eq!(mass_lines, 4, "two mass lines per part, before and after");
+        assert_eq!(rays.len(), 5, "the recording casts five rays");
+        for ray in &rays {
+            assert_eq!(
+                ray.hits.len(),
+                ray.want,
+                "{}: the span and its hits agree",
+                ray.name
+            );
+        }
+        let root = placements[0].local;
+        let child = placements[1].local;
+        assert_ne!(root, child);
+
+        let dt = 1.0 / rate_hz as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        let placed: Vec<ScenePrim> = placements.iter().map(|part| part.prim).collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            2
+        );
+
+        // Every mismatch is collected and reported once, so one run says all
+        // of them (as the Q142 replay does).
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
+        }
+        // Component by component, on the bits: `!=` on an `f32` reports +0.0
+        // and -0.0 equal, and this replay compares every number bit for bit.
+        macro_rules! same {
+            ($label:expr, $got:expr, $want:expr) => {{
+                let got: [f32; 3] = $got;
+                let want: [f32; 3] = $want;
+                if [bits(got[0]), bits(got[1]), bits(got[2])]
+                    != [bits(want[0]), bits(want[1]), bits(want[2])]
+                {
+                    note!(
+                        "{}: got {:08X},{:08X},{:08X} want {:08X},{:08X},{:08X}",
+                        $label,
+                        bits(got[0]),
+                        bits(got[1]),
+                        bits(got[2]),
+                        bits(want[0]),
+                        bits(want[1]),
+                        bits(want[2])
+                    );
+                }
+            }};
+        }
+
+        // As `note!` and `same!`: a macro, not a closure, so the comparisons
+        // borrow `wrong` as they go.
+        macro_rules! check_state {
+            ($recorded:expr) => {{
+                let recorded = $recorded;
+                let Some(state) = physics.scene_prim_state(recorded.local).expect("read") else {
+                    note!(
+                        "beat {} {}: local {} is not in the scene",
+                        recorded.beat,
+                        recorded.name,
+                        recorded.local
+                    );
+                    continue;
+                };
+            let label = format!("beat {} {}", recorded.beat, recorded.name);
+            if state.body != recorded.body {
+                note!("{label} body: got {} want {}", state.body, recorded.body);
+            }
+            if state.welded != recorded.welded {
+                note!("{label} welded: got {} want {}", state.welded, recorded.welded);
+            }
+            same!(format!("{label} pos"), state.position, recorded.position);
+            if [
+                bits(state.rotation[0]),
+                bits(state.rotation[1]),
+                bits(state.rotation[2]),
+                bits(state.rotation[3]),
+            ] != [
+                bits(recorded.rotation[0]),
+                bits(recorded.rotation[1]),
+                bits(recorded.rotation[2]),
+                bits(recorded.rotation[3]),
+            ] {
+                note!(
+                    "{label} rot: got {:08X},{:08X},{:08X},{:08X} want {:08X},{:08X},{:08X},{:08X}",
+                    bits(state.rotation[0]),
+                    bits(state.rotation[1]),
+                    bits(state.rotation[2]),
+                    bits(state.rotation[3]),
+                    bits(recorded.rotation[0]),
+                    bits(recorded.rotation[1]),
+                    bits(recorded.rotation[2]),
+                    bits(recorded.rotation[3])
+                );
+            }
+            same!(format!("{label} vel"), state.velocity, recorded.velocity);
+            same!(format!("{label} ang"), state.angular, recorded.angular);
+            if bits(state.mass) != bits(recorded.mass) {
+                note!(
+                    "{label} mass: got {:08X} ({}) want {:08X} ({})",
+                    bits(state.mass),
+                    state.mass,
+                    bits(recorded.mass),
+                    recorded.mass
+                );
+            }
+            if bits(state.body_mass) != bits(recorded.body_mass) {
+                note!(
+                    "{label} bodymass: got {:08X} ({}) want {:08X} ({})",
+                    bits(state.body_mass),
+                    state.body_mass,
+                    bits(recorded.body_mass),
+                    recorded.body_mass
+                );
+            }
+            same!(format!("{label} com"), state.center_of_mass, recorded.center);
+            }};
+        }
+
+        // Setup placed the parts and read beat 0 before any simulate; the
+        // `link` line is the membership change the first simulate's drain
+        // answers with the weld.
+        for event in &beats[0] {
+            match event {
+                Beat::State(recorded) => check_state!(recorded),
+                Beat::Count(recorded) => {
+                    let counts = physics.scene_counts().expect("counts");
+                    if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
+                        note!(
+                            "beat 0 counts: got bodies {} shapes {} want bodies {} shapes {}",
+                            counts.bodies,
+                            counts.shapes,
+                            recorded.bodies,
+                            recorded.shapes
+                        );
+                    }
+                }
+                Beat::Density(recorded) => {
+                    let got = physics
+                        .scene_shape_density(recorded.local)
+                        .expect("density");
+                    match got {
+                        Some(density) if bits(density) == recorded.bits => {}
+                        other => note!(
+                            "beat 0 shapedensity {}: got {:08X} ({:?}) want {:08X}",
+                            recorded.local,
+                            other.map(bits).unwrap_or(0),
+                            other,
+                            recorded.bits
+                        ),
+                    }
+                }
+                Beat::Link { child, root } => {
+                    if !physics.link_scene_prim(*child, *root).expect("link") {
+                        note!("beat 0: the link was refused");
+                    }
+                }
+            }
+        }
+        // The first simulate: its drain welds the linkset and its step runs
+        // (rate 0, buoyancy 1, so nothing moves).
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+
+        // The recording read beat 1 in that simulate's input, after the
+        // drain and the step, and cast its rays there.
+        for event in &beats[1] {
+            match event {
+                Beat::State(recorded) => check_state!(recorded),
+                Beat::Count(recorded) => {
+                    let counts = physics.scene_counts().expect("counts");
+                    if counts.bodies != recorded.bodies || counts.shapes != recorded.shapes {
+                        note!(
+                            "beat 1 counts: got bodies {} shapes {} want bodies {} shapes {}",
+                            counts.bodies,
+                            counts.shapes,
+                            recorded.bodies,
+                            recorded.shapes
+                        );
+                    }
+                }
+                Beat::Density(recorded) => {
+                    let got = physics
+                        .scene_shape_density(recorded.local)
+                        .expect("density");
+                    match got {
+                        Some(density) if bits(density) == recorded.bits => {}
+                        other => note!(
+                            "beat 1 shapedensity {}: got {:08X} ({:?}) want {:08X}",
+                            recorded.local,
+                            other.map(bits).unwrap_or(0),
+                            other,
+                            recorded.bits
+                        ),
+                    }
+                }
+                Beat::Link { .. } => note!("beat 1: a second link was never asked for"),
+            }
+        }
+        let mut live: Vec<(String, Vec<SceneRayHit>)> = Vec::new();
+        for ray in &rays {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            if hits.len() != ray.want {
+                note!("{}: span got {} want {}", ray.name, hits.len(), ray.want);
+            }
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                if hit.body != want.body {
+                    note!(
+                        "{}: body handle {:08X} want {:08X}",
+                        ray.name,
+                        hit.body,
+                        want.body
+                    );
+                }
+                if hit.user_data != want.user_data {
+                    note!(
+                        "{}: user data {} want {}",
+                        ray.name,
+                        hit.user_data,
+                        want.user_data
+                    );
+                }
+                if hit.child_user_data != want.child_user_data {
+                    note!(
+                        "{}: child user data {} want {}",
+                        ray.name,
+                        hit.child_user_data,
+                        want.child_user_data
+                    );
+                }
+                if hit.distance.to_bits() != want.distance_bits {
+                    note!(
+                        "{}: distance {:08X} want {:08X}",
+                        ray.name,
+                        hit.distance.to_bits(),
+                        want.distance_bits
+                    );
+                }
+                if hit.point.map(f32::to_bits) != want.point {
+                    note!("{name}: point", name = ray.name);
+                }
+                if hit.normal.map(f32::to_bits) != want.normal {
+                    note!("{name}: normal", name = ray.name);
+                }
+            }
+            live.push((ray.name.clone(), hits));
+        }
+        // The second simulate: the rate-0 scene is static, and the recording
+        // ran it.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+
+        // The row's rules, on the numbers the Rust side read after the weld.
+        let root_state = physics
+            .scene_prim_state(root)
+            .expect("read")
+            .expect("the root is in the scene");
+        let child_state = physics
+            .scene_prim_state(child)
+            .expect("read")
+            .expect("the child is in the scene");
+        // Scalar mass: the LinksetMass sum exactly (MassReadoutTests.cs
+        // 99-137) and more than the root's own — the cut child's volume
+        // entered it. The sum says nothing about whether its hole
+        // obstructs; the rays below answer that.
+        if bits(root_state.body_mass) != bits(root_state.mass + child_state.mass) {
+            note!(
+                "the root's BodyMass {:08X} is not the parts' sum {:08X}",
+                bits(root_state.body_mass),
+                bits(root_state.mass + child_state.mass)
+            );
+        }
+        if root_state.body_mass <= root_state.mass {
+            note!(
+                "the weld's mass {:08X} is not more than the root's own {:08X}",
+                bits(root_state.body_mass),
+                bits(root_state.mass)
+            );
+        }
+        // Cells inside the compound: the weld wrote the child's shape
+        // density and left the root's at the cook's default.
+        let root_density = physics.scene_shape_density(root).expect("density");
+        let child_density = physics.scene_shape_density(child).expect("density");
+        if child_density == Some(JOLT_SHAPE_DENSITY) {
+            note!("the weld wrote no density onto the child's cells");
+        }
+        if root_density != Some(JOLT_SHAPE_DENSITY) {
+            note!("the root's shape density moved at the weld ({root_density:?})");
+        }
+        // Identity and obstruction, per ray.
+        for (name, hits) in &live {
+            for hit in hits {
+                if hit.user_data != u64::from(root) {
+                    note!(
+                        "{name}: hit names body user data {}, want the root",
+                        hit.user_data
+                    );
+                }
+            }
+            match name.as_str() {
+                "root-top" => {
+                    if hits.len() != 1 || hits[0].child_user_data != root {
+                        note!(
+                            "root-top: {} hits, child {:?}",
+                            hits.len(),
+                            hits.iter()
+                                .map(|hit| hit.child_user_data)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                "child-ne" => {
+                    if hits.len() != 1 || hits[0].child_user_data != child {
+                        note!(
+                            "child-ne: {} hits, child {:?}",
+                            hits.len(),
+                            hits.iter()
+                                .map(|hit| hit.child_user_data)
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+                "child-notch" | "gap" => {
+                    if !hits.is_empty() {
+                        note!(
+                            "{name}: {} hits; the hole must stay open inside the compound",
+                            hits.len()
+                        );
+                    }
+                }
+                "side" => {
+                    if hits.len() < 2 {
+                        note!("side: {} hits", hits.len());
+                    } else {
+                        if hits[0].child_user_data != root {
+                            note!(
+                                "side's first hit names {}, want the root",
+                                hits[0].child_user_data
+                            );
+                        }
+                        for pair in hits.windows(2) {
+                            if pair[1].child_user_data != child {
+                                note!("side hit names {}, want the child", pair[1].child_user_data);
+                            }
+                            if pair[1].distance <= pair[0].distance {
+                                note!("side hits are not in increasing distance order");
+                            }
+                        }
+                    }
+                }
+                other => note!("unknown ray {other}"),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
