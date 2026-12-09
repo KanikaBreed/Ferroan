@@ -2005,18 +2005,23 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &GroupsStore) {
         json!({"group_id": G1}),
     );
     assert!(parse_role_members(&got, "roles").is_empty());
+    // The base fixture's AGENT membership in G2 survives the deletes above:
+    // the principal roles answer exactly that row, and the plugin agrees.
     let rust_principal = store
         .retrieve_principal_roles(AGENT)
         .await
         .expect("principal roles");
-    assert!(rust_principal.is_empty());
+    assert_eq!(
+        rust_principal,
+        vec![role_membership(uuid(G2), uuid(R3), AGENT)]
+    );
     let got = csharp(
         oracle,
         ado,
         "retrieve-principal-roles",
         json!({"principal_id": AGENT}),
     );
-    assert!(parse_role_members(&got, "roles").is_empty());
+    assert_eq!(parse_role_members(&got, "roles"), rust_principal);
 
     // The six deletes the plugin runs on its own side only: each removes a
     // throwaway row the plugin stored, answers true, answers false once the
@@ -2364,12 +2369,6 @@ async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base
     csharp_refused(
         oracle,
         ado,
-        "store-group",
-        json!({"group_id": G1, "data": {"GroupID": MISSING}}),
-    );
-    csharp_refused(
-        oracle,
-        ado,
         "store-member",
         json!({"group_id": G1, "principal_id": AGENT, "data": {"NoSuch": "1"}}),
     );
@@ -2396,6 +2395,35 @@ async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base
         store.store_member(&bogus_member).await,
         Err(StoreError::Column(_))
     ));
+
+    // A `Data` key naming a declared column is the divergence: the plugin's
+    // `Store` lists the column twice and adds one parameter name twice, so
+    // SQLite runs the `REPLACE` and the `Data` value wins the binding — a
+    // row keyed by the `Data` value is stored, and the addressed row is not
+    // touched. The store refuses the key earlier, with `StoreError::Column`.
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": G1, "data": {"GroupID": MISSING}}),
+    );
+    assert_eq!(stored["stored"], true);
+    assert!(
+        store
+            .retrieve_group(uuid(MISSING))
+            .await
+            .expect("the plugin's row reads")
+            .is_some()
+    );
+    let deleted = csharp(oracle, ado, "delete-group", json!({"group_id": MISSING}));
+    assert_eq!(deleted["deleted"], true);
+    assert!(
+        store
+            .retrieve_group(uuid(MISSING))
+            .await
+            .expect("the plugin's row gone")
+            .is_none()
+    );
 
     // The refused rows are untouched on both sides.
     assert_eq!(
