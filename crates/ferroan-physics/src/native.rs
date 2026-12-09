@@ -1600,9 +1600,12 @@ pub(crate) struct RegionScene {
     water_height: f32,
     /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
     /// `CountRejectedNonFinite` 2044-2045): the non-finite values the backend
-    /// refused — the water heights `SetWaterHeight` and the speeds
-    /// `SetBodyLinearVelocity` (2380–2382), one counter for both, as Pin9
-    /// keeps it. The stored value stays; the counter still moves.
+    /// refused — the water heights `SetWaterHeight`, the speeds
+    /// `SetBodyLinearVelocity` (2380–2382) and the spins
+    /// `SetBodyAngularVelocity` (2394–2396), one counter for all of them, as
+    /// Pin9 keeps it. The stored value stays; the counter still moves. The
+    /// actor's own guards (`JoltPrim.cs` 1575–1576, 1598–1599) return before
+    /// the backend and are not counted here.
     rejected_non_finite: u64,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
@@ -3341,7 +3344,10 @@ impl RegionScene {
     /// cache takes the value, and a part with a live dynamic body is pushed
     /// through, so a script's spin reaches the body the engine steps. A welded
     /// child has no body: its cache takes the value and a `delink` overwrites
-    /// it (2011). False for a local the scene does not hold.
+    /// it (2011). False for a local the scene does not hold. The refusal is
+    /// the actor's guard's (`JoltPrim.cs` 1598–1599), which returns before the
+    /// backend, so it does not move the backend's `_rejectedNonFinite` — 2396
+    /// counts `SetBodyAngularVelocity`'s own call site's refusals.
     pub(crate) fn set_prim_angular(&mut self, local: u32, angular: [f32; 3]) -> bool {
         if !angular.iter().all(|value| value.is_finite()) {
             self.note(format!("SetAngularVelocity refused local={local:X}"));
@@ -3394,7 +3400,11 @@ impl RegionScene {
     /// setter's does; only a dynamic part's body is pushed, and Jolt wakes a
     /// sleeping body whose new speed is not near zero. A speed that is not a
     /// number is refused and leaves the last one. False for a local the scene
-    /// does not hold.
+    /// does not hold. The refusal is the actor's guard's (`JoltPrim.cs`
+    /// 1575–1576: `NonFiniteGuard.Rejected` logs and returns before the
+    /// backend), so it does not move the backend's `_rejectedNonFinite` —
+    /// [`set_more_linear`] is the backend call site's own face and its
+    /// refusal counts, as 2382's does.
     pub(crate) fn set_prim_linear(&mut self, local: u32, linear: [f32; 3]) -> bool {
         if !linear.iter().all(|value| value.is_finite()) {
             self.note(format!("SetLinearVelocity refused local={local:X}"));
@@ -10695,6 +10705,147 @@ mod tests {
                 SWEEP_HIT_CAP + 4
             )),
             "the hit report read {event}"
+        );
+    }
+
+    /// The placed prim's full state as bits: the pose, the velocities, the
+    /// two masses and the two handle facts a refusal must leave untouched.
+    /// The rotation is the quaternion, four words like the body state's.
+    type PlacedBits = ([u32; 3], [u32; 4], [u32; 3], [u32; 3], u32, u32, bool, bool);
+    /// The scenario ball's pose as bits.
+    type BallBits = ([u32; 3], [u32; 3], [u32; 3], [u32; 4]);
+
+    fn placed_bits(state: &crate::ScenePrimState) -> PlacedBits {
+        (
+            state.position.map(f32::to_bits),
+            state.rotation.map(f32::to_bits),
+            state.velocity.map(f32::to_bits),
+            state.angular.map(f32::to_bits),
+            state.mass.to_bits(),
+            state.body_mass.to_bits(),
+            state.body,
+            state.welded,
+        )
+    }
+
+    fn ball_bits(state: &crate::SceneBodyState) -> BallBits {
+        (
+            state.position.map(f32::to_bits),
+            state.velocity.map(f32::to_bits),
+            state.angular.map(f32::to_bits),
+            state.rotation.map(f32::to_bits),
+        )
+    }
+
+    /// Both bodies' state after the last beat, the refusal control's compare.
+    fn refusal_end(scene: &mut RegionScene) -> Result<(PlacedBits, BallBits), NativeError> {
+        let placed = scene.prim_state(5).expect("the placed prim");
+        let states = scene.read_more()?;
+        let (ball, _) = *states.first().expect("the scenario ball");
+        Ok((placed_bits(&placed), ball_bits(&ball)))
+    }
+
+    /// The shared scene: a placed dynamic sphere shot at 3 m/s and, two metres
+    /// away in z so the two never meet, a scenario sphere on the same shot,
+    /// then two beats. Returns the scenario sphere's index.
+    fn build(scene: &mut RegionScene, heartbeat: f32) -> Result<usize, NativeError> {
+        let prim = crate::ScenePrim {
+            local: 5,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius: 0.1 }),
+            position: [125.85, 128.0, 28.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 5,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            scene.sync_prims(&[], std::slice::from_ref(&prim)),
+            1,
+            "the placed prim was not placed"
+        );
+        let scenario = scene.add_scenario_sphere(0.1, [125.85, 128.0, 30.0], [0.0; 3], true)?;
+        scene.activate_more();
+        assert!(
+            scene.set_prim_linear(5, [3.0, 0.0, 0.0]),
+            "the placed shot was refused"
+        );
+        assert!(
+            scene.set_more_linear(scenario, [3.0, 0.0, 0.0]),
+            "the scenario shot was refused"
+        );
+        for _ in 0..2 {
+            scene.update(heartbeat, 6)?;
+        }
+        Ok(scenario)
+    }
+
+    /// The setters' documented refusals, proven to leave state untouched: a
+    /// NaN speed or spin on the placed part, an unknown local, a NaN speed and
+    /// an unknown index on the scenario setter — every one refused — and the
+    /// two bodies' state afterwards bit-identical to a control run that never
+    /// saw the refusals. The counter moves only where the pin's backend call
+    /// site counts it: the actor's `Velocity`/`RotationalVelocity` setters
+    /// guard before the backend (`JoltPrim.cs` 1575–1576 and 1598–1599:
+    /// `NonFiniteGuard.Rejected` logs and returns), so the placed-part
+    /// refusals leave `_rejectedNonFinite` where it was, while
+    /// `set_more_linear` is `SetBodyLinearVelocity`'s own face and its refusal
+    /// counts as 2382's does.
+    #[test]
+    fn a_refused_speed_leaves_the_placed_body_alone() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let refused = run_scene(move |scene| {
+            let scenario = build(scene, heartbeat)?;
+            let rejected_before = scene.rejected_non_finite();
+            assert!(
+                !scene.set_prim_linear(5, [f32::NAN, 0.0, 0.0]),
+                "a NaN speed was accepted"
+            );
+            assert!(
+                !scene.set_prim_angular(5, [f32::NAN, 0.0, 0.0]),
+                "a NaN spin was accepted"
+            );
+            assert!(
+                !scene.set_prim_linear(77, [3.0, 0.0, 0.0]),
+                "an unknown local was accepted"
+            );
+            assert!(
+                !scene.set_more_linear(scenario, [f32::NAN, 0.0, 0.0]),
+                "a NaN scenario speed was accepted"
+            );
+            assert!(
+                !scene.set_more_linear(scenario + 9, [3.0, 0.0, 0.0]),
+                "an unknown index was accepted"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected_before + 1,
+                "the refusals did not count where the pin counts"
+            );
+            for _ in 0..3 {
+                scene.update(heartbeat, 6)?;
+            }
+            refusal_end(scene)
+        });
+        let control = run_scene(move |scene| {
+            build(scene, heartbeat)?;
+            for _ in 0..3 {
+                scene.update(heartbeat, 6)?;
+            }
+            refusal_end(scene)
+        });
+        assert_eq!(
+            refused, control,
+            "a refusal left an observable mark on the bodies"
         );
     }
 
