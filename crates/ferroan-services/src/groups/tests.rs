@@ -2896,19 +2896,24 @@ fn csharp_refused(oracle: &str, ado: &str, op: &str, body: Value) {
 }
 
 fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutput {
-    csharp_status_with_backend(oracle, ado, "sqlite", op, body)
+    csharp_status_with_backend(oracle, ado, "sqlite", None, op, body)
 }
 
 /// One oracle process against the named plugin (Q33c): `sqlite` drives
-/// `SQLiteGroupsData`, `postgres` the pinned `PGSQLGroupsData`.
+/// `SQLiteGroupsData`, `postgres` the pinned `PGSQLGroupsData`. `realm` is
+/// the oracle's `FERROAN_GROUPS_REALM`, which the plugin passes to its
+/// constructor as `[Groups] Realm`; `None` leaves the oracle's `os_groups`
+/// default in place.
 fn csharp_status_with_backend(
     oracle: &str,
     ado: &str,
     backend: &str,
+    realm: Option<&str>,
     op: &str,
     body: Value,
 ) -> CommandOutput {
-    let mut child = std::process::Command::new("dotnet")
+    let mut command = std::process::Command::new("dotnet");
+    command
         .arg(oracle)
         .arg(op)
         .env("DOTNET_NOLOGO", "1")
@@ -2921,9 +2926,14 @@ fn csharp_status_with_backend(
         .env("FERROAN_GROUPS_ADO", ado)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("dotnet");
+        .stderr(std::process::Stdio::piped());
+    // Set only when the phase names one: a phase that does not goes on
+    // reading the oracle's own `os_groups` default rather than inheriting a
+    // realm this test invented.
+    if let Some(realm) = realm {
+        command.env("FERROAN_GROUPS_REALM", realm);
+    }
+    let mut child = command.spawn().expect("dotnet");
     serde_json::to_writer(child.stdin.as_mut().expect("stdin"), &body).expect("json");
     let output = child.wait_with_output().expect("wait");
     CommandOutput {
@@ -2935,7 +2945,20 @@ fn csharp_status_with_backend(
 
 /// The PostgreSQL phase's oracle call, asserting success (Q33c).
 fn csharp_pg(oracle: &str, ado: &str, op: &str, body: Value) -> Value {
-    let output = csharp_status_with_backend(oracle, ado, "postgres", op, body);
+    csharp_pg_with_realm(oracle, ado, None, op, body)
+}
+
+/// The same call under an explicit `[Groups] Realm` (Q33c): the oracle hands
+/// it to `PGSQLGroupsData`'s constructor, which spells every table name from
+/// it unquoted.
+fn csharp_pg_with_realm(
+    oracle: &str,
+    ado: &str,
+    realm: Option<&str>,
+    op: &str,
+    body: Value,
+) -> Value {
+    let output = csharp_status_with_backend(oracle, ado, "postgres", realm, op, body);
     assert!(
         output.status.success(),
         "csharp-pg {op} failed: {}",
@@ -2947,7 +2970,7 @@ fn csharp_pg(oracle: &str, ado: &str, op: &str, body: Value) -> Value {
 /// The PostgreSQL phase's oracle call, asserting the plugin refused, and
 /// returning the scrubbed stderr for the message check (Q33c).
 fn csharp_pg_refused(oracle: &str, ado: &str, op: &str, body: Value) -> String {
-    let output = csharp_status_with_backend(oracle, ado, "postgres", op, body);
+    let output = csharp_status_with_backend(oracle, ado, "postgres", None, op, body);
     assert!(
         !output.status.success(),
         "csharp-pg {op} was expected to fail but answered {}",
@@ -3655,8 +3678,115 @@ async fn postgres_groups_plugins_cross_read() {
     pg_write_conversions(&oracle, &ado, &store).await;
     // The UPDATE-then-INSERT store keeps what a later write omits.
     pg_update_keeps(&oracle, &ado, &store).await;
+    // A `[Groups] Realm` written in capitals, both directions, on the same
+    // migrated database.
+    pg_mixed_case_realm(&oracle, &ado, &store).await;
 
     store.wipe().await.expect("wipe");
+    store.close().await;
+}
+
+/// A `[Groups] Realm` written in capitals (Q33c, the review fix for the
+/// quoted table name).
+///
+/// The plugin interpolates `m_Realm` into every statement unquoted
+/// (`PGSQLGenericTableHandler.cs` 191, 221, 250, 335, 424, 456, 501, 537,
+/// 552; `PGSQLGroupsData.cs` 461, 487) and lowercases it explicitly in its
+/// two catalog reads (`LoadFieldTypes` 105, `GetConstraints` 162), so
+/// PostgreSQL folds the name onto the lowercase table
+/// `Resources/os_groups_Store.migrations` creates. A store that quoted the
+/// name would ask for `"OS_Groups_groups"`, a relation nothing made, and fail
+/// with "relation does not exist" on a configuration file that works on a C#
+/// grid.
+///
+/// Both sides run against the database the earlier phases migrated, under
+/// `OS_Groups`, and compare whole rows in both directions, so the phase fails
+/// on a quoted name instead of passing on the lowercase default realm alone.
+/// The last check is the one that names the fold: a store opened on `os_groups`
+/// reads what the capitals realm wrote.
+async fn pg_mixed_case_realm(oracle: &str, ado: &str, default_store: &PgGroupsStore) {
+    const MIXED: &str = "OS_Groups";
+    let pool = Pool::connect(Backend::Postgres, ado)
+        .await
+        .expect("connect for the capitals realm");
+    let store = PgGroupsStore::new(pool, MIXED).expect("store under a capitals realm");
+
+    // Rust writes under the capitals realm and the plugin reads the row.
+    let gid = pg_probe_id(0x9c11);
+    assert!(
+        store
+            .store_group(&pg_group_row(
+                gid,
+                &[("Name", "capitals realm"), ("ShowInList", "1")]
+            ))
+            .await
+            .expect("store under the capitals realm"),
+        "the store answered no row under {MIXED}"
+    );
+    let got = csharp_pg_with_realm(
+        oracle,
+        ado,
+        Some(MIXED),
+        "retrieve-group",
+        json!({"group_id": gid.to_string()}),
+    );
+    assert_eq!(
+        parse_group(&got, "group"),
+        Some(pg_group_data(gid, "capitals realm", &[("ShowInList", "1")])),
+        "the plugin did not read the row Rust wrote under {MIXED}: {got}"
+    );
+
+    // The plugin writes under the capitals realm and the store reads it.
+    let oid = pg_probe_id(0x9c12);
+    let stored = csharp_pg_with_realm(
+        oracle,
+        ado,
+        Some(MIXED),
+        "store-group",
+        with_required(json!({
+            "group_id": oid.to_string(),
+            "data": {"Name": "plugin row", "ShowInList": "1"}
+        })),
+    );
+    assert_eq!(stored["stored"], true, "store-group answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_group(oid)
+            .await
+            .expect("read the plugin's capitals-realm row"),
+        Some(pg_group_data(
+            oid,
+            "plugin row",
+            &[("ShowInList", "1"), ("Charter", "c")]
+        )),
+        "the store did not read the row the plugin wrote under {MIXED}"
+    );
+
+    // The fold: the default realm's store reads the capitals realm's row, so
+    // both sides reached the one migrated table.
+    assert_eq!(
+        default_store
+            .retrieve_group(gid)
+            .await
+            .expect("default-realm read of the capitals-realm row"),
+        Some(pg_group_data(gid, "capitals realm", &[("ShowInList", "1")])),
+        "{MIXED} did not fold onto the migrated table"
+    );
+
+    // The probe rows go, so the caller's final wipe starts from the state the
+    // earlier phases left.
+    assert!(
+        store.delete_group(gid).await.expect("delete the probe row"),
+        "the probe row was not there to delete"
+    );
+    let deleted = csharp_pg_with_realm(
+        oracle,
+        ado,
+        Some(MIXED),
+        "delete-group",
+        json!({"group_id": oid.to_string()}),
+    );
+    assert_eq!(deleted["deleted"], true, "delete-group answered {deleted}");
     store.close().await;
 }
 

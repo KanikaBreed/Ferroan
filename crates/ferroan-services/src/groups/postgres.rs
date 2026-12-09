@@ -1218,11 +1218,19 @@ fn first<T>(
 /// (461, 487), so PostgreSQL case-folds the name to lowercase. The two
 /// catalog reads agree with that folding rather than fighting it:
 /// `LoadFieldTypes` asks for `table_name = lower('{0}')` (105) and
-/// `GetConstraints` for `t.relname = lower('{0}')` (162). The migration the
-/// plugin runs on its first call then creates the lowercase tables by
-/// name (`Resources/os_groups_Store.migrations`, version 1's
-/// `CREATE TABLE os_groups_groups`), so a `[Groups] Realm` written in
-/// capitals reaches the table the C# grid migrated.
+/// `GetConstraints` for `t.relname = lower('{0}')` (162), so the whole plugin
+/// addresses one lowercase relation whatever case the realm is written in.
+/// The tables are created lowercase by name too
+/// (`Resources/os_groups_Store.migrations`, version 1's
+/// `CREATE TABLE os_groups_groups`, and the same for the other seven), so a
+/// `[Groups] Realm` written in capitals reaches the tables a grid that
+/// migrated under the default realm made. That migration is keyed on
+/// `realm + "_Store"` (`PGSQLGroupsData.cs` 47) and matched against the
+/// embedded resource names by a case-sensitive regex
+/// (`Source/OpenSim.Data/Migration.cs` 112), so a capitals realm finds no
+/// resource and `Update` returns having done nothing (190, 197) — it neither
+/// creates the tables nor fails, and the statements still fold to the
+/// lowercase names.
 ///
 /// Quoting the name here would break that: `"OS_Groups_groups"` is a
 /// different relation from `os_groups_groups`, so a configuration file that
