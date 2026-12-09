@@ -35,6 +35,11 @@ default
         llSay(0, "slice_out_high " + (string)(llList2ListSlice([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 0, -1, 3, 3)));
         llSay(0, "slice_out_low " + (string)(llList2ListSlice([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 0, -1, 3, -4)));
         llSay(0, "slice_stride_zero " + (string)(llList2ListSlice([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 0, -1, 0, 0)));
+        llSay(0, "l2l_empty_src " + (string)(llList2List([], 1, 3)));
+        llSay(0, "dsl_empty_src " + (string)(llDeleteSubList([], 2, 4)));
+        llSay(0, "ins_empty_src " + (string)(llListInsertList([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], [], 0)));
+        llSay(0, "str_empty_src " + (string)(llList2ListStrided([], 0, 6, 2)));
+        llSay(0, "slice_empty_src " + (string)(llList2ListSlice([], 0, -1, 3, 0)));
         llSay(0, "old_twopass " + (string)(osOldList2ListStrided([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 5, 1, 2)));
         llSay(0, "old_stride_zero_based " + (string)(osOldList2ListStrided([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 1, 5, 2)));
         llSay(0, "old_stride_zero " + (string)(osOldList2ListStrided([1, 2.5, "x", <4,5,6>, 7.5, "z", 8], 0, 6, 0)));

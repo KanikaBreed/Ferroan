@@ -4,21 +4,24 @@
 //! The P4.F2.2 structural list edit cases (Q355) against the Phlox recording.
 //!
 //! The recording is `fixtures/script-oracle/list-edit.txt`, written by
-//! `tools/script-oracle` from a real Phlox engine on the pin: forty-two
+//! `tools/script-oracle` from a real Phlox engine on the pin: forty-seven
 //! cases of `llList2List`, `llDeleteSubList`, `llListInsertList`,
 //! `llListReplaceList`, `llList2ListStrided`, `llList2ListSlice` and
 //! `osOldList2ListStrided`, each said with `llSay` on channel 0 as the case
-//! name and the `(string)(expr)` text. Every case runs on the same
-//! seven-element mixed-type list, and `(string)` of a list is the elements'
-//! string forms concatenated — an int decimal, a float six digits, a string
-//! as it is, a vector `<x.000000, y.000000, z.000000>` — so types and order
-//! are exact in the text. `list-edit.lsl` is the script the recording is of,
-//! and `list-edit-cases.txt` the name and expression of every said line,
-//! both from the tool's one case list.
+//! name and the `(string)(expr)` text. Forty-two of the cases run on the
+//! same seven-element mixed-type list; the five `*_empty_src` cases run on
+//! the empty list or an empty insert source — the pin's null-or-empty
+//! answers (`LSLSystemAPI.cs` 16100, 16111, 16218, 16231 and 16313), which
+//! the handlers state as their early returns — and `(string)` of a list is
+//! the elements' string forms concatenated — an int decimal, a float six
+//! digits, a string as it is, a vector `<x.000000, y.000000, z.000000>` —
+//! so types and order are exact in the text. `list-edit.lsl` is the script
+//! the recording is of, and `list-edit-cases.txt` the name and expression
+//! of every said line, both from the tool's one case list.
 //!
 //! The cases are replayed here on the Ferroan engine with the same name and
 //! expression, and the said text must match the recording byte for byte.
-//! Nine of the forty-two are `osOldList2ListStrided` cases and stay in the
+//! Nine of the forty-seven are `osOldList2ListStrided` cases and stay in the
 //! recording as recorded-but-pending: the review of 9 December dropped the
 //! os* half of the row until the `ossl` routing (Q418) lands — D10 puts the
 //! OSSL surface on that table, the row lists its P4.16 dependency, and the

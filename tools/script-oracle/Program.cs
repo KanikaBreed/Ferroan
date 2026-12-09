@@ -336,11 +336,18 @@ internal static class Program
     // cases come from the mutation exercise (docs/found/Q355.md): each
     // names a clamp or normalisation of the pin that no earlier case
     // reaches, so a port that dropped it would still match the recording.
+    // The five empty-source cases come from the first-pass review fix round
+    // of 9 December: the pin answers a null or empty source with a new
+    // empty list (llList2List 16100, llList2ListStrided 16218 and
+    // llList2ListSlice 16313), deletes nothing from one (llDeleteSubList's
+    // loop, guard 16111), and returns the destination for an empty source
+    // (llListInsertList 16231 — the engine clones it, the same value under
+    // LSL's immutable lists), and no earlier case reached those answers.
     // Every case runs on the seven-element list [1, 2.5, "x", <4,5,6>,
-    // 7.5, "z", 8], said with (string), which on both engines is the
-    // elements' string forms concatenated: an int decimal, a float six
-    // digits, a string as it is, a vector "<x.000000, y.000000,
-    // z.000000>" (Encoding.cs 128-160, LSLList.cs 437-463,
+    // 7.5, "z", 8] except those five, said with (string), which on both
+    // engines is the elements' string forms concatenated: an int decimal,
+    // a float six digits, a string as it is, a vector "<x.000000,
+    // y.000000, z.000000>" (Encoding.cs 128-160, LSLList.cs 437-463,
     // Interpreter.Actions.cs 1402-1412). Types and order are exact: an int
     // that became a float or an element that moved changes the text.
     private const string ListEditBase = "[1, 2.5, \"x\", <4,5,6>, 7.5, \"z\", 8]";
@@ -405,6 +412,13 @@ internal static class Program
         // A stride of 0 is taken as 1, so every element of the range is
         // taken: the whole list.
         ("slice_stride_zero", $"llList2ListSlice({ListEditBase}, 0, -1, 0, 0)"),
+        // The empty-source cases: the pin's null-or-empty answers, which
+        // the handlers state as their early returns.
+        ("l2l_empty_src", $"llList2List([], 1, 3)"),
+        ("dsl_empty_src", $"llDeleteSubList([], 2, 4)"),
+        ("ins_empty_src", $"llListInsertList({ListEditBase}, [], 0)"),
+        ("str_empty_src", $"llList2ListStrided([], 0, 6, 2)"),
+        ("slice_empty_src", $"llList2ListSlice([], 0, -1, 3, 0)"),
         ("old_twopass", $"osOldList2ListStrided({ListEditBase}, 5, 1, 2)"),
         ("old_stride_zero_based", $"osOldList2ListStrided({ListEditBase}, 1, 5, 2)"),
         ("old_stride_zero", $"osOldList2ListStrided({ListEditBase}, 0, 6, 0)"),
