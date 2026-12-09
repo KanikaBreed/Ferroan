@@ -26,6 +26,15 @@
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <!-- A relative root resolves against the invocation directory and can
+         name a different checkout than the caller means, so the root must be
+         absolute. The built tree's revision is checked on the Rust side:
+         access_oracle::run_inner binds the build to the absolute scratch
+         clone oracle_reference::prepare produces, and
+         http_oracle::pinned_and_checked refuses a checkout that is not at
+         the REFERENCES.md pin and clean before the build runs. -->
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="The link reference root must be an absolute path. Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj')"
            Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.Region.ClientStack.LindenUDP." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj')"
