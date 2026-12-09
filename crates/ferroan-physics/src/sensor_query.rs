@@ -208,11 +208,9 @@ pub fn sensor_test(
         let Some(hit) = near.hit(index) else {
             continue;
         };
-        if let Some(user_data) = backend.body_user_data(hit) {
-            if user_data == avatar.local_id {
-                near_found = true;
-                near_user_data = user_data;
-            }
+        if backend.body_user_data(hit) == Some(avatar.local_id) {
+            near_found = true;
+            near_user_data = avatar.local_id;
         }
     }
 
@@ -391,17 +389,21 @@ mod tests {
         let rest = result.strip_suffix('\n').expect("trailing newline");
         let (left, digest) = rest.rsplit_once("\ndigest ").expect("digest");
         let payload = format!("{left}\n");
-        let computed = Sha256::digest(payload.as_bytes())
-            .iter()
-            .fold(String::new(), |mut text, byte| {
-                text.push_str(&format!("{byte:02X}"));
-                text
-            });
+        let computed =
+            Sha256::digest(payload.as_bytes())
+                .iter()
+                .fold(String::new(), |mut text, byte| {
+                    text.push_str(&format!("{byte:02X}"));
+                    text
+                });
         assert_eq!(digest, computed, "digest");
         assert!(payload.starts_with(
             "format 1\nsource JoltScene.cs 963-994\ndispatch JoltScene.cs 665-687\nmarker JoltScene.cs 911-917\nwindow 32\nfilter Avatar\nradius 5\nnative not_called\nclock none\n"
         ));
-        assert!(payload.contains("clock none\n"), "no wall-clock field is masked");
+        assert!(
+            payload.contains("clock none\n"),
+            "no wall-clock field is masked"
+        );
         assert_eq!(
             line_value(&payload, "window ").expect("window"),
             MAX_QUERY_HITS.to_string()
@@ -439,9 +441,10 @@ mod tests {
                     panic!("{name}: scene {scene:?} with an avatar record {avatar:?}")
                 }
             }
-            let mut scripted = record.backend.as_ref().map(|backend| {
-                ScriptedSensor::new(backend.near.clone(), backend.far.clone())
-            });
+            let mut scripted = record
+                .backend
+                .as_ref()
+                .map(|backend| ScriptedSensor::new(backend.near.clone(), backend.far.clone()));
             let text = match scripted.as_mut() {
                 Some(seam) => sensor_test("North", root_prompt, Some(seam), avatar.as_ref()),
                 None => sensor_test("North", root_prompt, None, avatar.as_ref()),
@@ -465,7 +468,9 @@ mod tests {
         );
         let metrics = ferroan_diag::metrics();
         assert!(
-            metrics.contains("ferroan_limit_hits_total{limit=\"physics.sensor-query-hits\",action=\"drop\"}"),
+            metrics.contains(
+                "ferroan_limit_hits_total{limit=\"physics.sensor-query-hits\",action=\"drop\"}"
+            ),
             "{metrics}"
         );
     }
@@ -486,8 +491,12 @@ mod tests {
             let Some(rest) = line.strip_prefix("case ") else {
                 continue;
             };
-            let (name, length) = rest.rsplit_once(' ').unwrap_or_else(|| panic!("case header {line}"));
-            let length: usize = length.parse().unwrap_or_else(|error| panic!("case length: {error}"));
+            let (name, length) = rest
+                .rsplit_once(' ')
+                .unwrap_or_else(|| panic!("case header {line}"));
+            let length: usize = length
+                .parse()
+                .unwrap_or_else(|error| panic!("case length: {error}"));
             let body = payload
                 .get(index..index + length)
                 .unwrap_or_else(|| panic!("case {name} body past the end"));
@@ -502,8 +511,12 @@ mod tests {
         let mut records: Vec<(String, CaseRecord)> = Vec::new();
         let mut current: Option<(String, CaseRecord)> = None;
         for line in text.lines() {
-            if line == "format 1" || line.starts_with("source ") || line.starts_with("marker ")
-                || line.starts_with("dispatch ") || line == "window 32" || line == "filter Avatar"
+            if line == "format 1"
+                || line.starts_with("source ")
+                || line.starts_with("marker ")
+                || line.starts_with("dispatch ")
+                || line == "window 32"
+                || line == "filter Avatar"
             {
                 continue;
             }
@@ -577,7 +590,9 @@ mod tests {
         text.split(' ')
             .filter(|field| !field.is_empty())
             .map(|field| {
-                let (handle, user_data) = field.split_once(':').unwrap_or_else(|| panic!("hit {field}"));
+                let (handle, user_data) = field
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("hit {field}"));
                 (
                     handle.parse().expect("handle"),
                     if user_data == "gone" {
@@ -591,8 +606,7 @@ mod tests {
     }
 
     fn line_value<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-        text.lines()
-            .find_map(|line| line.strip_prefix(prefix))
+        text.lines().find_map(|line| line.strip_prefix(prefix))
     }
 
     fn bits(text: &str) -> f32 {
