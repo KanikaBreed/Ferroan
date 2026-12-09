@@ -5,7 +5,7 @@
 (`LSLSystemAPI.cs:15873` at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 in [REFERENCES.md](../../docs/REFERENCES.md); the port is the
 `CULTURE_IGNORABLE` table and `strip_culture_padding` in
-[crates/ferroan-scripting/src/functions.rs](../../crates/ferroan-scripting/src/functions.rs)).
+[crates/ferroan-scripting/src/functions/strings.rs](../../crates/ferroan-scripting/src/functions/strings.rs)).
 A soft hyphen in a second key uncovers the padding below it, and the pin
 strips past both, so the strip needs to know which code points the pin's
 runtime compares equal to the empty string.

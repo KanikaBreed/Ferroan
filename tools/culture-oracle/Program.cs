@@ -9,7 +9,7 @@
 // that overload skips the completely ignorable code points, so a soft
 // hyphen in a key uncovers the padding below it. The port is the
 // CULTURE_IGNORABLE table and strip_culture_padding in
-// crates/ferroan-scripting/src/functions.rs; this probe records the set
+// crates/ferroan-scripting/src/functions/strings.rs; this probe records the set
 // that table must equal: every code point of the installed .NET runtime,
 // compared with the empty string under the harness's server culture en-US
 // (Culture.cs 84, which tools/script-oracle sets the same way through its

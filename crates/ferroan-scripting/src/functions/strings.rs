@@ -52,7 +52,7 @@
 //! P4.F1.8.
 //!
 //! Each function follows its Phlox body in `LSLSystemAPI.cs` at the pin in
-//! [REFERENCES.md](../../../docs/REFERENCES.md). Phlox strings are .NET
+//! [REFERENCES.md](../../../../docs/REFERENCES.md). Phlox strings are .NET
 //! strings, so a length, an index and a substring all count UTF-16 code
 //! units; the bodies here decode the engine's UTF-8 bytes to UTF-16 units,
 //! apply the body, and encode back. An unpaired surrogate survives the round
@@ -121,7 +121,7 @@ pub(crate) fn string_length(src: &[u8]) -> i32 {
 /// `en-US` (`Culture.cs` 84, which `tools/script-oracle` sets the same
 /// way), and [`case_mapped`] applies that culture's simple 1:1 mapping,
 /// probed against .NET 10 over every code point
-/// ([Q341.md](../../../docs/found/Q341.md)). The invariant culture differs
+/// ([Q341.md](../../../../docs/found/Q341.md)). The invariant culture differs
 /// on `U+0130` and `U+0131` only.
 pub(crate) fn to_upper(src: &[u8]) -> Vec<u8> {
     mapped(src, true)
@@ -1271,12 +1271,12 @@ fn trim_while(units: &[u16], head: bool, tail: bool) -> Vec<u16> {
 /// 1.100) and `string.ToUpper` / `string.ToLower` under the region's `en-US`
 /// culture — the culture the server sets (`Culture.cs` 84, 99-107) and the
 /// recording runs — probed over every code point on 2026-12-07
-/// ([Q341.md](../../../docs/found/Q341.md)). The invariant culture, which
+/// ([Q341.md](../../../../docs/found/Q341.md)). The invariant culture, which
 /// the tables followed before the recording's culture moved, differs from
 /// `en-US` on `U+0130` and `U+0131` only: the invariant leaves both to
 /// their own case, `en-US` maps the dotless i up to `I` and the dotted I
 /// down to `i`, and the tables follow `en-US`. Question 5 of
-/// [PHASE4-FUNCTIONS-PURE.md](../../../docs/plans/PHASE4-FUNCTIONS-PURE.md)
+/// [PHASE4-FUNCTIONS-PURE.md](../../../../docs/plans/PHASE4-FUNCTIONS-PURE.md)
 /// owns how closely that casing matches ICU. The tail entries are code
 /// points Rust 1.100's newer tables map and the pin's .NET 10 runtime
 /// leaves alone: unassigned in its Unicode tables, or without a case entry
@@ -2361,7 +2361,8 @@ mod tests {
     /// non-comment line is one inclusive range of completely ignorable code
     /// points, ascending (fixtures/culture-ignorable/README.md).
     fn recorded_ignorable_ranges() -> Vec<(u32, u32)> {
-        const RECORDING: &str = include_str!("../../../fixtures/culture-ignorable/ignorable.txt");
+        const RECORDING: &str =
+            include_str!("../../../../fixtures/culture-ignorable/ignorable.txt");
         RECORDING
             .lines()
             .map(str::trim)

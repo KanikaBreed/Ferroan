@@ -944,12 +944,13 @@ mod tests {
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
             sha256_hex(
                 format!(
-                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{base64}"
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{base64}"
                 )
                 .as_bytes()
             ),
