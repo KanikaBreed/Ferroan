@@ -31,7 +31,7 @@
 //   Source/OpenSim.Framework/Util.cs (`TruncateUtf16`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `IXInventoryData` for the SQLite `XInventoryStore` tables.
 //!

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One IXInventoryData call against a database Tranquillity already migrated,
 // or one length cut the pinned store code performs. stdout is one JSON object;

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Behaviour of the SQLite inventory store, and the two-way cross-read against
 //! the pinned `SQLiteXInventoryData`.
