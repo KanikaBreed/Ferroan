@@ -8,7 +8,10 @@
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
 //! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
-//! The default-script run installs them beside `ll.Say`.
+//! The default-script run installs them beside `ll.Say`, and the three JSON
+//! getters of P4.F2.6 beside those. The shim calls the `ferroan_json_*`
+//! entries below for the getters: they marshal the Lua values, run the `json`
+//! module's functions, and free the blocks the entries write.
 //! [`region_open`] opens one fresh region start of a loaded prim's LSL item
 //! and keeps the instance: `state_entry`, then `changed(CHANGED_REGION_START)`
 //! only when the state has `changed()`, with each drive's says. A
@@ -44,6 +47,12 @@ use ferroan_diag::{
 /// on that buffer. `FERROAN_EXECUTOR_CHUNK_BYTES` in `ferroan_executor.h` is
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
+
+/// The shim's `err` buffer: the capacity every shim call writes its
+/// diagnostic into, the trailing NUL included.
+/// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
+/// refusal bound and the buffer it restates cannot drift.
+pub(crate) const ERR_BYTES: usize = 512;
 
 /// Bytes one snapshot parse may charge its element and entry counts against.
 ///
@@ -244,6 +253,12 @@ pub struct HostSay {
 /// say it recorded. The script thread is the caller. This call does not keep
 /// the environment. `clock` is what `llGetRegionFPS` and
 /// `llGetRegionTimeDilation` return inside the run.
+///
+/// A source the compiler refuses comes back as [`ExecError::Compile`] with
+/// the compiler's diagnostic; a run that opened and failed comes back as
+/// [`ExecError::Engine`]. The script-start path turns a YEngine-routed
+/// compile refusal into the refusal ([`crate::routing`], D125); every other
+/// failure is an ordinary error.
 pub(crate) fn run_script(
     source: &[u8],
     lsl: bool,
@@ -281,7 +296,7 @@ pub(crate) fn run_script(
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
-    let mut err = [0u8; 512];
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
@@ -309,6 +324,12 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code == 3 {
+        // The compile phase refused the source; the run phase is every other
+        // non-zero code. The script-start path turns a YEngine-routed compile
+        // refusal into the refusal (thread.rs); any other failure is ordinary.
+        return Err(ExecError::Compile(message_from(&err)));
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -620,7 +641,8 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
-    let mut err = [0u8; 512];
+    let mut compile_refused = 0i32;
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
@@ -660,14 +682,23 @@ pub(crate) fn region_open(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut compile_refused,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
     if raw.is_null() {
+        // The compile phase refused the source: nothing ran, so there are no
+        // says. The script thread turns a YEngine-routed compile refusal
+        // into the refusal (thread.rs); any other failure is ordinary.
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
-            error: ExecError::Engine(message_from(&err)),
+            error,
             killed: killed != 0,
         });
     }
@@ -994,6 +1025,11 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The compiler refused the source. The text is the shim's compiler
+    /// diagnostic, bounded by its 512-byte `err` buffer. This is the compile
+    /// phase, told from the run phase: [`Self::Engine`] carries a run that
+    /// opened and failed, or a message the shim wrote outside both.
+    Compile(String),
     /// `clock_step` or `quanta` is not a finite value this call can run.
     Clock,
     /// The slice was still preempted at [`QUANTA_RESUMES`].
@@ -1025,6 +1061,7 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Compile(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
             Self::Resume => formatter.write_str("quanta resume did not finish"),
             Self::Backlog => write!(
@@ -1765,6 +1802,7 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        compile_refused: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -2261,6 +2299,360 @@ struct FerroanQuanta {
 #[repr(C)]
 struct FerroanRegion {
     _private: [u8; 0],
+}
+
+// ---------------------------------------------------------------------------
+// The JSON getters of P4.F2.6 (Q360). The logic is Rust, in the `json`
+// module; the shim in executor.cpp marshals the Lua values and calls the
+// entries below. The ids, the kind and tag codes and the status codes match
+// the `FERROAN_JSON_*` constants in that file, and the three structs mirror
+// the C structs there field for field.
+// ---------------------------------------------------------------------------
+
+/// The function ids, matching `FERROAN_JSON_GET_*` in executor.cpp.
+const JSON_GET_VALUE: c_int = 0;
+const JSON_GET_VALUE_TYPE: c_int = 1;
+
+/// The specifier kinds the shim reports, matching `FERROAN_JSON_SPEC_*`.
+const JSON_SPEC_INT: c_int = 0;
+const JSON_SPEC_STR: c_int = 1;
+
+/// The statuses the entries below return, matching `FERROAN_JSON_OK_*`.
+const JSON_OK_STR: c_int = 0;
+const JSON_OK_LIST: c_int = 1;
+const JSON_THROW: c_int = 2;
+const JSON_INTERNAL: c_int = 3;
+
+/// The element tags, matching `FERROAN_JSON_ELEMENT_*`.
+const JSON_ELEMENT_INT: c_int = 0;
+const JSON_ELEMENT_FLOAT: c_int = 1;
+const JSON_ELEMENT_STR: c_int = 2;
+
+/// One specifier element, mirroring `FerroanJsonSpecifier` in executor.cpp.
+/// A `JSON_SPEC_STR` element's `str_ptr` and `str_len` name the bytes the
+/// shim read off the Lua stack; they are valid for the call.
+#[repr(C)]
+pub struct FerroanJsonSpecifier {
+    pub kind: c_int,
+    pub int_value: c_int,
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// One element of the list [`ferroan_json_2_list`] returns, mirroring
+/// `FerroanJsonElement` in executor.cpp. A string element's bytes live in the
+/// block [`FerroanJsonList`] carries.
+#[repr(C)]
+pub struct FerroanJsonElement {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_bits: u32,
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// The list block [`ferroan_json_2_list`] returns, mirroring `FerroanJsonList`
+/// in executor.cpp. The shim reads the elements, pushes them, and frees the
+/// whole block with [`ferroan_json_list_free`].
+#[repr(C)]
+pub struct FerroanJsonList {
+    pub elements: *const FerroanJsonElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+}
+
+fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
+    if err.is_null() || err_cap == 0 {
+        return;
+    }
+    // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as the
+    // declaration in executor.cpp states.
+    unsafe {
+        let n = msg.len().min(err_cap - 1);
+        std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
+        *err.add(n) = 0;
+    }
+}
+
+/// The bytes a call was handed as one slice. A null pointer with a zero
+/// length is the empty text; any other null is refused by the caller's check.
+fn json_bytes<'a>(json: *const u8, json_len: usize) -> &'a [u8] {
+    if json.is_null() {
+        &[]
+    } else {
+        // SAFETY: the caller guarantees the pointer names `json_len` bytes
+        // the shim read off the Lua stack, valid for the call.
+        unsafe { std::slice::from_raw_parts(json, json_len) }
+    }
+}
+
+/// One getter call: [`JSON_GET_VALUE`] or [`JSON_GET_VALUE_TYPE`], running
+/// [`crate::json::json_get_value`] or [`crate::json::json_value_type`]. The
+/// result string is a heap block the shim frees with [`ferroan_json_free_string`]
+/// after its push copied the bytes. A throw carries the runtime's message in
+/// `err`; the shim raises it and the script stops.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `specs` names `spec_count`
+/// specifier blocks the shim built for the call, each filled per the struct's
+/// contract; a `JSON_SPEC_STR` block's bytes are valid for the call. `out`,
+/// `out_len` and `out_cap` are writable, and `err` names `err_cap` writable
+/// bytes. None of the pointers are kept past the call except the block
+/// written to `out`, which the shim frees exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_get(
+    func: c_int,
+    json: *const u8,
+    json_len: usize,
+    specs: *const FerroanJsonSpecifier,
+    spec_count: c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if func != JSON_GET_VALUE && func != JSON_GET_VALUE_TYPE {
+        write_json_err(err, err_cap, "json call without a function id");
+        return JSON_INTERNAL;
+    }
+    if out.is_null() || out_len.is_null() || out_cap.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    if spec_count < 0 {
+        write_json_err(err, err_cap, "json call with a negative specifier count");
+        return JSON_INTERNAL;
+    }
+    let count = usize::try_from(spec_count).unwrap_or(usize::MAX);
+    if specs.is_null() && count != 0 {
+        write_json_err(err, err_cap, "json call without specifier blocks");
+        return JSON_INTERNAL;
+    }
+    let json = json_bytes(json, json_len);
+    // FIX 4: the boundary decodes the raw UTF-16 the engine's string
+    // conversions can hold before the getters see the text. An unpaired unit
+    // stops the script with the runtime's exact message.
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            return JSON_THROW;
+        }
+    };
+    // The specifier keys are transcoded the same way. A key that will not
+    // transcode matches nothing — the pin compares a raw key's units and a
+    // malformed member name never equals it — so it becomes `Other`. (The one
+    // corner this refuses is a raw key equal to a raw member name, which
+    // Phlox reaches only through `llChar`, which this host does not have.)
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `specs` names `spec_count` blocks and `index` is below it.
+        let spec = unsafe { &*specs.add(index) };
+        if spec.kind == JSON_SPEC_STR {
+            let bytes = json_bytes(spec.str_ptr, spec.str_len);
+            keys.push(
+                crate::json::transcode(bytes)
+                    .ok()
+                    .map(|text| text.into_owned()),
+            );
+        } else {
+            keys.push(None);
+        }
+    }
+    let mut specifiers: Vec<crate::json::Specifier<'_>> = Vec::with_capacity(count);
+    for (index, key) in keys.iter().enumerate() {
+        // SAFETY: the same `spec_count` blocks, read again.
+        let spec = unsafe { &*specs.add(index) };
+        match spec.kind {
+            JSON_SPEC_INT => specifiers.push(crate::json::Specifier::Index(spec.int_value)),
+            JSON_SPEC_STR => match key {
+                Some(key) => specifiers.push(crate::json::Specifier::Key(key)),
+                None => specifiers.push(crate::json::Specifier::Other),
+            },
+            // A float, a key, a vector, a rotation, a list, a null or an
+            // error: the pin's `seg is int` and `seg is string` arms both
+            // miss, and the find fails (17808-17818).
+            _ => specifiers.push(crate::json::Specifier::Other),
+        }
+    }
+    let outcome = if func == JSON_GET_VALUE {
+        crate::json::json_get_value(&text, &specifiers)
+    } else {
+        crate::json::json_value_type(&text, &specifiers)
+    };
+    match outcome {
+        Ok(value) => {
+            let mut block = std::mem::ManuallyDrop::new(value.into_bytes());
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block with
+            // `ferroan_json_free_string` using the length and capacity this
+            // writes.
+            unsafe {
+                *out = block.as_mut_ptr();
+                *out_len = block.len();
+                *out_cap = block.capacity();
+            }
+            JSON_OK_STR
+        }
+        Err(throw) => {
+            write_json_err(err, err_cap, &throw.to_string());
+            JSON_THROW
+        }
+    }
+}
+
+/// `llJson2List`: running [`crate::json::json_2_list`]. The elements are a
+/// heap block the shim reads, pushes and frees with [`ferroan_json_list_free`].
+/// A throw carries the runtime's message in `err`.
+///
+/// # Safety
+///
+/// `json` names `json_len` bytes the shim read off the Lua stack, and a null
+/// pointer is only allowed with a zero length. `out` is writable, and `err`
+/// names `err_cap` writable bytes. The block written to `out` is kept until
+/// the shim frees it exactly once with [`ferroan_json_list_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_2_list(
+    json: *const u8,
+    json_len: usize,
+    out: *mut *mut FerroanJsonList,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "json call without a result slot");
+        return JSON_INTERNAL;
+    }
+    let json = json_bytes(json, json_len);
+    let text = match crate::json::transcode(json) {
+        Ok(text) => text,
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            return JSON_THROW;
+        }
+    };
+    let elements = match crate::json::json_2_list(&text) {
+        Ok(elements) => elements,
+        Err(throw) => {
+            write_json_err(err, err_cap, &throw.to_string());
+            return JSON_THROW;
+        }
+    };
+    // The strings one concatenation, then the elements pointing into it.
+    let mut strings: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(elements.len());
+    for element in &elements {
+        match element {
+            crate::json::Element::Str(text) => {
+                spans.push((strings.len(), text.len()));
+                strings.extend_from_slice(text.as_bytes());
+            }
+            _ => spans.push((0, 0)),
+        }
+    }
+    let base = strings.as_ptr();
+    let mut block: Vec<FerroanJsonElement> = Vec::with_capacity(elements.len());
+    for (element, (offset, len)) in elements.iter().zip(spans) {
+        block.push(match element {
+            crate::json::Element::Int(value) => FerroanJsonElement {
+                tag: JSON_ELEMENT_INT,
+                int_value: *value,
+                float_bits: 0,
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            crate::json::Element::Float(value) => FerroanJsonElement {
+                tag: JSON_ELEMENT_FLOAT,
+                int_value: 0,
+                float_bits: value.to_bits(),
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            crate::json::Element::Str(_) => FerroanJsonElement {
+                tag: JSON_ELEMENT_STR,
+                int_value: 0,
+                float_bits: 0,
+                // The pointer names `offset` bytes of the strings block
+                // below, which outlives the element block's life. The shim
+                // reads the bytes before it frees the block, and an empty
+                // element never dereferences the pointer (its length is
+                // zero, and the shim pushes `""` for it).
+                str_ptr: base.wrapping_add(offset),
+                str_len: len,
+            },
+        });
+    }
+    let strings = std::mem::ManuallyDrop::new(strings);
+    let block = std::mem::ManuallyDrop::new(block);
+    let list = FerroanJsonList {
+        elements: block.as_ptr(),
+        element_count: block.len(),
+        element_cap: block.capacity(),
+        strings: strings.as_ptr(),
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_json_list_free` using the counts and capacities this writes.
+    unsafe { *out = Box::into_raw(Box::new(list)) };
+    JSON_OK_LIST
+}
+
+/// Frees a string block [`ferroan_json_get`] wrote. The shim calls it with
+/// the pointer, length and capacity the call returned.
+///
+/// # Safety
+///
+/// `ptr`, `len` and `cap` are exactly the values the last [`ferroan_json_get`]
+/// wrote for a string-status return, and `ptr` is freed at most once. A null
+/// pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_free_string(ptr: *mut u8, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, length and capacity came
+    // from one `Vec<u8>` this module pushed, and that no other call frees it.
+    unsafe {
+        drop(Vec::from_raw_parts(ptr, len, cap));
+    }
+}
+
+/// Frees the block [`ferroan_json_2_list`] wrote.
+///
+/// # Safety
+///
+/// `list` is exactly the pointer the last call wrote, and it is freed at most
+/// once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the capacities
+    // came from one `ferroan_json_2_list` return, that the shim finished
+    // reading the elements, and that no other call frees the block. The
+    // element and string vectors are the ones this module pushed; their
+    // pointers are plain data with no drop glue.
+    unsafe {
+        let list = *Box::from_raw(list);
+        drop(Vec::from_raw_parts(
+            list.elements as *mut FerroanJsonElement,
+            list.element_count,
+            list.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            list.strings as *mut u8,
+            list.strings_len,
+            list.strings_cap,
+        ));
+    }
 }
 
 #[repr(C)]
@@ -2948,6 +3340,18 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// The routing a region-start test hands the script thread: no stored
+    /// choice, on a region with the shipped ini's layout (Phlox the default,
+    /// both engines loaded, no saved state). Its sources carry no
+    /// `//YEngine:` header, so a compile failure stays an ordinary error.
+    fn test_routing() -> crate::StartRouting {
+        crate::StartRouting {
+            object: Uuid::nil(),
+            flags: 0,
+            layout: crate::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
+
     /// Allocates past the default limit with no `pcall`. `seen` is set before
     /// that loop and assigned again only after it. This source is a test
     /// literal. It is not part of `fixtures/script-memory`.
@@ -3074,12 +3478,17 @@ seen = 1
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}"
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
                 )
                 .as_bytes()
             ),
@@ -3624,6 +4033,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(
@@ -3644,6 +4054,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(
