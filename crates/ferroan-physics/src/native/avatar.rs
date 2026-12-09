@@ -10,7 +10,7 @@
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
 //   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
 //   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
-//   StepCharacter 4102-4310, SetClear 4337-4346,
+//   StepCharacter 4102-4319, SetClear 4335-4343,
 //   the Step phase 1 at 5131-5147 and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
@@ -31,7 +31,16 @@
 //! `RemoveCharacter` (3760) is the lifecycle counterpart:
 //! the marker body first, then the controller, then the two shapes.
 //!
-//! Paths these two recordings cannot reach are left to their own rows. Each
+//! The third recording, `avatar-stand-up-inside.txt`, is the harness's own
+//! stand-up-inside scenario: the avatar is added a second into the run, at
+//! the middle of a fixed 2 m cube with no clearance check, and Jolt's
+//! character moves it out in the first step. That step closes the placed
+//! set-out (4287-4292), `SetClear` (4335-4343) and the refresh after a
+//! set-out (4312-4318) bit for bit: the avatar reports no speed for the
+//! step, stands clear of the cube's face and finds the terrain as its
+//! ground again.
+//!
+//! Paths these three recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
 //!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
@@ -82,16 +91,17 @@ use oxijolt_sys::*;
 /// the controller's `MaxStrength` by it.
 pub(crate) const PUSH_STRENGTH_BASE_NEWTONS: f32 = 100.0;
 
-/// `PlacedSetOutSlack` (4313): how much further than its velocity takes it (m)
+/// `PlacedSetOutSlack` (4323): how much further than its velocity takes it (m)
 /// a placed avatar may move before the move counts as a set-out.
 const PLACED_SET_OUT_SLACK: f32 = 0.01;
 
-/// `SetOutClearance` (4316): how far (m) past Jolt's character padding a set
+/// `SetOutClearance` (4326): how far (m) past Jolt's character padding a set
 /// out avatar is left from what it was set out of.
 const SET_OUT_CLEARANCE: f32 = 0.01;
 
-/// `FlyingCharacterMass` (4331): the mass (kg) the controller carries while
-/// the avatar flies, so it presses nothing it touches with its weight.
+/// `FlyingCharacterMass` (4379, read at 4260): the mass (kg) the controller
+/// carries while the avatar flies, so it presses nothing it touches with its
+/// weight.
 const FLYING_CHARACTER_MASS: f32 = 0.001;
 
 /// `MinQuaternionLengthSq` (2037): an orientation below this length squared
@@ -633,7 +643,7 @@ impl RegionScene {
         // The Z-up remap of the stair settings (4242-4254). The step-up stays
         // on: `LooseAtSide` has no writer here and `LooseObjectInStep` finds
         // no dynamic body in a scene with none. The pin hands the flying
-        // avatar the stick-to-floor sweep too (4248: `rec.Flying || gz < 0f`;
+        // avatar the stick-to-floor sweep too (4249: `rec.Flying || gz < 0f`;
         // `hovering` has no writer here, so the pin's `!hovering` term is
         // always true). Jolt runs the sweep only when the character leaves
         // support without moving up (its `ExtendedUpdate`'s `ground_to_air`
@@ -809,7 +819,7 @@ fn apply_pushes(
     [vel[0] + after[0], vel[1] + after[1], after[2]]
 }
 
-/// `SetClear` (4337-4346): out sideways, left `SetOutClearance` further on,
+/// `SetClear` (4335-4343): out sideways, left `SetOutClearance` further on,
 /// clear of the face. Returns whether it was moved.
 fn set_clear(ch: *mut JPH_CharacterVirtual, set_out: [f32; 3]) -> bool {
     let level = [set_out[0], set_out[1], 0.0];
