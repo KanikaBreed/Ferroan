@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The grid-services process. This build listens for the asset, user-account,
 //! user-alias, authentication, authorization, avatar, agent-preferences and

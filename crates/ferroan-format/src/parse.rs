@@ -10,7 +10,7 @@
 //     TryParseLiterals segment list
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The `AppendFormat` item walk. Digit loops stop once the value is no longer
 //! below one million, which is the condition in `StringBuilder`, so a further

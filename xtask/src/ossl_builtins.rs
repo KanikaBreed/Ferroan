@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Generate or check the OSSL and `iw*` declarations the SLua patch adds to
 //! the pinned engine's `builtins.txt` (D161, Q418).

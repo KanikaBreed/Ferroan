@@ -31,7 +31,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951
 // The commented IDCT in that file is not the live path and is not ported.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Land `LayerData` bodies. Each packet is one patch, in the spiral
 //! `SendLayerData` uses, so the 900-byte split does not run.

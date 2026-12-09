@@ -30,7 +30,7 @@
 // The percent-encoding is what System.Web.HttpUtility does when those methods
 // call it (UTF-8, space as '+', lowercase hex). That .NET source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `ServerUtils.ParseQueryString` and `BuildQueryString`.
 

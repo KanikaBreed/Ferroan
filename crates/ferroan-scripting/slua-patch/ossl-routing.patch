@@ -6,7 +6,7 @@ files are MIT: Compiler/src/LSLCompiler.cpp (Copyright (c) 2025 Linden Lab,
 LICENSE.txt) and Tailslide/tailslide/passes/type_checking.cc (Tailslide,
 Tailslide/LICENSE). The context and removed lines below are theirs. The
 added lines: Copyright (c) 2026 Ferroan contributors,
-SPDX-License-Identifier: GPL-3.0-or-later.
+SPDX-License-Identifier: MIT.
 
 crates/ferroan-scripting/build.rs applies this to a copy of the pinned tree
 under OUT_DIR, never to a checkout, with no fuzz: every context and removed

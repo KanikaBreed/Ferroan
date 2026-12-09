@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The walker's `AvatarAnimation` packets from a Ferroan `animations` run
 //! against the C# capture in `fixtures/animations/animations.cap`.

@@ -61,7 +61,7 @@
 // LLClientView.SendLocalTeleport at that Pin8 revision.
 // Socket-error behavior compared with OpenSimUDPBase.cs (no code copied).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Initial UseCircuitCode ACKs bypass the ordinary sequence counter.
 //! Established ACKs are queued. Reliable packets remain until acknowledgment or

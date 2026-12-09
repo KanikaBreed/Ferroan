@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Obtains the pinned SLua sources and builds them under `OUT_DIR` (D151).
 //!
@@ -47,7 +47,7 @@ const SOURCES_FINGERPRINT: &str =
 const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ossl-routing.patch"];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing either file changes this.
-const PATCH_FINGERPRINT: &str = "25b19a9388ca8363efe73222f1adf0ca60100d0ca8ea84631f648e25f1399dfc";
+const PATCH_FINGERPRINT: &str = "c1617d89f2450b87a2a2929e976c1f1b4ee211686d0785af2a9fde1a14848c4e";
 
 /// The most parameters one OSSL or `iw*` form may declare. Keep equal to
 /// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build `tools/estate-oracle` against a task-owned clone of the pin. Pin8
 //! stores one estate. Ferroan reads it. Ferroan writes a decoy, and Pin8 reads

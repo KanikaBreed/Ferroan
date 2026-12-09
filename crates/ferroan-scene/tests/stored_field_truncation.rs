@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The diagnostic counter is process-wide. Keep its exact-count checks in
 //! this single-test executable so concurrent packet and store tests cannot add hits.

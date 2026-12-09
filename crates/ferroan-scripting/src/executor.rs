@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The C interface over `Executor`.
 //!
@@ -32,7 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_START_SAYS, drop_bound, refuse,
+    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -41,6 +42,23 @@ use ferroan_diag::{
 /// on that buffer. `FERROAN_EXECUTOR_CHUNK_BYTES` in `ferroan_executor.h` is
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
+
+/// Bytes one snapshot parse may charge its element and entry counts against.
+///
+/// The shim's parsed values cost far more than the blob bytes that name them,
+/// so the shim charges every count against this budget before it allocates
+/// and reports the crossing charge on `script.snapshot-parse-bytes`.
+/// `SNAPSHOT_PARSE_BUDGET` in `src/executor.cpp` is the same number.
+pub(crate) const SNAPSHOT_PARSE_BUDGET: usize = 64 * 1024 * 1024;
+
+/// List levels the shim's snapshot parser accepts.
+///
+/// The shim refuses a value nested past this depth and hands back the depth
+/// the blob nested to, reported on `script.snapshot-depth`.
+/// `SNAPSHOT_DEPTH` in `src/executor.cpp` is the same number, and the
+/// encoder's own nesting refusal is the same count: the shim accepts exactly
+/// what the encoder can emit.
+pub(crate) const SNAPSHOT_DEPTH: usize = 64;
 
 /// Refuse a source longer than [`CHUNK_BYTES`] and report it on
 /// `script.chunk-bytes`. A caller checks this before it copies the source.
@@ -289,6 +307,116 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if message_len > message.len() {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    message.truncate(message_len);
+    Ok(HostSay { channel, message })
+}
+
+/// Run one LSL source through the shim with the snapshot globals written in.
+///
+/// The staged main initializes the globals, then the shim writes each entry of
+/// `blob` into the global it names, then `state_entry` runs and the say it
+/// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+/// The script thread is the caller. This call does not keep the environment.
+pub(crate) fn run_snapshot_script(
+    source: &[u8],
+    blob: &[u8],
+    clock: crate::stats::RegionClock,
+) -> Result<HostSay, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot);
+    }
+    let mut channel = 0i32;
+    let mut message = vec![0u8; 4096];
+    let mut message_len = 0usize;
+    let mut parse_observed = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` and
+    // `blob` are borrowed for the call. `message`, `parse_observed` and
+    // `err` are ours.
+    // Lifetime: the shim does not keep `source`, `blob`, `message`,
+    // `channel`, `message_len`, `parse_observed` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`, and `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, which is `FERROAN_EXECUTOR_SNAPSHOT_BYTES`.
+    // `message.len()`, `parse_observed`'s slot and `err.len()` are the
+    // capacities the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_snapshot_script(
+            source.as_ptr(),
+            source.len(),
+            clock.sim_fps,
+            clock.time_dilation,
+            blob.as_ptr(),
+            blob.len(),
+            &mut channel,
+            message.as_mut_ptr(),
+            message.len(),
+            &mut message_len,
+            &mut parse_observed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 3 {
+        // The shim's element budget refused the parse; the charge it would
+        // have taken is the readout's observed value.
+        let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_PARSE_BYTES,
+            Kind::Hard,
+            budget,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotParse);
+    }
+    if code == 4 {
+        // The shim's depth bound refused the parse; the depth the blob
+        // nested to is the readout's observed value.
+        let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_DEPTH,
+            Kind::Hard,
+            bound,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotDepth);
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -905,6 +1033,16 @@ pub enum ExecError {
     SayList { configured: u64, observed: u64 },
     /// A memory grow request is past [`MEMORY_LIMIT_BYTES`].
     Memory,
+    /// The globals blob is longer than [`crate::snapshot::SNAPSHOT_BYTES`].
+    Snapshot,
+    /// The shim's element budget refused the parsed globals: their counts
+    /// would carry the parse past [`SNAPSHOT_PARSE_BUDGET`], reported on
+    /// `script.snapshot-parse-bytes`.
+    SnapshotParse,
+    /// The shim's depth bound refused the parsed globals: the blob nested
+    /// past [`SNAPSHOT_DEPTH`] list levels, reported on
+    /// `script.snapshot-depth`.
+    SnapshotDepth,
 }
 
 impl fmt::Display for ExecError {
@@ -931,6 +1069,21 @@ impl fmt::Display for ExecError {
             Self::Memory => write!(
                 formatter,
                 "memory grow is past the {MEMORY_LIMIT_BYTES}-byte limit"
+            ),
+            Self::Snapshot => write!(
+                formatter,
+                "snapshot globals are longer than {} bytes",
+                crate::snapshot::SNAPSHOT_BYTES
+            ),
+            Self::SnapshotParse => write!(
+                formatter,
+                "snapshot globals exceed the element budget of {} bytes",
+                SNAPSHOT_PARSE_BUDGET
+            ),
+            Self::SnapshotDepth => write!(
+                formatter,
+                "snapshot globals nest deeper than {} list levels",
+                SNAPSHOT_DEPTH
             ),
         }
     }
@@ -1638,6 +1791,21 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_run_snapshot_script(
+        source: *const u8,
+        len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        blob: *const u8,
+        blob_len: usize,
+        channel: *mut i32,
+        message: *mut u8,
+        message_cap: usize,
+        message_len: *mut usize,
+        parse_observed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_script_says(
         source: *const u8,
         len: usize,
@@ -2361,12 +2529,13 @@ seen = 1
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+        let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}"
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}"
                 )
                 .as_bytes()
             ),
