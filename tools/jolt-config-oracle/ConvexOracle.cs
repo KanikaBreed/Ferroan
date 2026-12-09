@@ -14,7 +14,7 @@
 // density 1000 scaled by 0.01, floored at 1e-3 (JoltPhysicsBackend.cs
 // 2192-2199). The part falls 1 m onto the flat 25 m ground as the harness's
 // rest-ground does (RestingContactAndBounceTests.cs 93-112) and is watched
-// to sleep a second before the run ends, the rest channel's criterion.
+// to sleep by the run's deadline (a second inside its end), the rest channel's criterion, met at 42/11 s.
 // The cut-box parameters are the cells fixture's (ProfileBegin 9375, size
 // 2 x 3 x 4 m); its rings are Meshmerizer.TryGetPrimProfileRings
 // (Meshmerizer.cs 786-814). The recording names the mesher's vertex count,
