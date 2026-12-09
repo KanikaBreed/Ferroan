@@ -470,28 +470,24 @@ impl RegionConfig {
             StaffPermissions::Bypass => false,
             StaffPermissions::Enforce => permission_flag(server, "propagate_permissions", true)?,
         };
+        // The GodController reads the god keys itself at every presence,
+        // with or without a permissions module (`GodController.cs` 74–112),
+        // so Ferroan reads them unconditionally; the module decides only the
+        // admission handlers. Under `NoModule` the rights fold's manager
+        // check answers true for every agent, because
+        // `Scene.Permissions.IsEstateManager` finds no handler and returns
+        // true (`Scene.Permissions.cs` 926–938); `StaffGate` models that.
         let (allow_grid_gods, region_owner_is_god, region_manager_is_god) =
-            if staff_permissions == StaffPermissions::NoModule {
-                (false, false, false)
-            } else {
-                crate::staff::fold_god_flags(
-                    permission_flag(server, "allow_grid_gods", false)?,
-                    permission_flag(server, "region_owner_is_god", false)?,
-                    permission_flag(server, "region_manager_is_god", false)?,
-                    permission_flag(server, "force_grid_gods_only", false)?,
-                )
-            };
-        // The GodController reads these keys directly, without the permissions
-        // module; Ferroan gates them with the admission flags above, so a
-        // region without the module grants no viewer god either.
-        let (automatic_gods, implicit_gods) = if staff_permissions == StaffPermissions::NoModule {
-            (false, false)
-        } else {
-            (
-                permission_flag(server, "automatic_gods", false)?,
-                permission_flag(server, "implicit_gods", false)?,
-            )
-        };
+            crate::staff::fold_god_flags(
+                permission_flag(server, "allow_grid_gods", false)?,
+                permission_flag(server, "region_owner_is_god", false)?,
+                permission_flag(server, "region_manager_is_god", false)?,
+                permission_flag(server, "force_grid_gods_only", false)?,
+            );
+        let (automatic_gods, implicit_gods) = (
+            permission_flag(server, "automatic_gods", false)?,
+            permission_flag(server, "implicit_gods", false)?,
+        );
         let user_account_server_uri =
             optional_uri(server, "UserAccountService", "UserAccountServerURI")?;
         let grid_home = crate::names::GridHome::from_config(server, &server_uri);
@@ -2168,8 +2164,14 @@ mod tests {
         assert_eq!(mode(&server), StaffPermissions::Enforce);
         server.set("Permissions", "permissionmodules", "PrimLimitsModule");
         server.set("Permissions", "serverside_object_permissions", "unused");
-        server.set("Permissions", "allow_grid_gods", "unused");
         assert_eq!(mode(&server), StaffPermissions::NoModule);
+        // The GodController reads the god keys with or without the module
+        // (`GodController.cs` 74–112), so a value that is neither true nor
+        // false stops startup under NoModule too, as it does under the
+        // module. `serverside_object_permissions` stays unread: the module
+        // list decides the mode before it is read.
+        server.set("Permissions", "allow_grid_gods", "unused");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
     /// Whether a copy widens the item's permissions to its next owner is the
@@ -2317,13 +2319,33 @@ mod tests {
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
-    /// `automatic_gods` and `implicit_gods` read like the other god keys, and
-    /// a region without the permissions module grants no viewer god either.
+    /// `automatic_gods` and `implicit_gods` read like the other god keys. The
+    /// GodController reads them itself, with or without the permissions
+    /// module (`GodController.cs` 74–112), so a region without the module
+    /// reads them the same way and the folded flags follow
+    /// `force_grid_gods_only` exactly as with the module.
     #[test]
     fn automatic_and_implicit_gods_follow_the_god_keys() {
         let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
         assert!(!config.automatic_gods);
         assert!(!config.implicit_gods);
+
+        // No module: the keys still read, and the fold still applies.
+        let mut no_module = server();
+        no_module.set("Startup", "permissionmodules", "PrimLimitsModule");
+        no_module.set("Startup", "automatic_gods", "true");
+        no_module.set("Startup", "region_manager_is_god", "true");
+        no_module.set("Permissions", "force_grid_gods_only", "true");
+        no_module.set("Permissions", "region_owner_is_god", "true");
+        let config = RegionConfig::from_configs(&no_module, &regions()).unwrap();
+        assert_eq!(config.staff_permissions, StaffPermissions::NoModule);
+        assert!(config.automatic_gods);
+        assert!(!config.implicit_gods);
+        // `force_grid_gods_only` forces the grid flag on and both estate
+        // flags off, as with the module (`GodController.cs` 84–98).
+        assert!(config.allow_grid_gods);
+        assert!(!config.region_owner_is_god);
+        assert!(!config.region_manager_is_god);
 
         let mut server = server();
         server.set("Startup", "automatic_gods", "true");

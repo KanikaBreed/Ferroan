@@ -28,10 +28,14 @@
 // Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs,
 // and Source/OpenSim.Framework/ExpiringCacheOS.cs at Tranquillity
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
-// The viewer-god flag follows Source/OpenSim.Region.Framework/Scenes/GodController.cs
-// and the GodController construction and `IsViewerUIGod` in
-// Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs at Tranquillity
-// 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The viewer-god flag follows Source/OpenSim.Region.Framework/Scenes/GodController.cs,
+// the GodController construction and `IsViewerUIGod` in
+// Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs, and the
+// handler-less `IsEstateManager` default (926–938) in
+// Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs at Tranquillity
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a; that file is identical at
+// c401bceecd1684832ae8ba86a31b5ee01a4ded7b, where the admission row above
+// cites it.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -64,9 +68,15 @@
 //! `viewergodlevel` that `IsViewerUIGod` reads. C# fetches the account for
 //! every presence, estate staff included (`ScenePresence.cs` 1208–1218), and
 //! the account level applies to every agent, so the fetch gate admits estate
-//! staff too. The frame stores the flag on the viewer's link at attach; the
-//! hide checks read it there. The runtime viewer toggle, the child `GodData`
-//! sync and `IsGod` stay with a GodController row.
+//! staff too. The GodController reads the config keys itself, with or
+//! without the permissions module (`GodController.cs` 74–112), so the folded
+//! flags and `automatic_gods`/`implicit_gods` reach this path ungated; with
+//! no module registered `Permissions.IsEstateManager` finds no handler and
+//! answers true for every agent (`Scene.Permissions.cs` 926–938), so
+//! `region_manager_is_god` with `automatic_gods` makes every agent a viewer
+//! god there, as the pin does. The frame stores the flag on the viewer's
+//! link at attach; the hide checks read it there. The runtime viewer toggle,
+//! the child `GodData` sync and `IsGod` stay with a GodController row.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -229,7 +239,10 @@ impl StaffGate {
 
     /// `PermissionsModule.IsAdministrator` (`PermissionsModule.cs` 617–631).
     /// Nil is never an administrator. A grid god uses the cached account
-    /// level and does not open an account lookup from this call.
+    /// level and does not open an account lookup from this call. Without the
+    /// permissions module the handler's rules do not exist and this reports
+    /// no administrator; admission models the handler-less
+    /// `Scene.Permissions` default through [`Self::bypasses`] instead.
     pub fn is_administrator(&self, agent: Uuid) -> bool {
         if agent.is_nil() {
             return false;
@@ -256,6 +269,13 @@ impl StaffGate {
     }
 
     fn is_god(&self, agent: Uuid, level: Option<i32>) -> bool {
+        if self.permissions == StaffPermissions::NoModule {
+            // These rules are the module handler's (`PermissionsModule.cs`
+            // 617–631); with no module registered the handler does not exist,
+            // and the viewer-god path reads the same keys on its own
+            // (`GodController.cs` 74–112) without these flags.
+            return false;
+        }
         if self.region_owner_is_god && agent == self.owner {
             return true;
         }
@@ -286,8 +306,12 @@ impl StaffGate {
     /// forces the grid flag on and the estate flags off; that makes C#'s
     /// force early return equivalent to falling through with the estate flags
     /// off. The implicit levels are `ImplicitGodLevels`: region owner 220,
-    /// estate manager 210. The manager check is `IsEstateManagerOrOwner`, so
-    /// it includes the owner even when `region_owner_is_god` is off.
+    /// estate manager 210. The manager check is `Permissions.IsEstateManager`
+    /// (`Scene.Permissions.cs` 926–938): the module's handler answers
+    /// `IsEstateManagerOrOwner` (`PermissionsModule.cs` 674–680), so it
+    /// includes the owner even when `region_owner_is_god` is off, and with no
+    /// module registered no handler exists and the check answers true for
+    /// every agent.
     pub fn rights_god_level(&self, agent: Uuid, level: Option<i32>) -> i32 {
         let mut rights = 0;
         if self.allow_grid_gods && level.is_some_and(|value| value >= GOD_USER_LEVEL) {
@@ -302,7 +326,12 @@ impl StaffGate {
         if rights >= IMPLICIT_ESTATE_MANAGER {
             return rights;
         }
-        if self.region_manager_is_god && self.is_estate_staff(agent) {
+        // No module: `Permissions.IsEstateManager` finds no handler and
+        // answers true for every agent; with the module its handler answers
+        // `IsEstateManagerOrOwner`, which `is_estate_staff` models.
+        let manager_answers =
+            self.permissions == StaffPermissions::NoModule || self.is_estate_staff(agent);
+        if self.region_manager_is_god && manager_answers {
             rights = IMPLICIT_ESTATE_MANAGER;
         }
         rights
@@ -549,6 +578,99 @@ mod tests {
         assert!(!closed.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
     }
 
+    /// `GodController` reads the god keys itself, with or without the
+    /// permissions module (`GodController.cs` 74–112), and with no module
+    /// registered `Permissions.IsEstateManager` finds no handler and answers
+    /// true for every agent (`Scene.Permissions.cs` 926–938). Under
+    /// `NoModule` with `region_manager_is_god` and `automatic_gods`, every
+    /// agent is therefore a viewer god and nobody is parcel-hidden, while the
+    /// same configuration with the module registered answers through the
+    /// handler and keeps a stranger out.
+    #[test]
+    fn a_region_without_the_module_grants_viewer_gods_like_the_pin() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        let stranger = Uuid::from_u128(4);
+        let mut gate = sample(true, false, true, false);
+        gate.permissions = StaffPermissions::NoModule;
+        gate.automatic_gods = true;
+        // The fetch gate no longer needs the module.
+        assert!(gate.needs_god_level(stranger));
+        assert!(!gate.needs_god_level(Uuid::nil()));
+        // The manager check answers true for every agent: the stranger
+        // reaches the implicit estate manager level 210 without an account
+        // level.
+        assert_eq!(
+            gate.rights_god_level(stranger, None),
+            IMPLICIT_ESTATE_MANAGER
+        );
+        assert!(gate.viewer_ui_god(stranger, None));
+        // A grid level still applies: 240 returns before the manager check,
+        // and 200 falls through it to 210 (200 < 210), as `CalcRightsGodLevel`
+        // does.
+        assert_eq!(gate.rights_god_level(stranger, Some(240)), 240);
+        assert!(gate.viewer_ui_god(stranger, Some(240)));
+        assert_eq!(
+            gate.rights_god_level(stranger, Some(GOD_USER_LEVEL)),
+            IMPLICIT_ESTATE_MANAGER
+        );
+        // The estate owner also answers the manager check under NoModule;
+        // with `region_owner_is_god` off in this configuration the owner
+        // reaches 210 through it, not the 220 owner path (tested below).
+        assert_eq!(
+            gate.rights_god_level(owner, None),
+            IMPLICIT_ESTATE_MANAGER
+        );
+        assert!(gate.viewer_ui_god(owner, None));
+        // implicit_gods suppresses the viewer flag as everywhere else.
+        let mut implicit = gate.clone();
+        implicit.implicit_gods = true;
+        assert!(!implicit.viewer_ui_god(stranger, None));
+        assert!(!implicit.viewer_ui_god(stranger, Some(240)));
+        // Without automatic_gods there is no viewer god; the rights level is
+        // unchanged.
+        let mut manual = gate.clone();
+        manual.automatic_gods = false;
+        assert_eq!(
+            manual.rights_god_level(stranger, None),
+            IMPLICIT_ESTATE_MANAGER
+        );
+        assert!(!manual.viewer_ui_god(stranger, None));
+        // With the estate flag off the stranger has no rights, and the grid
+        // path still needs the level.
+        let mut estate_off = gate.clone();
+        estate_off.region_manager_is_god = false;
+        assert_eq!(estate_off.rights_god_level(stranger, None), 0);
+        assert!(!estate_off.viewer_ui_god(stranger, None));
+        assert!(estate_off.viewer_ui_god(stranger, Some(GOD_USER_LEVEL)));
+        // The owner path alone still grants the owner the viewer god under
+        // NoModule.
+        let mut owner_god = gate.clone();
+        owner_god.region_manager_is_god = false;
+        owner_god.region_owner_is_god = true;
+        assert_eq!(
+            owner_god.rights_god_level(owner, None),
+            IMPLICIT_REGION_OWNER
+        );
+        assert!(owner_god.viewer_ui_god(owner, None));
+        assert!(!owner_god.viewer_ui_god(stranger, None));
+        // With the module registered the same configuration answers through
+        // the handler: the stranger is not estate staff and stays out, while
+        // the manager and the owner stay in.
+        let mut enforced = gate.clone();
+        enforced.permissions = StaffPermissions::Enforce;
+        assert_eq!(enforced.rights_god_level(stranger, None), 0);
+        assert!(!enforced.viewer_ui_god(stranger, None));
+        assert!(enforced.viewer_ui_god(manager, None));
+        assert!(enforced.viewer_ui_god(owner, None));
+        // The administrator rule models the module handler, which does not
+        // exist under NoModule: the scene's administrator callback reports
+        // nobody while admission still admits everybody through `bypasses`.
+        assert!(!gate.is_administrator(owner));
+        assert!(!gate.is_administrator(stranger));
+        assert!(gate.bypasses(stranger, None));
+    }
+
     /// The oracle records `IsViewerUIGod` from the pinned `GodController`
     /// built at the real presence construction (`ScenePresence.cs`
     /// 1208–1218). Ferroan must reach the same flag through the same two
@@ -574,8 +696,9 @@ mod tests {
             let name = case["input"]["name"].as_str().unwrap();
             let input = &case["input"];
             let settings = &case["settings"];
-            // Every case registers the module, so the production NoModule
-            // gate on the god keys cannot fire here.
+            // Every case registers the module, so the replay runs the
+            // handler paths; the NoModule manager check has its own unit
+            // test above.
             assert_eq!(
                 settings["permissionmodules"].as_str().unwrap(),
                 "DefaultPermissionsModule",
