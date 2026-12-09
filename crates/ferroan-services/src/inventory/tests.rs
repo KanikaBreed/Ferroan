@@ -761,6 +761,36 @@ async fn inventory_store_matches_the_pin() {
         "the 32-hex spelling parses"
     );
     assert_eq!(mangled.experience_id, uuid(ASSET));
+
+    // The pinned parse trims the cell and reads it without case: the probe of
+    // the plugin read a padded lower-case cell and an upper-case dashed one
+    // both as the identifier, so the store trims too.
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, inventoryID, parentFolderID, \
+         avatarID, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, 0, 0, 'c', 0, 0, ?, ?, ?, ?)",
+    )
+    .bind(ASSET)
+    .bind(ITEM_THREE)
+    .bind(format!(" {ASSET} "))
+    .bind(AGENT)
+    .bind(ASSET.to_uppercase())
+    .execute(&raw)
+    .await
+    .expect("insert the padded row");
+    let padded = one_item(&store, "inventoryID", ITEM_THREE).await;
+    assert_eq!(
+        padded.parent_folder_id,
+        uuid(ASSET),
+        "a padded uuid cell parses, as the pin's does"
+    );
+    assert_eq!(
+        padded.experience_id,
+        uuid(ASSET),
+        "an upper-case uuid cell parses, as the pin's does"
+    );
 }
 
 fn ids(rows: &[Item]) -> Vec<String> {
