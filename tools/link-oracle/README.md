@@ -1,0 +1,13 @@
+# Link, unlink and duplicate oracle
+
+`cargo xtask link generate` writes [fixtures/link](../../fixtures/link/README.md). `cargo xtask link verify` repeats the observations and checks the digest and the pin. The runner builds the pinned `OpenSim.Region.Framework`, `OpenSim.Region.CoreModules`, `OpenSim.Region.ClientStack.LindenUDP` and `OpenSim.Tests.Common` from a clean scratch checkout at the revision in [REFERENCES.md](../../docs/REFERENCES.md). The reference checkout is not modified.
+
+Each case drives one public entry point on a real scene with two real client circuits: `Scene.LinkObjects`, `Scene.DelinkObjects` and `Scene.DuplicateObject`. The world is the viewer-cache oracle's pattern: `SceneHelpers.SetupScene`, the groups admitted before the clients, then two `LLClientView` circuits through `TestLLUDPServer`, so `GetNumberOfClients` is above zero and the schedules, the presence-driven properties and the alert path all run as they do in a region. The land channel is a parcel owned by the test agent (optionally with `CreateObjects`), and the real `DefaultPermissionsModule` answers the gates, because the pin's `TestLandChannel` owns no land and would refuse every rez.
+
+Three harness choices keep the recording reproducible:
+
+- `Util.FireAndForgetMethod` is `RegressionTest` for the run, the mode the pin's own scene tests set, so the circuit handler runs on this thread and the presence exists when the circuit call returns.
+- The effective-permissions caches are warmed once at setup. The first aggregation of a group schedules a full update on its root (`AggregatePerms`, `SceneObjectGroup.Inventory.cs`); without the warm-up a case's own permission gate would schedule it and the recording would no longer show only what the operation did.
+- A part the operation generates carries a uuid from `UUID.Random()` and a crc seeded from the clock, so the fixture records those by their local id (`gen:<local>`) and as `"clock"`. Local ids come from the seeded counter and reproduce.
+
+After the operation the state is recorded, then the scene's update path is pumped by hand (`SceneObjectGroup.Update` per group, then the client queues are drained): nothing runs in the background, because `ClientStackHelpers.AddUdpServer` never calls `Start()` and `SetupScene` never starts the scene heartbeat. The pump clears the update words, so the words in the recording are the ones the operation left behind, and the queued entity updates, object-properties replies and `OutPacket` packets (alerts with their text, kills with their local ids) are what each client was left holding.
