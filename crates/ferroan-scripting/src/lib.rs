@@ -50,23 +50,43 @@
 //! `SendArrays` over the same two tables, without stack frames. [`ScriptThread`] starts one script thread and joins it. That
 //! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
 //! that chunk before it is copied. [`ScriptThread::run_script`]
-//! runs the default script on that thread, and [`ScriptThread::region_start`]
-//! opens one fresh region start of a loaded prim's LSL item there too and
-//! keeps that instance by item id, as the pin keeps its interpreter. The
-//! thread drives those sessions itself, as the pin's master scheduler loop
-//! does: a sleep parks the session on the thread's own sleep heap, unfinished
-//! work goes back on its own run queue, a parcel-paused session is never
-//! driven, every drive's says go to the session's [`RegionSink`] once, and
-//! [`ScriptThread::region_state`] reads the last drive's record. A
-//! command is refused once 64 are already waiting, and the source is copied
-//! only after the queue accepts it. An evaluation, the default script and a
+//! runs the default script on that thread, and
+//! [`ScriptThread::run_script_says`] runs it while recording every `ll.Say`
+//! line it makes, and [`ScriptThread::region_start`] opens one fresh region
+//! start of a loaded prim's LSL item there too and keeps that instance by
+//! item id, as the pin keeps its interpreter. The thread drives those
+//! sessions itself, as the pin's master scheduler loop does: a sleep parks
+//! the session on the thread's own sleep heap, unfinished work goes back on
+//! its own run queue, a parcel-paused session is never driven, every drive's
+//! says go to the session's [`RegionSink`] once, and
+//! [`ScriptThread::region_state`] reads the last drive's record. A command
+//! is refused once 64 are already waiting, and the source is copied only
+//! after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
 //! script counts toward the run queue, and a resume waits until that script
 //! is not still asleep. A sleep leaves the run queue and returns when the
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
+//! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
+//! runs one conformance script on that thread through the shim's test-only
+//! host and records the script's last returned value (P4.28a1).
+//! The record is private: `ConformanceRun::passes` is the verdict, the
+//! comparison the pinned suite makes, which reads the value up to its first
+//! NUL byte, and `ConformanceRun::value` hands out the whole record for a
+//! probe. The default library carries neither the command nor the native
+//! entry, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
+//! Refusals stand at the native boundary (Q255). A memory grow request past
+//! [`MEMORY_LIMIT_BYTES`] is carried through to the boundary operation:
+//! [`ScriptThread::memory_grow`] refuses it at the entry, before the source is
+//! copied, and the wrapper refuses it again before the memory call. A clock
+//! pair that holds a NaN or an infinity is refused by [`ScriptThread::run_script`]
+//! before the native call. A queue post past a cap is dropped by [`EventQueue`].
+//! The `script-fuzz` binary reads one input from stdin within the [`CHUNK_BYTES`]
+//! bound, refuses an oversize input before dispatch, drives these refusals, and
+//! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
+//! check` compiles it.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -88,6 +108,7 @@ mod error;
 mod events;
 #[allow(unsafe_code)]
 mod executor;
+mod functions;
 mod number;
 mod object;
 mod ossl_gate;
@@ -99,14 +120,19 @@ mod tokenize;
 mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+#[cfg(feature = "conformance")]
+pub use executor::ConformanceRun;
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun,
-    QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS, admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun,
+    MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, PERMS_EVENTS,
+    PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SLICES, PermsRun, QUANTA_RESUMES, QuantaRun, RegionStart,
+    SAY_LIST_BYTES, SAY_LIST_COUNT, START_SAY_BYTES, START_SAYS, admit_memory_grow,
+    admit_source_len,
 };
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
+pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,

@@ -59,6 +59,10 @@ impl AssetStore {
         self.pool.occupancy()
     }
 
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub const fn backend(&self) -> Backend {
         self.pool.backend()
     }

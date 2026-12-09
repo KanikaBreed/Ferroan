@@ -99,6 +99,10 @@ impl GridUserStore {
         self.pool.occupancy()
     }
 
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub async fn close(self) {
         self.pool.close().await;
     }
