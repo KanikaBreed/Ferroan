@@ -526,7 +526,13 @@ static class Program
                         throw new InvalidOperationException("a compressed block header is truncated");
                     var declared = decoded[pos + 4] | (decoded[pos + 5] << 8);
                     var size = 6 + declared;
-                    if (declared < 22 || size > decoded.Length - pos)
+                    // The reader below takes the local id at pos + 22 and the
+                    // revised CRC at pos + 28, four bytes each, so a block has
+                    // to declare 26 data bytes for both reads to stay inside
+                    // the buffer. A smaller declaration would let a truncated
+                    // packet reach the CRC read and throw from BitConverter
+                    // instead of being reported as one here.
+                    if (declared < 26 || size > decoded.Length - pos)
                         throw new InvalidOperationException(
                             "a compressed block declares " + declared + " data bytes and has "
                             + Math.Max(0, decoded.Length - pos - 6));
