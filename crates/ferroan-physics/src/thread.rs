@@ -928,6 +928,22 @@ impl Physics {
         self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
     }
 
+    /// One placed part's cook for the recording replay: see
+    /// [`crate::native::RegionScene::prim_cook`]. The joltc subtype is the
+    /// mirror of `JoltPrim.ShapeKind` (`JoltPrim.cs` 178), so a recording's
+    /// `kind` lines compare against what Ferroan actually built; the hull
+    /// count reads back only where the part's own shape is the compound — a
+    /// cells part's shared unit cook sits behind a scaled wrapper whose
+    /// base no joltc accessor reaches.
+    #[cfg(test)]
+    pub(crate) fn scene_prim_cook(
+        &self,
+        locals: &[u32],
+    ) -> Result<Vec<Option<crate::native::PrimCook>>, NativeError> {
+        let locals = locals.to_vec();
+        self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_cook(*l)).collect()))
+    }
+
     /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`
     /// cache holds, its own mass and the mass its body's record holds, and its
     /// centre of mass (`JoltPrim.cs` 1046–1075, 1228–1237, 1453–1502). None

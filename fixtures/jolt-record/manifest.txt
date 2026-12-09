@@ -37,3 +37,4 @@ cut-ray
 convex
 materials
 landing-ray
+shape-type

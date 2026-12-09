@@ -1026,9 +1026,13 @@ pub(crate) struct PrimRead {
 /// recorder's reads off the live part — `GetShapeVolume` and `GetBodyMass`
 /// (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) and `JoltPrim.ShapeKind`
 /// and `HullCount` (`JoltPrim.cs` 178, 264–267). The kind is the joltc
-/// shape subtype: `hull(mesher)` is the one convex hull,
-/// `JPH_ShapeSubType_ConvexHull`, and the cells compound is a compound
-/// subtype whose count `hulls` carries.
+/// shape subtype of the part's own shape, what Ferroan built:
+/// `hull(mesher)` is the one convex hull, `JPH_ShapeSubType_ConvexHull`,
+/// and a cells cook is a compound subtype whose count `hulls` carries —
+/// except the shared unit cook, which wraps its cells compound in a scaled
+/// shape (`CookPrimCellsShared`, `JoltScene.cs` 1395–1451): that one
+/// reports `JPH_ShapeSubType_Scaled`, and no joltc accessor reads the
+/// compound back through the wrapper, so its `hulls` stays at one.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PrimCook {
@@ -12567,5 +12571,739 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Q138 (P3.51): PRIM_PHYSICS_SHAPE_TYPE through the scene setter in a
+    /// real group (`ShapeTypeOracle.cs`, `fixtures/jolt-record/shape-type.txt`).
+    /// A CONVEX cut-box root and a prim box child, weightless on the rate-0
+    /// harness (buoyancy 1), walk the row's three closes at the pin's 11 Hz:
+    /// NONE on the lone root - the scene restores the default (prim for a
+    /// non-mesh part) and the actor re-cooks the shape on its own body
+    /// (`JoltPrim.Rebuild`, 962-985); NONE on the child - its actor leaves
+    /// (`RemovePrim`, `JoltScene.cs` 1134-1142) and the weld rebuilds the
+    /// root without it at the next drain; and the switch back - a new actor,
+    /// a new body, re-welded to the group's exact mass. Beats 8-11 repeat the
+    /// root delivery while the root is a compound root, through
+    /// `RecookLinkedShape` (497-511), whose drain replaces the root's body:
+    /// the CONVEX re-cook fills the wedge the cells leave open, so the group
+    /// weighs the hull's 24.000015 m^3 root plus the box, and the NONE
+    /// restore returns the group to beat 7's mass bits.
+    ///
+    /// The replay maps each beat's delivery onto the worker's boundaries. The
+    /// recording is module-level: a re-cook keeps the body, and the removal
+    /// takes one part. The worker has no in-place re-cook - the frame path
+    /// that delivers a shape-type edit replaces the changed part's bodies
+    /// (`sync_prim_bodies`' remove-and-place) - so a `recok` removes and
+    /// re-places the part (a lone re-cook the root alone; a welded one the
+    /// group, then re-links, as `AddToPhysics` does), and the cook is read
+    /// back through the test-only `prim_cook`: the joltc subtype against the
+    /// recorded `kind` - the cells kind is the shared unit cook's scaled
+    /// wrapper, which reports `Scaled` and carries no hull count back
+    /// through, so the recording's `hulls` (the C# part's `HullCount`) is
+    /// noted, not compared, and the cells identity is proved by the state's
+    /// mass bits. The `same_body` verdict, the handle-change assertions and
+    /// the cook's internal `_massVolume` and factor are C#-side facts the
+    /// worker never surfaces. The state, cook, delivery-pose and reply
+    /// numbers are compared bit for bit; the counts against the recording's
+    /// tally less the one shared unit cells compound the C# shape table
+    /// holds beside the wrapper and the worker's mirror does not count.
+    /// The delivery beats 4, 8 and 10 record no state or counts: the scene's
+    /// lazy drain and the worker's sync only agree at the settled beats.
+    #[test]
+    fn a_shape_type_recording_replays_its_none_recoks_removal_and_reweld() {
+        let _hold = hold_jolt();
+        let text = include_str!("../../../fixtures/jolt-record/shape-type.txt");
+
+        /// One part's placement, as its `shape` line gives it.
+        struct Placement {
+            local: u32,
+            prim: crate::ScenePrim,
+        }
+        /// One part's actor readout at one beat.
+        struct State {
+            beat: usize,
+            name: String,
+            local: u32,
+            body: bool,
+            welded: bool,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            velocity: [f32; 3],
+            angular: [f32; 3],
+            mass: f32,
+            body_mass: f32,
+            center: [f32; 3],
+        }
+        /// One beat's `counts` line.
+        struct Count {
+            bodies: usize,
+            shapes: usize,
+        }
+        /// What a beat asked the scene to do, in the order it asked.
+        enum Beat {
+            State(State),
+            Count(Count),
+            Link {
+                child: u32,
+                root: u32,
+            },
+            Recok {
+                local: u32,
+                linked: bool,
+                hulls: u32,
+                kind: String,
+                convex: bool,
+            },
+            /// NONE on a child: the pose the delivery hands the re-created
+            /// part, read before the actor left.
+            None {
+                local: u32,
+                position: [f32; 3],
+                rotation: [f32; 4],
+            },
+            Gone {
+                local: u32,
+            },
+            /// The child switched back: its cook facts and its own mass, as
+            /// the new actor reads them before the drain welds it.
+            Readded {
+                local: u32,
+                root: u32,
+                hulls: u32,
+                kind: String,
+                mass: f32,
+            },
+        }
+        /// One ray round: the rays queued at a beat and the replies their
+        /// simulate gave, in callback order.
+        struct Round {
+            rays: Vec<(String, crate::camera_ray::CameraRay)>,
+            replies: Vec<(String, crate::camera_ray::CameraReply)>,
+        }
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let bits = |value: f32| value.to_bits();
+        let words: Vec<Vec<&str>> = text.lines().map(|line| line.split(' ').collect()).collect();
+        let field = |line: &[&str], name: &str| -> usize {
+            line.iter()
+                .position(|word| *word == name)
+                .map(|index| index + 1)
+                .unwrap_or_else(|| panic!("the line has no {name}: {line:?}"))
+        };
+        let triple = |line: &[&str], name: &str| -> [f32; 3] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        let quad = |line: &[&str], name: &str| -> [f32; 4] {
+            let start = field(line, name);
+            std::array::from_fn(|index| f32::from_bits(hex(line[start + index])))
+        };
+        // The kind is the last field and a cells kind carries a space
+        // ("hulls(prim x2)"), so the tail after `kind` joins back.
+        let kind_of = |line: &[&str]| -> String {
+            let start = field(line, "kind");
+            line[start..].join(" ")
+        };
+
+        assert_eq!(fixture_word(text, "format"), "1");
+        assert_eq!(fixture_word(text, "scenario"), "shape-type");
+        assert_eq!(fixture_word(text, "baseline"), "det-886e0886-linux-x64");
+        assert_eq!(fixture_word(text, "rate_hz"), "11");
+        assert_eq!(fixture_word(text, "physics_rate_hz"), "0");
+        let heartbeats: usize = fixture_word(text, "heartbeats")
+            .parse()
+            .expect("heartbeats");
+        assert_eq!(heartbeats, 12);
+        assert_eq!(
+            fixture_word(text, "heartbeat"),
+            format!("{:08X}", ((1.0f64 / 11.0f64) as f32).to_bits()),
+            "the pin's heartbeat, 1/11 s"
+        );
+        let terrain = hex_f32(fixture_word(text, "terrain"));
+
+        // The recorded kind is the C# part's own cook; the worker answers
+        // with the joltc subtype of what it actually built
+        // (`RegionScene::prim_cook`'s mirror of `JoltPrim.ShapeKind`). A
+        // cells kind is the shared unit cook's scaled wrapper
+        // (`CookPrimCellsShared`, JoltScene.cs 1395-1451; `physical`,
+        // ellipsoid.rs): its subtype reads back as `Scaled`, and no joltc
+        // accessor reaches the cells compound through the wrapper, so the
+        // hull count reads one where the recording's `HullCount` (the C#
+        // part's own, JoltPrim.cs 264-267) says the cells. The cells
+        // identity is proved bit-exact by the state masses and the reweld
+        // comparison below, not by this read-out.
+        let want_cook = |kind: &str| match kind {
+            "hull(mesher)" => (oxijolt_sys::JPH_ShapeSubType_ConvexHull, 1),
+            "box" => (oxijolt_sys::JPH_ShapeSubType_Box, 1),
+            other if other.starts_with("hulls(") => (oxijolt_sys::JPH_ShapeSubType_Scaled, 1),
+            other => panic!("the recording names no such kind: {other}"),
+        };
+
+        let mut placements: Vec<Placement> = Vec::new();
+        let mut beats: Vec<Vec<Beat>> = (0..heartbeats).map(|_| Vec::new()).collect();
+        let mut rounds: Vec<Round> = Vec::new();
+        for line in &words {
+            match line.first().copied() {
+                Some("shape") => {
+                    let size = triple(line, "size");
+                    let local: u32 = line[1].parse().expect("local");
+                    let convex = line[field(line, "convex")] == "1";
+                    assert_eq!(line[field(line, "physical")], "1", "{local} is physical");
+                    assert_eq!(
+                        line[field(line, "buoyancy")],
+                        "1",
+                        "{local} holds its place"
+                    );
+                    let begin: u16 = line[field(line, "begin")].parse().expect("begin");
+                    let shape = match line[field(line, "kind")] {
+                        "cut-box" => {
+                            // The cut keeps the part off the analytic fast
+                            // path, so the scene cooks it the way
+                            // `CookPrimShape` sends a mesher shape
+                            // (JoltScene.cs 1217-1290).
+                            let cuts = crate::PrimCuts {
+                                profile_begin: begin,
+                                profile_end: line[field(line, "end")].parse().expect("end"),
+                                profile_hollow: line[field(line, "hollow")]
+                                    .parse()
+                                    .expect("hollow"),
+                                path_twist: 0,
+                                path_twist_begin: 0,
+                                path_begin: 0,
+                                path_end: 0,
+                                path_taper_x: 0,
+                                path_taper_y: 0,
+                                path_scale_x: line[field(line, "scale")].parse().expect("scale"),
+                                path_scale_y: line[field(line, "scale") + 1]
+                                    .parse()
+                                    .expect("scale y"),
+                                path_shear_x: 0,
+                                path_shear_y: 0,
+                            };
+                            assert!(
+                                crate::analytic_shape(
+                                    line[field(line, "profile")].parse::<u8>().expect("profile")
+                                        & 0x0F,
+                                    line[field(line, "path")].parse().expect("path"),
+                                    cuts,
+                                    size,
+                                )
+                                .is_none(),
+                                "the cut part is not analytic"
+                            );
+                            crate::ScenePrimShape::Profile(crate::ProfilePrim {
+                                profile_begin: begin,
+                                profile_end: line[field(line, "end")].parse().expect("end"),
+                                path_begin: 0,
+                                path_end: 0,
+                                profile_curve: line[field(line, "profile")]
+                                    .parse()
+                                    .expect("profile"),
+                                path_curve: line[field(line, "path")].parse().expect("path"),
+                                profile_hollow: line[field(line, "hollow")]
+                                    .parse()
+                                    .expect("hollow"),
+                                path_scale_x: line[field(line, "scale")].parse().expect("scale"),
+                                path_scale_y: line[field(line, "scale") + 1]
+                                    .parse()
+                                    .expect("scale y"),
+                                path_shear_x: 0,
+                                path_shear_y: 0,
+                                path_twist: 0,
+                                path_twist_begin: 0,
+                                path_taper_x: 0,
+                                path_taper_y: 0,
+                                path_skew: 0,
+                                path_radius_offset: 0,
+                                path_revolutions: 0,
+                                size,
+                            })
+                        }
+                        // The uncut box the pin's fast path cooks straight
+                        // to a Jolt primitive (JoltScene.cs 1226-1234), as
+                        // the linkset replay's boxes.
+                        "box" => crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5],
+                        }),
+                        other => panic!("the recording names no such kind: {other}"),
+                    };
+                    placements.push(Placement {
+                        local,
+                        prim: crate::ScenePrim {
+                            local,
+                            shape,
+                            position: triple(line, "pos"),
+                            rotation: quad(line, "rot"),
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex,
+                            // The material the recording read back from the
+                            // harness's actor after its add; buoyancy 1 is
+                            // asserted above, as the gravity factor's zero.
+                            dynamics: Some(crate::PrimDynamics {
+                                density: f32::from_bits(hex(line[field(line, "density")])),
+                                gravity_modifier: f32::from_bits(hex(line[field(line, "gravity")])),
+                                buoyancy: 1.0,
+                            }),
+                            link_root: line[field(line, "link")].parse().expect("link"),
+                            friction: f32::from_bits(hex(line[field(line, "friction")])),
+                            restitution: f32::from_bits(hex(line[field(line, "restitution")])),
+                        },
+                    });
+                }
+                Some("state") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::State(State {
+                        beat,
+                        name: line[2].to_owned(),
+                        local: line[3].parse().expect("local"),
+                        body: line[5] == "1",
+                        welded: line[7] == "1",
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                        velocity: triple(line, "vel"),
+                        angular: triple(line, "ang"),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                        body_mass: f32::from_bits(hex(line[field(line, "bodymass")])),
+                        center: triple(line, "com"),
+                    }));
+                }
+                Some("counts") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Count(Count {
+                        bodies: line[field(line, "bodies")].parse().expect("bodies"),
+                        shapes: line[field(line, "shapes")].parse().expect("shapes"),
+                    }));
+                }
+                Some("link") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Link {
+                        child: line[2].parse().expect("child"),
+                        root: line[3].parse().expect("root"),
+                    });
+                }
+                Some("recok") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Recok {
+                        local: line[2].parse().expect("local"),
+                        linked: line[field(line, "linked")] == "1",
+                        hulls: line[field(line, "hulls")].parse().expect("hulls"),
+                        kind: kind_of(line),
+                        convex: line[field(line, "to")] == "2",
+                    });
+                }
+                Some("none") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::None {
+                        local: line[2].parse().expect("local"),
+                        position: triple(line, "pos"),
+                        rotation: quad(line, "rot"),
+                    });
+                }
+                Some("gone") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Gone {
+                        local: line[2].parse().expect("local"),
+                    });
+                }
+                Some("readded") => {
+                    let beat: usize = line[1].parse().expect("beat");
+                    beats[beat].push(Beat::Readded {
+                        local: line[2].parse().expect("local"),
+                        root: line[3].parse().expect("root"),
+                        hulls: line[field(line, "hulls")].parse().expect("hulls"),
+                        // Not `kind_of`: this line's kind is one word
+                        // followed by `mass`, never the last field.
+                        kind: line[field(line, "kind")].to_owned(),
+                        mass: f32::from_bits(hex(line[field(line, "mass")])),
+                    });
+                }
+                Some("round") => rounds.push(Round {
+                    rays: Vec::new(),
+                    replies: Vec::new(),
+                }),
+                Some("ray") => {
+                    let round = rounds.last_mut().expect("a round");
+                    round.rays.push((
+                        line[1].to_owned(),
+                        crate::camera_ray::CameraRay {
+                            origin: [
+                                f32::from_bits(hex(line[3])),
+                                f32::from_bits(hex(line[4])),
+                                f32::from_bits(hex(line[5])),
+                            ],
+                            direction: [
+                                f32::from_bits(hex(line[7])),
+                                f32::from_bits(hex(line[8])),
+                                f32::from_bits(hex(line[9])),
+                            ],
+                            length: f32::from_bits(hex(line[11])),
+                        },
+                    ));
+                }
+                Some("reply") => {
+                    let round = rounds.last_mut().expect("a round");
+                    round.replies.push((
+                        line[1].to_owned(),
+                        crate::camera_ray::CameraReply {
+                            hit: line[3] == "1",
+                            position_bits: [hex(line[5]), hex(line[6]), hex(line[7])],
+                            id: line[9].parse().expect("id"),
+                            depth_bits: hex(line[11]),
+                            normal_bits: [hex(line[13]), hex(line[14]), hex(line[15])],
+                        },
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(placements.len(), 2, "the recording has two parts");
+        assert_eq!(rounds.len(), 3, "the recording has three rounds");
+        assert!(
+            rounds
+                .iter()
+                .all(|round| round.rays.len() == round.replies.len())
+        );
+        let root = placements[0].local;
+        let child = placements[1].local;
+        assert_ne!(root, child);
+
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+        // Setup places each part as its own root, as `AddPrimShape` leaves
+        // it before the group links it; the `link` line is what joins them.
+        let placed: Vec<crate::ScenePrim> = placements.iter().map(|part| part.prim).collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            placements.len()
+        );
+
+        // Which placements carry a profile shape — the re-cooked root alone;
+        // the child's uncut box is analytic and never cells — and each part's
+        // current convex flag, which the re-cooks change. A physical profile
+        // part with `convex` false cooks cells.
+        let profiled: Vec<usize> = placements
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| matches!(part.prim.shape, crate::ScenePrimShape::Profile(_)))
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !profiled.is_empty(),
+            "the recording profiles its re-cooked root"
+        );
+        let mut convex_now: Vec<bool> = placements.iter().map(|part| part.prim.convex).collect();
+
+        // Every mismatch is collected and reported once, so one run says all
+        // of them. Each component is compared on its bits: `!=` on an `f32`
+        // reports +0.0 and -0.0 equal, and this replay's contract - its doc
+        // comment and docs/TESTING.md - is that every state, count, cook and
+        // reply number is compared bit for bit.
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
+        }
+        macro_rules! same {
+            ($label:expr, $got:expr, $want:expr) => {{
+                let got: &[f32] = &$got;
+                let want: &[f32] = &$want;
+                if got.len() != want.len()
+                    || got
+                        .iter()
+                        .zip(want)
+                        .any(|(one, other)| bits(*one) != bits(*other))
+                {
+                    let show = |values: &[f32]| -> String {
+                        values
+                            .iter()
+                            .map(|value| format!("{:08X}", bits(*value)))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    note!("{}: got {} want {}", $label, show(got), show(want));
+                }
+            }};
+        }
+
+        // One ray round per beat, in the order the recording cast them.
+        let mut round_of: Vec<Option<usize>> = vec![None; heartbeats];
+        let mut round_beat = 0usize;
+        for line in &words {
+            if line.first().copied() == Some("round") {
+                round_of[line[1].parse::<usize>().expect("beat")] = Some(round_beat);
+                round_beat += 1;
+            }
+        }
+        let mut waiting: Vec<(
+            String,
+            std::sync::mpsc::Receiver<crate::camera_ray::CameraReply>,
+        )> = Vec::new();
+
+        for beat in 0..heartbeats {
+            for event in &beats[beat] {
+                match event {
+                    Beat::State(recorded) => {
+                        let Some(state) = physics.scene_prim_state(recorded.local).expect("read")
+                        else {
+                            note!(
+                                "beat {} {}: local {} is not in the scene",
+                                recorded.beat,
+                                recorded.name,
+                                recorded.local
+                            );
+                            continue;
+                        };
+                        let label = format!("beat {} {}", recorded.beat, recorded.name);
+                        if state.body != recorded.body {
+                            note!("{label} body: got {} want {}", state.body, recorded.body);
+                        }
+                        if state.welded != recorded.welded {
+                            note!(
+                                "{label} welded: got {} want {}",
+                                state.welded,
+                                recorded.welded
+                            );
+                        }
+                        same!(format!("{label} pos"), state.position, recorded.position);
+                        same!(format!("{label} rot"), state.rotation, recorded.rotation);
+                        same!(format!("{label} vel"), state.velocity, recorded.velocity);
+                        same!(format!("{label} ang"), state.angular, recorded.angular);
+                        if bits(state.mass) != bits(recorded.mass) {
+                            note!(
+                                "{label} mass: got {:08X} ({}) want {:08X} ({})",
+                                bits(state.mass),
+                                state.mass,
+                                bits(recorded.mass),
+                                recorded.mass
+                            );
+                        }
+                        if bits(state.body_mass) != bits(recorded.body_mass) {
+                            note!(
+                                "{label} bodymass: got {:08X} ({}) want {:08X} ({})",
+                                bits(state.body_mass),
+                                state.body_mass,
+                                bits(recorded.body_mass),
+                                recorded.body_mass
+                            );
+                        }
+                        same!(
+                            format!("{label} com"),
+                            state.center_of_mass,
+                            recorded.center
+                        );
+                    }
+                    Beat::Count(recorded) => {
+                        let counts = physics.scene_counts().expect("counts");
+                        // The recording's LiveShapeCount also counts the
+                        // shared unit cells compound the C# table holds
+                        // beside the scaled wrapper (`CookPrimCellsShared`,
+                        // JoltScene.cs 1395-1451: the base stays registered
+                        // until the last size drops it); the worker's mirror
+                        // counts each placed part's own shape once — the
+                        // wrapper, the unit compound living on Jolt's own
+                        // reference (`physical`, ellipsoid.rs). The delta is
+                        // exactly one per profiled part whose cook is cells;
+                        // every hull beat matches as recorded.
+                        let cells = profiled.iter().filter(|index| !convex_now[**index]).count();
+                        if counts.bodies != recorded.bodies
+                            || counts.shapes + cells != recorded.shapes
+                        {
+                            note!(
+                                "beat {beat} counts: got bodies {} shapes {}, want bodies {} shapes {} less the {} cells unit compound(s) the recording's table also holds",
+                                counts.bodies,
+                                counts.shapes,
+                                recorded.bodies,
+                                recorded.shapes,
+                                cells
+                            );
+                        }
+                    }
+                    Beat::Link { child, root } => {
+                        if !physics.link_scene_prim(*child, *root).expect("link") {
+                            note!("beat {beat}: the link was refused");
+                        }
+                    }
+                    Beat::Recok {
+                        local,
+                        linked,
+                        hulls,
+                        kind,
+                        convex,
+                    } => {
+                        // The module's re-cook keeps the body; the worker has
+                        // none in place, and the frame path that delivers this
+                        // edit replaces the changed part's bodies, so the
+                        // replay removes and re-places: the root alone for a
+                        // lone re-cook, the group and its link for a welded
+                        // one, as the frame's remove-and-place sync does.
+                        let mut removed: Vec<u32> = Vec::new();
+                        let mut placed: Vec<crate::ScenePrim> = Vec::new();
+                        for part in &placements {
+                            if part.local == *local {
+                                let mut prim = part.prim;
+                                prim.convex = *convex;
+                                removed.push(part.local);
+                                placed.push(prim);
+                            } else if *linked {
+                                removed.push(part.local);
+                                placed.push(part.prim);
+                            }
+                        }
+                        let count = placed.len();
+                        assert_eq!(
+                            physics.sync_scene_prims(removed, placed).expect("sync"),
+                            count
+                        );
+                        if *linked && !physics.link_scene_prim(child, *local).expect("link") {
+                            note!("beat {beat}: the re-link was refused");
+                        }
+                        let cook = physics
+                            .scene_prim_cook(&[*local])
+                            .expect("cook")
+                            .into_iter()
+                            .next()
+                            .flatten()
+                            .expect("the re-cooked part is in the scene");
+                        // The re-cook changed this part's convex flag, which
+                        // the count delta above reads.
+                        if let Some(index) = placements.iter().position(|part| part.local == *local)
+                        {
+                            convex_now[index] = *convex;
+                        }
+                        let (want_type, want_hulls) = want_cook(kind);
+                        if cook.sub_type != want_type {
+                            note!(
+                                "beat {beat} recok {local}: the cook is subtype {:?}, not the kind's {kind}",
+                                cook.sub_type
+                            );
+                        }
+                        if cook.hulls != want_hulls {
+                            note!(
+                                "beat {beat} recok {local}: the cook has {} hulls, not the {kind}'s {want_hulls}, though the recording's HullCount is {hulls}",
+                                cook.hulls
+                            );
+                        }
+                    }
+                    Beat::None {
+                        local,
+                        position,
+                        rotation,
+                    } => {
+                        // The delivery data the scene reads off the part
+                        // before its actor leaves: the pose a re-created
+                        // part is handed.
+                        match physics.scene_prim_state(*local).expect("read") {
+                            Some(state) => {
+                                let label = format!("beat {beat} none {local}");
+                                same!(format!("{label} pos"), state.position, *position);
+                                same!(format!("{label} rot"), state.rotation, *rotation);
+                            }
+                            None => note!("beat {beat} none: local {local} is not in the scene"),
+                        }
+                        assert_eq!(
+                            physics
+                                .sync_scene_prims(vec![*local], Vec::new())
+                                .expect("sync"),
+                            0,
+                            "the removal places nothing"
+                        );
+                    }
+                    Beat::Gone { local } => {
+                        if physics.scene_prim_state(*local).expect("read").is_some() {
+                            note!("beat {beat} gone: local {local} is still in the scene");
+                        }
+                    }
+                    Beat::Readded {
+                        local,
+                        root,
+                        hulls,
+                        kind,
+                        mass,
+                    } => {
+                        // ApplyPhysics re-creates the actor as its own part
+                        // and AddToPhysics links it to the root, both in this
+                        // beat, before the drain welds it.
+                        let prim = placements
+                            .iter()
+                            .find(|part| part.local == *local)
+                            .expect("the re-added part")
+                            .prim;
+                        assert_eq!(
+                            physics
+                                .sync_scene_prims(Vec::new(), vec![prim])
+                                .expect("sync"),
+                            1
+                        );
+                        if !physics.link_scene_prim(*local, *root).expect("link") {
+                            note!("beat {beat}: the re-added link was refused");
+                        }
+                        let cook = physics
+                            .scene_prim_cook(&[*local])
+                            .expect("cook")
+                            .into_iter()
+                            .next()
+                            .flatten()
+                            .expect("the re-added part is in the scene");
+                        let (want_type, want_hulls) = want_cook(kind);
+                        if cook.sub_type != want_type {
+                            note!(
+                                "beat {beat} readded {local}: the cook is subtype {:?}, not the kind's {kind}",
+                                cook.sub_type
+                            );
+                        }
+                        if cook.hulls != want_hulls {
+                            note!(
+                                "beat {beat} readded {local}: the cook has {} hulls, not the {kind}'s {want_hulls}, though the recording's HullCount is {hulls}",
+                                cook.hulls
+                            );
+                        }
+                        match physics.scene_prim_state(*local).expect("read") {
+                            Some(state) if bits(state.mass) != bits(*mass) => {
+                                note!(
+                                    "beat {beat} readded: the part's mass is {:08X} ({})",
+                                    bits(state.mass),
+                                    state.mass
+                                );
+                            }
+                            Some(_) => {}
+                            None => note!("beat {beat} readded: local {local} is not in the scene"),
+                        }
+                    }
+                }
+            }
+            // The rays this beat queued, answered by the heartbeat below, as
+            // DrainCameraRays answers them at the top of the simulate.
+            if let Some(index) = round_of[beat] {
+                for (name, ray) in &rounds[index].rays {
+                    let rx = physics.camera_ray(*ray);
+                    assert!(
+                        rx.try_recv().is_err(),
+                        "{name} answered before the heartbeat"
+                    );
+                    waiting.push((name.clone(), rx));
+                }
+            }
+            physics.heartbeat(f64::from(dt)).expect("heartbeat");
+            if let Some(index) = round_of[beat] {
+                let round = &rounds[index];
+                assert_eq!(waiting.len(), round.replies.len());
+                for ((name, rx), (want_name, want)) in waiting.drain(..).zip(&round.replies) {
+                    assert_eq!(&name, want_name, "callback order");
+                    let got = rx.try_recv().expect("answered on the next heartbeat");
+                    if got != *want {
+                        note!("beat {beat} {name}: got {got:?} want {want:?}");
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

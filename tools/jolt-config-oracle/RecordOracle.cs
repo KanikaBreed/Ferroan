@@ -56,6 +56,10 @@
 // It also writes materials.txt: the four live setters on one rate-0 scene,
 // the preset tables and the guards' refusals, and the sleep-and-wake cases
 // (MaterialsOracle.cs).
+// It also writes shape-type.txt: PRIM_PHYSICS_SHAPE_TYPE through the scene
+// setter in a real linkset - a NONE root re-cooked on its own body, a NONE
+// child whose actor leaves and comes back re-welded to the group's mass,
+// and the same root deliveries on a welded root (ShapeTypeOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -212,6 +216,7 @@ static partial class RecordOracle
         manifest.Append("convex").Append('\n');
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
+        manifest.Append("shape-type").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -310,6 +315,9 @@ static partial class RecordOracle
         string landingRay = LandingRayText();
         RejectMachinePaths(landingRay, reference);
         File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string shapeType = ShapeTypeText();
+        RejectMachinePaths(shapeType, reference);
+        File.WriteAllText(Path.Combine(directory, "shape-type.txt"), shapeType);
     }
 
 

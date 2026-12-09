@@ -7893,6 +7893,222 @@ mod tests {
         assert_eq!(top.id, root);
     }
 
+    /// Q138 (P3.51): a viewer's PRIM_PHYSICS_SHAPE_TYPE flag edit travels the
+    /// production path — `apply_flag_edit`, the stamp and `sync_prim_bodies`
+    /// — and the row's three closes on a real group: `NONE` on a child removes
+    /// its actor and rebuilds the weld without it; switching the child back to
+    /// prim re-creates the actor and re-welds it; `NONE` on the root stores the
+    /// default (prim — this part is not a mesh) and re-cooks the root's body
+    /// from the hull to the cells. The value rules are pinned by the
+    /// prim-flags fixtures (Pin10, C# compiled); this test pins the scene to
+    /// worker delivery those values drive, on the recording's own group — a
+    /// CONVEX cut-box root and a density-500 box child three metres east
+    /// (`fixtures/jolt-record/shape-type.txt`). The replay proves the numbers
+    /// bit for bit; this proves the frame delivers them. The parts fall — a
+    /// frame actor starts at buoyancy 0 and no config key zeroes the gravity —
+    /// so every assertion is pose-independent and the group starts high enough
+    /// that five heartbeats leave it airborne.
+    #[test]
+    fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+
+        // The recording's group: a CONVEX cut-box root and a prim box child
+        // three metres east of it, physical, densities 1000 and 500. The
+        // height is the frame's own — the recording's parts hold their place
+        // weightless, these do not.
+        let owner = Uuid::from_u128(0x5162);
+        let mut group = named_group(0x5163, "Q138 root", owner, [64.5, 96.5, 60.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        group.parts[0].physics_shape_type = 2; // PhysShapeType.convex
+        group.parts[0].density = 1000.0;
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [2.0, 3.0, 4.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        shape.profile_begin = 9375; // The recording's cut
+        let mut child = group.parts[0].clone();
+        child.uuid = Uuid::from_u128(0x5164);
+        child.name = "Q138 child".to_owned();
+        child.physics_shape_type = 0; // PhysShapeType.prim
+        child.density = 500.0;
+        child.offset = [3.0, 0.0, 0.0];
+        let shape = &mut child.shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_begin = 0;
+        group.parts.push(child);
+
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        let child = scene.objects.groups[0].parts[1].local_id;
+        let state = |local: u32| physics.scene_prim_state(local).expect("state");
+        // The first heartbeat drains the weld: the group is one compound body
+        // and the child has none of its own.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let welded = state(child).expect("the child has an actor");
+        assert!(
+            welded.welded && !welded.body,
+            "the child is welded into the root's compound"
+        );
+        assert!(
+            state(root).expect("the root").body,
+            "the root is its own body"
+        );
+        let before = physics.scene_counts().expect("counts");
+
+        // The child's NONE edit: the child stores none — a child stored as
+        // none stays none — and leaves the worker, and the weld rebuilds the
+        // root without it.
+        let child_part = scene.objects.view(child).expect("child").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the child's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(child)
+                .expect("child")
+                .part
+                .physics_shape_type,
+            1,
+            "a child stored as none stays none"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(state(child).is_none(), "the none child left the worker");
+        assert!(
+            state(root).expect("the root").body,
+            "the root's body survives the child's removal"
+        );
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            after.bodies, before.bodies,
+            "the weld was one body either way"
+        );
+        assert!(
+            after.shapes < before.shapes,
+            "the weld's shapes left with the child"
+        );
+
+        // The switch back: a new actor, re-welded to the group's shape count.
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: child,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 0, // PhysShapeType.prim
+                density: child_part.density,
+                friction: child_part.friction,
+                restitution: child_part.restitution,
+                gravity_multiplier: child_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the switch back is stored and takes the physics branch"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let re = state(child).expect("the switched-back child");
+        assert!(re.welded && !re.body, "the child is welded again");
+        assert_eq!(
+            physics.scene_counts().expect("counts"),
+            before,
+            "the group is back to its shape count"
+        );
+
+        // The root's NONE edit: the stored value becomes the default — prim,
+        // this part is not a mesh — and the root's body re-cooks from the hull
+        // to the cells, whose weight is not the hull's. The child stays
+        // welded through the root's re-cook.
+        let hull_root = state(root).expect("the root");
+        let root_part = scene.objects.view(root).expect("root").part.clone();
+        let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+            local_id: root,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::ExtraPhysics {
+                shape_type: 1, // PhysShapeType.none
+                density: root_part.density,
+                friction: root_part.friction,
+                restitution: root_part.restitution,
+                gravity_multiplier: root_part.gravity_modifier,
+            }),
+        });
+        assert!(
+            effect.stored && effect.physics,
+            "the root's none is stored and takes the physics branch"
+        );
+        assert_eq!(
+            scene
+                .objects
+                .view(root)
+                .expect("root")
+                .part
+                .physics_shape_type,
+            0,
+            "none on the root stores the default, and this part is not a mesh"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let cells_root = state(root).expect("the root stays");
+        assert!(cells_root.body, "the root's body survives its re-cook");
+        assert_ne!(
+            cells_root.mass.to_bits(),
+            hull_root.mass.to_bits(),
+            "the hull root's mass is not the cells root's"
+        );
+        // The direction, not only the difference: the hull fills the wedge
+        // the cells leave open (the recording's hull volume 41C00008 against
+        // the mesher's 40338000C60002A6), so restoring the default lightens
+        // the root. An inverted convex mapping or an inverted cook selection
+        // keeps the masses different and fails only here.
+        assert!(
+            cells_root.mass < hull_root.mass,
+            "the hull root is the heavier of the two cooks"
+        );
+        let child_final = state(child).expect("the child");
+        assert!(
+            child_final.welded && !child_final.body,
+            "the child is still welded through the root's re-cook"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
