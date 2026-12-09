@@ -8047,6 +8047,19 @@ mod tests {
     /// fell — and `restore` would hit. The last edit is a position block, which is
     /// not shape-only and does take the remove-and-place path, so the same ray
     /// that missed above hits after it.
+    ///
+    /// The rays witness the transform's coarse side, and every recorded re-cook
+    /// case is static — `resize-cells.txt` reads back a velocity the recording
+    /// never changes — so the motion half of the promise needs this test's own
+    /// moving body. It is given a pure yaw spin about the vertical axis the
+    /// `top` ray runs down, which leaves every ray's geometry untouched, and
+    /// the actor readout — `scene_prim_state`, the pin's `JoltPrim` getters at
+    /// 1046–1075, 1571–1573 and 1594–1596 — requires the pose, the velocity
+    /// and the spin to be the same words they were before the edit. One more
+    /// heartbeat then has to find the body still falling from the pose the
+    /// resize left with the velocity it carried before: a re-cook that reset
+    /// the linear velocity, put the body into its hold or zeroed the saved
+    /// angular motion would stop that fall or change those words.
     #[test]
     fn a_scale_edit_recooks_the_body_the_fall_left() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
@@ -8114,6 +8127,34 @@ mod tests {
         let before = cast("top");
         assert_eq!(before.len(), 1, "the fixture's top ray meets one body");
 
+        // The body is twelve heartbeats into a fall the fixture's own rays pin
+        // to Pin9's trajectory, carrying that fall's speed. Give it the spin a
+        // re-cook must not lose — pure yaw about the vertical axis the `top`
+        // ray runs down, so the ray's geometry is untouched — and read the
+        // actor's state before the edit: the velocity it carries into the
+        // re-cook is the fall's speed, and the spin is the one just set.
+        let local = scene.objects.physics_prims(root)[0].local;
+        assert!(
+            physics
+                .set_scene_prim_angular(local, [0.0, 0.0, 2.0])
+                .expect("the spin setter answers"),
+            "the worker does not hold the part the spin was set on"
+        );
+        let carried = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the falling box");
+        assert!(
+            carried.velocity[2] < -1.0,
+            "the box was not falling into the re-cook: {:?}",
+            carried.velocity
+        );
+        assert_eq!(
+            carried.angular,
+            [0.0, 0.0, 2.0],
+            "the spin did not reach the body the fall is in"
+        );
+
         // `ObjectChangeType.Scale`: the twelve bytes of `Vector3` a viewer sends,
         // the box half as tall and untouched in X and Y.
         let mut block = Vec::new();
@@ -8149,6 +8190,75 @@ mod tests {
         assert!(
             cast("restore").is_empty(),
             "the body was placed again at its restore height"
+        );
+
+        // The re-cook's promise is that the body keeps its transform and its
+        // motion, and the actor readout answers it word for word: the pose,
+        // the velocity and the spin are the same words they were before the
+        // edit. `Rebuild` swaps the shape with `recomputeMass: false`
+        // (`JoltPrim.cs` 960–984), and Jolt's `SetShape` touches neither the
+        // translation, which only a shape's centre-of-mass shift would move,
+        // nor any of the motion state; the mass is the one thing the swap
+        // changes, and the lone test in `native.rs` witnesses that.
+        let recooked = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the resized box");
+        assert_eq!(
+            recooked.position, carried.position,
+            "the re-cook moved the body"
+        );
+        assert_eq!(
+            recooked.velocity, carried.velocity,
+            "the re-cook changed the velocity the fall gave the body"
+        );
+        assert_eq!(
+            recooked.angular, carried.angular,
+            "the re-cook changed the body's saved spin"
+        );
+
+        // One more heartbeat, and the body is still falling from the pose the
+        // resize left with the velocity it carried before. The drop is the
+        // carried speed times the step, bracketed wide of the gravity Jolt
+        // adds between the two reads — a few percent of a step about a metre
+        // long — and narrow of the zero a reset velocity leaves, the half a
+        // halved one leaves, and the stopped fall a body put into its hold
+        // would leave. The fixture's top ray sees the same fall.
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        let stepped = physics
+            .scene_prim_state(local)
+            .expect("the state read answers")
+            .expect("the scene holds the stepped box");
+        let drop = recooked.position[2] - stepped.position[2];
+        assert!(
+            stepped.velocity[2] < 0.0,
+            "the body was no longer falling after the step: {:?}",
+            stepped.velocity
+        );
+        // The step adds the gravity the fall carries — the velocity is strictly
+        // faster down than the one the re-cook preserved — so a body put into
+        // a hold that drifts at its old speed without accelerating fails here
+        // too, and not only the ones a zeroing leaves.
+        assert!(
+            stepped.velocity[2] < carried.velocity[2],
+            "the step did not add gravity to the preserved velocity: {:?} then {:?}",
+            carried.velocity,
+            stepped.velocity
+        );
+        let step_metres = carried.velocity[2].abs() / 11.0;
+        assert!(
+            drop > 0.75 * step_metres && drop < 1.5 * step_metres + 0.1,
+            "the body did not fall the distance its carried velocity covers in one step: {drop} m against {} m/s carried",
+            carried.velocity[2].abs()
+        );
+        let moved = cast("top");
+        assert_eq!(moved.len(), 1, "the resized body left the top ray");
+        assert_eq!(moved[0].body, after[0].body, "the step replaced the body");
+        assert!(
+            moved[0].point[2] < after[0].point[2],
+            "the top ray did not see the body fall past the resize: {:?} then {:?}",
+            after[0].point,
+            moved[0].point
         );
 
         // A position block is not shape-only, so the same hand-off removes the
