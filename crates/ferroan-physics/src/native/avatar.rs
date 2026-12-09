@@ -92,6 +92,7 @@ use super::{
 };
 use crate::character::{MarkerDesc, at_least, lesser};
 use oxijolt_sys::*;
+use std::sync::atomic::AtomicU32;
 
 /// `PushStrengthBaseNewtons` (714): the descriptor's push strength scales to
 /// the controller's `MaxStrength` by it.
@@ -892,18 +893,13 @@ fn base(ch: *mut JPH_CharacterVirtual) -> *mut JPH_CharacterBase {
 /// `MakeCharacterSettings` (3172) over the `JPH_CharacterVirtualSettings_Init`
 /// defaults, as the binding's `ToNative` writes them: the explicit fields over
 /// everything `Init` set. The caller fills in the one field that is a pointer:
-/// the cooked standing capsule.
+/// the cooked standing capsule. The defaults themselves are written directly,
+/// not taken from a per-call `Init` — see `character_settings_defaults`.
 pub(crate) fn character_settings(
     desc: &MarkerDesc,
     scene: &super::SceneSettings,
 ) -> JPH_CharacterVirtualSettings {
-    // SAFETY: `Init` writes every field of the settings struct before
-    // `assume_init` reads it back; the struct is a local.
-    let mut settings = unsafe {
-        let mut settings = std::mem::MaybeUninit::<JPH_CharacterVirtualSettings>::uninit();
-        JPH_CharacterVirtualSettings_Init(settings.as_mut_ptr());
-        settings.assume_init()
-    };
+    let mut settings = character_settings_defaults();
     settings.base.up = JPH_Vec3 {
         x: 0.0,
         y: 0.0,
@@ -922,6 +918,107 @@ pub(crate) fn character_settings(
     settings.mass = desc.mass;
     settings.maxStrength = at_least(0.0, desc.push_strength) * PUSH_STRENGTH_BASE_NEWTONS;
     settings
+}
+
+/// The `JPH_CharacterVirtualSettings_Init` defaults (joltc.cpp 8427-8454,
+/// over Jolt 5.6's `CharacterVirtualSettings` and `CharacterBaseSettings`
+/// constructor defaults), written directly. `Init` cannot run per character:
+/// on a shapeless default settings it allocates an `EmptyShapeSettings`
+/// (refcount 1; its pointer is a C++ local in `JPH_CharacterBaseSettings_Init`,
+/// joltc.cpp 8149-8150, unreachable after the call) and an `EmptyShape`
+/// (refcount 2: the settings' cached result and the caller's `base.shape`),
+/// and `character_settings` overwrites `base.shape` with the cooked capsule
+/// without freeing either — one leaked shape pair per avatar arrival, without
+/// bound over the region's uptime. The pin's binding leaks the same pair per
+/// managed settings object (JoltPhysicsSharp 2.22.0 decompiled: its constructor
+/// calls `Init` on a stack local); TRANQUILLITY_BUGS.md TB258 records that.
+///
+/// `the_direct_defaults_match_the_binding_init` compares every field below
+/// against a live `Init` on each test run, so the transcription cannot drift.
+/// `ID` is the one non-constant default, taken from `next_character_id`, the
+/// replica of Jolt's own counter; the null `shape` is the fix's point — the
+/// caller fills the capsule, and nothing ever holds the leaked pair.
+fn character_settings_defaults() -> JPH_CharacterVirtualSettings {
+    JPH_CharacterVirtualSettings {
+        base: JPH_CharacterBaseSettings {
+            // `Vec3::sAxisY()` (CharacterBase.h 34).
+            up: JPH_Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            // `Plane(Vec3::sAxisY(), -1.0e10f)` (CharacterBase.h 39).
+            supportingVolume: JPH_Plane {
+                normal: JPH_Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+                distance: -1.0e10,
+            },
+            // `DegreesToRadians(50.0f)` (CharacterBase.h 42; Math.h 16-19
+            // writes it `inV * (JPH_PI / 180.0f)`, the association this
+            // mirrors).
+            maxSlopeAngle: 50.0 * (std::f32::consts::PI / 180.0),
+            // CharacterBase.h 45.
+            enhancedInternalEdgeRemoval: false,
+            // `Init` stores a leaked `EmptyShape` here (joltc.cpp 8149-8152);
+            // the direct write carries null and the caller fills the capsule.
+            shape: std::ptr::null(),
+        },
+        ID: next_character_id(),
+        // CharacterVirtual.h 37 and 40.
+        mass: 70.0,
+        maxStrength: 100.0,
+        // `Vec3::sZero()` (CharacterVirtual.h 43).
+        shapeOffset: JPH_Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        // `EBackFaceMode::CollideWithBackFaces` (CharacterVirtual.h 46), the
+        // bindings' enum constant 1.
+        backFaceMode: JPH_BackFaceMode_CollideWithBackFaces,
+        // CharacterVirtual.h 47-55, the library's own defaults.
+        predictiveContactDistance: 0.1,
+        maxCollisionIterations: 5,
+        maxConstraintIterations: 15,
+        minTimeRemaining: 1.0e-4,
+        collisionTolerance: 1.0e-3,
+        characterPadding: 0.02,
+        maxNumHits: 256,
+        hitReductionCosMaxAngle: 0.999,
+        penetrationRecoverySpeed: 1.0,
+        // `mInnerBodyShape` is null, so `Init` skips it (joltc.cpp 8449-8453)
+        // and the memset zero stands.
+        innerBodyShape: std::ptr::null(),
+        // The default `BodyID` is the invalid one (BodyID.h 17, 24-26; the
+        // member is CharacterVirtual.h 65), whose
+        // `GetIndexAndSequenceNumber` is its raw value.
+        innerBodyIDOverride: INVALID_CHARACTER_ID,
+        // CharacterVirtual.h 68.
+        innerBodyLayer: 0,
+    }
+}
+
+/// Jolt's `CharacterID` counter (`CharacterID.h` 74-92): starts at 1, each
+/// call takes the next value and skips the invalid id. The per-call `Init`
+/// consumed it; the direct-write defaults take it per character, so characters
+/// get the same sequential ids the binding's per-call `Init` gave them.
+static NEXT_CHARACTER_ID: AtomicU32 = AtomicU32::new(1);
+
+/// `CharacterID::cInvalidCharacterID` (`CharacterID.h` 17), the id the counter
+/// skips; also the raw value of the default `BodyID` (`BodyID.h` 17, 24-26),
+/// which `innerBodyIDOverride` carries.
+const INVALID_CHARACTER_ID: u32 = 0xFFFF_FFFF;
+
+fn next_character_id() -> u32 {
+    loop {
+        let next = NEXT_CHARACTER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if next != INVALID_CHARACTER_ID {
+            return next;
+        }
+    }
 }
 
 /// The Z-up remap of the stair settings (4242-4256): the step-up height and
@@ -1229,5 +1326,140 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn assert_same_bits(what: &str, a: f32, b: f32) {
+        assert_eq!(a.to_bits(), b.to_bits(), "{what}");
+    }
+
+    /// FIX 3's proof: the direct-write defaults are the
+    /// `JPH_CharacterVirtualSettings_Init` defaults, field for field. The test
+    /// calls the real `Init` once — leaking its one unreachable
+    /// `EmptyShapeSettings`/`EmptyShape` pair, the bounded once-per-process
+    /// leak the direct write removes from the production path — and compares
+    /// every field's bits against it. `ID` is the one field that cannot be
+    /// compared: Jolt's counter (`CharacterID.h` 74-92) advances per `Init`
+    /// call in whatever order the parallel tests run, so the test checks the
+    /// direct write's id is a valid counter value instead.
+    #[test]
+    fn the_direct_defaults_match_the_binding_init() {
+        // The `new` inside `Init` needs Jolt's foundation up: every production
+        // path has it up (`PhysicsSystem::new` calls `ensure_foundation`
+        // first), and run alone this test must raise it too — without it the
+        // allocator is uninitialized and the call segfaults.
+        super::super::ensure_foundation().expect("the Jolt foundation");
+        let mut init = std::mem::MaybeUninit::<JPH_CharacterVirtualSettings>::uninit();
+        // SAFETY:
+        // Ownership: the settings struct is a local; `Init` writes every field
+        // before `assume_init` reads it back. The pointers it stores (the
+        // leaked empty-shape pair, joltc.cpp 8149-8152) are never
+        // dereferenced: the comparison reads their addresses as data, and the
+        // pair outlives the process by design.
+        // Lifetime: nothing here frees or reborrows them; the local struct
+        // goes out of scope without a release, which is exactly what the
+        // production path no longer does.
+        // Threading: `Init` is a pure writer into the local; the pair is
+        // process-global by Jolt's design and no other thread reads it.
+        // Bounds: one fully written struct.
+        let init = unsafe {
+            JPH_CharacterVirtualSettings_Init(init.as_mut_ptr());
+            init.assume_init()
+        };
+        let direct = character_settings_defaults();
+        assert!(
+            direct.base.shape.is_null(),
+            "the direct write carries no shape; the caller fills the capsule"
+        );
+        assert!(
+            !init.base.shape.is_null(),
+            "Init stores the leaked empty shape"
+        );
+        assert_same_bits("base.up.x", direct.base.up.x, init.base.up.x);
+        assert_same_bits("base.up.y", direct.base.up.y, init.base.up.y);
+        assert_same_bits("base.up.z", direct.base.up.z, init.base.up.z);
+        assert_same_bits(
+            "base.supportingVolume.normal.x",
+            direct.base.supportingVolume.normal.x,
+            init.base.supportingVolume.normal.x,
+        );
+        assert_same_bits(
+            "base.supportingVolume.normal.y",
+            direct.base.supportingVolume.normal.y,
+            init.base.supportingVolume.normal.y,
+        );
+        assert_same_bits(
+            "base.supportingVolume.normal.z",
+            direct.base.supportingVolume.normal.z,
+            init.base.supportingVolume.normal.z,
+        );
+        assert_same_bits(
+            "base.supportingVolume.distance",
+            direct.base.supportingVolume.distance,
+            init.base.supportingVolume.distance,
+        );
+        assert_same_bits(
+            "base.maxSlopeAngle",
+            direct.base.maxSlopeAngle,
+            init.base.maxSlopeAngle,
+        );
+        assert_eq!(
+            direct.base.enhancedInternalEdgeRemoval, init.base.enhancedInternalEdgeRemoval,
+            "base.enhancedInternalEdgeRemoval"
+        );
+        assert_ne!(
+            direct.ID, INVALID_CHARACTER_ID,
+            "the counter's id is a valid character id"
+        );
+        assert_same_bits("mass", direct.mass, init.mass);
+        assert_same_bits("maxStrength", direct.maxStrength, init.maxStrength);
+        assert_same_bits("shapeOffset.x", direct.shapeOffset.x, init.shapeOffset.x);
+        assert_same_bits("shapeOffset.y", direct.shapeOffset.y, init.shapeOffset.y);
+        assert_same_bits("shapeOffset.z", direct.shapeOffset.z, init.shapeOffset.z);
+        assert_eq!(direct.backFaceMode, init.backFaceMode, "backFaceMode");
+        assert_same_bits(
+            "predictiveContactDistance",
+            direct.predictiveContactDistance,
+            init.predictiveContactDistance,
+        );
+        assert_eq!(
+            direct.maxCollisionIterations, init.maxCollisionIterations,
+            "maxCollisionIterations"
+        );
+        assert_eq!(
+            direct.maxConstraintIterations, init.maxConstraintIterations,
+            "maxConstraintIterations"
+        );
+        assert_same_bits(
+            "minTimeRemaining",
+            direct.minTimeRemaining,
+            init.minTimeRemaining,
+        );
+        assert_same_bits(
+            "collisionTolerance",
+            direct.collisionTolerance,
+            init.collisionTolerance,
+        );
+        assert_same_bits(
+            "characterPadding",
+            direct.characterPadding,
+            init.characterPadding,
+        );
+        assert_eq!(direct.maxNumHits, init.maxNumHits, "maxNumHits");
+        assert_same_bits(
+            "hitReductionCosMaxAngle",
+            direct.hitReductionCosMaxAngle,
+            init.hitReductionCosMaxAngle,
+        );
+        assert_same_bits(
+            "penetrationRecoverySpeed",
+            direct.penetrationRecoverySpeed,
+            init.penetrationRecoverySpeed,
+        );
+        assert_eq!(direct.innerBodyShape, init.innerBodyShape, "innerBodyShape");
+        assert_eq!(
+            direct.innerBodyIDOverride, init.innerBodyIDOverride,
+            "innerBodyIDOverride"
+        );
+        assert_eq!(direct.innerBodyLayer, init.innerBodyLayer, "innerBodyLayer");
     }
 }
