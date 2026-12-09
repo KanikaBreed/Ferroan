@@ -188,6 +188,14 @@ const MAILBOX: usize = 1;
 /// One reserved eval plus the reserved commands.
 const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
 
+/// The one slot the lane's wake holds besides [`JOB_SLOTS`]. The wake is not a
+/// reserved command — it occupies no `script.command-queue` slot and is never
+/// refused on one — so the channel carries one more place than the published
+/// bound, and the bound itself stays what `reserve` admits. The lane rouses the
+/// loop through at most one wake at a time (`LaneCore::rouse`), which is what
+/// keeps that extra place enough.
+const LANE_WAKE_SLOT: usize = 1;
+
 /// Why a script was parked.
 ///
 /// Phlox `WakeEvent`. Only [`Self::None`] returns to the run queue. Timer,
@@ -1009,14 +1017,16 @@ impl ScriptThread {
     }
 
     fn start_with(lane_clock: Option<LaneClock>) -> Result<Self, ThreadError> {
-        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS);
+        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS + LANE_WAKE_SLOT);
         // The lane's wake: a posted return rouses the script loop, the pin's
         // `m_WorkArrived` (`PostSyscallReturn` 1116). Best effort — the
         // command queue may be full, and the loop runs the lane step at the
         // top of every pass, so a refused wake is picked up on the next one.
+        // It reports whether the channel took it, which is what
+        // `LaneCore::rouse` gives its pending flag back for.
         let wake_tx = tx.clone();
         let core = LaneCore::new(Arc::new(move || {
-            let _ = wake_tx.try_send(Command::LaneWake);
+            wake_tx.try_send(Command::LaneWake).is_ok()
         }));
         let (ready_tx, ready_rx) = mpsc::channel();
         let waiting = Arc::new(Mutex::new(Waiting {
@@ -2138,7 +2148,12 @@ fn script_main(
             Command::LaneStats { reply } => {
                 let _ = reply.send(lane.stats());
             }
-            Command::LaneWake => {}
+            // The wake carries nothing: the pass that follows runs the lane
+            // step, which takes every return posted so far. Clearing the flag
+            // here, before that drain, is what lets the next post rouse the
+            // loop again — a return posted while the flag stood is already on
+            // the queue this pass drains, so it needs no wake of its own.
+            Command::LaneWake => lane.core().clear_wake(),
             Command::Grow { source, reply } => {
                 let value = match source.recv() {
                     Ok(source) => memory_grow(&source),
@@ -3235,6 +3250,139 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A deadline sweep must not crowd the command channel (P4.21). The lane's
+    /// wake travels the channel the callers' reserved
+    /// commands do and occupies no `script.command-queue` slot, so a sweep that
+    /// answers every expired call at once used to put one uncounted wake ahead
+    /// of the next callers, and a region start behind them was refused on
+    /// `script.command-queue` with no bound reached.
+    ///
+    /// The arithmetic the test turns on is [`REGION_HELD`]: a script parks in
+    /// one call at a time, so 64 held sessions are 64 outstanding calls and one
+    /// sweep answers all of them — one short of the [`JOB_SLOTS`] places the
+    /// channel holds, which leaves the second caller no place at all.
+    ///
+    /// It drives the real path. 64 sessions park in a service call whose body
+    /// holds it, the injected clock passes the deadline, and one lane step
+    /// answers every one of them. Each resumed script says one message and the
+    /// sink is a one-place channel the test does not read yet, so the script
+    /// thread stops inside the drive with the wakes still queued — the state the
+    /// second caller meets. Two reserved commands then go in at once and both
+    /// must be accepted.
+    #[test]
+    fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
+        use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        // The held-session bound is the most calls one sweep can answer, and it
+        // is exactly one short of the channel's capacity: the sweep's wakes
+        // fill every place but one. The assert is the canary for that, so a
+        // moved bound fails here rather than quietly voiding the test.
+        assert_eq!(
+            REGION_HELD,
+            JOB_SLOTS - 1,
+            "the held-session bound is what one sweep can answer at once, and \
+             it is one short of the channel's places"
+        );
+        let held = REGION_HELD;
+        let cell = Arc::new(AtomicU64::new(0));
+        let mut thread = ScriptThread::start_with_lane_clock(LaneClock::Injected {
+            cell: Arc::clone(&cell),
+        })
+        .expect("the script thread starts");
+        // Every body holds its call, so all 64 are outstanding and unfinished
+        // when the sweep runs. A failed assert below unwinds while the bodies
+        // still spin, and `ScriptThread`'s drop joins the lane workers, so the
+        // guard releases them first: declared after `thread`, it drops before
+        // it, as the park test's guard does.
+        let released = Arc::new(AtomicBool::new(false));
+        struct ReleaseOnDrop(Arc<AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let gate = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        while !gate.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(Vec::new()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .expect("the body registers");
+        // A one-place sink. A drive with nothing to say hands over nothing, so
+        // the 64 starts that park before their `llSay` reach no sink; the 64
+        // resumes do, and the second one stops the script thread inside the
+        // drive with the wakes still queued.
+        let (note_tx, note_rx) = mpsc::sync_channel::<RegionNote>(1);
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"back\");\
+            }\
+        }";
+        for index in 0..held {
+            let note_tx = note_tx.clone();
+            let sink: RegionSink = Box::new(move |note| {
+                let _ = note_tx.send(note);
+            });
+            let id = 400 + u128::try_from(index).expect("the test index fits a u128");
+            thread
+                .region_start(item(id), source, executor::CHANGED_REGION_START, true, sink)
+                .expect("the parked start opens");
+        }
+        // The deadline the lane publishes and the recording matches: 35 s
+        // (`ServiceCallTimeoutMs` 199), as a literal so a constant moved on both
+        // sides at once does not move the test with it.
+        cell.store(35_000, Ordering::SeqCst);
+        let swept = thread.lane_step().expect("the lane steps");
+        assert_eq!(swept.service_timeout_ms, 35_000);
+        assert_eq!(
+            swept.sweep_posts,
+            u64::try_from(held).expect("the held count fits a u64"),
+            "the sweep did not answer every expired call"
+        );
+        assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
+
+        // Two reserved commands go in while the script thread is stopped inside
+        // the drive. The wait is not a race window: the thread cannot leave the
+        // blocked note send until the test receives, so both senders reach
+        // `try_send` against the wakes the sweep queued.
+        let accepted = std::thread::scope(|scope| {
+            let mut senders = Vec::new();
+            for _ in 0..2 {
+                senders.push(scope.spawn(|| thread.lane_stats().is_ok()));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            // Let the drive finish, so an accepted command can be answered.
+            while note_rx.recv_timeout(Duration::from_millis(50)).is_ok() {}
+            senders
+                .into_iter()
+                .map(|sender| sender.join().expect("the sender thread panicked"))
+                .collect::<Vec<bool>>()
+        });
+        assert_eq!(
+            accepted,
+            vec![true, true],
+            "a reserved command was refused behind the sweep's wakes"
+        );
+        released.store(true, Ordering::SeqCst);
+        thread.stop().expect("the thread stops");
+    }
+
     #[test]
     fn a_region_start_never_runs_on_rez() {
         let mut thread = ScriptThread::start().unwrap();
@@ -3663,7 +3811,7 @@ mod tests {
         // No call is deferred on this lane, so no worker is started and the
         // test has nothing to join.
         let mut lane = Lane::new(
-            LaneCore::new(Arc::new(|| {})),
+            LaneCore::new(Arc::new(|| true)),
             LaneMode::Auto,
             LaneClock::Monotonic { epoch },
         );

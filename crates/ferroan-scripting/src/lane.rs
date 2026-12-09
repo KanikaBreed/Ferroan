@@ -537,14 +537,26 @@ pub(crate) struct LaneCore {
     /// Rouses the script loop when a return is posted, the pin's
     /// `m_WorkArrived` (`PostSyscallReturn` 1116). A best-effort wake: the
     /// loop runs the lane step at the top of every pass, so a wake that the
-    /// command queue refuses is picked up on the next pass anyway.
-    wake: Arc<dyn Fn() + Send + Sync>,
+    /// command queue refuses is picked up on the next pass anyway. It returns
+    /// whether the command channel took the wake, which is what
+    /// [`Self::rouse`] gives its pending flag back for.
+    wake: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Whether a wake is already on its way to the script loop. The wake
+    /// shares the command channel with the callers' reserved commands, so at
+    /// most one is allowed to wait at a time: without this the posts of a
+    /// busy lane crowd the reserved commands out and are refused on
+    /// `script.command-queue` although no bound was reached. Cleared when the
+    /// loop takes the wake ([`Self::clear_wake`]), which always happens before
+    /// the next drain of the return queue, so a return posted while the flag
+    /// stands is drained by that same pass and needs no wake of its own.
+    wake_pending: AtomicBool,
 }
 
 impl LaneCore {
-    /// A new lane core. `wake` rouses the script loop; it is built by the
-    /// script thread, which owns the command channel.
-    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Arc<LaneCore> {
+    /// A new lane core. `wake` rouses the script loop and reports whether the
+    /// command channel took it; it is built by the script thread, which owns
+    /// that channel.
+    pub fn new(wake: Arc<dyn Fn() -> bool + Send + Sync>) -> Arc<LaneCore> {
         Arc::new(LaneCore {
             service_queue: Mutex::new(VecDeque::new()),
             service_signal: Condvar::new(),
@@ -560,7 +572,39 @@ impl LaneCore {
             stopping: AtomicBool::new(false),
             workers: Mutex::new(Vec::new()),
             wake,
+            wake_pending: AtomicBool::new(false),
         })
+    }
+
+    /// Rouses the script loop for a posted return, at most once while the last
+    /// wake is still on its way. A burst of posts — one sweep answering every
+    /// expired call, or a hundred workers answering at once — therefore puts
+    /// at most one uncounted command in the channel, and the reserved commands
+    /// behind it keep the slots `script.command-queue` publishes.
+    fn rouse(&self) {
+        if self.wake_pending.swap(true, Ordering::AcqRel) {
+            // A wake is already on its way, and this post's return rides it:
+            // the loop drains the whole return queue when it takes that wake.
+            return;
+        }
+        if (self.wake)() {
+            return;
+        }
+        // The channel refused the wake. With one wake allowed to wait and the
+        // reserved commands capped at `JOB_SLOTS` that cannot happen, and were
+        // it to, a flag left standing would mean no later post ever rouses the
+        // loop again: give it back so the next post retries. The loop runs the
+        // lane step at the top of every pass either way, so a refused wake
+        // costs latency and not an answer.
+        self.wake_pending.store(false, Ordering::Release);
+    }
+
+    /// Clears the pending wake. The script loop calls this when it takes the
+    /// wake, immediately before the pass that drains the return queue, so a
+    /// return posted while the flag stood is drained by that pass and the next
+    /// post is free to rouse the loop again.
+    pub fn clear_wake(&self) {
+        self.wake_pending.store(false, Ordering::Release);
     }
 
     /// The next syscall sequence number (`SyscallContext.NextSeq`).
@@ -674,11 +718,17 @@ impl LaneCore {
         });
     }
 
+    /// Puts a return on the queue the guarded apply drains
+    /// (`m_SyscallReturns` 180).
+    fn enqueue(&self, ret: LaneReturn) {
+        lane_lock(&self.returns).push_back(ret);
+    }
+
     /// Posts a return and rouses the script loop (`PostSyscallReturn`
     /// 1112-1116).
     fn post(&self, ret: LaneReturn) {
-        lane_lock(&self.returns).push_back(ret);
-        (self.wake)();
+        self.enqueue(ret);
+        self.rouse();
     }
 
     /// Takes the next posted return for the guarded apply, `None` when the
@@ -697,11 +747,17 @@ impl LaneCore {
         self.sweep_posts.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Posts a return the deadline sweep produced: onto the return queue,
-    /// counted for the `sweep returns` readout, and waking the loop
-    /// (`ProcessServiceDeadlines` 1212's `PostSyscallReturn`).
+    /// Posts a return the deadline sweep produced: onto the return queue and
+    /// counted for the `sweep returns` readout (`ProcessServiceDeadlines`
+    /// 1212's `PostSyscallReturn`). It raises no wake. The sweep runs inside
+    /// the script thread's own lane step, and that step's drain loop takes
+    /// every return the sweep posted in the same pass, so a wake here would
+    /// rouse a loop that is already past the point of asking: one more
+    /// uncounted occupant of the channel the callers' reserved commands share,
+    /// and one more reason for a region start to be refused on
+    /// `script.command-queue` with no bound reached.
     pub(crate) fn post_sweep(&self, ret: LaneReturn) {
-        self.post(ret);
+        self.enqueue(ret);
         self.note_sweep_post();
     }
 
@@ -1337,7 +1393,7 @@ mod tests {
     /// handles in, and the bound below goes red.
     #[test]
     fn record_worker_prunes_finished_handles() {
-        let core = LaneCore::new(Arc::new(|| {}));
+        let core = LaneCore::new(Arc::new(|| true));
         for _ in 0..3 {
             spawn_worker(&core, "ferroan-test", |_| {}).unwrap();
         }
@@ -1371,7 +1427,7 @@ mod tests {
     /// body's own text, as on the workers.
     #[test]
     fn a_panicking_body_in_never_mode_faults_instead_of_unwinding() {
-        let core = LaneCore::new(Arc::new(|| {}));
+        let core = LaneCore::new(Arc::new(|| true));
         let mut lane = Lane::new(
             Arc::clone(&core),
             LaneMode::Never,
@@ -1398,5 +1454,122 @@ mod tests {
             }
         };
         assert_eq!(fault.message, "the body is broken");
+    }
+
+    /// A return for the rouse tests. The value never reaches the guarded apply
+    /// here; only the queue, the counter and the wake are under test.
+    fn rouse_return() -> LaneReturn {
+        LaneReturn {
+            item: Uuid::from_u128(1),
+            seq: 1,
+            value: LaneAnswer::Void,
+            delay_ms: 0,
+            event: None,
+            fault: None,
+        }
+    }
+
+    /// A core whose wake counts the sends it is asked for and reports whether
+    /// the channel took it.
+    fn counting_core(rouses: &Arc<AtomicUsize>, taken: bool) -> Arc<LaneCore> {
+        let counter = Arc::clone(rouses);
+        LaneCore::new(Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            taken
+        }))
+    }
+
+    /// A burst of posted returns rouses the script loop once, not once per
+    /// return. The wake shares the command channel with the callers' reserved
+    /// commands and occupies no `script.command-queue` slot, so an uncounted
+    /// wake per post is the crowd that makes a region start be refused on
+    /// `script.command-queue` although the published bound was not reached: a
+    /// hundred workers answering at once would fill the channel ahead of every
+    /// caller. Clearing the flag when the loop takes the wake is what lets the
+    /// next post rouse again, and the loop's own lane step drains the returns
+    /// in the pass that follows, so a return posted while the flag stood needs
+    /// no wake of its own.
+    #[test]
+    fn a_burst_of_posts_rouses_the_loop_once_until_it_takes_the_wake() {
+        let rouses = Arc::new(AtomicUsize::new(0));
+        let core = counting_core(&rouses, true);
+        for _ in 0..200 {
+            core.post(rouse_return());
+        }
+        assert_eq!(
+            rouses.load(Ordering::SeqCst),
+            1,
+            "200 posted returns raised {} wakes",
+            rouses.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            lane_lock(&core.returns).len(),
+            200,
+            "coalescing the wake must not coalesce the returns"
+        );
+        assert!(core.wake_pending.load(Ordering::SeqCst));
+        // The loop takes the wake, then runs the pass that drains the queue.
+        core.clear_wake();
+        core.post(rouse_return());
+        assert_eq!(
+            rouses.load(Ordering::SeqCst),
+            2,
+            "the lane stopped rousing after the loop took the wake"
+        );
+    }
+
+    /// A wake the command channel refuses gives the pending flag back. The
+    /// channel carries `JOB_SLOTS` reserved commands plus the one wake slot,
+    /// so a refusal cannot happen while the coalescing holds; were it to, a
+    /// flag left standing would mean no later post ever rouses the loop again,
+    /// and the degraded behaviour has to be one wake per post rather than none.
+    #[test]
+    fn a_refused_wake_leaves_the_lane_rousing_again() {
+        let rouses = Arc::new(AtomicUsize::new(0));
+        let core = counting_core(&rouses, false);
+        for _ in 0..3 {
+            core.post(rouse_return());
+        }
+        assert_eq!(
+            rouses.load(Ordering::SeqCst),
+            3,
+            "a refused wake must not silence the lane"
+        );
+        assert!(
+            !core.wake_pending.load(Ordering::SeqCst),
+            "the pending wake stood after the channel refused it"
+        );
+    }
+
+    /// The deadline sweep posts without rousing. The sweep runs inside the
+    /// script thread's own lane step and that step's drain loop takes every
+    /// return it posted in the same pass, so a wake there rouses a loop that
+    /// is already past the point of asking: one more uncounted occupant of the
+    /// shared channel. This is the crowd the review's failure scenario is made
+    /// of — a sweep answering every expired call at once posts one return per
+    /// call, so 64 expiring deadlines would put 64 wakes ahead of the next
+    /// caller's command.
+    #[test]
+    fn the_deadline_sweep_posts_without_rouses() {
+        let rouses = Arc::new(AtomicUsize::new(0));
+        let core = counting_core(&rouses, true);
+        for _ in 0..70 {
+            core.post_sweep(rouse_return());
+        }
+        assert_eq!(
+            rouses.load(Ordering::SeqCst),
+            0,
+            "the sweep raised {} wakes on the script thread's own channel",
+            rouses.load(Ordering::SeqCst)
+        );
+        assert_eq!(lane_lock(&core.returns).len(), 70);
+        assert_eq!(
+            core.sweep_posts.load(Ordering::SeqCst),
+            70,
+            "the sweep's returns must still count for the readout"
+        );
+        // A worker's own answer still rouses, and still coalesces.
+        core.post(rouse_return());
+        assert_eq!(rouses.load(Ordering::SeqCst), 1);
     }
 }
