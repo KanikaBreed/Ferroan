@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, script stats and the C interface over Executor"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, script stats, the OSSL gate and the C interface over Executor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 md-5 = "0.10.6"
+tracing = "0.1"
 uuid = "1.27.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 
