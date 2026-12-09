@@ -747,12 +747,27 @@ int ll_listreplacelist(lua_State *L) {
     return 1;
 }
 
+// The first multiple of the stride at or after `from`, in int64. The
+// multiples of a stride are the multiples of its absolute value — what
+// the pin's remainder test answers — including the one stride the pin's
+// unchecked negation leaves negative, INT_MIN, whose only multiples in
+// the int range are 0 and INT_MIN itself. The formula stays in int64:
+// `-from` is at most 2^31 and the modulus is below it, so neither term
+// overflows.
+int64_t first_lsl_multiple(int64_t from, int64_t stride_abs) {
+    if (from >= 0) {
+        return from + (stride_abs - from % stride_abs) % stride_abs;
+    }
+    return from + ((-from) % stride_abs);
+}
+
 // The kill text this body raises is `kIndexOutOfRange`, in the kill
-// marker section above: `osOldList2ListStrided` reads `data[i]` for every
-// multiple of the stride in its passes, and a start or end that is still
-// negative after the length was added once puts a negative index in the
-// loop, where the pin's array read throws and the tick catch stops the
-// script (PhloxExecutionScheduler.cs 1441-1452).
+// marker section above: the pin reads `data[i]` at every multiple of the
+// stride in its passes, and a start that is still negative after the
+// length was added once makes the first multiple the pass reaches
+// negative, where the pin's array read throws and the tick catch stops
+// the script (PhloxExecutionScheduler.cs 1441-1452). This body raises
+// the same text at that multiple, before any scanning.
 int ll_osoldlist2liststrided(lua_State *L) {
     luaL_checkstack(L, 3, "old list stride");
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -766,9 +781,9 @@ int ll_osoldlist2liststrided(lua_State *L) {
     // setintvalue (lobject.h 252-253) and the pushes truncate with it
     // (llsl.h 112-113) — so the read cannot see a wider value. The
     // negation below is the pin's unchecked int negation with defined
-    // arithmetic: -INT_MIN stays INT_MIN, and the remainder test
-    // `i % stride == 0` then answers 0 only at i == 0, the same indexes
-    // the pin selects.
+    // arithmetic: -INT_MIN stays INT_MIN, and the walk below counts the
+    // multiples of the stride's absolute value, the same indexes the
+    // pin's `i % stride == 0` test selects.
     int stride = static_cast<int>(luaL_checkinteger(L, 4));
     // Phlox (11992-12025): the pre-2010 wrap. A negative index has the
     // length added once; a start or end past the length clamps to it; a
@@ -806,11 +821,25 @@ int ll_osoldlist2liststrided(lua_State *L) {
         pass1_to = len;
     }
     std::vector<int> picked;
-    for (int i = pass1_from; i < pass1_to; i++) {
-        if (i % stride == 0) {
-            // The pin reads `data[i]` here; a negative index throws the
-            // exception above and the script stops with its text.
-            if (i < 0 || i >= len) {
+    int64_t stride_abs = stride < 0 ? -(int64_t)stride : (int64_t)stride;
+    for (int pass = 0; pass < 2; pass++) {
+        int from;
+        int to;
+        if (pass == 0) {
+            from = pass1_from;
+            to = pass1_to;
+        } else {
+            if (!twopass) {
+                break;
+            }
+            from = pass2_from;
+            to = pass2_to;
+        }
+        int64_t first = first_lsl_multiple(from, stride_abs);
+        if (first < 0) {
+            if (first < to) {
+                // The pin's scan reads `data[first]` here, and a negative
+                // index throws; the script stops with the same text.
                 Script *script = Script::fromLuaState(L);
                 if (script != nullptr) {
                     script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
@@ -818,22 +847,25 @@ int ll_osoldlist2liststrided(lua_State *L) {
                 luaL_error(L, "%s", kIndexOutOfRange);
                 return 0;
             }
-            picked.push_back(i);
+            // No multiple of the stride lies inside the pass: the pin's
+            // scan reads nothing here and the pass selects nothing.
+            continue;
         }
-    }
-    if (twopass) {
-        for (int i = pass2_from; i < pass2_to; i++) {
-            if (i % stride == 0) {
-                if (i < 0 || i >= len) {
-                    Script *script = Script::fromLuaState(L);
-                    if (script != nullptr) {
-                        script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
-                    }
-                    luaL_error(L, "%s", kIndexOutOfRange);
-                    return 0;
+        // The walk steps over the pass's own multiples, so it costs what
+        // the pass selects, not the distance from the start. A pass ends
+        // at or below the length after the clamps, so the bounds test is
+        // unreachable today; it stays as the same message the pin's read
+        // would carry if a clamp were ever dropped.
+        for (int64_t i = first; i < to; i += stride_abs) {
+            if (i >= len) {
+                Script *script = Script::fromLuaState(L);
+                if (script != nullptr) {
+                    script->setFault(Luau::Executor::FaultKind::Unknown, kIndexOutOfRange);
                 }
-                picked.push_back(i);
+                luaL_error(L, "%s", kIndexOutOfRange);
+                return 0;
             }
+            picked.push_back(static_cast<int>(i));
         }
     }
     lua_createtable(L, static_cast<int>(picked.size()), 0);
