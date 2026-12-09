@@ -14435,4 +14435,114 @@ mod tests {
         assert!(scene.appearance.is_empty(), "the timing entry went with it");
         assert!(!scene.viewers.contains_key(&root));
     }
+
+    /// A child agent queues no save and broadcasts nothing: `set_appearance`
+    /// arms the send deadline for every changed look but the save deadline only
+    /// for a root (`QueueAppearanceSave`'s `m_isChildAgent` guard), and
+    /// `broadcast_appearance` returns for a child before its deadline fires
+    /// (`SendAppearanceToAllOtherAgents` offers a child to nobody). The watcher
+    /// sits where a root's watcher sits in the broadcast test, so removing
+    /// either guard fails this test rather than passing vacuously.
+    #[test]
+    fn a_child_queues_no_save_and_broadcasts_nothing() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let child = Uuid::from_u128(75);
+        let watcher = Uuid::from_u128(76);
+        // The child: a login pose and the `ScenePresence` constructor's child
+        // state, made explicit.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Pose {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        scene
+            .presences
+            .get_mut(&child)
+            .unwrap()
+            .body
+            .set_child(true);
+        let (_child_feed, _child_open) = open_viewer(&mut scene, child, true);
+        let (watcher_feed, _watcher_open) = open_viewer(&mut scene, watcher, true);
+        scene.viewers.get_mut(&child).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Child".to_owned(),
+            last_name: "Agent".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+        // A changed look: the parameters differ, so `changed` holds and only
+        // the child guards can stop the save and the broadcast.
+        let t0 = Instant::now();
+        scene.set_appearance(
+            child,
+            SetAppearanceInput {
+                size: [0.45, 0.6, 1.95],
+                visual_params: vec![9, 8, 7],
+                texture_entry: Vec::new(),
+            },
+            t0,
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&child)
+                .is_some_and(|timing| timing.send.is_some()),
+            "the send deadline is armed for the child"
+        );
+        assert!(
+            scene
+                .appearance
+                .get(&child)
+                .is_some_and(|timing| timing.save.is_none()),
+            "the child arms no save deadline"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&watcher_feed, child).is_empty(),
+            "a child broadcasts nothing"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(save_rx.try_recv().is_err(), "a child queues no save");
+    }
+
+    /// A closed queue drops the job silently: the region with no avatar service
+    /// URI takes the save receiver at startup, so `queue_save` meets the
+    /// `Closed` arm and reports nothing — as `region.take-jobs` does, and as
+    /// the `region.appearance-saves` LIMITS row names. A regression to the
+    /// full-queue refusal would report refusals for writes nothing performs.
+    #[test]
+    fn a_closed_queue_drops_the_job_silently() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (save_tx, save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        drop(save_rx);
+        let root = Uuid::from_u128(77);
+        let watcher = Uuid::from_u128(78);
+        seated_root(&mut scene, root, watcher);
+        assert!(
+            scene.save_tx.as_ref().is_some_and(|tx| tx.is_closed()),
+            "the channel is closed with the worker gone"
+        );
+        let before = crate::parcels::limit_hits("region.appearance-saves", "refuse");
+        scene.queue_save(root);
+        assert_eq!(
+            crate::parcels::limit_hits("region.appearance-saves", "refuse"),
+            before,
+            "a closed queue reports nothing"
+        );
+    }
 }
