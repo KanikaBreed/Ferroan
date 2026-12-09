@@ -8,7 +8,9 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate
-//    1628-1635, CreateHeightFieldShape, SetTerrain, ReleaseShape 1997-2014,
+//    1628-1635, the listening switch and the contact report 1637-1679, the
+//    contact record's create-time carry and removal 2157 and 2241,
+//    CreateHeightFieldShape, SetTerrain, ReleaseShape 1997-2014,
 //    SetWaterHeight 4604-4609, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
@@ -102,20 +104,22 @@ use oxijolt_sys::{
     JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
-    JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
+    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
+    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
     JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
     JPH_ContactSettings, JPH_CylinderShapeSettings_Create, JPH_CylinderShapeSettings_CreateShape,
-    JPH_HeightFieldShapeSettings_Create, JPH_HeightFieldShapeSettings_CreateShape, JPH_Init,
-    JPH_JobSystem, JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MassProperties,
-    JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete,
-    JPH_MotionType_Dynamic, JPH_MotionType_Kinematic, JPH_MotionType_Static,
-    JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3,
-    JPH_ObjectLayer, JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy,
-    JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_EstimateCollisionResponse, JPH_HeightFieldShapeSettings_Create,
+    JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
+    JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
+    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
+    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
+    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
+    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
+    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
@@ -879,11 +883,15 @@ pub struct SceneBodyState {
     pub rotation: [f32; 4],
 }
 
-/// Frozen contact-law numbers the step listener reads.
+/// Frozen contact-law numbers the step listener reads, plus the scene's
+/// contact-report state.
 ///
 /// Each field is stored before the listener is published, except the step
 /// length, which the physics thread stores before `Update2` and the job
-/// threads load during that update.
+/// threads load during that update. The wants table and the report ring are
+/// the Q392 additions: the physics thread writes the wants table outside
+/// `Update2` and the job workers read it inside the callbacks; the workers
+/// push reports and the physics thread drains them between updates.
 struct ContactLaw {
     bodies_no_lock: AtomicPtr<JPH_BodyInterface>,
     gravity_z: AtomicU32,
@@ -893,6 +901,50 @@ struct ContactLaw {
     /// Welded linkset bodies by Jolt body id. Bounded by the scene's body
     /// cap: one entry per held compound body.
     parts: RwLock<std::collections::BTreeMap<JPH_BodyID, CompoundParts>>,
+    /// `JoltBodyRecord.WantsContactEvents` by Jolt body id (`PushContact`'s
+    /// Persist gate and estimator switch, `JoltPhysicsBackend.cs` 1633–1639,
+    /// Pin9). Bounded by the scene's body cap: one entry per held body,
+    /// carried at create (`AddBody`'s record, 2157) and cleared at every
+    /// destroy that retires the id (`RemoveBody`, 2241).
+    wants: RwLock<std::collections::BTreeMap<u32, bool>>,
+    /// The report ring the added and persisted callbacks push. At most
+    /// [`CONTACT_RING_CAP`] reports between drains; the rest are counted.
+    ring: Mutex<ReportRing>,
+}
+
+/// The scene's report ring: the held reports and the drops at the cap.
+struct ReportRing {
+    reports: Vec<StoredReport>,
+    dropped: u64,
+}
+
+impl ReportRing {
+    fn new() -> Self {
+        Self {
+            reports: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    /// `JoltContactListener.Push` (`JoltPhysicsBackend.cs` 5351, Pin9): a
+    /// report past the cap is counted and not held.
+    fn push(&mut self, report: StoredReport) {
+        if self.reports.len() >= CONTACT_RING_CAP {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
+        self.reports.push(report);
+    }
+
+    /// Take the ring's reports and drop count. The caller owns the buffer it
+    /// gets back; the ring starts empty again and regrows as the next
+    /// update's reports arrive, bounded by the cap.
+    fn drain(&mut self) -> (Vec<StoredReport>, u64) {
+        let reports = std::mem::take(&mut self.reports);
+        let dropped = self.dropped;
+        self.dropped = 0;
+        (reports, dropped)
+    }
 }
 
 impl ContactLaw {
@@ -904,7 +956,64 @@ impl ContactLaw {
             position_share: AtomicU32::new(share.to_bits()),
             step_seconds: AtomicU32::new(0),
             parts: RwLock::new(std::collections::BTreeMap::new()),
+            wants: RwLock::new(std::collections::BTreeMap::new()),
+            ring: Mutex::new(ReportRing::new()),
         }
+    }
+
+    /// `SetBodyWantsContactEvents` (`JoltPhysicsBackend.cs` 2963, Pin9) and
+    /// the create-time `desc.WantsContactEvents` the record copies at
+    /// `AddBody` (2157): the body's flag in the record `PushContact` reads.
+    /// The physics thread writes; a callback reads. The entry lives with the
+    /// body: every create path carries it and every destroy that retires a
+    /// body id clears it, as `RemoveBody` removes the record (2241). C#
+    /// fills the value from the prim's collision-subscription count
+    /// (`JoltPrim.cs` 576, 880 and 2289–2294); that mechanism is a later
+    /// row, so the production create paths carry `false`, as an
+    /// unsubscribed prim's record carries false in C#.
+    fn set_wants(&self, body: u32, wants: bool) {
+        self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(body, wants);
+    }
+
+    /// Whether one body wants contact events. An absent body does not.
+    fn wants(&self, body: u32) -> bool {
+        self.wants
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&body)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// `RemoveBody` removes the body's record (`JoltPhysicsBackend.cs` 2241,
+    /// Pin9): the entry dies with the body, so an id Jolt recycles never
+    /// inherits a stale flag. The physics thread calls this at every destroy
+    /// that retires an id; a callback reads.
+    fn clear_wants(&self, body: u32) {
+        self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&body);
+    }
+
+    /// Push one report from a callback. The ring mutex is the only shared
+    /// state the callbacks take; the physics thread drains between updates.
+    fn push_report(&self, report: StoredReport) {
+        self.ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(report);
+    }
+
+    /// Take the reports and the drop count of one drain.
+    fn drain_reports(&self) -> (Vec<StoredReport>, u64) {
+        self.ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
     }
 
     /// Record a welded linkset body's children. The physics thread writes
@@ -1034,6 +1143,69 @@ const CONTACT_CAP: usize = 2048;
 const PHASE_BEGIN: u8 = 0;
 const PHASE_PERSIST: u8 = 1;
 const PHASE_END: u8 = 2;
+
+/// The phase of a backend contact report the region scene collects.
+///
+/// `Begin` is what `OnContactAdded` reported and `Persist` what
+/// `OnContactPersisted` reported (`JoltPhysicsBackend.cs` 1043–1044, Pin9).
+/// The `End` phase is not collected by this row; it belongs to the collision
+/// dispatch rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneContactPhase {
+    /// Newly added. Never gated.
+    Begin,
+    /// Still touching. Gated on a body that wants events.
+    Persist,
+}
+
+/// One backend contact report the region scene built during the update that
+/// just returned.
+///
+/// `a` and `b` are the scene's body handles for the pair the callback received
+/// as `body1` and `body2`; a body the scene no longer holds reads 0, which is
+/// `BodyId.Invalid`. `point` is the point on body `a` at manifold index 0,
+/// `normal` is the manifold's world-space normal (from `a` toward `b`),
+/// `relative_speed` is how fast the pair parts along that normal where they
+/// touch, from the point velocities the callback sees before the step's solve,
+/// and `impulse` is the sum of the estimator's per-point normal impulses,
+/// clamped at zero — or zero when neither body wants contact events, because
+/// then the estimator is skipped (`PushContact`, `JoltPhysicsBackend.cs`
+/// 1641–1679, Pin9).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneContactReport {
+    /// The scene handle of `body1`, or 0.
+    pub a: u32,
+    /// The scene handle of `body2`, or 0.
+    pub b: u32,
+    /// Which callback reported the pair.
+    pub phase: SceneContactPhase,
+    /// `GetWorldSpaceContactPointOn1(0)`, or zero on an empty manifold.
+    pub point: [f32; 3],
+    /// `WorldSpaceNormal`.
+    pub normal: [f32; 3],
+    /// `Dot(v2(point2) - v1(point), normal)`, or zero on an empty manifold.
+    pub relative_speed: f32,
+    /// The summed per-point normal impulses, at least zero.
+    pub impulse: f32,
+}
+
+/// The backend contact ring: `MaxContactConstraints * 2` reports
+/// (`JoltPhysicsBackend.cs` 1060, Pin9: the listener is created with
+/// `_settings.MaxContactConstraints * 2`). A report past the cap is dropped
+/// and counted, as the ring's `Push` does.
+const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
+
+/// One report held in the scene's ring. The bodies are Jolt ids; the drain
+/// resolves the scene handles.
+struct StoredReport {
+    a: u32,
+    b: u32,
+    phase: u8,
+    point: [f32; 3],
+    normal: [f32; 3],
+    relative_speed: f32,
+    impulse: f32,
+}
 
 struct StoredContact {
     a: u32,
@@ -1387,6 +1559,7 @@ impl RegionScene {
                 }
             }
         }
+        self.carry_wants(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -1683,6 +1856,7 @@ impl RegionScene {
                 }
             }
             self.release_handle(held.id);
+            self.retire_wants(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
             children.push(WeldedChild {
@@ -1748,6 +1922,7 @@ impl RegionScene {
             if let Some(law) = self.sink.law() {
                 law.clear_parts(old_id);
             }
+            self.retire_wants(old_id);
             let added = match compound {
                 Some(compound) => {
                     // `desc.Mass = 0` for a compound, so `ComputeMass` takes
@@ -1828,6 +2003,7 @@ impl RegionScene {
             return;
         };
         self.register_handle(id);
+        self.carry_wants(id);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
         {
@@ -2045,6 +2221,7 @@ impl RegionScene {
             }
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
             prim.local,
@@ -2134,6 +2311,7 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
+        self.retire_wants(held.id);
         for child in &held.children {
             self.linked_to.remove(&child.local);
         }
@@ -2283,6 +2461,7 @@ impl RegionScene {
             result?
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -2351,6 +2530,156 @@ impl RegionScene {
             oxijolt_sys::JPH_BodyInterface_AddForce(self.bodies, id, &mut applied);
         }
         Ok(())
+    }
+
+    /// A box the `scene-contacts` recording builds: `CreateBody` with the
+    /// posed descriptor the contact scenario gives (`JoltPhysicsBackend.cs`
+    /// 2058–2160, Pin9), plus the create-time `desc.WantsContactEvents`.
+    ///
+    /// `rotation` is XYZW and reaches the body as the given bits once its
+    /// length is within the D156 tolerance, as [`unit_body_rotation`] keeps.
+    /// `linear` and `angular` are the creation velocities, which do not wake
+    /// the body. `wants` is the record's flag `PushContact` gates on, carried
+    /// at create the way the recording's descriptor carries it
+    /// (`JoltPhysicsBackend.cs` 2157, Pin9); the platform box is created
+    /// with false, as a non-physical prim is.
+    ///
+    /// Returns the held index the other `more` methods take.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_scenario_box(
+        &mut self,
+        half: [f32; 3],
+        position: [f32; 3],
+        rotation: [f32; 4],
+        dynamic: bool,
+        gravity_factor: f32,
+        linear: [f32; 3],
+        angular: [f32; 3],
+        wants: bool,
+    ) -> Result<usize, NativeError> {
+        self.admit_body()?;
+        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || !gravity_factor.is_finite()
+            || !linear.iter().chain(angular.iter()).all(|v| v.is_finite())
+        {
+            return Err(NativeError::Bounds);
+        }
+        let rotation = native_rotation(rotation).ok_or(NativeError::Bounds)?;
+        let half_v = JPH_Vec3 {
+            x: half[0],
+            y: half[1],
+            z: half[2],
+        };
+        let position_v = JPH_Vec3 {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+        let convex = convex_radius(half);
+        let _guard = system_lock();
+        // SAFETY: half extents are the caller's finite box, and the convex
+        // radius is the clamped `CreateBoxShape` value. At most the configured
+        // `MaxBodies` less the terrain slot are stored, the same table size
+        // the system was created with. The physics thread holds the lock.
+        // `Drop` removes the body and destroys the shape.
+        let id = unsafe {
+            let shape = JPH_BoxShape_Create(&half_v, convex);
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            let shape = shape.cast();
+            let result = if dynamic {
+                let volume = JPH_Shape_GetVolume(shape);
+                let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
+                add_dynamic_posed(
+                    self.bodies,
+                    shape,
+                    &PosedStatic {
+                        position: position_v,
+                        rotation,
+                        friction: BOX_FRICTION,
+                        restitution: BOX_RESTITUTION,
+                        layer: LAYER_DYNAMIC,
+                        user_data: 0,
+                        sensor: false,
+                        kinematic: false,
+                    },
+                    mass,
+                    gravity_factor,
+                    [linear, angular],
+                )
+            } else {
+                add_static_body(
+                    self.bodies,
+                    shape,
+                    position_v,
+                    BOX_FRICTION,
+                    BOX_RESTITUTION,
+                    LAYER_STATIC,
+                )
+            };
+            self.more_shapes.push(shape);
+            result?
+        };
+        if let Some(law) = self.sink.law() {
+            law.set_wants(id, wants);
+        }
+        self.register_handle(id);
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic,
+            activated: false,
+            #[cfg(test)]
+            mass: 0.0,
+        });
+        Ok(self.more_bodies.len() - 1)
+    }
+
+    /// The reports the updates since the last drain pushed, in push order,
+    /// with the scene's handles resolved. A body the scene no longer holds
+    /// reads handle 0, as `BodyId.Invalid` does. A drain past the ring cap
+    /// counts `physics.contacts`.
+    pub(crate) fn drain_contacts(&self) -> Vec<SceneContactReport> {
+        // The region scene's sink is always the law; a foreign sink reports
+        // no drain.
+        let Some(law) = self.sink.law() else {
+            return Vec::new();
+        };
+        let (reports, dropped) = law.drain_reports();
+        if dropped > 0 {
+            let observed = (CONTACT_RING_CAP as u64).saturating_add(dropped);
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_CONTACTS,
+                ferroan_diag::Kind::Hard,
+                CONTACT_RING_CAP as u64,
+                observed,
+                "physics.contacts",
+            );
+        }
+        reports
+            .into_iter()
+            .map(|report| SceneContactReport {
+                a: self.handle_of(report.a),
+                b: self.handle_of(report.b),
+                phase: if report.phase == PHASE_PERSIST {
+                    SceneContactPhase::Persist
+                } else {
+                    SceneContactPhase::Begin
+                },
+                point: report.point,
+                normal: report.normal,
+                relative_speed: report.relative_speed,
+                impulse: report.impulse,
+            })
+            .collect()
+    }
+
+    /// The scene handle of one Jolt body id, or 0 when the scene no longer
+    /// holds the body.
+    fn handle_of(&self, id: u32) -> u32 {
+        self.handles.get(&id).copied().unwrap_or(0)
     }
 
     fn activate_more(&mut self) {
@@ -2440,6 +2769,30 @@ impl RegionScene {
     fn release_handle(&mut self, id: u32) {
         if let Some(handle) = self.handles.remove(&id) {
             self.slots.remove(handle);
+        }
+    }
+
+    /// The create-time carry of the body's contact record: C#'s `AddBody`
+    /// writes the descriptor's `WantsContactEvents` into the record
+    /// (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), and `SetTerrain` creates
+    /// the terrain's record the same way with false (4591). The value comes
+    /// from the module's collision-subscription count (`JoltPrim.cs` 576),
+    /// a later row; every create here carries false, as an unsubscribed
+    /// prim's record carries false in C#.
+    fn carry_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.set_wants(body, false);
+        }
+    }
+
+    /// The destroy-time clear of the body's contact record: `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2241, Pin9), and so does every
+    /// destroy here that retires a body id — `remove_prim`, the weld sync
+    /// and the compound rebuild — so a recycled id never inherits a stale
+    /// flag.
+    fn retire_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.clear_wants(body);
         }
     }
 
@@ -4017,7 +4370,12 @@ unsafe fn on_contact(
             }
             // SAFETY: the tag says this listener belongs to a `RegionScene`.
             // The bodies, manifold and settings are joltc's for this call.
-            unsafe { combine_materials(law, body1, body2, manifold, settings) }
+            unsafe { combine_materials(law, body1, body2, manifold, settings) };
+            // SAFETY: as above. `HandleContactAdded` and `HandleContactPersisted`
+            // combine the materials first and then build the report from the
+            // combined settings (`JoltPhysicsBackend.cs` 1425–1439, Pin9), so
+            // the report reads what `combine_materials` just wrote.
+            unsafe { push_scene_report(law, body1, body2, manifold, settings, phase) }
         }
         ContactSink::Log(log) => {
             // SAFETY:
@@ -4228,6 +4586,165 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
         return 0.0;
     }
     JPH_MotionProperties_GetLinearDamping(motion)
+}
+
+/// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
+/// 1607–1683, Pin9): the Persist gate, the point on body 1 at manifold index
+/// 0, the manifold normal, the relative speed and the impulse estimate, then
+/// the ring.
+///
+/// The sensor-sweep note and the `BodyHadContact` stamps (1614–1626) are
+/// backend scene state this row does not port, and the struck-part children
+/// (1678–1682) belong to the linkset rows. The gate and the estimator switch
+/// read the same wants flags `SetBodyWantsContactEvents` and the create-time
+/// descriptor write.
+///
+/// # Safety
+/// The arguments are joltc's for one added or persisted call, all non-null
+/// and live, on a listener whose sink is `ContactSink::Law(law)`. `settings`
+/// carries the materials `combine_materials` just combined.
+unsafe fn push_scene_report(
+    law: &ContactLaw,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *const JPH_ContactSettings,
+    phase: u8,
+) {
+    // SAFETY:
+    // Ownership: the law is the scene's boxed sink; the bodies, manifold and
+    // settings are the ones Jolt passed, and are not taken.
+    // Lifetime: the callback runs only inside `Update2` on that scene, which
+    // destroys the listener before the box.
+    // Threading: the wants table is the `RwLock` the physics thread writes
+    // outside `Update2`, and the ring the `Mutex` the workers push and the
+    // physics thread drains between updates. A job worker may be the caller.
+    // Bounds: a point is read only when the manifold says its count is at
+    // least 1, and the index is 0.
+    let id1 = JPH_Body_GetID(body1);
+    let id2 = JPH_Body_GetID(body2);
+    let listening = law.wants(id1) || law.wants(id2);
+    // The Persist gate (1633–1635): a continuing pair neither side wants is
+    // not forwarded. Begin is never gated.
+    if phase == PHASE_PERSIST && !listening {
+        return;
+    }
+    let points = JPH_ContactManifold_GetPointCount(manifold);
+    let mut point = zero_vec();
+    let mut point2 = zero_vec();
+    if points > 0 {
+        JPH_ContactManifold_GetWorldSpaceContactPointOn1(manifold, 0, &mut point);
+        JPH_ContactManifold_GetWorldSpaceContactPointOn2(manifold, 0, &mut point2);
+    }
+    let mut normal = zero_vec();
+    JPH_ContactManifold_GetWorldSpaceNormal(manifold, &mut normal);
+    // How fast they part along the normal where they touch, from the
+    // velocities the callback sees: before this step's solve, so an impact
+    // reports the speed it struck at (1647–1651).
+    let mut relative_speed = 0.0;
+    if points > 0 {
+        let mut v1 = zero_vec();
+        let mut v2 = zero_vec();
+        JPH_Body_GetPointVelocity(body1.cast_mut(), &point, &mut v1);
+        JPH_Body_GetPointVelocity(body2.cast_mut(), &point2, &mut v2);
+        relative_speed = dot(
+            JPH_Vec3 {
+                x: v2.x - v1.x,
+                y: v2.y - v1.y,
+                z: v2.z - v1.z,
+            },
+            normal,
+        );
+    }
+    // The impulse estimate (1653–1673): Jolt's own in-callback estimator,
+    // skipped when neither side listens, because nobody reads it.
+    let impulse = if listening {
+        estimate_impulse(body1, body2, manifold, settings)
+    } else {
+        0.0
+    };
+    law.push_report(StoredReport {
+        a: id1,
+        b: id2,
+        phase,
+        point: [point.x, point.y, point.z],
+        normal: [normal.x, normal.y, normal.z],
+        relative_speed,
+        impulse,
+    });
+}
+
+/// `JoltPhysicsSharp.Jolt.EstimateCollisionResponse` plus the sum and the
+/// free (`JoltPhysicsBackend.cs` 1660–1673, Pin9): the per-point NORMAL
+/// impulses of the two bodies and the manifold, with the combined materials
+/// the listener wrote and the solver's velocity iterations, summed from zero
+/// in order. The clamp at zero is the `MathF.Max(0f, impulse)` the report
+/// constructor applies; a non-finite estimate cannot occur, because the
+/// bodies and the manifold come from the solver's finite state.
+///
+/// # Safety
+/// `body1`, `body2`, `manifold` and `settings` are joltc's for one callback,
+/// live and non-null. `settings` carries the combined friction and
+/// restitution.
+unsafe fn estimate_impulse(
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *const JPH_ContactSettings,
+) -> f32 {
+    // SAFETY:
+    // Ownership: joltc mallocs `result.contactImpulses` inside the call and
+    // this function gives that one allocation back with joltc's own free
+    // before returning; nothing else takes ownership.
+    // Lifetime: `result` is a stack local that lives past both calls.
+    // Threading: the estimator reads only the bodies and the manifold Jolt
+    // handed the callback, and allocates with the C runtime's heap; a job
+    // worker may be the caller, as the comment at 1653–1658 records for the
+    // same call from C#.
+    // Bounds: the slice is the `contactImpulseCount` floats joltc malloc'd
+    // for this result. A null pointer with a count reads as no impulses.
+    let mut result = JPH_CollisionEstimationResult {
+        linearVelocity1: zero_vec(),
+        angularVelocity1: zero_vec(),
+        linearVelocity2: zero_vec(),
+        angularVelocity2: zero_vec(),
+        frictionPoint: zero_vec(),
+        tangent1: zero_vec(),
+        tangent2: zero_vec(),
+        frictionImpulse1: 0.0,
+        frictionImpulse2: 0.0,
+        angularFrictionImpulse: 0.0,
+        contactImpulseCount: 0,
+        contactImpulses: std::ptr::null_mut(),
+    };
+    JPH_EstimateCollisionResponse(
+        body1,
+        body2,
+        manifold,
+        (*settings).combinedFriction,
+        (*settings).combinedRestitution,
+        MIN_VELOCITY_FOR_RESTITUTION,
+        VELOCITY_STEPS.max(1),
+        &mut result,
+    );
+    let mut impulse = 0.0;
+    if result.contactImpulseCount > 0 && !result.contactImpulses.is_null() {
+        // SAFETY: as above; the slice is the array joltc malloc'd for this
+        // result, and the loop only reads it.
+        let impulses = unsafe {
+            std::slice::from_raw_parts(
+                result.contactImpulses as *const f32,
+                result.contactImpulseCount as usize,
+            )
+        };
+        for &value in impulses {
+            impulse += value;
+        }
+    }
+    // SAFETY: frees the malloc'd array with joltc's own free when the count
+    // is not zero, as the binding's `CollisionEstimationResult.Free` does.
+    unsafe { JPH_CollisionEstimationResult_FreeMembers(&mut result) };
+    impulse.max(0.0)
 }
 
 /// The region's physics system for the create-time body step.
@@ -7043,6 +7560,672 @@ mod tests {
         );
     }
 
+    /// One report the `scene-contacts` recording holds.
+    #[derive(Debug)]
+    struct RecordedReport {
+        persist: bool,
+        a: u32,
+        b: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+        speed: u32,
+        impulse: u32,
+    }
+
+    /// The block of one `case`, cut at the next case so its keys stay its own.
+    fn case_block<'a>(recording: &'a str, case: &str) -> &'a str {
+        let rest = recording
+            .split(&format!("case {case}\n"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no case {case}"));
+        match rest.find("\ncase ") {
+            Some(at) => &rest[..at],
+            None => rest,
+        }
+    }
+
+    fn parse_report(case: &str, line: &str) -> RecordedReport {
+        let mut phase: Option<&str> = None;
+        let mut a: Option<u32> = None;
+        let mut b: Option<u32> = None;
+        let mut point = [None; 3];
+        let mut normal = [None; 3];
+        let mut speed: Option<u32> = None;
+        let mut impulse: Option<u32> = None;
+        for token in line.split_whitespace() {
+            let (name, value) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{case}: {token}"));
+            let bits =
+                || u32::from_str_radix(value, 16).unwrap_or_else(|_| panic!("{case}: {token}"));
+            match name {
+                "i" => {
+                    value
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("{case}: {token}"));
+                }
+                "phase" => phase = Some(value),
+                "a" => a = Some(bits()),
+                "b" => b = Some(bits()),
+                "px" => point[0] = Some(bits()),
+                "py" => point[1] = Some(bits()),
+                "pz" => point[2] = Some(bits()),
+                "nx" => normal[0] = Some(bits()),
+                "ny" => normal[1] = Some(bits()),
+                "nz" => normal[2] = Some(bits()),
+                "speed" => speed = Some(bits()),
+                "impulse" => impulse = Some(bits()),
+                other => panic!("{case}: unknown report field {other}"),
+            }
+        }
+        let phase = phase.unwrap_or_else(|| panic!("{case}: no phase"));
+        assert!(
+            phase == "begin" || phase == "persist",
+            "{case}: unknown phase {phase}"
+        );
+        RecordedReport {
+            persist: phase == "persist",
+            a: a.unwrap_or_else(|| panic!("{case}: no a")),
+            b: b.unwrap_or_else(|| panic!("{case}: no b")),
+            point: std::array::from_fn(|axis| {
+                point[axis].unwrap_or_else(|| panic!("{case}: no point"))
+            }),
+            normal: std::array::from_fn(|axis| {
+                normal[axis].unwrap_or_else(|| panic!("{case}: no normal"))
+            }),
+            speed: speed.unwrap_or_else(|| panic!("{case}: no speed")),
+            impulse: impulse.unwrap_or_else(|| panic!("{case}: no impulse")),
+        }
+    }
+
+    /// The recorded beats of one case: each beat's `(index, reports)`, in
+    /// beat order, with the header's own count checked against the report
+    /// lines that follow it.
+    fn parse_contact_beats(
+        block: &str,
+        case: &str,
+        beats: usize,
+    ) -> Vec<(usize, Vec<RecordedReport>)> {
+        let mut out: Vec<(usize, Vec<RecordedReport>)> = Vec::new();
+        let mut index: Option<usize> = None;
+        let mut count: Option<usize> = None;
+        let mut reports: Vec<RecordedReport> = Vec::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("beat ") {
+                if let (Some(index), Some(count)) = (index, count) {
+                    assert_eq!(
+                        reports.len(),
+                        count,
+                        "{case} beat {index}: recorded {count} reports, held {}",
+                        reports.len()
+                    );
+                    out.push((index, std::mem::take(&mut reports)));
+                }
+                let mut parts = rest.split_whitespace();
+                let next: usize = parts
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: beat index"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: beat index"));
+                assert_eq!(parts.next(), Some("n"), "{case}: beat header");
+                count = Some(
+                    parts
+                        .next()
+                        .unwrap_or_else(|| panic!("{case}: beat count"))
+                        .parse()
+                        .unwrap_or_else(|_| panic!("{case}: beat count")),
+                );
+                let expected = index.map_or(0, |previous| previous + 1);
+                assert_eq!(next, expected, "{case}: beat order");
+                index = Some(next);
+            } else if let Some(rest) = line.strip_prefix("report ") {
+                assert!(index.is_some(), "{case}: report before its beat");
+                reports.push(parse_report(case, rest));
+            }
+        }
+        if let (Some(index), Some(count)) = (index, count) {
+            assert_eq!(
+                reports.len(),
+                count,
+                "{case} beat {index}: recorded {count} reports, held {}",
+                reports.len()
+            );
+            out.push((index, reports));
+        }
+        assert_eq!(out.len(), beats, "{case}: beat count");
+        out
+    }
+
+    /// The backend contact reports `scene-contacts.txt` records (Q392): a
+    /// watched drop, a quiet drop and a tilted spin onto one static platform,
+    /// recorded on the pinned backend itself. The Rust scene builds the same
+    /// bodies, wakes the box as the pending-activation drain does, and steps
+    /// the same heartbeats. On linux-x64 every report field compares bit for
+    /// bit (D150); elsewhere the run still proves the path: the reports that
+    /// arrive are finite, and the first one is a Begin on the recorded pair,
+    /// closing along the normal.
+    #[test]
+    fn scene_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        assert_eq!(fixture_word(recording, "channel"), "backend");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+        let collision_steps: i32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("collision steps");
+        // The slice count the recording's backend stepped with: the oracle
+        // drives the backend directly, one step per heartbeat, with the
+        // config's own count (`ContactsOracle.cs` sets `CollisionSteps = 6`,
+        // the shipped config's) — the scenario a `PhysicsStepRate = 0` region
+        // runs, whose worker passes `collision_steps_at` the rate-0 branch's
+        // configured count (`Engine::from_load`, thread.rs). The default
+        // region's rate-45 worker computes a different count and the
+        // recording does not reproduce it, so the tie is through the
+        // production computation at rate 0: a change to the config's count
+        // or to that branch fails here before any bit compares.
+        let loaded = crate::jolt_config::load(
+            &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                .expect("the startup config parses"),
+            heartbeat,
+        );
+        assert_eq!(
+            collision_steps,
+            collision_steps_at(
+                0.0,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps
+            ),
+            "the fixture's slice count is not the rate-0 region's worker count"
+        );
+        // The solver inputs the recording names are the scene's own constants,
+        // so a change on either side fails here before any bit compares.
+        assert_eq!(
+            fixture_word(recording, "gravity_z"),
+            format!("{:08X}", GRAVITY_Z.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "velocity_iterations"),
+            VELOCITY_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "position_iterations"),
+            POSITION_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "speculative_contact"),
+            format!("{:08X}", SPECULATIVE_CONTACT_M.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "sleep_velocity"),
+            format!("{:08X}", SLEEP_VELOCITY.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "min_velocity_for_restitution"),
+            format!("{:08X}", MIN_VELOCITY_FOR_RESTITUTION.to_bits())
+        );
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        let platform_half = from_bits(fixture_bits(recording, "platform_half"));
+        let platform_pos = from_bits(fixture_bits(recording, "platform_pos"));
+        for case in ["drop", "quiet", "tilted"] {
+            let block = case_block(recording, case);
+            let wants = fixture_word(block, "wants") == "1";
+            let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+            let box_half = from_bits(fixture_bits(block, "box_half"));
+            let box_pos = from_bits(fixture_bits(block, "box_pos"));
+            let rotation_words = block
+                .lines()
+                .find_map(|line| line.strip_prefix("box_rot "))
+                .unwrap_or_else(|| panic!("{case}: no box_rot"))
+                .split_whitespace()
+                .map(|word| {
+                    u32::from_str_radix(word, 16)
+                        .unwrap_or_else(|_| panic!("{case}: box_rot {word}"))
+                });
+            let rotation: Vec<u32> = rotation_words.collect();
+            assert_eq!(rotation.len(), 4, "{case}: box_rot words");
+            let box_rotation = [
+                f32::from_bits(rotation[0]),
+                f32::from_bits(rotation[1]),
+                f32::from_bits(rotation[2]),
+                f32::from_bits(rotation[3]),
+            ];
+            let box_linear = from_bits(fixture_bits(block, "box_lin"));
+            let box_angular = from_bits(fixture_bits(block, "box_ang"));
+            // The parser's own asserts (beat order, beat count, report
+            // counts against the headers) run on every host; only linux-x64
+            // binds the reports for the bit compare, so the binding is
+            // gated with the loop that reads it and the other hosts run the
+            // call unbound instead of carrying an unused variable.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let recorded = parse_contact_beats(block, case, beats);
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let _ = parse_contact_beats(block, case, beats);
+            let got = run_scene(move |scene| {
+                scene.add_scenario_box(
+                    platform_half,
+                    platform_pos,
+                    [0.0, 0.0, 0.0, 1.0],
+                    false,
+                    1.0,
+                    [0.0; 3],
+                    [0.0; 3],
+                    false,
+                )?;
+                scene.add_scenario_box(
+                    box_half,
+                    box_pos,
+                    box_rotation,
+                    true,
+                    1.0,
+                    box_linear,
+                    box_angular,
+                    wants,
+                )?;
+                // The pending-activation drain at the top of the first
+                // Simulate: the box wakes before the first step.
+                scene.activate_more();
+                let mut out = Vec::with_capacity(beats);
+                for _ in 0..beats {
+                    scene.update(heartbeat, collision_steps)?;
+                    out.push(scene.drain_contacts());
+                }
+                Ok(out)
+            });
+            assert_eq!(got.len(), beats, "{case}: heartbeat count");
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            for (beat, ((_index, want), got_reports)) in recorded.iter().zip(got.iter()).enumerate()
+            {
+                assert_eq!(
+                    got_reports.len(),
+                    want.len(),
+                    "{case} beat {beat}: report count\nexpected {want:?}\ngot {got_reports:?}"
+                );
+                for (index, (report, got_report)) in want.iter().zip(got_reports).enumerate() {
+                    assert_eq!(
+                        got_report.phase,
+                        if report.persist {
+                            SceneContactPhase::Persist
+                        } else {
+                            SceneContactPhase::Begin
+                        },
+                        "{case} beat {beat} report {index}: phase"
+                    );
+                    assert_eq!(
+                        got_report.a, report.a,
+                        "{case} beat {beat} report {index}: a"
+                    );
+                    assert_eq!(
+                        got_report.b, report.b,
+                        "{case} beat {beat} report {index}: b"
+                    );
+                    for axis in 0..3 {
+                        assert_eq!(
+                            got_report.point[axis].to_bits(),
+                            report.point[axis],
+                            "{case} beat {beat} report {index}: point {axis}"
+                        );
+                        assert_eq!(
+                            got_report.normal[axis].to_bits(),
+                            report.normal[axis],
+                            "{case} beat {beat} report {index}: normal {axis}"
+                        );
+                    }
+                    assert_eq!(
+                        got_report.relative_speed.to_bits(),
+                        report.speed,
+                        "{case} beat {beat} report {index}: relative speed"
+                    );
+                    assert_eq!(
+                        got_report.impulse.to_bits(),
+                        report.impulse,
+                        "{case} beat {beat} report {index}: impulse"
+                    );
+                }
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                // D150 pins the report bits to Linux x64; the solver's contact
+                // law carries the platform logarithm past the first touch. The
+                // path itself still has to hold everywhere.
+                let first = got
+                    .iter()
+                    .flatten()
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: no report arrived"));
+                assert_eq!(first.phase, SceneContactPhase::Begin, "{case}: first phase");
+                let pair = [first.a, first.b];
+                assert!(
+                    pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
+                    "{case}: first pair was {pair:?}"
+                );
+                for report in got.iter().flatten() {
+                    assert!(
+                        report
+                            .point
+                            .iter()
+                            .chain(&report.normal)
+                            .all(|v| v.is_finite())
+                            && report.relative_speed.is_finite()
+                            && report.impulse.is_finite(),
+                        "{case}: a report carried a non-finite field"
+                    );
+                }
+                assert!(
+                    first.relative_speed < 0.0,
+                    "{case}: the first contact did not close ({})",
+                    first.relative_speed
+                );
+            }
+        }
+    }
+
+    /// The quiet case proves the two gates on the same drop the watched case
+    /// steps: with no watcher every Begin carries no estimate and the Persist
+    /// gate forwards nothing, while the watched drop estimates and persists.
+    /// The two recordings share the geometry, so the simulation bits are the
+    /// same and only the reports differ.
+    #[test]
+    fn the_quiet_and_watched_drops_differ_only_in_the_gates() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let drop = case_block(recording, "drop");
+        let quiet = case_block(recording, "quiet");
+        assert_eq!(fixture_word(drop, "wants"), "1");
+        assert_eq!(fixture_word(quiet, "wants"), "0");
+        for key in [
+            "box_half", "box_pos", "box_rot", "box_lin", "box_ang", "beats",
+        ] {
+            assert_eq!(fixture_word(drop, key), fixture_word(quiet, key), "{key}");
+        }
+        // Field-exact: every report line parses through the same reader the
+        // bit comparison uses, so no check here is a substring of a line.
+        let drop_reports: Vec<RecordedReport> = drop
+            .lines()
+            .filter_map(|line| line.strip_prefix("report "))
+            .map(|line| parse_report("drop", line))
+            .collect();
+        let quiet_reports: Vec<RecordedReport> = quiet
+            .lines()
+            .filter_map(|line| line.strip_prefix("report "))
+            .map(|line| parse_report("quiet", line))
+            .collect();
+        assert!(
+            !drop_reports.is_empty() && !quiet_reports.is_empty(),
+            "a case recorded no reports at all"
+        );
+        assert!(
+            drop_reports.iter().any(|report| report.persist),
+            "the watched drop recorded no Persist"
+        );
+        assert!(
+            !quiet_reports.iter().any(|report| report.persist),
+            "the quiet drop forwarded a Persist"
+        );
+        // Field-exact and in beat order: the two cases share every geometry
+        // key, so the simulation bits are the same and only the reports
+        // differ — every quiet Begin is the watched drop's Begin field for
+        // field, impulse aside. This is what proves the wants flag touches
+        // the report path only.
+        let drop_begins: Vec<&RecordedReport> = drop_reports
+            .iter()
+            .filter(|report| !report.persist)
+            .collect();
+        assert_eq!(
+            drop_begins.len(),
+            quiet_reports.len(),
+            "the Begin counts differ"
+        );
+        for (index, (want, got)) in drop_begins.iter().zip(&quiet_reports).enumerate() {
+            assert_eq!(got.a, want.a, "quiet Begin {index}: pair a");
+            assert_eq!(got.b, want.b, "quiet Begin {index}: pair b");
+            assert_eq!(got.point, want.point, "quiet Begin {index}: point");
+            assert_eq!(got.normal, want.normal, "quiet Begin {index}: normal");
+            assert_eq!(got.speed, want.speed, "quiet Begin {index}: relative speed");
+        }
+        let zero = 0.0f32.to_bits();
+        assert!(
+            quiet_reports.iter().all(|report| report.impulse == zero),
+            "the quiet drop estimated an impulse"
+        );
+        assert!(
+            drop_reports.iter().any(|report| report.impulse != zero),
+            "the watched drop estimated no impulse at the impact"
+        );
+    }
+
+    /// The frame path delivers reports: the worker's heartbeat steps the
+    /// region scene and `scene_contacts` drains what the callbacks built. A
+    /// wood box over the level map, created without a watcher: every report
+    /// is a Begin with no estimate, and the gate forwards no Persist.
+    #[test]
+    fn the_worker_path_delivers_contact_reports() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+            .unwrap();
+        let mut begins = 0usize;
+        let mut persists = 0usize;
+        let mut first: Option<SceneContactReport> = None;
+        for _ in 0..30 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            for report in physics.scene_contacts().unwrap() {
+                assert_eq!(
+                    report.impulse.to_bits(),
+                    0.0f32.to_bits(),
+                    "an unwatched box estimated an impulse"
+                );
+                match report.phase {
+                    SceneContactPhase::Begin => begins += 1,
+                    SceneContactPhase::Persist => persists += 1,
+                }
+                if first.is_none() {
+                    first = Some(report);
+                }
+            }
+        }
+        let first = first.expect("the drop reported no contact");
+        assert!(begins >= 1, "the drop reported no Begin");
+        assert_eq!(
+            persists, 0,
+            "the gate forwarded a Persist without a watcher"
+        );
+        let pair = [first.a, first.b];
+        assert!(
+            pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
+            "the first pair was {pair:?}"
+        );
+        assert!(
+            first.relative_speed < 0.0,
+            "the first contact did not close"
+        );
+    }
+
+    /// The report ring counts what the cap drops, as the backend ring does:
+    /// the held reports stop at `MaxContactConstraints * 2` and every report
+    /// past the cap increments the drop count instead.
+    #[test]
+    fn the_report_ring_counts_what_the_cap_drops() {
+        let law = ContactLaw::new(std::ptr::null_mut(), GRAVITY_Z, 0.02, 0.36);
+        let report = |index: u32| StoredReport {
+            a: 1,
+            b: index,
+            phase: PHASE_BEGIN,
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 0.0,
+            impulse: 0.0,
+        };
+        for index in 0..CONTACT_RING_CAP as u32 {
+            law.push_report(report(index));
+        }
+        law.push_report(report(u32::MAX - 1));
+        law.push_report(report(u32::MAX - 2));
+        let (reports, dropped) = law.drain_reports();
+        assert_eq!(reports.len(), CONTACT_RING_CAP);
+        assert_eq!(dropped, 2);
+        assert_eq!(reports[0].b, 0);
+        assert_eq!(reports[CONTACT_RING_CAP - 1].b, CONTACT_RING_CAP as u32 - 1);
+        let (again, dropped) = law.drain_reports();
+        assert!(again.is_empty());
+        assert_eq!(dropped, 0);
+    }
+
+    /// The drain is where the ring's cap becomes a `physics.contacts`
+    /// report: seed the scene's law past the cap through the same push the
+    /// callbacks make, drain through the production path, and the held
+    /// reports stop at the cap, the unheld bodies read handle 0, and the one
+    /// drop hit lands on the counter. The count is exact under the crate's
+    /// shared limit lock: the collision admission and FlagWorld tests report
+    /// the same id and hold the same lock, so none can race this delta.
+    #[test]
+    fn the_scene_drain_reports_what_the_ring_cap_drops() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = contact_drops();
+        let reports = run_scene(|scene| {
+            let law = scene
+                .sink
+                .law()
+                .expect("the region scene's sink is the law");
+            for index in 0..=CONTACT_RING_CAP as u32 + 1 {
+                law.push_report(StoredReport {
+                    a: 1,
+                    b: index,
+                    phase: PHASE_BEGIN,
+                    point: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    relative_speed: 0.0,
+                    impulse: 0.0,
+                });
+            }
+            Ok(scene.drain_contacts())
+        });
+        assert_eq!(
+            reports.len(),
+            CONTACT_RING_CAP,
+            "the drain held reports past the cap"
+        );
+        assert!(
+            reports.iter().all(|report| report.a == 0 && report.b == 0),
+            "a body the scene does not hold did not read handle 0"
+        );
+        assert_eq!(
+            contact_drops(),
+            before + 1,
+            "the drain did not report the ring's drops exactly once"
+        );
+    }
+
+    /// The wants record's lifecycle on both ends C# keeps: `AddBody`
+    /// creates the record with the descriptor's flag and `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
+    /// an id Jolt recycles never inherits a stale flag — the stale-identity
+    /// failure the cached-pose review taught. The weld sync and the
+    /// compound rebuild retire ids the same way, and the recreated root's
+    /// record is carried again, false until the subscription row flips it
+    /// through the setter (2963), as C#'s module recomputes it across a
+    /// recreate (`JoltPrim.cs` 576).
+    #[test]
+    fn the_wants_record_lives_and_dies_with_its_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let keys = |scene: &RegionScene| {
+                scene
+                    .sink
+                    .law()
+                    .expect("the scene has a law")
+                    .wants
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .copied()
+                    .collect::<Vec<u32>>()
+            };
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            // The terrain and the box creator carry their records too.
+            scene.set_height_map(&level_map(25.0))?;
+            let terrain = scene.terrain_body;
+            scene.add_wood_box([0.5; 3], [64.5, 64.5, 30.0], true, 1.0)?;
+            let wood = scene.more_bodies[0].id;
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "terrain and the wood box hold records");
+            // A placed prim carries its record, false: the subscription
+            // count that fills the value in C# is a later row.
+            assert_eq!(scene.sync_prims(&[], &[prim(7301, 7301)]), 1);
+            let root1 = scene.prims[&7301].id;
+            let mut held = vec![terrain, wood, root1];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the placed prim holds a record");
+            assert!(
+                !scene.sink.law().expect("law").wants(root1),
+                "an unsubscribed prim carries false"
+            );
+            // The setter flips it — what the subscription row calls (2963).
+            scene.sink.law().expect("law").set_wants(root1, true);
+            assert!(
+                scene.sink.law().expect("law").wants(root1),
+                "the setter flips the record"
+            );
+            // A physical child welds: the weld sync destroys its body and
+            // the rebuild replaces the root's. Both retired ids leave the
+            // table (2241); the new root's record is carried, false.
+            assert_eq!(scene.sync_prims(&[], &[prim(7302, 7301)]), 1);
+            let root2 = scene.prims[&7301].id;
+            assert_ne!(root2, root1, "the rebuild replaced the root's body");
+            let mut held = vec![terrain, wood, root2];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "both retired ids left the table");
+            assert!(
+                !scene.sink.law().expect("law").wants(root2),
+                "the recreation carries false"
+            );
+            // Removing the root kills its record with the body (2241).
+            scene.sync_prims(&[7301], &[]);
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the record died with the body");
+            Ok(())
+        })
+    }
+
     /// The enabled cells of Pin9 `JoltPhysicsBackend.ShouldCollide`
     /// (lines 790-846), before the query, parked, phantom and moving-static
     /// rewrites, as `(Terrain, Static, Dynamic, Avatar, Sensor, Debris)` pairs.
@@ -7399,6 +8582,10 @@ mod tests {
 
     #[test]
     fn contact_log_keeps_a_new_contact_and_drops_past_the_cap() {
+        // The crate's shared limit lock: this drain reports the same
+        // `physics.contacts` drop id the collision admission and the scene
+        // ring tests count.
+        let _limits = crate::terrain::test_refusal_lock();
         let log = ContactLog::new();
         log.watch(1, false);
         log.watch(2, false);
