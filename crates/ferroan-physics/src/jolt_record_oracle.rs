@@ -296,7 +296,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     // Each run starts on a fixed body, the series makes it kinematic, one
     // heartbeat covers more than one step, and the quiet time ends it. The zero
     // run also records a heartbeat that takes no step while a pose waits.
-    for run in ["glide", "track", "band", "jump", "turn", "zero"] {
+    for run in ["glide", "track", "band", "jump", "turn", "zero", "restart"] {
         let beats: Vec<&str> = keyframed
             .lines()
             .filter(|line| line.starts_with(&format!("{run} beat ")))
@@ -330,6 +330,15 @@ fn drop_recording_keeps_the_pinned_structure() {
             }
         }
         panic!("{key} missing");
+    }
+    fn handle_of(line: &str) -> &str {
+        let mut fields = line.split_ascii_whitespace();
+        while let Some(field) = fields.next() {
+            if field == "handle" {
+                return fields.next().unwrap_or("0");
+            }
+        }
+        panic!("handle missing");
     }
     let mut held = 0.0f32;
     for line in keyframed.lines().filter(|l| l.starts_with("band beat ")) {
@@ -369,6 +378,46 @@ fn drop_recording_keeps_the_pinned_structure() {
             .iter()
             .any(|line| bits_of(line, "kinematic") == 1 && bits_of(line, "window") != 0),
         "the series never went on after the turn"
+    );
+    // The restart run's second burst arrives after the quiet time has ended the
+    // first series on a fixed body: the first kinematic beat after that end is a
+    // new series on a body of its own, a handle the end did not have, the body
+    // moves on it, and the quiet time ends it again. A move state that outlived
+    // the first series would route the burst's sets to a pose nobody steps and
+    // leave every beat after the end fixed, so the beats are pinned here and not
+    // only in the replay.
+    let restart_beats: Vec<&str> = keyframed
+        .lines()
+        .filter(|l| l.starts_with("restart beat "))
+        .collect();
+    let ended = restart_beats
+        .windows(2)
+        .position(|w| bits_of(w[0], "kinematic") == 1 && bits_of(w[1], "kinematic") == 0)
+        .map(|i| i + 1)
+        .unwrap_or_else(|| panic!("the restart run never ended the first series"));
+    let restarted = ended
+        + 1
+        + restart_beats[ended + 1..]
+            .iter()
+            .position(|line| bits_of(line, "kinematic") == 1)
+            .unwrap_or_else(|| panic!("the second series never began after the end"));
+    assert_ne!(
+        handle_of(restart_beats[restarted]),
+        handle_of(restart_beats[ended]),
+        "the second series did not remake the body"
+    );
+    assert!(
+        restart_beats[restarted..]
+            .iter()
+            .any(|line| bits_of(line, "kinematic") == 1
+                && bits_of(line, "px") != bits_of(restart_beats[restarted], "px")),
+        "the second series never moved the body"
+    );
+    assert!(
+        restart_beats[restarted..]
+            .iter()
+            .any(|line| bits_of(line, "kinematic") == 0),
+        "the second series never ended on a fixed body"
     );
     assert!(keyframed.contains("zero beat 6 step0 n 0 steps 16 "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
