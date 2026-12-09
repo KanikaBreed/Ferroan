@@ -633,5 +633,14 @@ mod tests {
             ferroan_protocol::field_str(bytes),
             format!("/{}", "é".repeat(127))
         );
+        // The same bound where 255 is not a cut point: every byte of an ASCII
+        // run is a boundary, so a bound one byte wide would pass 256 bytes of
+        // text and overflow the field with the terminator.
+        let ascii = format!("/{}", "a".repeat(300));
+        let alert = agent_alert(agent, &ascii, true);
+        let bytes = &alert.alert_data.message;
+        assert_eq!(bytes.len(), 256);
+        assert_eq!(bytes.last(), Some(&0));
+        assert_eq!(ferroan_protocol::field_str(bytes), format!("/{}", "a".repeat(254)));
     }
 }
