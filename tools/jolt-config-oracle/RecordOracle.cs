@@ -203,6 +203,7 @@ static partial class RecordOracle
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
+        manifest.Append("fast-body").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -292,6 +293,9 @@ static partial class RecordOracle
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
+        string fastBody = FastBodyText();
+        RejectMachinePaths(fastBody, reference);
+        File.WriteAllText(Path.Combine(directory, "fast-body.txt"), fastBody);
     }
 
 

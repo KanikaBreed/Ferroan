@@ -1,0 +1,210 @@
+format 1
+channel backend
+scenario fast-body
+baseline det-886e0886-linux-x64
+source JoltPhysicsBackend.cs 2887-2898
+source_cast JoltPhysicsBackend.cs 2901-2936
+source_sweep JoltPhysicsBackend.cs 3448-3570
+source_order JoltPhysicsBackend.cs 5148-5175
+source_mark JoltPhysicsBackend.cs 1607-1626
+source_report JoltPhysicsBackend.cs 1641-1706
+source_test_tunnel FastObjectTests.cs 62-88
+source_test_slab FastObjectTests.cs 90-103
+source_harness TunnelScenarios.cs 143-176
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+heartbeat 3DBA2E8C
+collision_steps 6
+gravity_z C11CE80A
+velocity_iterations 20
+position_iterations 2
+speculative_contact 3CA3D70A
+sleep_velocity 3CF5C28F
+min_velocity_for_restitution 3F800000
+case wall
+ball_radius 3DCCCCCD
+ball_pos 42FBB333 43000000 41E00000
+ball_friction 3F19999A
+ball_restitution 3F000000
+ball_lin_damping 3CA3D70A
+ball_ang_damping 3D4CCCCD
+ball_density 41200000
+ball_mass 3D2B92A7
+ball_gravity_factor 3F800000
+ball_wants 1
+ball_ccd when-fast
+slow_speed 40400000
+fast_speed 42480000
+fast_beat 3
+collision_step_seconds 3C783E10
+cast_threshold 3F400000
+cast_inner_radius 3DCCCCCD
+cast_travel_slow 3D3A2E8C
+cast_travel_fast 3F41F07C
+sensor_sweep_min_travel 3DCCCCCD
+wall_half 3D4CCCCD 40400000 40400000
+wall_pos 43000000 43000000 41E00000
+wall_handle 01000000
+ball_handle 01000001
+beats 12
+beat 0 n 0 q 0 a 1 c 0
+state px=42FC3EB0 43000000 41DF9F41
+state rot 00000000 00000000 00000000 3F800000
+state vel 403FA6B3 00000000 BF63FC4E flags 5
+beat 1 n 0 q 0 a 1 c 0
+state px=42FCC9EC 43000000 41DE98E0
+state rot 00000000 00000000 00000000 3F800000
+state vel 403F4D90 00000000 BFE3C749 flags 1
+beat 2 n 0 q 0 a 1 c 0
+state px=42FD54E7 43000000 41DCED2A
+state rot 00000000 00000000 00000000 3F800000
+state vel 403EF496 00000000 C02AADBE flags 1
+beat 3 n 2 q 1 a 1 c 0
+state px=42FCB6BF 43000000 41DC9AB8
+state rot 00000000 BD8355AD 00000000 3F7F791B
+state vel C1C7A2FC 00000000 BF4E490C flags 1
+report i=0 phase=begin a=01000000 b=01000001 px=42FFE666 py=43000000 pz=41DCE35C nx=BF800000 ny=00000000 nz=00000000 speed=C247E0F9 impulse=4048F075
+report i=1 phase=persist a=01000000 b=01000001 px=42FFE666 py=43000000 pz=41DCE31D nx=BF800000 ny=00000000 nz=00000000 speed=41C7D179 impulse=00000000
+beat 4 n 0 q 1 a 1 c 0
+state px=42F82E76 43000000 41DBA41B
+state rot 00000000 BE233594 00000000 3F7CBA3B
+state vel C1C74622 00000000 BFD8F2B4 flags 1
+beat 5 n 0 q 1 a 1 c 0
+state px=42F3A849 43000000 41DA0822
+state rot 00000000 BE816907 00000000 3F77B014
+state vel C1C6E974 00000000 C02545FA flags 1
+beat 6 n 0 q 1 a 1 c 0
+state px=42EF2434 43000000 41D7C71A
+state rot 00000000 BEAFD44F 00000000 3F706E4F
+state vel C1C68CF1 00000000 C05DF82D flags 1
+beat 7 n 0 q 1 a 1 c 0
+state px=42EAA239 43000000 41D4E14F
+state rot 00000000 BEDC7671 00000000 3F670D55
+state vel C1C63098 00000000 C08B4802 flags 1
+beat 8 n 0 q 1 a 1 c 0
+state px=42E62257 43000000 41D15710
+state rot 00000000 BF0377D4 00000000 3F5BA9E8
+state vel C1C5D46A 00000000 C0A786C6 flags 1
+beat 9 n 0 q 1 a 1 c 0
+state px=42E1A48D 43000000 41CD28A6
+state rot 00000000 BF1773A7 00000000 3F4E64CA
+state vel C1C57867 00000000 C0C3B868 flags 1
+beat 10 n 0 q 1 a 1 c 0
+state px=42DD28DA 43000000 41C85660
+state rot 00000000 BF2A0636 00000000 3F3F6240
+state vel C1C51C8F 00000000 C0DFDCEC flags 1
+beat 11 n 0 q 1 a 1 c 0
+state px=42D8AF3C 43000000 41C2E089
+state rot 00000000 BF3B0B1A 00000000 3F2EC9AF
+state vel C1C4C0E1 00000000 C0FBF45B flags 1
+case detector
+ball_radius 3DCCCCCD
+ball_pos 42FBB333 43000000 41E00000
+ball_friction 3F19999A
+ball_restitution 3F000000
+ball_lin_damping 3CA3D70A
+ball_ang_damping 3D4CCCCD
+ball_density 41200000
+ball_mass 3D2B92A7
+ball_gravity_factor 3F800000
+ball_wants 1
+ball_ccd when-fast
+slow_speed 40400000
+fast_speed 42480000
+fast_beat 3
+collision_step_seconds 3C783E10
+cast_threshold 3F400000
+cast_inner_radius 3DCCCCCD
+cast_travel_slow 3D3A2E8C
+cast_travel_fast 3F41F07C
+sensor_sweep_min_travel 3DCCCCCD
+wall_half 3D4CCCCD 40400000 40400000
+wall_pos 43020000 43000000 41E00000
+slab_half 3D4CCCCD 40400000 40400000
+slab_pos 43000000 43000000 41E00000
+slab_layer sensor
+slab2_half 3D4CCCCD 40400000 40400000
+slab2_pos 42FEA666 43000000 41E00000
+slab2_layer sensor
+phantom_half 3E800000 40400000 40400000
+phantom_pos 42FDCCCD 43000000 41E00000
+phantom_layer phantom
+wall_handle 01000000
+ball_handle 01000004
+slab_handle 01000001
+slab2_handle 01000002
+phantom_handle 01000003
+beats 16
+beat 0 n 0 q 0 a 1 c 0
+state px=42FC3EB0 43000000 41DF9F41
+state rot 00000000 00000000 00000000 3F800000
+state vel 403FA6B3 00000000 BF63FC4E flags 5
+beat 1 n 0 q 0 a 1 c 0
+state px=42FCC9EC 43000000 41DE98E0
+state rot 00000000 00000000 00000000 3F800000
+state vel 403F4D90 00000000 BFE3C749 flags 1
+beat 2 n 0 q 0 a 1 c 0
+state px=42FD54E7 43000000 41DCED2A
+state rot 00000000 00000000 00000000 3F800000
+state vel 403EF496 00000000 C02AADBE flags 1
+beat 3 n 4 q 1 a 1 c 1
+state px=43017DED 43000000 41DCA4AA
+state rot 00000000 BD245AB7 00000000 3F7FCB39
+state vel C1C7A2FC 00000000 BF2DB454 flags 1
+report i=0 phase=begin a=01000002 b=01000004 px=42FEC000 py=43000000 pz=41DCE88E nx=3F800000 ny=00000000 nz=00000000 speed=4247E0F9 impulse=00000000
+report i=1 phase=begin a=01000000 b=01000004 px=4301F333 py=43000000 pz=41DCBA54 nx=BF800000 ny=00000000 nz=00000000 speed=C247B279 impulse=4048C24B
+report i=2 phase=persist a=01000000 b=01000004 px=4301F333 py=43000000 pz=41DCB9B8 nx=BF800000 ny=00000000 nz=00000000 speed=41C7A2FC impulse=00000000
+report i=3 phase=begin a=01000004 b=01000001 px=42FFE666 py=43000000 pz=41DCCEC9 nx=BF800000 ny=80000000 nz=80000000 speed=C1C7A2FC impulse=00000000
+beat 4 n 1 q 1 a 1 c 1
+state px=42FE738F 43000000 41DBC5BA
+state rot 00000000 BE8DA663 00000000 3F7601FE
+state vel C1C74622 00000000 BFC8AFED flags 1
+report i=0 phase=begin a=01000001 b=01000004 px=42FFE666 py=43000000 pz=41DC226F nx=BF800000 ny=00000000 nz=B2F4F454 speed=41C75599 impulse=00000000
+beat 5 n 1 q 1 a 1 c 1
+state px=42F9ED62 43000000 41DA4162
+state rot 00000000 BEFE23A8 00000000 3F5E3CB0
+state vel C1C6E974 00000000 C01D285E flags 1
+report i=0 phase=begin a=01000002 b=01000004 px=42FE8CCC py=43000000 pz=41DBC5BA nx=BF800000 ny=00000000 nz=00000000 speed=41C736AD impulse=00000000
+beat 6 n 0 q 1 a 1 c 1
+state px=42F5694D 43000000 41D817EF
+state rot 00000000 BF2FE223 00000000 3F3A0379
+state vel C1C68CF1 00000000 C055DE57 flags 1
+beat 7 n 0 q 1 a 1 c 1
+state px=42F0E752 43000000 41D549AF
+state rot 00000000 BF56A156 00000000 3F0B88D5
+state vel C1C63098 00000000 C0873CF8 flags 1
+beat 8 n 0 q 1 a 1 c 1
+state px=42EC6770 43000000 41D1D6EF
+state rot 00000000 BF714B22 00000000 3EAB099D
+state vel C1C5D46A 00000000 C0A37D9E flags 1
+beat 9 n 0 q 1 a 1 c 1
+state px=42E7E9A6 43000000 41CDBFFB
+state rot 00000000 BF7E9162 00000000 3DD852D4
+state vel C1C57867 00000000 C0BFB120 flags 1
+beat 10 n 0 q 1 a 1 c 1
+state px=42E36DF3 43000000 41C9051E
+state rot 00000000 BF7DE8C4 00000000 BE029ACB
+state vel C1C51C8F 00000000 C0DBD784 flags 1
+beat 11 n 0 q 1 a 1 c 1
+state px=42DEF455 43000000 41C3A6A5
+state rot 00000000 BF6F8A47 00000000 BEB4A07C
+state vel C1C4C0E1 00000000 C0F7F0D3 flags 1
+beat 12 n 0 q 1 a 1 c 1
+state px=42DA7CCC 43000000 41BDA4DD
+state rot 00000000 BF546A15 00000000 BF0EE291
+state vel C1C4655F 00000000 C109FE84 flags 1
+beat 13 n 0 q 1 a 1 c 1
+state px=42D60757 43000000 41B70011
+state rot 00000000 BF2E24A1 00000000 BF3BA4D0
+state vel C1C40A07 00000000 C117FE19 flags 1
+beat 14 n 0 q 1 a 1 c 1
+state px=42D193F5 43000000 41AFB88F
+state rot 00000000 BEFDC737 00000000 BF5E5717
+state vel C1C3AEDA 00000000 C125F72A flags 1
+beat 15 n 0 q 1 a 1 c 1
+state px=42CD22A5 43000000 41A7CEA1
+state rot 00000000 BE927905 00000000 BF754CFB
+state vel C1C353D7 00000000 C133E9BC flags 1
