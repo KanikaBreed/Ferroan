@@ -79,7 +79,9 @@ pub const ASSET_TYPE_OBJECT: i32 = 6;
 pub const FOLDER_TYPE_OBJECT: i32 = 6;
 /// `FolderType.LostAndFound`.
 pub const FOLDER_TYPE_LOST_AND_FOUND: i32 = 16;
-/// `InventoryType.Landmark`, skipped by the permission folds.
+/// `InventoryType.Landmark`, skipped by the permission folds. The pin's
+/// OpenMetaverse dependency (utopiaskye.openmetaverse.types 1.2.9) declares
+/// it 3, beside Texture 0, Sound 1 and CallingCard 2.
 const INV_TYPE_LANDMARK: i32 = 3;
 
 /// The masks and flags `AddPermissions` (665–712) computes for one item.
