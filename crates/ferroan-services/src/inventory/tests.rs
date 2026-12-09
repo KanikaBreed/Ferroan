@@ -815,8 +815,9 @@ fn limit_hits(id: &str) -> u64 {
 
 /// The three bounds a caller or a table can reach, each reporting through its
 /// own limit id: a field list past `MAX_FIELDS`, a read past `MAX_ROWS`, and a
-/// read past `MAX_ROW_BYTES` of kept text. The pin has no matching cap for any
-/// of them, so each is a Ferroan-side refusal listed in `docs/LIMITS.md`.
+/// read past `MAX_ROW_BYTES` of measured text. The pin has no matching cap for
+/// any of them, so each is a Ferroan-side refusal listed in `docs/LIMITS.md`.
+/// The test below pins the uuid cells to the same bound.
 #[tokio::test]
 async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
     let fixture = Fixture::new();
@@ -916,6 +917,106 @@ async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
     assert!(
         limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > before,
         "the text bound reports through inventory.row-bytes"
+    );
+}
+
+/// The uuid columns are text of unbounded length in SQLite: the schema's
+/// `varchar(36)` and `char(36)` do not bound a cell, and the pin's own
+/// `MoveItem` binds the caller's text into `parentFolderID` without a cut
+/// (`SQLiteXInventoryData.cs` 182-203). The row bound measures those cells
+/// with the rest of the row's text and refuses the read, per row and across
+/// the rows of one read, on both tables. Which of the two checks refuses is
+/// not observable through the API — both answer `StoreError::Limit` and both
+/// report `inventory.row-bytes` — so the half-bound pair below is what pins
+/// the running total to the uuid cells specifically.
+#[tokio::test]
+async fn inventory_store_bounds_the_uuid_cells_of_both_tables() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    let raw = fixture.raw().await;
+    wipe(&raw).await;
+    let huge = "x".repeat(MAX_ROW_BYTES + 1);
+
+    // One item whose `avatarID` holds more text than the whole bound, read
+    // through a field the huge cell is not.
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, 0, 0, 'creator', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(ZERO)
+    .bind(PIN_ITEM)
+    .bind(ROOT)
+    .bind(&huge)
+    .bind(ZERO)
+    .execute(&raw)
+    .await
+    .expect("insert the uuid-wide item");
+    let before = limit_hits(ferroan_diag::INVENTORY_ROW_BYTES);
+    assert!(matches!(
+        store.get_items(&["creatorID"], &["creator"]).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > before,
+        "an item uuid cell past the bound reports through inventory.row-bytes"
+    );
+    wipe(&raw).await;
+
+    // The folder table measures its three uuid columns the same way.
+    sqlx::query(
+        "INSERT INTO inventoryfolders (folderName, type, version, folderID, agentID, \
+         parentFolderID) VALUES ('Root', 0, 0, ?, ?, ?)",
+    )
+    .bind(ROOT)
+    .bind(AGENT)
+    .bind(&huge)
+    .execute(&raw)
+    .await
+    .expect("insert the uuid-wide folder");
+    let before = limit_hits(ferroan_diag::INVENTORY_ROW_BYTES);
+    assert!(matches!(
+        store.get_folders(&["folderID"], &[ROOT]).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > before,
+        "a folder uuid cell past the bound reports through inventory.row-bytes"
+    );
+    wipe(&raw).await;
+
+    // Two rows whose uuid cells each stay under the bound: every row passes
+    // on its own, and the read that keeps both refuses on the running total.
+    let half = "x".repeat(MAX_ROW_BYTES / 2 + 1);
+    for id in [ITEM_ONE, ITEM_TWO] {
+        sqlx::query(
+            "INSERT INTO inventoryitems (assetID, assetType, inventoryName, \
+             inventoryDescription, inventoryNextPermissions, \
+             inventoryCurrentPermissions, invType, creatorID, \
+             inventoryBasePermissions, inventoryEveryOnePermissions, inventoryID, \
+             parentFolderID, avatarID) \
+             VALUES (?, 1, 'n', 'd', 0, 0, 0, 'creator', 0, 0, ?, ?, ?)",
+        )
+        .bind(ASSET)
+        .bind(id)
+        .bind(ROOT)
+        .bind(&half)
+        .execute(&raw)
+        .await
+        .expect("insert a uuid-half item");
+    }
+    let before = limit_hits(ferroan_diag::INVENTORY_ROW_BYTES);
+    assert!(matches!(
+        store.get_items(&["creatorID"], &["creator"]).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROW_BYTES) > before,
+        "uuid cells across two rows report through inventory.row-bytes"
     );
 }
 

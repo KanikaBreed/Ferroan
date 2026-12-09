@@ -76,7 +76,10 @@ pub const MAX_FIELDS: usize = 256;
 /// Rows kept per read (`inventory.rows`).
 pub const MAX_ROWS: usize = 100_000;
 
-/// Text bytes kept per read (`inventory.row-bytes`).
+/// Text bytes a read measures and keeps (`inventory.row-bytes`): the bytes of
+/// every text cell of the rows it reads, counted per row before the row is
+/// decoded and across the rows of the read. The uuid columns count too, as
+/// SQLite does not bound a cell by its declared type.
 pub const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 
 /// The column every read carries for the row bound: the bytes of the row's own
@@ -85,13 +88,28 @@ pub const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 /// way, with a `CASE WHEN` around each column.
 const TEXT_BYTES: &str = "ferroan_text_bytes";
 
-/// The item text `item_bytes` counts.
+/// The item text the row bound measures: the name, the description and
+/// `creatorID`, plus the six uuid columns. The schema declares those
+/// `varchar(36)` and `char(36)`, which SQLite does not enforce, and the pin's
+/// own `MoveItem` binds the caller's text into `parentFolderID` without a cut
+/// (`SQLiteXInventoryData.cs` 182-203), so a uuid cell is text of unbounded
+/// length like any other.
 const ITEM_TEXT: &str = "coalesce(length(CAST(`inventoryName` AS BLOB)), 0) \
      + coalesce(length(CAST(`inventoryDescription` AS BLOB)), 0) \
-     + coalesce(length(CAST(`creatorID` AS BLOB)), 0)";
+     + coalesce(length(CAST(`creatorID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`assetID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`groupID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`inventoryID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`parentFolderID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`avatarID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`experienceID` AS BLOB)), 0)";
 
-/// The folder text `folder_bytes` counts.
-const FOLDER_TEXT: &str = "coalesce(length(CAST(`folderName` AS BLOB)), 0)";
+/// The folder text the row bound measures: the name plus the three uuid
+/// columns, for the reason the item's six are in `ITEM_TEXT`.
+const FOLDER_TEXT: &str = "coalesce(length(CAST(`folderName` AS BLOB)), 0) \
+     + coalesce(length(CAST(`folderID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`agentID` AS BLOB)), 0) \
+     + coalesce(length(CAST(`parentFolderID` AS BLOB)), 0)";
 
 /// `AssetType.Gesture`, the asset type `GetActiveGestures` binds.
 pub const GESTURE_ASSET_TYPE: i32 = 21;
@@ -183,7 +201,7 @@ impl InventoryStore {
         };
         let pool = self.sqlite()?;
         let sql = select(FOLDERS, FOLDER_TEXT, &where_sql(&columns));
-        read_rows(pool, &sql, vals, decode_folder, folder_bytes).await
+        read_rows(pool, &sql, vals, decode_folder).await
     }
 
     /// `GetItems(fields, vals)`: the items matching every term.
@@ -193,7 +211,7 @@ impl InventoryStore {
         };
         let pool = self.sqlite()?;
         let sql = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
-        read_rows(pool, &sql, vals, decode_item, item_bytes).await
+        read_rows(pool, &sql, vals, decode_item).await
     }
 
     /// `StoreFolder(folder)`: replace the row, then add one to the parent
@@ -312,7 +330,7 @@ impl InventoryStore {
         };
         let pool = self.sqlite()?;
         let statement = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
-        let found = read_rows(pool, &statement, vals, decode_item, item_bytes).await?;
+        let found = read_rows(pool, &statement, vals, decode_item).await?;
         if found.is_empty() {
             return Ok(false);
         }
@@ -344,7 +362,7 @@ impl InventoryStore {
     pub async fn move_item(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
         let statement = select(ITEMS, ITEM_TEXT, "`inventoryID` = ?");
-        let found = read_rows(pool, &statement, &[id], decode_item, item_bytes).await?;
+        let found = read_rows(pool, &statement, &[id], decode_item).await?;
         let Some(old) = found.first().map(|item| item.parent_folder_id.to_string()) else {
             return Ok(false);
         };
@@ -358,7 +376,7 @@ impl InventoryStore {
     pub async fn move_folder(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
         let statement = select(FOLDERS, FOLDER_TEXT, "`folderID` = ?");
-        let found = read_rows(pool, &statement, &[id], decode_folder, folder_bytes).await?;
+        let found = read_rows(pool, &statement, &[id], decode_folder).await?;
         let Some(old) = found
             .first()
             .map(|folder| folder.parent_folder_id.to_string())
@@ -390,7 +408,6 @@ impl InventoryStore {
             &sql,
             &[principal.as_str(), asset_type.as_str(), flags.as_str()],
             decode_item,
-            item_bytes,
         )
         .await
     }
@@ -553,11 +570,10 @@ async fn read_rows<T>(
     sql: &str,
     binds: &[&str],
     decode: fn(&SqliteRow) -> Result<T, StoreError>,
-    bytes: fn(&T) -> usize,
 ) -> Result<Vec<T>, StoreError> {
     let mut stream = bind_all(sqlx::query(sql), binds).fetch(pool);
     let mut result = Vec::new();
-    let mut total = 0usize;
+    let mut total = 0u64;
     while let Some(row) = stream.try_next().await? {
         if result.len() == MAX_ROWS {
             ferroan_diag::refuse(
@@ -571,8 +587,9 @@ async fn read_rows<T>(
         }
         // The row's own text, measured by SQLite, before the driver is asked
         // for a single character of it: one cell past the bound is refused
-        // without being copied. The running total below still bounds what the
-        // read keeps across rows.
+        // without being copied. The running total counts the same measurement
+        // across the rows of the read, so both bounds cover the same columns,
+        // the uuid cells of both tables included.
         let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
         if declared > MAX_ROW_BYTES as i64 {
             ferroan_diag::refuse(
@@ -584,19 +601,18 @@ async fn read_rows<T>(
             );
             return Err(StoreError::Limit);
         }
-        let decoded = decode(&row)?;
-        total += bytes(&decoded);
-        if total > MAX_ROW_BYTES {
+        total += u64::try_from(declared).unwrap_or(0);
+        if total > MAX_ROW_BYTES as u64 {
             ferroan_diag::refuse(
                 ferroan_diag::INVENTORY_ROW_BYTES,
                 ferroan_diag::Kind::Hard,
                 MAX_ROW_BYTES as u64,
-                total as u64,
+                total,
                 ROUTE,
             );
             return Err(StoreError::Limit);
         }
-        result.push(decoded);
+        result.push(decode(&row)?);
     }
     Ok(result)
 }
@@ -633,7 +649,9 @@ fn cell_int(row: &SqliteRow, column: &str) -> Result<i32, StoreError> {
 /// A UUID column, read the way the pin reads it: whatever the cell holds is
 /// turned into text and parsed, so a cell that is not UUID text and a null both
 /// leave the zero UUID rather than failing the read. The pin accepts the
-/// 32-hex spelling as well as the hyphenated one.
+/// 32-hex spelling as well as the hyphenated one. The cell's bytes are counted
+/// by the row bound before this runs, so the text turned into a `String` here
+/// is within `MAX_ROW_BYTES`.
 fn cell_uuid(row: &SqliteRow, column: &str) -> Uuid {
     match row.try_get::<Option<String>, _>(column) {
         Ok(Some(text)) => Uuid::parse_str(text.trim()).unwrap_or(Uuid::nil()),
@@ -676,17 +694,6 @@ fn decode_item(row: &SqliteRow) -> Result<Item, StoreError> {
         inventory_group_permissions: cell_int(row, "inventoryGroupPermissions")?,
         experience_id: cell_uuid(row, "experienceID"),
     })
-}
-
-/// The text a folder read keeps. The fixed-width columns are bounded by their
-/// types, so only the name can grow.
-fn folder_bytes(folder: &Folder) -> usize {
-    folder.folder_name.len()
-}
-
-/// The text an item read keeps.
-fn item_bytes(item: &Item) -> usize {
-    item.inventory_name.len() + item.inventory_description.len() + item.creator_id.len()
 }
 
 /// `String.Substring(0, units)`, the cut `SQLiteXInventoryData.StoreFolder`
