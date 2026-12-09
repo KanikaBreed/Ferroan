@@ -1091,8 +1091,8 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 // RFC 4648 for base64). During development they were cross-checked against
 // Python's hashlib, hmac and base64 over block-boundary lengths, empty
 // inputs, over-long HMAC keys, surrogate pairs and invalid UTF-8 runs. The
-// committed evidence is the Phlox recording (fixtures/script-oracle/
-// hashes.*), not that cross-check.
+// committed evidence is the Phlox recording (fixtures/script-oracle/hash.txt,
+// hash.lsl and hash-cases.txt), not that cross-check.
 //
 // The three divergences that cannot be closed here are recorded in
 // docs/found/Q343.md: the raw VM bytes versus a .NET string's re-encoding
