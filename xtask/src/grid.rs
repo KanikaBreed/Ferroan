@@ -32,7 +32,7 @@
 // The configuration files carry the repository's OpenSimulator BSD notice above.
 // Process management and capture orchestration are new Ferroan code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Grid mode: `cargo xtask live run <scenario>|all|neighbour|report grid`.
 //!

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build and run `tools/reference-oracle` against the pinned libopenmetaverse
 //! checkout. Build output goes under `.scratch/`, never into the checkout.

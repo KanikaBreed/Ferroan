@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
 //! every limit id is listed in `docs/LIMITS.md` and named from a call site,
 //! then runs formatting, clippy (warnings denied) and the workspace tests.
-//! With `--docs-only` it stops after the Markdown, limit-id, login-gate and
-//! personal-path checks.
+//! It refuses a copyleft SPDX header and a copyleft-only locked dependency
+//! (D162). With `--docs-only` it stops after the Markdown, limit-id,
+//! login-gate, personal-path and licence-header checks.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -94,6 +95,11 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `yengine-globals generate` rebuilds the snapshot globals oracle at the pin
+//! and writes `fixtures/yengine-globals`. `yengine-globals verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -164,6 +170,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_probe;
 mod jolt;
+mod licence;
 mod limit_ids;
 mod limits_probe;
 mod live;
@@ -189,6 +196,7 @@ mod signal;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
+mod yengine_globals;
 mod yengine_tokens;
 mod yengine_values;
 
@@ -224,6 +232,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-cache generate
+       cargo xtask viewer-cache verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -239,6 +249,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask estate service-generate|service-verify
+       cargo xtask experience service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -270,6 +282,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
+       cargo xtask yengine-globals generate|verify   (snapshot globals fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -286,6 +299,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask take generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -367,6 +381,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
+        ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -452,6 +468,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/compressed-split"),
             "verify",
         ),
+        ["viewer-cache", "generate"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "generate",
+        ),
+        ["viewer-cache", "verify"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
@@ -486,6 +514,10 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["estate", "service-generate"] => asset_oracle::estate_service(true),
+        ["estate", "service-verify"] => asset_oracle::estate_service(false),
+        ["experience", "service-generate"] => asset_oracle::experience_service(true),
+        ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -528,6 +560,8 @@ fn main() -> ExitCode {
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),
+        ["yengine-globals", "generate"] => yengine_globals::generate(),
+        ["yengine-globals", "verify"] => yengine_globals::verify(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
@@ -562,6 +596,7 @@ fn check(docs_only: bool) -> ExitCode {
         || !limit_ids::check(&root)
         || !login_gate::check(&root)
         || !personal_paths::check(&root)
+        || !licence::headers(&root)
     {
         return ExitCode::FAILURE;
     }
@@ -594,6 +629,9 @@ fn check(docs_only: bool) -> ExitCode {
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    if !licence::dependencies(&root, &cargo) {
+        return ExitCode::FAILURE;
+    }
     for step in steps {
         println!("$ cargo {}", step.join(" "));
         match Command::new(&cargo).args(step).current_dir(&root).status() {

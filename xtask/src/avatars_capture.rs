@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The other avatar's packets from a Ferroan `avatars` run against the C#
 //! capture in `fixtures/avatars/avatars.cap`: full `ObjectUpdate`,

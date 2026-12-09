@@ -62,7 +62,7 @@
 // This file is a clean rewrite for the MIT relicense (Q408) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One reliable UDP circuit to a region.
 //!

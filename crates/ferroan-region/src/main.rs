@@ -38,7 +38,7 @@
 // (AllocateLocalId and avatar creation) at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: async lifecycle, generation-safe cleanup and process orchestration.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Register a single region with C# Robust and accept its local login messages.
 
@@ -62,6 +62,7 @@ use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
@@ -222,11 +223,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
-    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
-        tracing::warn!(
-            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
-        );
-    }
     let terrain = load_terrain(&config).await?;
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
@@ -338,6 +334,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // Abort the task on the way out: it holds the frame, and the frame holds
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
+    let mut take_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -361,6 +358,41 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: child neighbours will not be posted: {error}");
+            }
+        }
+        // The take copy worker (Q212). The frame holds the sender, so a missing
+        // worker closes the channel and admitted jobs are dropped with their own
+        // log line rather than pile up; only a full queue reports
+        // `region.take-jobs`.
+        match frame.take_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let backup_tx = object_backup.as_ref().map(|backup| backup.tx.clone());
+                        take_drive = Some(ferroan_region::take_drive::spawn(
+                            inbox,
+                            inventory,
+                            assets,
+                            backup_tx,
+                            config.propagate_permissions,
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: take copies will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the take queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -481,6 +513,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             simulation.abort_every_admission().await;
             ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
         }
+        if let Some(task) = take_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -558,6 +594,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // that logout already won stages its close, then take every close.
         simulation.abort_every_admission().await;
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
+    }
+    // The copy worker goes with it: a copy in flight is abandoned the way the
+    // pin's worker thread dies with the process.
+    if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
     }
     // PresenceDetector.RemoveRegion. A failure is logged and shutdown continues.
     notify_region_presence(&PresenceClient::new(&config.presence_server_uri), config.id).await;
@@ -1302,6 +1344,11 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
         SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::DeRezTake {
+            take_copy,
+            destination_id,
+            local_ids,
+        } => queued(frame.derez_take(agent, take_copy, destination_id, local_ids)),
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
