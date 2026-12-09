@@ -460,6 +460,111 @@ fn a_region_start_sees_the_phlox_hash_values() {
     worker.stop().unwrap();
 }
 
+/// The drop count for one limit id in the process-wide ferroan-diag readout:
+/// the `ferroan_limit_hits_total` row `ferroan_diag::drop_bound` increments
+/// for the id, the same reading the other crates' bound tests take. The start
+/// outbox's truncation reports as a drop, not a refusal.
+fn drop_hits(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"drop\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The region-start outbox's says cap, driven by the family's own shout: the
+/// self-review's finding at the merged tip named the gap — no test reached
+/// `FERROAN_EXECUTOR_START_SAYS`/`FERROAN_EXECUTOR_START_SAY_BYTES`, and no
+/// mutation removed either check, so a regression in the shout truncation
+/// readout would ship green. Sixty-five unsupported-algorithm calls in one
+/// drive stop the outbox at the 64 bound, the sixty-fifth shout is dropped,
+/// the record says truncated and the readout counts the drop in the unit that
+/// reached its limit. The shout counts as the one say it is: the guards and
+/// the caps are the ones `ll_start_say` runs. The pin carries no matching cap
+/// — Phlox delivers every region-start chat inside the script's own call
+/// (docs/LIMITS.md `script.start-says`) — so what this test pins is
+/// Ferroan's observation bound, and the sixty-four delivered shouts are the
+/// pin's own recorded sha224 shout text, byte for byte. The bytes-cap branch
+/// is a backstop the shout cannot reach: the shout text is capped at
+/// `script.chat-bytes`, and 64 capped messages land exactly on the 65,536-byte
+/// cap, so the says cap always fires first; the readout's unit mapping is
+/// pinned by the crate's own truncation-report unit test.
+#[test]
+fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
+    let recording = hash_recording();
+    let sha224 = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "compute_sha224")
+        .unwrap_or_else(|| panic!("the fixture records no compute_sha224 case"));
+    let shout = sha224
+        .shout
+        .clone()
+        .unwrap_or_else(|| panic!("the compute_sha224 case carries no shout"));
+
+    let mut source = String::from("default\n{\n    state_entry()\n    {\n");
+    for _ in 0..65 {
+        source.push_str("        ");
+        source.push_str(sha224.expr);
+        source.push_str(";\n");
+    }
+    source.push_str("    }\n}\n");
+
+    let expected: Vec<HostSay> = (0..64)
+        .map(|_| HostSay {
+            channel: DEBUG_CHANNEL,
+            message: shout.clone(),
+        })
+        .collect();
+
+    let before = drop_hits(ferroan_diag::SCRIPT_START_SAYS);
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x33606);
+    let asset = Uuid::from_u128(0x933606);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let start = worker
+        .region_start(
+            item,
+            asset,
+            source.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+        )
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert!(
+        start.says_truncated,
+        "the outbox did not report itself truncated at the cap"
+    );
+    assert_eq!(start.says, expected, "the says the start recorded");
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => {
+            assert_eq!(says, expected, "the says the sink was handed")
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    if let Ok(note) = rx.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    assert!(
+        worker.region_state(item).unwrap().is_some(),
+        "the finished start stays held"
+    );
+    assert_eq!(
+        drop_hits(ferroan_diag::SCRIPT_START_SAYS),
+        before + 1,
+        "the truncation readout did not count the drop"
+    );
+    worker.stop().unwrap();
+}
+
 /// The quanta environment installs no chat sink, so an unknown algorithm's
 /// shout is dropped and the script keeps running — the pin's `HostSimChat`
 /// drops a chat no module receives (`LSLSystemAPI.cs` 658-662). The shout
