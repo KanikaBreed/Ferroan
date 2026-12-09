@@ -80,6 +80,15 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
+const PROFILES_CROSS: PluginCross = PluginCross {
+    label: "profiles",
+    artifacts: ".scratch/profiles-oracle/artifacts",
+    project: "tools/profiles-oracle/ProfilesOracle.csproj",
+    dll: "bin/ProfilesOracle/release/ProfilesOracle.dll",
+    oracle_env: "FERROAN_PROFILES_ORACLE",
+    ado_prefix: "FERROAN_PROFILES_ADO",
+};
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -254,6 +263,33 @@ pub fn agentprefs_cross() -> ExitCode {
         "FERROAN_AGENTPREFS_CROSS",
         true,
     )
+}
+
+/// Rust writes the six `UserProfiles` tables and the pinned SQLite plugin reads
+/// them, then the plugin writes and the Rust store reads, both through
+/// `System.Data.SQLite` rather than through sqlx.
+///
+/// MySQL and PostgreSQL are P1.11b and P1.11c. This names them rather than
+/// running a cross-read the store does not have yet.
+pub fn profiles_cross(backend: &str) -> ExitCode {
+    match backend {
+        "sqlite" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_sqlite_cross_read",
+            "FERROAN_PROFILES_CROSS",
+            false,
+        ),
+        "mysql" | "postgres" => {
+            eprintln!(
+                "profiles: {backend} is P1.11b and P1.11c; only `cargo xtask profiles cross sqlite` exists"
+            );
+            ExitCode::FAILURE
+        }
+        other => {
+            eprintln!("profiles: unknown backend {other}; expected sqlite");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn service_http(

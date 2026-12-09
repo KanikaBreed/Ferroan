@@ -51,6 +51,54 @@ FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Vers
 `FERROAN_PROFILES_BACKEND` is `sqlite`, `mysql` or `postgres`; the connection
 string stays in the environment and is never printed.
 
+`get` takes `creator`, `user`, `target`, `target_two`, `pick`, `tag`,
+`classified_info` and `classified_info_two`; each key it finds becomes one entry
+of the reply, in `Store.Read`'s own order. Every model entry carries `found`,
+the `result` the plugin wrote into, `member` (the `OSD.SerializeMembers` text)
+and `fields` (every public field of the model with its value, in declaration
+order). `fields` is what the store cross-read compares: `SerializeMembers`
+leaves out a member whose value is false, 0, the empty string, the zero UUID or
+the undef, so it cannot show which of those a field holds. The one field the
+class leaves null, `UserProfileNotes.Notes`, is left out of `fields` as well.
+
+`store` takes `classified`, `classified_two`, `pick`, `pick_two`, `note`,
+`note_two`, `properties`, `interests`, `preferences`, `set_app_data`,
+`delete_classified` and `delete_pick`, and runs them in that order. The `_two`
+keys exist so one run carries a classified whose price overflows `Convert.ToInt16`
+beside one that does not, a pick that survives beside the one it deletes, and a
+note that is written beside the one whose empty text takes the delete path.
+
+```sh
+# Every cell of the six UserProfiles tables, with the storage class and the CLR
+# type System.Data.SQLite gives each one.
+FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Version=3;' \
+  dotnet .../ProfilesOracle.dll dump
+```
+
+`dump` reads the tables through `System.Data.SQLite`, the driver the pinned
+plugin opens and not sqlx, and needs no stdin. It reports `columns`, `rows`
+(each with `$types`, SQLite's own `typeof()` of the column, and `$clr`, the type
+the value was materialised as), `truncated_rows` and `missing`, bounded at 64
+rows, 32 columns and 4,096 text bytes per cell. It exists because `IProfilesData`
+cannot show a `usersettings` row at all on SQLite — `GetUserPreferences` throws
+before it reads one — and cannot show whether `toppick` holds the integer 0 or
+the text `"0"`, which is the whole of the SQLite pick defect: a stored 1 and a
+stored 0 both parse to false. A SQL NULL is `{"$null": true}`, because the JSON
+object indexer drops a null.
+
+```sh
+# The .NET grammar the store's conversions follow, over inputs it reads on stdin.
+dotnet .../ProfilesOracle.dll conv < inputs.json
+```
+
+`conv` reads a JSON array of at most 256 strings and writes one object per
+string with the answer of `bool.TryParse`, `int.TryParse`, `UUID.TryParse`,
+`new UUID(string)`, `Convert.ToInt32`, `Convert.ToInt16` and `Convert.ToUInt32`,
+each as `{ok, value}` or `{ok: false, error, message}`.
+[`fixtures/profiles/conv.json`](../../fixtures/profiles/README.md) is the
+recorded run, and `crates/ferroan-services/src/profiles/convert.rs` is checked
+against it.
+
 ```sh
 # The HTTP sequence: a real BaseHttpServer with the real connector on it.
 dotnet .../ProfilesOracle.dll service generate <pin> <port> fixtures/profiles/service.json
@@ -83,8 +131,24 @@ drops. Three points it settles that no reading of the source can:
   `application/json-rpc` exactly, so a charset suffix and `application/json`
   are both a 404. The two cases are in the fixture.
 
+## Driving it from cargo
+
+`cargo xtask profiles cross sqlite` builds this project through
+[`xtask/src/asset_oracle.rs`](../../xtask/src/asset_oracle.rs), sets
+`FERROAN_PROFILES_ORACLE` to the built DLL and `FERROAN_PROFILES_CROSS=1`, and
+runs `profiles_sqlite_cross_read` in `ferroan-services`. That test writes the
+six tables through the pinned plugin and through
+`crates/ferroan-services/src/profiles`, dumps both databases with `dump`, and
+compares every cell; then it reads each database with the other side and
+compares every field. The test says so and passes when the two environment
+variables are unset, as the other stores' cross-reads do.
+
+`cargo xtask profiles cross mysql` and `cross postgres` are refused by name:
+those two stores are P1.11b and P1.11c.
+
 ## Pending
 
 The `cargo xtask profiles service` command that builds this and compares the
 Rust service with a fresh capture is not written yet, and the Rust service it
-would compare against does not exist. See [docs/found/Q34.md](../../docs/found/Q34.md).
+would compare against is P1.11e. See [docs/found/Q34.md](../../docs/found/Q34.md)
+and [docs/found/Q34a.md](../../docs/found/Q34a.md).

@@ -110,7 +110,9 @@
 //! FSAssets plugins the same way. `asset fsassets-files` compares FSAssets
 //! paths and decompressed bytes. `griduser cross` runs the GridUser plugins
 //! the same way. `griduser service` runs one `POST /griduser` sequence on a
-//! new SQLite file. `avatar cross` runs the avatar plugins the same way. None
+//! new SQLite file. `avatar cross` runs the avatar plugins the same way.
+//! `profiles cross sqlite` runs the profiles store against the pinned SQLite
+//! plugin, reading both directions over the six `UserProfiles` tables. None
 //! of these starts a server or the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
@@ -239,6 +241,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask presence service-generate|service-verify
        cargo xtask agentprefs service-generate|service-verify
        cargo xtask agentprefs cross
+       cargo xtask profiles cross sqlite
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -486,6 +489,7 @@ fn main() -> ExitCode {
         ["agentprefs", "service-generate"] => asset_oracle::agentprefs_service(true),
         ["agentprefs", "service-verify"] => asset_oracle::agentprefs_service(false),
         ["agentprefs", "cross"] => asset_oracle::agentprefs_cross(),
+        ["profiles", "cross", backend] => asset_oracle::profiles_cross(backend),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(

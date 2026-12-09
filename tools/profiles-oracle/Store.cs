@@ -5,6 +5,7 @@
 // the Rust store can be compared with the pinned plugin row by row. The
 // connection string stays in the environment.
 
+using System.Reflection;
 using System.Text.Json.Nodes;
 using OpenMetaverse;
 using OpenMetaverse.StructuredData;
@@ -49,6 +50,7 @@ static class Store
                 ["found"] = got,
                 ["result"] = result,
                 ["member"] = Json(OSD.SerializeMembers(properties)),
+                ["fields"] = Members(properties),
             };
             var prefs = new UserPreferences { UserId = id };
             result = string.Empty;
@@ -58,13 +60,24 @@ static class Store
                 ["found"] = got,
                 ["result"] = result,
                 ["member"] = Json(OSD.SerializeMembers(prefs)),
+                ["fields"] = Members(prefs),
             };
-            string target = Text(body, "target");
-            if (target.Length > 0)
+            // Two targets: one the write script left a note for, and one it
+            // deleted. The second answers true with the caller's null Notes,
+            // which is the one field the member form leaves out.
+            foreach ((string key, string name) in
+                     new[] { ("target", "notes"), ("target_two", "notes_two") })
             {
+                string target = Text(body, key);
+                if (target.Length == 0) continue;
                 var note = new UserProfileNotes { UserId = id, TargetId = UUID.Parse(target) };
                 got = plugin.GetAvatarNotes(ref note);
-                row["notes"] = new JsonObject { ["found"] = got, ["member"] = Json(OSD.SerializeMembers(note)) };
+                row[name] = new JsonObject
+                {
+                    ["found"] = got,
+                    ["member"] = Json(OSD.SerializeMembers(note)),
+                    ["fields"] = Members(note),
+                };
             }
         }
         string pick = Text(body, "pick");
@@ -73,7 +86,12 @@ static class Store
             UserProfilePick found = plugin.GetPickInfo(UUID.Parse(creator), UUID.Parse(pick));
             row["pick_info"] = found == null
                 ? new JsonObject { ["found"] = false }
-                : new JsonObject { ["found"] = true, ["member"] = Json(OSD.SerializeMembers(found)) };
+                : new JsonObject
+                {
+                    ["found"] = true,
+                    ["member"] = Json(OSD.SerializeMembers(found)),
+                    ["fields"] = Members(found),
+                };
         }
         string tag = Text(body, "tag");
         if (tag.Length > 0 && user.Length > 0)
@@ -86,9 +104,35 @@ static class Store
                 ["found"] = got,
                 ["result"] = result,
                 ["member"] = Json(OSD.SerializeMembers(app)),
+                ["fields"] = Members(app),
             };
         }
+        // GetClassifiedInfo fills the caller's instance in place and always
+        // answers true, so the baseline it starts from is part of the answer.
+        // Two ads: one whose price fits an i16 and fills completely, and one
+        // past it, where the fill stops at the conversion and the model keeps
+        // the field initialisers for everything after.
+        foreach (string key in new[] { "classified_info", "classified_info_two" })
+        {
+            string info = Text(body, key);
+            if (info.Length > 0)
+                row[key] = ClassifiedInfo(plugin, info);
+        }
         return row;
+    }
+
+    static JsonObject ClassifiedInfo(IProfilesData plugin, string id)
+    {
+        var ad = new UserClassifiedAdd { ClassifiedId = UUID.Parse(id) };
+        string result = string.Empty;
+        bool got = plugin.GetClassifiedInfo(ref ad, ref result);
+        return new JsonObject
+        {
+            ["found"] = got,
+            ["result"] = result,
+            ["member"] = Json(OSD.SerializeMembers(ad)),
+            ["fields"] = Members(ad),
+        };
     }
 
     public static JsonObject Write(IProfilesData plugin, JsonNode body)
@@ -96,63 +140,75 @@ static class Store
         var row = new JsonObject();
         if (body["classified"] is JsonObject classified)
         {
-            var ad = new UserClassifiedAdd();
-            object boxed = ad;
-            OSD.DeserializeMembers(ref boxed, ToMap(classified));
-            ad = (UserClassifiedAdd)boxed;
+            var ad = Fill(classified, new UserClassifiedAdd());
             string result = string.Empty;
             row["classified_updated"] = plugin.UpdateClassifiedRecord(ad, ref result);
             row["result"] = result;
         }
+        // A second record of each kind, so one run exercises a full classified
+        // and one that overflows, two picks and one that is deleted, and a note
+        // that is written and one that takes the delete path.
+        if (body["classified_two"] is JsonObject classifiedTwo)
+        {
+            var ad = Fill(classifiedTwo, new UserClassifiedAdd());
+            string result = string.Empty;
+            row["classified_two_updated"] = plugin.UpdateClassifiedRecord(ad, ref result);
+            row["result"] = result;
+        }
         if (body["pick"] is JsonObject pick)
         {
-            var model = new UserProfilePick();
-            object boxed = model;
-            OSD.DeserializeMembers(ref boxed, ToMap(pick));
-            model = (UserProfilePick)boxed;
+            var model = Fill(pick, new UserProfilePick());
             row["pick_updated"] = plugin.UpdatePicksRecord(model);
+        }
+        if (body["pick_two"] is JsonObject pickTwo)
+        {
+            var model = Fill(pickTwo, new UserProfilePick());
+            row["pick_two_updated"] = plugin.UpdatePicksRecord(model);
         }
         if (body["note"] is JsonObject note)
         {
-            var model = new UserProfileNotes();
-            object boxed = model;
-            OSD.DeserializeMembers(ref boxed, ToMap(note));
-            model = (UserProfileNotes)boxed;
+            var model = Fill(note, new UserProfileNotes());
             string result = string.Empty;
             row["note_updated"] = plugin.UpdateAvatarNotes(ref model, ref result);
             row["result"] = result;
             row["note_after"] = Json(OSD.SerializeMembers(model));
         }
+        if (body["note_two"] is JsonObject noteTwo)
+        {
+            var model = Fill(noteTwo, new UserProfileNotes());
+            string result = string.Empty;
+            row["note_two_updated"] = plugin.UpdateAvatarNotes(ref model, ref result);
+            row["result"] = result;
+            row["note_two_after"] = Json(OSD.SerializeMembers(model));
+        }
         if (body["properties"] is JsonObject properties)
         {
-            var model = new UserProfileProperties();
-            object boxed = model;
-            OSD.DeserializeMembers(ref boxed, ToMap(properties));
-            model = (UserProfileProperties)boxed;
+            var model = Fill(properties, new UserProfileProperties());
             string result = string.Empty;
             row["properties_updated"] = plugin.UpdateAvatarProperties(ref model, ref result);
             row["result"] = result;
         }
         if (body["interests"] is JsonObject interests)
         {
-            var model = new UserProfileProperties();
-            object boxed = model;
-            OSD.DeserializeMembers(ref boxed, ToMap(interests));
-            model = (UserProfileProperties)boxed;
+            var model = Fill(interests, new UserProfileProperties());
             string result = string.Empty;
             row["interests_updated"] = plugin.UpdateAvatarInterests(model, ref result);
             row["result"] = result;
         }
         if (body["preferences"] is JsonObject prefs)
         {
-            var model = new UserPreferences();
-            object boxed = model;
-            OSD.DeserializeMembers(ref boxed, ToMap(prefs));
-            model = (UserPreferences)boxed;
+            var model = Fill(prefs, new UserPreferences());
             string result = string.Empty;
             row["preferences_updated"] = plugin.UpdateUserPreferences(ref model, ref result);
             row["result"] = result;
             row["preferences_after"] = Json(OSD.SerializeMembers(model));
+        }
+        if (body["set_app_data"] is JsonObject appData)
+        {
+            var model = Fill(appData, new UserAppData());
+            string result = string.Empty;
+            row["app_data_set"] = plugin.SetUserAppData(model, ref result);
+            row["result"] = result;
         }
         if (body["delete_classified"] is JsonValue deleted)
         {
@@ -181,6 +237,18 @@ static class Store
             row["type"] = value?.Type.ToString() ?? "null";
         }
         return row;
+    }
+
+    /// <summary>
+    /// Fill a model instance from a JSON object the way the pinned service does.
+    /// <c>DeserializeMembers</c> takes the instance by reference and may hand
+    /// back a different one, so the caller must use the returned value.
+    /// </summary>
+    static T Fill<T>(JsonObject node, T model) where T : class
+    {
+        object boxed = model;
+        OSD.DeserializeMembers(ref boxed, ToMap(node));
+        return (T)boxed;
     }
 
     static OSDMap ToMap(JsonObject node)
@@ -223,4 +291,33 @@ static class Store
     }
 
     static string Json(OSD value) => OSDParser.SerializeJsonString(value);
+
+    /// Every public field of a model class with its value, in the declaration
+    /// order the class gives. `OSD.SerializeMembers` leaves out a member whose
+    /// value is false, 0, the empty string, the zero UUID or undef, so it cannot
+    /// show which of those a field holds; the cross-read compares this instead,
+    /// and the wire form stays with P1.11d and P1.11e. A field the class leaves
+    /// null, which is only `UserProfileNotes.Notes`, is left out here as well.
+    static JsonObject Members(object model)
+    {
+        var row = new JsonObject();
+        foreach (FieldInfo field in model.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
+        {
+            object value = field.GetValue(model);
+            // A field the class leaves null is left out, as the serializer
+            // leaves it out; only UserProfileNotes.Notes is ever null.
+            if (value == null) continue;
+            JsonNode node = value switch
+            {
+                string text => text,
+                bool flag => flag,
+                int number => number,
+                byte number => number,
+                UUID id => id.ToString(),
+                _ => value.ToString(),
+            };
+            row[field.Name] = node;
+        }
+        return row;
+    }
 }
