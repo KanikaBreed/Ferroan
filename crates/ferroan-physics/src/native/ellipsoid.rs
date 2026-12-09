@@ -5,8 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // Ported from JoltScene.cs (CookPrimShape, CookMeshShapeCore, CookPrimCellsShared,
-// CookPrimCells, RealVolumeOf), PrimHullCells.cs (Build, Better, Cook, CookCompound,
-// MeshVolume, AssessMesh) and JoltPhysicsBackend.cs (CreateMeshShape,
+// CookPrimCellsCopy, CookPrimCells, RealVolumeOf), PrimHullCells.cs (Build, Better,
+// Cook, CookCompound, MeshVolume, AssessMesh) and JoltPhysicsBackend.cs (CreateMeshShape,
 // CreateConvexHullShape, CreateHullCompoundShape), KanikaBreed/OpenSim-Tranquillity
 // at 41f18f983bb2bfc82e033fed410d361ba57d5aa4. The profile cook's size rules
 // follow Meshmerizer.cs MakeMesh (lines 1040-1066) at the same revision, under
@@ -169,6 +169,76 @@ pub(super) fn cook_profile(
         }
     };
     shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
+}
+
+/// `CookPrimCellsCopy` (`JoltScene.cs` 1463–1495): the cells of the unit shape
+/// scaled point by point to `size`, cooked as one hull compound of the part's
+/// own.
+///
+/// A part that may not share the shape the cache holds takes this instead of
+/// the scaled record `CookPrimCellsShared` left it — at the weld, through
+/// `MakeShapePrivate` (`JoltPrim.cs` 389–397), when its density differs from
+/// the root's or its mass factor is more than `OwnDensityMargin` (382–385)
+/// from one. A density is then written into each of its hulls
+/// (`RebuildCompoundNow` 2125 through `SetShapeDensity`'s hull-list path,
+/// `JoltPhysicsBackend.cs` 2728–2735), and a scaled record — a decorated shape
+/// over the unit compound — takes none, so the part would keep Jolt's default
+/// and the linkset's centre of mass and inertia would be weighted as if it had
+/// the root's density.
+///
+/// The cells are the ones the part's own shared cook chose, from the same unit
+/// rings and the same split search (`CookPrimCellsShared` 1418–1431 registers
+/// them as the basis), so this scales the basis's cells rather than forming a
+/// second opinion about the split. `None` is a cook that gives nothing: the
+/// rings, the search or a hull failed, or the search chose one cell, which
+/// `CookPrimCells` (1903–1904) rejects and `CookCompound` (445–473) would not
+/// make a compound of. The caller keeps the shape it has. The second value is
+/// `massVolume`, the basis's unit weight times the size's product, as 1493
+/// gives it.
+pub(super) fn cook_cells_copy(
+    prim: &super::ProfilePrim,
+    size: [f32; 3],
+) -> Option<(*mut JPH_Shape, Option<f64>)> {
+    if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
+        return None;
+    }
+    let unit = profile_rings(prim, [1.0; 3])?;
+    if !unit.vertices.iter().flatten().all(|x| x.is_finite()) {
+        return None;
+    }
+    let signed = signed_volume(&unit);
+    let build = accept(&unit, volume(&unit));
+    if !build.success {
+        return None;
+    }
+    let Some(winner) = build.winner else {
+        return None;
+    };
+    // `CookPrimCells` (1903–1904) rejects a one-cell set, and `compound` needs
+    // two cells to be a compound at all.
+    if winner.cells.len() < 2 {
+        return None;
+    }
+    // `CookPrimCellsCopy` 1477–1484: every point of every cell times the size
+    // on that axis, in the cell's own layer order.
+    let scaled: Vec<Vec<[f32; 3]>> = winner
+        .cells
+        .iter()
+        .map(|cell| {
+            cell.iter()
+                .map(|[x, y, z]| [*x * size[0], *y * size[1], *z * size[2]])
+                .collect()
+        })
+        .collect();
+    let shape = compound(&scaled)?;
+    // `RealVolumeOf` (`JoltScene.cs` 1934–1948) at the unit size — the same
+    // trust rule [`physical`] applies — times the size's product, which is how
+    // the basis's `UnitMassVolume` becomes this part's weight at 1493.
+    let sides = f64::from(size[0]) * f64::from(size[1]) * f64::from(size[2]);
+    let mass_volume = (signed > 1e-9
+        && signed <= winner.cells_volume * (1.0 + MESH_OVER_CELLS_TOLERANCE))
+        .then_some(signed * sides);
+    Some((shape.into_raw(), mass_volume))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {

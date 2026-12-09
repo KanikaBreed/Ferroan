@@ -421,6 +421,11 @@ const PRIM_MAX_FRICTION: f32 = 255.0;
 /// `JoltPrim.JoltShapeDensity`: Jolt's default convex shape density, which a
 /// welded linkset's part densities are relative to (`JoltPrim.cs` 2061).
 const JOLT_SHAPE_DENSITY: f32 = 1000.0;
+/// `JoltPrim.OwnDensityMargin` (`JoltPrim.cs` 381): under this much difference
+/// between what a concave prim weighs and its cells' volume, its place in a
+/// linkset's compound is the same to the eye as with the shared shape's
+/// default density, so it may share that shape.
+const OWN_DENSITY_MARGIN: f32 = 0.02;
 const LINEAR_DAMPING: f32 = 0.02;
 const ANGULAR_DAMPING: f32 = 0.05;
 const MAX_LINEAR_SPEED: f32 = 500.0;
@@ -656,6 +661,20 @@ struct WeldPart {
     /// `_massVolume` (`JoltPrim.cs` 369), the `double` the actor keeps,
     /// 0 when the cook gave none.
     mass_volume: f64,
+    /// `_pbs`'s shape fields and `_size`, for the one re-cook that reads them:
+    /// `MakeShapePrivate` (389–397) re-cooks a part that may not share its
+    /// shape through `CookOwnShape` (410–427), which cooks from the profile at
+    /// the part's own size. `None` for an analytic part, whose shape is not a
+    /// profile cook and never takes that re-cook.
+    profile: Option<ProfilePrim>,
+    /// Whether the part's shape is a scaled record over the unit cells
+    /// compound, which is a shape registered in its own right
+    /// (`ScaledFromBase`, `JoltScene.cs` 1512–1531, registers the scaled record
+    /// over the basis the cook already registered). The live shape count is
+    /// those registrations, so such a part costs two. False for every other
+    /// cook, and for an analytic part: only a cells cook scales, and a cells
+    /// cook is a physical part's, which always has a `WeldPart`.
+    scaled_base: bool,
     /// `_friction` and `_restitution`.
     friction: f32,
     restitution: f32,
@@ -1945,6 +1964,46 @@ impl RegionScene {
             root_part.linear = linear;
             root_part.angular = angular;
         }
+        // `MakeShapePrivate` for the root (`JoltPrim.cs` 2092), before the
+        // densities are written (2106). A root with children may share the
+        // shape it holds only while its mass factor is within `OwnDensityMargin`
+        // of one (378–380): a concave root that weighs less than its cells'
+        // volume is given a density of its own in the linkset, and a density has
+        // to land on hulls that carry it.
+        //
+        // SAFETY:
+        // Ownership: the re-cook destroys the root's own shape exactly once,
+        // after the cells compound replaces it, and the compound the weld builds
+        // takes its own reference to each hull. Nothing else holds the old one:
+        // the root's body is destroyed below, before any of this runs.
+        // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
+        // `system` and `prims` live until `Drop`.
+        // Threading: `_guard` holds `system_lock` on the physics thread, outside
+        // `Update2`, and no step runs against these shapes.
+        // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each cell's
+        // points by the ring generator, every one finite; the size is the part's
+        // own, checked finite and positive at placement.
+        let root_shape = {
+            let may_share = !unsafe { needs_own_density(root_shape, root_part.mass_volume) };
+            let (shape, mass, scaled) = unsafe {
+                make_shape_private(
+                    root_shape,
+                    root_part.mass_volume,
+                    root_part.scaled_base,
+                    may_share,
+                    root_part.profile.as_ref(),
+                )
+            };
+            root_part.mass_volume = mass;
+            root_part.scaled_base = scaled;
+            shape
+        };
+        // The root is in `prims` here: the lookup at the top of this function
+        // found it, and nothing between removes it — `link_prim` refuses a part
+        // as its own child, so the weld list below never names the root.
+        if let Some(held) = self.prims.get_mut(&root) {
+            held.shape = root_shape;
+        }
         let mut children = self
             .prims
             .get_mut(&root)
@@ -2023,6 +2082,41 @@ impl RegionScene {
                 offset,
                 relative,
             });
+        }
+        // `MakeShapePrivate` for each child (`JoltPrim.cs` 2093–2095), in the
+        // order the weld list holds them, before the densities are written
+        // (2125). A part may share its root's shape only while its own density
+        // is the root's and its mass factor is within `OwnDensityMargin` of one
+        // (378–380). The recorded case differs in density; a concave part that
+        // weighs less than its cells' volume differs in the factor.
+        //
+        // SAFETY:
+        // Ownership: each re-cook destroys that child's own shape exactly once,
+        // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
+        // `Drop` are its one destroy — the child left `prims` above, so nothing
+        // else holds either. Its body is already destroyed.
+        // Lifetime: `children` lives until the entry is written back or
+        // `destroy_held_shapes` runs; `bodies` and `system` live until `Drop`.
+        // Threading: `_guard` holds `system_lock` on the physics thread, outside
+        // `Update2`.
+        // Bounds: as for the root's re-cook above — the cells are bounded by
+        // `MAX_CELLS`, each point by the ring generator, and the size is the
+        // part's own, checked finite and positive at placement.
+        for child in &mut children {
+            let may_share = child.part.density == root_part.density
+                && !unsafe { needs_own_density(child.shape, child.part.mass_volume) };
+            let (shape, mass, scaled) = unsafe {
+                make_shape_private(
+                    child.shape,
+                    child.part.mass_volume,
+                    child.part.scaled_base,
+                    may_share,
+                    child.part.profile.as_ref(),
+                )
+            };
+            child.shape = shape;
+            child.part.mass_volume = mass;
+            child.part.scaled_base = scaled;
         }
         let pose = PosedStatic {
             position: vec3_of(root_part.position),
@@ -2264,6 +2358,13 @@ impl RegionScene {
                 two_sided: self.settings.two_sided_meshes,
             }
         };
+        // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389–397). An analytic part has no
+        // profile and never takes it.
+        let profile = match prim.shape {
+            ScenePrimShape::Profile(profile) => Some(profile),
+            _ => None,
+        };
         let gravity_z = self.settings.gravity_z;
         let (friction, restitution) = prim.material();
         let _guard = system_lock();
@@ -2298,6 +2399,14 @@ impl RegionScene {
                     }
                 }
             };
+            // A decorated shape is the scaled record the cells cook builds over
+            // the unit cells compound, and that compound is a shape registered
+            // in its own right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), so
+            // the part costs two live shapes and not one. The read takes no
+            // reference and the shape is the one just cooked, held here until
+            // the entry exists or the cook below destroys it.
+            let scaled_base = oxijolt_sys::JPH_Shape_GetType(shape)
+                == oxijolt_sys::JPH_ShapeType_Decorated;
             let pose = PosedStatic {
                 position: JPH_Vec3 {
                     x: prim.position[0],
@@ -2339,6 +2448,8 @@ impl RegionScene {
                         angular: [0.0; 3],
                         density,
                         mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
+                        profile,
+                        scaled_base,
                         friction,
                         restitution,
                         gravity_factor,
@@ -3370,11 +3481,23 @@ impl RegionScene {
     /// registered shape once a heightfield is installed. A welded child's
     /// shape stays registered while it is welded, and its root's compound is
     /// one more, so a linkset of two parts costs four shapes and two bodies.
+    /// A part whose shape is a scaled record costs one more: the unit cells
+    /// compound it is scaled over is a shape the cook registered in its own
+    /// right (`ScaledFromBase`, `JoltScene.cs` 1512–1531), which is why the
+    /// recording's lone counts at two metres are four shapes and not three.
     pub(crate) fn scene_counts(&self) -> SceneCounts {
         let terrain = usize::from(self.terrain_body != INVALID_BODY);
         let mut shapes = terrain + self.more_shapes.len();
         for held in self.prims.values() {
-            shapes += 1 + usize::from(!held.compound.is_null()) + held.children.len();
+            shapes += 1
+                + usize::from(held.weld.is_some_and(|part| part.scaled_base))
+                + usize::from(!held.compound.is_null())
+                + held.children.len()
+                + held
+                    .children
+                    .iter()
+                    .filter(|child| child.part.scaled_base)
+                    .count();
         }
         SceneCounts {
             bodies: terrain + self.prims.len() + self.more_bodies.len(),
@@ -4309,6 +4432,90 @@ unsafe fn mass_factor(shape: *mut JPH_Shape, mass_volume: f64) -> f32 {
     } else {
         1.0
     }
+}
+
+/// `NeedsOwnDensity` (`JoltPrim.cs` 382–385): a concave prim that weighs more
+/// than [`OWN_DENSITY_MARGIN`] from its cells' volume is given a density of its
+/// own in a linkset (`ShapeMassFactor`, 1334–1338), so in a linkset it takes a
+/// shape of its own too. `_massFactor` is the cook's own reading of the shape
+/// it left (`CookOwnShape`, 424), which is this: the weight over the shape's
+/// volume, one when the cook weighed nothing.
+///
+/// # Safety
+/// As for [`set_shape_density`].
+unsafe fn needs_own_density(shape: *mut JPH_Shape, mass_volume: f64) -> bool {
+    (mass_factor(shape, mass_volume) - 1.0).abs() > OWN_DENSITY_MARGIN
+}
+
+/// `MakeShapePrivate` (`JoltPrim.cs` 389–397), the weld's re-cook: a part that
+/// may not share the shape the scene holds takes cells of its own at its own
+/// size before its density is written into them (`RebuildCompoundNow` 2092–2095,
+/// then 2106 and 2125).
+///
+/// The pin's first guard is `_module.IsSharedShape(_shape)`
+/// (`JoltScene.cs` 1842–1846): only a shape its cache holds is given back and
+/// re-cooked, because the density write would otherwise land on a record other
+/// prims share. The port keeps no shared-shape cache — every part cooks its own
+/// shape, which is the premise `docs/found/Q143.md` records — so the record a
+/// shared cook leaves a part is the one that can only be this part's: the
+/// scaled shape over the unit cells, a decorated type. Anything else (the unit
+/// compound at one metre, the one hull a cook fell back to, a box, a mesh) is
+/// already the part's own, and a density write on it is what the pin's
+/// `HullHandles` and convex paths do anyway.
+///
+/// `may_share` is the caller's `MayShareShape` (378–380) for this part: a root
+/// with children is `!NeedsOwnDensity`, a child is its own density equal to the
+/// root's and `!NeedsOwnDensity`. The third guard is `!_shape.IsValid`, which
+/// the caller's own shape always is.
+///
+/// Returns the part's shape, its `_massVolume`, and whether the shape it comes
+/// back with is a scaled record over a unit compound (the part then costs two
+/// live shapes, as [`WeldPart::scaled_base`] says). A part that may share, or
+/// whose shape is not the shared cook's, comes back unchanged. A re-cook that
+/// gives nothing — the rings, the split search or a hull failed — leaves the
+/// part on the shape it has, as the pin's own `catch` around the rebuild leaves
+/// the prim alone; the density write then lands on whatever the shape takes,
+/// which for a decorated record is nothing.
+///
+/// # Safety
+/// The caller holds `system_lock` on the physics thread, owns `shape`, and no
+/// body holds it: the weld drops every part's body before it re-cooks
+/// (`RebuildCompoundNow` 2088–2095). The re-cook destroys `shape` exactly once,
+/// after the new one exists, and the new compound takes its own reference to
+/// each hull it is built from; the unit compound the destroyed scaled record
+/// held goes with it, the scaled record holding the only reference left.
+/// `profile` is the part's own `_pbs` fields and `_size`; the cook bounds the
+/// cells by [`crate::hull_cells::MAX_CELLS`] and every point by the ring
+/// generator, and each is finite and positive.
+unsafe fn make_shape_private(
+    shape: *mut JPH_Shape,
+    mass_volume: f64,
+    scaled_base: bool,
+    may_share: bool,
+    profile: Option<&ProfilePrim>,
+) -> (*mut JPH_Shape, f64, bool) {
+    if may_share {
+        return (shape, mass_volume, scaled_base);
+    }
+    if oxijolt_sys::JPH_Shape_GetType(shape) != oxijolt_sys::JPH_ShapeType_Decorated {
+        return (shape, mass_volume, scaled_base);
+    }
+    let Some(profile) = profile else {
+        return (shape, mass_volume, scaled_base);
+    };
+    // `CookOwnShape` (410–427) with `share: MayShareShape`, which the caller
+    // has just said is false: the cells copy at the part's own size. Its weight
+    // is the basis's unit weight times the size's product (1493), the same
+    // value the shared entry was registered with (1445), so a part that takes
+    // this keeps its cook's identity; an untrusted mesh weighs nothing either
+    // way, which is the `0` the actor stores.
+    let Some((own, mass)) = ellipsoid::cook_cells_copy(profile, profile.size) else {
+        return (shape, mass_volume, scaled_base);
+    };
+    JPH_Shape_Destroy(shape);
+    // The cells copy is a compound of hulls at the part's own size, never a
+    // scaled record, so the part now costs one live shape.
+    (own, mass.unwrap_or(0.0), false)
 }
 
 /// `OwnVolume` (`JoltPrim.cs` 1320): the `double` `_massVolume` cast to
@@ -11393,8 +11600,8 @@ mod tests {
 
     /// Q143 (P3.12b): cells in a compound. The recording
     /// (`fixtures/jolt-record/linkset-cells.txt`) places a 1 m uncut box of
-    /// density 1000 at (64.5, 176.5, 40) and a 1 m cut box (ProfileBegin
-    /// 9375) of density 500 at (66, 176.5, 40), both physical with buoyancy
+    /// density 1000 at (64.5, 176.5, 40) and a 2 m cut box (ProfileBegin
+    /// 9375) of density 500 at (67, 176.5, 40), both physical with buoyancy
     /// 1 on the rate-0 harness, links the child to the root in Setup, and
     /// reads at the two heartbeats: the lone parts' states, counts, mass
     /// lines and shape densities before the weld, and after the first
@@ -11973,6 +12180,14 @@ mod tests {
         let child_density = physics.scene_shape_density(child).expect("density");
         if child_density == Some(JOLT_SHAPE_DENSITY) {
             note!("the weld wrote no density onto the child's cells");
+        }
+        // A scaled record over the unit cells takes no density at all
+        // (`GetShapeDensity`, `JoltPhysicsBackend.cs` 2744-2756), so a weld that
+        // kept the shape it placed answers 0 here however the write went. The
+        // part that may not share has to cook cells of its own first
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389-397).
+        if child_density == Some(0.0) {
+            note!("the child is still a scaled record, which takes no density");
         }
         if root_density != Some(JOLT_SHAPE_DENSITY) {
             note!("the root's shape density moved at the weld ({root_density:?})");

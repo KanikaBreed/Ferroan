@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 // A cut child's cells inside a welded linkset (P3.12b). The root is a 1 m
-// uncut box of density 1000; the child is a 1 m cut box (ProfileBegin 9375,
-// the Q191 fixture's wedge) of shape type PRIM and density 500, 1.5 m east
-// of the root. Both are physical with buoyancy 1 on the rate-0 harness, so
+// uncut box of density 1000; the child is a 2 m cut box (ProfileBegin 9375,
+// the Q191 fixture's wedge) of shape type PRIM and density 500, east of the
+// root. The child is twice the root on every side on purpose: at a size other
+// than one metre the shared cook leaves it a scaled record over the unit cells,
+// which takes no density at all, so only the weld's private re-cook
+// (CookPrimCellsCopy, JoltScene.cs 1463-1495) can give its cells a density of
+// their own. Both are physical with buoyancy 1 on the rate-0 harness, so
 // each holds its place and every number below is static. The child joins as
 // a part of its own and is linked in Setup; the first Simulate's
 // DrainDirtyLinksets welds it (RebuildCompoundNow, JoltPrim.cs 2070-2131):
@@ -15,20 +19,24 @@
 // density (2106 and 2125 through SetShapeDensity's hull-list path,
 // JoltPhysicsBackend.cs 2721-2742) before the compound is built.
 //
-// The recording carries the row's three closes.
+// The recording carries the row's closes.
 //
 // - The cells inside the compound: the post-weld state and counts (the
-//   child's body is gone, the root's body is one dynamic compound, and the
-//   scene holds one more live shape than the lone one did — the compound
-//   CreateCompoundShape registers at 2127), the mass bits before and after
+//   child's body is gone and the root's body is one dynamic compound; the
+//   live shape count is the lone count, because the re-cook releases the
+//   scaled record and the unit compound under it (396) for the child's own
+//   cells compound while CreateCompoundShape registers the linkset's at
+//   2127 — two out, two in), the mass bits before and after
 //   the weld (_massVolume, _massFactor, the hull count and the cells'
 //   volume, which the re-cook keeps), and the shape density each part's
 //   shape carries (GetShapeDensity, JoltPhysicsBackend.cs 2744-2756): the
-//   default 1000 before the weld and, after it, the weld's own value for
-//   the child — JoltShapeDensity (1000f, JoltPrim.cs 2061) times the
-//   child's physical density over the root's times its _massFactor, the
-//   pin's own formula at 2125 evaluated with the pin's own fields. The
-//   root's stays 1000.
+//   root's one convex hull at the default 1000, the child's scaled record at
+//   0 — a record that is neither a hull list nor a convex shape takes no
+//   density — and, after the weld, the weld's own value for the child:
+//   JoltShapeDensity (1000f, JoltPrim.cs 2061) times the child's physical
+//   density over the root's times its _massFactor, the pin's own formula at
+//   2125 evaluated with the pin's own fields, on hulls the re-cook cooked.
+//   The root's stays 1000.
 // - Scalar mass as distinct from whether the cut hole still obstructs: the
 //   root's BodyMass after the weld is the LinksetMass sum (1346-1352) — the
 //   two parts' own volumes times their own densities, which the oracle
@@ -83,25 +91,34 @@ static partial class RecordOracle
     const int CellsRaySpan = 5;
 
     static readonly Vector3 CellsRootAt = new(64.5f, 176.5f, 40f);
-    static readonly Vector3 CellsChildAt = new(66f, 176.5f, 40f);
+    static readonly Vector3 CellsChildAt = new(67f, 176.5f, 40f);
     static readonly Vector3 CellsSize = new(1f, 1f, 1f);
+    // The child is twice the root on every side. At a size other than one
+    // metre the shared cook leaves it a scaled record over the unit cells,
+    // and only the weld's private re-cook (CookPrimCellsCopy) gives it hulls
+    // a density can be written into, so the recording has to be at a size
+    // like this one or it cannot tell the two apart.
+    static readonly Vector3 CellsChildSize = new(2f, 2f, 2f);
 
-    // The wedge ProfileBegin 9375 removes at one metre is the triangle
-    // (0, 0), (0.25, -0.5) and (-0.5, -0.5) from the centre through the full
-    // height (the Q191 fixture's cut box): 0.1 m west and 0.35 m south of
-    // the middle is inside it, and the ray down it misses the cells.
-    static readonly Vector3 CellsNotchAt = CellsChildAt + new Vector3(-0.1f, -0.35f, 0f);
-    // 0.3 m northeast of the child's middle: solid on the cells (the wedge
+    // The wedge ProfileBegin 9375 removes is the profile's own triangle
+    // through the full height (the Q191 fixture's cut box), scaled with the
+    // part: at one metre it is (0, 0), (0.25, -0.5) and (-0.5, -0.5) from the
+    // centre, so at two metres it is (0, 0), (0.5, -1) and (-1, -1). 0.2 m
+    // west and 0.7 m south of the middle is inside it, and the ray down it
+    // misses the cells.
+    static readonly Vector3 CellsNotchAt = CellsChildAt + new Vector3(-0.2f, -0.7f, 0f);
+    // 0.6 m northeast of the child's middle: solid on the cells (the wedge
     // is all at dy <= 0) and on any hull over them.
-    static readonly Vector3 CellsNeAt = CellsChildAt + new Vector3(0.3f, 0.3f, 0f);
+    static readonly Vector3 CellsNeAt = CellsChildAt + new Vector3(0.6f, 0.6f, 0f);
     // Halfway between the root's east face (65.0) and the child's west face
-    // (65.5): empty space on the compound's layout.
-    static readonly Vector3 CellsGapAt = new(65.25f, 176.5f, 50f);
+    // (66.0): empty space on the compound's layout.
+    static readonly Vector3 CellsGapAt = new(65.5f, 176.5f, 50f);
     // Head-on across both parts at a latitude north of the wedge, at their
     // middle height: it meets the root's west face and then the child's
     // cells, each convex answering its entry only (the backend's
-    // RayCastSettings default ignores back faces).
-    static readonly Vector3 CellsSideAt = new(62f, 176.7f, 40f);
+    // RayCastSettings default ignores back faces). 0.4 m north is 0.2 of the
+    // child's two metres, the latitude the one-metre case read at.
+    static readonly Vector3 CellsSideAt = new(62f, 176.9f, 40f);
 
     static string LinksetCellsText()
     {
@@ -190,7 +207,7 @@ static partial class RecordOracle
                 PhysicsActor root = run.AddPart(PrimitiveBaseShape.CreateBox(), CellsSize, CellsRootAt, Quaternion.Identity, true, CellsRoot);
                 PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
                 cut.ProfileBegin = 9375;
-                PhysicsActor child = run.AddPart(cut, CellsSize, CellsChildAt, Quaternion.Identity, true, CellsChild, null, CellsChildDensity);
+                PhysicsActor child = run.AddPart(cut, CellsChildSize, CellsChildAt, Quaternion.Identity, true, CellsChild, null, CellsChildDensity);
                 root.Buoyancy = 1f;
                 child.Buoyancy = 1f;
                 actors[CellsRoot] = root;
@@ -201,17 +218,18 @@ static partial class RecordOracle
                 // The shape lines carry the material and rotation read back
                 // from the actors after their adds, so a replay reads what
                 // the harness gave each part (as prim-cells.txt does).
-                string ShapeLine(uint local, string kind, PrimitiveBaseShape pbs, PhysicsActor part)
+                string ShapeLine(uint local, string kind, PrimitiveBaseShape pbs, PhysicsActor part, Vector3 size)
                 {
                     Quaternion held = (Quaternion)Member(part, "Orientation");
-                    return $"shape {local} kind {kind} profile {pbs.ProfileCurve} path {pbs.PathCurve} begin {pbs.ProfileBegin} end {pbs.ProfileEnd} hollow {pbs.ProfileHollow} physical 1 buoyancy 1 convex 0 size {F(CellsSize.X)} {F(CellsSize.Y)} {F(CellsSize.Z)} pos {F(part.Position.X)} {F(part.Position.Y)} {F(part.Position.Z)} scale 100 100 density {F((float)Member(part, "Density"))} friction {F((float)Member(part, "Friction"))} restitution {F((float)Member(part, "Restitution"))} gravity {F((float)Member(part, "GravModifier"))} rot {F(held.X)} {F(held.Y)} {F(held.Z)} {F(held.W)} link {local}";
+                    return $"shape {local} kind {kind} profile {pbs.ProfileCurve} path {pbs.PathCurve} begin {pbs.ProfileBegin} end {pbs.ProfileEnd} hollow {pbs.ProfileHollow} physical 1 buoyancy 1 convex 0 size {F(size.X)} {F(size.Y)} {F(size.Z)} pos {F(part.Position.X)} {F(part.Position.Y)} {F(part.Position.Z)} scale 100 100 density {F((float)Member(part, "Density"))} friction {F((float)Member(part, "Friction"))} restitution {F((float)Member(part, "Restitution"))} gravity {F((float)Member(part, "GravModifier"))} rot {F(held.X)} {F(held.Y)} {F(held.Z)} {F(held.W)} link {local}";
                 }
-                shapes.Add(ShapeLine(CellsRoot, "box", PrimitiveBaseShape.CreateBox(), root));
-                shapes.Add(ShapeLine(CellsChild, "cut-box", cut, child));
+                shapes.Add(ShapeLine(CellsRoot, "box", PrimitiveBaseShape.CreateBox(), root, CellsSize));
+                shapes.Add(ShapeLine(CellsChild, "cut-box", cut, child, CellsChildSize));
 
-                // The lone parts: each with its own body, the child's cells
-                // its own cooked compound, both shape densities at the cook's
-                // default, and the counts before any weld.
+                // The lone parts: each with its own body, the child's cells a
+                // scaled record over the unit compound at two metres, the root's
+                // shape density at the cook's default and the child's at 0, and
+                // the counts before any weld.
                 State(0, "lone", CellsRoot, root);
                 State(0, "lone", CellsChild, child);
                 Counts(0, "lone", run);
@@ -221,8 +239,19 @@ static partial class RecordOracle
                 beats[0].Add(preMass[1]);
                 preDensity[0] = ShapeDensity(root);
                 preDensity[1] = ShapeDensity(child);
-                if (preDensity[0] != CellsJoltShapeDensity || preDensity[1] != CellsJoltShapeDensity)
-                    throw new InvalidOperationException($"the cooked shapes do not start at the default density ({preDensity[0]}, {preDensity[1]})");
+                // The root is the analytic fast path's one convex hull, which
+                // starts at Jolt's default. The child at two metres is a scaled
+                // record over the unit cells, and GetShapeDensity
+                // (JoltPhysicsBackend.cs 2744-2756) answers 0 for a record that
+                // is neither a hull list nor a convex shape: a scaled record
+                // takes no density at all. That is what the weld's private
+                // re-cook is for (MakeShapePrivate, JoltPrim.cs 389-397) — the
+                // density has to land on hulls, so a part that may not share
+                // first cooks cells of its own at its own size.
+                if (preDensity[0] != CellsJoltShapeDensity)
+                    throw new InvalidOperationException($"the root's cooked shape does not start at the default density ({preDensity[0]})");
+                if (preDensity[1] != 0f)
+                    throw new InvalidOperationException($"the child's scaled record answered {preDensity[1]}, want 0");
                 beats[0].Add($"shapedensity 0 {CellsRoot} {F(preDensity[0])}");
                 beats[0].Add($"shapedensity 0 {CellsChild} {F(preDensity[1])}");
 
