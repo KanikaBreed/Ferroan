@@ -1902,12 +1902,20 @@ internal static class Program
         try
         {
             // Every gate the run opens is watched here, so a drain that gave up with a call still
-            // held fails the run instead of only reporting on stderr.
+            // held fails the run instead of only reporting on stderr. The drain is asked after every
+            // section and not only after the last: each section's gates are disposed when its method
+            // returns, so a section whose bounded teardown drain gave up would otherwise leave its
+            // gated call running while its own harness disposes the scene and while the sections
+            // after it are built and run, and the run would fail only at the end. Asking after each
+            // section stops it before the next harness is built.
             var drains = new GateDrain();
             (Section Parked, Section WorkerFirst, LaneDefaults Knobs) delivery =
                 RunParkedAndDelivery(yengine, ref now, drains);
+            drains.RequireDrained();
             Section deadlineFirst = RunDeadlineFirst(yengine, ref now, drains);
+            drains.RequireDrained();
             Section asyncCap = RunAsyncCap(yengine, ref now, drains);
+            drains.RequireDrained();
             Section[] sections = { delivery.Parked, delivery.WorkerFirst, deadlineFirst, asyncCap };
             string engine = sections[0].Engine;
             foreach (Section section in sections)
@@ -1923,10 +1931,11 @@ internal static class Program
             foreach (var (name, source) in ServiceScriptList())
                 Line(sb, "script " + name + " " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
             foreach (Section section in sections) sb.Append(section.Body);
-            // Each section's gates are disposed when its method returns, so by here no gated call
-            // can be running and a drain that gave up is a run failure rather than a warning on
-            // stderr: a recording written with a call still in flight would describe a scene the
-            // engine was still answering, and generate and verify would commit it.
+            // A backstop for the per-section asks above: every gate the three sections opened is
+            // disposed when its method returns and has been asked about by its section's own check,
+            // but a future section that opens a gate without one is still caught here rather than
+            // committing a recording written with a call still in flight - one that would describe
+            // a scene the engine was still answering, which generate and verify would both commit.
             drains.RequireDrained();
             return sb.ToString();
         }
@@ -2921,8 +2930,10 @@ internal sealed class Gate : IDisposable
     /// wait is bounded by the same safety cap as Pass()'s. A cap that expires is reported on
     /// stderr and recorded on this gate rather than thrown, because Dispose runs while the
     /// run's own failure is still unwinding and a throw here would replace that failure's
-    /// message; the run's <see cref="GateDrain"/> turns the record into a failure once every
-    /// section has been disposed, so a recording is never written with a call still in flight.
+    /// message; the run's <see cref="GateDrain"/> turns the record into a failure as soon as
+    /// the section's gates are disposed - after every section, not only after the last - so a
+    /// timed-out drain stops the run before the next harness is built and a recording is never
+    /// written with a call still in flight.
     /// </summary>
     public void Dispose()
     {
@@ -2947,9 +2958,10 @@ internal sealed class Gate : IDisposable
 
 /// <summary>
 /// The gates one service run opened, and the run's verdict on them. A gate whose teardown drain
-/// gave up with a call still held records that on itself; the run asks here after every section
-/// has been assembled and disposed - by then no gated call can be running - and fails, so a run
-/// whose calls did not drain never writes its recording. The verdict lives here rather than in
+/// gave up with a call still held records that on itself; the run asks here after every section's
+/// gates are disposed - by then no gated call of that section can be running - and fails, so a
+/// timed-out drain stops the run before the next section's harness is built and a run whose calls
+/// did not drain never writes its recording. The verdict lives here rather than in
 /// <see cref="Gate.Dispose"/> because Dispose runs while a failing run is still unwinding, and a
 /// throw there would replace that failure's message with this one.
 /// </summary>
