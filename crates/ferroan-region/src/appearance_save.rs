@@ -518,7 +518,7 @@ mod tests {
             // carries the job's height and parameters. Parsed, not searched,
             // so a substring elsewhere in the reply cannot pass for it.
             let after = ferroan_http::parse_xml_response(
-                &scenario["stored_after_reply"]
+                scenario["stored_after_reply"]
                     .as_str()
                     .expect("the captured stored-after reply"),
             )
