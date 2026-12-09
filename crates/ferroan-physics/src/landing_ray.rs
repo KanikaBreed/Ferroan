@@ -996,4 +996,56 @@ mod tests {
             .expect("answered");
         assert_eq!(hits.len(), 2, "the ordinary cast answers both boxes");
     }
+
+    /// The arrival cast is the five-argument entry's, so it is admitted against
+    /// what this heartbeat has already spent on the simulator's budget, and
+    /// refused once that is gone (`RayCastBounded` 277–284, `BudgetFor` 2359).
+    /// What the entry answers there is recorded: the `simulator-spent` run's
+    /// `filtered-second` in `fixtures/jolt-record/ray-budgets.txt` is refused,
+    /// with no hits and no message, because the five-argument entry cannot be
+    /// told (`JoltScene.cs` 2262–2264). This is the arrival path's wiring to
+    /// that admission, on a clock the test drives so the arithmetic is exact:
+    /// the parser's floor of 0.1 ms is 100 ticks at the clock's frequency, less
+    /// than one reading, so the first cast is cut short at its first candidate:
+    /// three readings, charged from the first to the last for 500 ticks and
+    /// moving the clock 750. The second is refused without reading it at all.
+    #[test]
+    fn a_refused_arrival_cast_answers_no_hits() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7341,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let first = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 2, "both casts were counted");
+        assert_eq!(stats.simulator.cut_short, 1, "the first was cut short");
+        assert_eq!(stats.simulator.refused, 1, "the second was refused");
+        assert_eq!(
+            stats.simulator.ticks_total, 500,
+            "the cut-short cast's charge: its first and last readings, with the \
+             deadline check's between them"
+        );
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
+    }
 }

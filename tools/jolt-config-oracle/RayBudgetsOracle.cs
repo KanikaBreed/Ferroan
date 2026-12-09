@@ -206,6 +206,17 @@ static partial class RecordOracle
         RayCase("coincident-boxes", RayEntry.Script, new Vector3(100.5f, 200.5f, 40f), Vector3.UnitX, 60f, 4),
         RayCase("coincident-terrain", RayEntry.Script, new Vector3(64f, 128f, 60f), new Vector3(0f, 0f, -1f), 60f, 4),
         RayCase("terrain-centre", RayEntry.Script, new Vector3(64.5f, 128.5f, 60f), new Vector3(0f, 0f, -1f), 60f, 4),
+        // The layer mask the five-argument entry builds (ToQueryFilter,
+        // JoltScene.cs 2485-2494): land alone reaches the heightfield down the
+        // column terrain-centre strikes and no box, and flags naming no layer
+        // build QueryFilter.None, which CastAll answers before the budget
+        // (2421-2422) - so the "hit" case's own ray, with its two boxes in the
+        // way, answers nothing and is charged nothing. Last in the run because
+        // the counters are cumulative: a case added earlier moves every line
+        // after it.
+        RayCase("filter-land", RayEntry.Filtered, new Vector3(64.5f, 128.5f, 60f), new Vector3(0f, 0f, -1f), 60f, 4,
+            RayFilterFlags.land),
+        RayCase("filter-none", RayEntry.Filtered, new Vector3(50.5f, 64.5f, 40f), Vector3.UnitX, 30f, 4),
     };
 
     // Three boxes in a row for the two spent-budget runs: enough that a cast which

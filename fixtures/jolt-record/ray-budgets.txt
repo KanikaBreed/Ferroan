@@ -77,7 +77,14 @@ cast terrain-centre entry script origin 42810000 43008000 42700000 dir 00000000 
 hit terrain-centre id 0 pos 42810000 43008000 41C80004 normal 00000000 33800001 3F800000 depth 420BFFFE
 counters terrain-centre raycasts 14 refused 0 cutshort 0 ticks 8500 max_heartbeat_ticks 8500 script 8 0 0 4250 simulator 6 0 0 4250 ms_total 4021000000000000 max_ms 4021000000000000
 
-counters default end raycasts 14 refused 0 cutshort 0 ticks 8500 max_heartbeat_ticks 8500 script 8 0 0 4250 simulator 6 0 0 4250 ms_total 4021000000000000 max_ms 4021000000000000
+cast filter-land entry filtered origin 42810000 43008000 42700000 dir 00000000 00000000 BF800000 len 42700000 count 4 flags 0002 status ok hits 1 charged 500 moved 750
+hit filter-land id 0 pos 42810000 43008000 41C80004 normal 00000000 33800001 3F800000 depth 420BFFFE
+counters filter-land raycasts 15 refused 0 cutshort 0 ticks 9000 max_heartbeat_ticks 9000 script 8 0 0 4250 simulator 7 0 0 4750 ms_total 4022000000000000 max_ms 4022000000000000
+
+cast filter-none entry filtered origin 424A0000 42810000 42200000 dir 3F800000 00000000 00000000 len 41F00000 count 4 flags 0000 status nocast hits 0 charged 0 moved 0
+counters filter-none raycasts 15 refused 0 cutshort 0 ticks 9000 max_heartbeat_ticks 9000 script 8 0 0 4250 simulator 7 0 0 4750 ms_total 4022000000000000 max_ms 4022000000000000
+
+counters default end raycasts 15 refused 0 cutshort 0 ticks 9000 max_heartbeat_ticks 9000 script 8 0 0 4250 simulator 7 0 0 4750 ms_total 4022000000000000 max_ms 4022000000000000
 run script-spent script_ms 3DCCCCCD simulator_ms 447A0000
 shape 7621 size 3F000000 3F000000 3F000000 pos 41A00000 43000000 41D00000 physical 0
 shape 7622 size 3F000000 3F000000 3F000000 pos 41A80000 43000000 41D00000 physical 0

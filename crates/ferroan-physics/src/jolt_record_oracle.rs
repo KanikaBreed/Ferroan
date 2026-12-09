@@ -860,12 +860,13 @@ fn drop_recording_keeps_the_pinned_structure() {
             .filter(|line| line.starts_with(prefix))
             .count()
     };
-    // Eight shapes and five casts in the default run, three shapes and five casts
-    // in each spent-budget run; a counters line after every cast and one per run.
+    // Eight shapes and eighteen casts in the default run, three shapes with five
+    // and four casts in the two spent-budget runs; a counters line after every
+    // cast and one per run.
     assert_eq!(count("run "), 3);
     assert_eq!(count("shape "), 14);
-    assert_eq!(count("cast "), 25);
-    assert_eq!(count("counters "), 28);
+    assert_eq!(count("cast "), 27);
+    assert_eq!(count("counters "), 30);
     for name in ["default", "script-spent", "simulator-spent"] {
         assert!(budgets.contains(&format!("run {name} ")), "{name}");
     }

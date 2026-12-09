@@ -130,31 +130,27 @@ pub const fn kind_bits(physical: bool, phantom: bool, volume_detect: bool) -> u3
 }
 
 /// `ToQueryFilter` (`JoltScene.cs` 2485–2494): the reject-type flags to the
-/// layer mask the native filter reads. Water has no body; phantom and
-/// volume-detect map to the sensor layer.
+/// layer mask the native filter reads, whose values are `IPhysicsBackend.cs`
+/// 217–229 and [`crate::native`]'s `QUERY_*` constants. Water has no body, the
+/// three collision-control flags reach no layer, and phantom and volume-detect
+/// together map to the sensor layer.
 #[must_use]
 pub const fn to_query_filter(flags: u32) -> u32 {
-    // The layer mask's bits, as `native.rs`'s `QUERY_*` constants.
-    const TERRAIN: u32 = 1;
-    const STATIC: u32 = 2;
-    const DYNAMIC: u32 = 4;
-    const AVATAR: u32 = 8;
-    const SENSOR: u32 = 16;
     let mut query = 0u32;
     if flags & FILTER_LAND != 0 {
-        query |= TERRAIN;
+        query |= crate::native::QUERY_TERRAIN;
     }
     if flags & FILTER_NONPHYSICAL != 0 {
-        query |= STATIC;
+        query |= crate::native::QUERY_STATIC;
     }
     if flags & FILTER_PHYSICAL != 0 {
-        query |= DYNAMIC;
+        query |= crate::native::QUERY_DYNAMIC;
     }
     if flags & FILTER_AGENT != 0 {
-        query |= AVATAR;
+        query |= crate::native::QUERY_AVATAR;
     }
-    if flags & (FILTER_PHANTOM | FILTER_VOLUME_DTC) != 0 {
-        query |= SENSOR;
+    if flags & FILTER_LSL_PHANTOM != 0 {
+        query |= crate::native::QUERY_SENSOR;
     }
     query
 }
@@ -1105,6 +1101,22 @@ mod tests {
             vec![7603, 7604],
             "the control from outside hits the prim"
         );
+        // The layer mask the five-argument entry builds: land alone reaches the
+        // heightfield down the column no box stands in, and flags naming no layer
+        // build QueryFilter.None, so the "hit" case's own ray — with its two
+        // boxes in the way — answers nothing and casts nothing.
+        assert_eq!(
+            ids(cast(&runs, "default", "filter-land")),
+            vec![0],
+            "land alone reaches the terrain"
+        );
+        let layerless = cast(&runs, "default", "filter-none");
+        assert!(layerless.hits.is_empty(), "no layer names nothing");
+        assert_eq!(
+            layerless.counters,
+            before(&runs, "filter-none").counters,
+            "no cast ran"
+        );
         // The backface flag, on an actor ray: back faces count unless the caller
         // asks to cull them, so a ray that starts inside the part hits the face it
         // leaves by with the flag clear and nothing with it set.
@@ -1233,5 +1245,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `ToQueryFilter` (`JoltScene.cs` 2485–2494) flag by flag, against the
+    /// pin's `QueryFilter` values (`IPhysicsBackend.cs` 217–229) and its
+    /// `RayFilterFlags` composites (`PhysicsScene.cs` 45–71): the four layer
+    /// flags each reach one layer, `LSLPhantom`'s two together reach the sensor
+    /// layer, and water, the three collision-control flags and an empty set
+    /// reach none — so an empty set is the `QueryFilter.None` `CastAll` answers
+    /// before the budget (2421–2422).
+    ///
+    /// What the recording tells end to end is `nonphysical` (the `filtered` case
+    /// strikes the slab and the cube only because the static layer is in the
+    /// mask) and `land` (the `filter-land` case reaches the heightfield and
+    /// nothing else). The harness has no avatar-layer body and rezzes no phantom
+    /// part, so `agent` and the sensor layer are pinned here and not by a hit;
+    /// `docs/found/Q157.md` says which is which, and the rows whose callers set
+    /// those flags record them.
+    #[test]
+    fn every_reject_type_flag_reaches_the_layer_the_pin_maps_it_to() {
+        use super::{
+            FILTER_AGENT, FILTER_ALL, FILTER_ALL_BUT_LAND, FILTER_ALL_PRIMS, FILTER_BACK_FACE_CULL,
+            FILTER_CLOSEST_AND_BACK_CULL, FILTER_CLOSEST_HIT, FILTER_CONTACTS_UNIMPORTANT,
+            FILTER_LAND, FILTER_LSL_PHANTOM, FILTER_NONPHYSICAL, FILTER_PHANTOM, FILTER_PHYSICAL,
+            FILTER_PRIMS_NON_PHANTOM, FILTER_PRIMS_NON_PHANTOM_AGENTS, FILTER_VOLUME_DTC,
+            FILTER_WATER, to_query_filter,
+        };
+        use crate::native::{
+            QUERY_AVATAR, QUERY_DYNAMIC, QUERY_SENSOR, QUERY_STATIC, QUERY_TERRAIN,
+        };
+        for (flags, want, name) in [
+            (FILTER_WATER, 0u32, "water has no body"),
+            (FILTER_LAND, QUERY_TERRAIN, "land"),
+            (FILTER_AGENT, QUERY_AVATAR, "agent"),
+            (FILTER_NONPHYSICAL, QUERY_STATIC, "nonphysical"),
+            (FILTER_PHYSICAL, QUERY_DYNAMIC, "physical"),
+            (FILTER_PHANTOM, QUERY_SENSOR, "phantom"),
+            (FILTER_VOLUME_DTC, QUERY_SENSOR, "volumedtc"),
+            (
+                FILTER_CONTACTS_UNIMPORTANT,
+                0u32,
+                "ContactsUnImportant reaches no layer",
+            ),
+            (FILTER_BACK_FACE_CULL, 0u32, "BackFaceCull reaches no layer"),
+            (FILTER_CLOSEST_HIT, 0u32, "ClosestHit reaches no layer"),
+            (0, 0u32, "an empty set builds QueryFilter.None"),
+        ] {
+            assert_eq!(to_query_filter(flags), want, "{name}");
+        }
+        // The composites, as the callers name them (`PhysicsScene.cs` 62–71).
+        assert_eq!(
+            to_query_filter(FILTER_LSL_PHANTOM),
+            QUERY_SENSOR,
+            "LSLPhantom"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_PRIMS_NON_PHANTOM),
+            QUERY_STATIC | QUERY_DYNAMIC,
+            "PrimsNonPhantom"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_PRIMS_NON_PHANTOM_AGENTS),
+            QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR,
+            "PrimsNonPhantomAgents"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_ALL_PRIMS),
+            QUERY_STATIC | QUERY_DYNAMIC | QUERY_SENSOR,
+            "AllPrims"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_ALL_BUT_LAND),
+            QUERY_AVATAR | QUERY_STATIC | QUERY_DYNAMIC | QUERY_SENSOR,
+            "AllButLand"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_CLOSEST_AND_BACK_CULL),
+            0u32,
+            "ClosestAndBackCull reaches no layer"
+        );
+        assert_eq!(
+            to_query_filter(FILTER_ALL),
+            QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR | QUERY_SENSOR,
+            "All is every flag from water to phantom, and water reaches no layer"
+        );
     }
 }

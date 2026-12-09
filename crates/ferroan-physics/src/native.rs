@@ -459,12 +459,15 @@ const IDENTITY_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// `JoltConfig.MaxPhysicsStepRate`.
 const MAX_PHYSICS_STEP_RATE: f32 = 1000.0;
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
-/// `QueryFilter` (`IPhysicsBackend.cs`). `Default` is the analytic cast's mask.
-const QUERY_TERRAIN: u32 = 1 << 0;
-const QUERY_STATIC: u32 = 1 << 1;
-const QUERY_DYNAMIC: u32 = 1 << 2;
-const QUERY_AVATAR: u32 = 1 << 3;
-const QUERY_SENSOR: u32 = 1 << 4;
+/// `QueryFilter` (`IPhysicsBackend.cs` 217–229): the layer mask a cast's filter
+/// carries, `None = 0` and `Default` the analytic cast's mask. One set of values
+/// for the mask `ray_casts::to_query_filter` builds and for the filter the
+/// native query opens with.
+pub(crate) const QUERY_TERRAIN: u32 = 1 << 0;
+pub(crate) const QUERY_STATIC: u32 = 1 << 1;
+pub(crate) const QUERY_DYNAMIC: u32 = 1 << 2;
+pub(crate) const QUERY_AVATAR: u32 = 1 << 3;
+pub(crate) const QUERY_SENSOR: u32 = 1 << 4;
 /// `QueryFilter.Default`: terrain, static, dynamic and avatar, phantom and
 /// sensor excluded. The four-argument `RaycastWorld` casts with it
 /// (`JoltScene.cs` 2276, 2254–2255).
