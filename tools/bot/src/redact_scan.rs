@@ -107,9 +107,8 @@ mod tests {
 
     #[test]
     fn the_error_names_the_class_and_not_the_value() {
-        let dir = std::env::temp_dir().join(format!("ferroan-redact-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let log = dir.join("region.log");
+        let dir = ferroan_testkit::TempDir::new("ferroan-redact");
+        let log = dir.path().join("region.log");
         let secret = "session-secret-value";
         std::fs::write(&log, format!("seen {secret}\n")).expect("log");
         let error = scan_files(
@@ -133,6 +132,5 @@ mod tests {
             None,
         )
         .expect("clean");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

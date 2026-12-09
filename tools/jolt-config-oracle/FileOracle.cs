@@ -94,6 +94,7 @@ static class FileOracle
             || first.Cells != second.Cells
             || first.Crossing != second.Crossing
             || first.Vehicle != second.Vehicle
+            || first.VehicleStep != second.VehicleStep
             || first.Console != second.Console
             || first.PhysicsEnabled != second.PhysicsEnabled
             || first.Sculpt != second.Sculpt
@@ -121,6 +122,7 @@ static class FileOracle
         RejectMachinePaths(first.Cells, reference);
         RejectMachinePaths(first.Crossing, reference);
         RejectMachinePaths(first.Vehicle, reference);
+        RejectMachinePaths(first.VehicleStep, reference);
         RejectMachinePaths(first.Console, reference);
         RejectMachinePaths(first.PhysicsEnabled, reference);
         RejectMachinePaths(first.Sculpt, reference);
@@ -178,6 +180,7 @@ static class FileOracle
         manifest.Append("cells\n");
         manifest.Append("crossing\n");
         manifest.Append("vehicle\n");
+        manifest.Append("vehicle-step\n");
         manifest.Append("console\n");
         manifest.Append("physics-enabled\n");
         manifest.Append("sculpt\n");
@@ -237,6 +240,9 @@ static class FileOracle
         string vehicleDir = Path.Combine(directory, "vehicle");
         Directory.CreateDirectory(vehicleDir);
         File.WriteAllText(Path.Combine(vehicleDir, "params.txt"), first.Vehicle);
+        string vehicleStepDir = Path.Combine(directory, "vehicle-step");
+        Directory.CreateDirectory(vehicleStepDir);
+        File.WriteAllText(Path.Combine(vehicleStepDir, "steps.txt"), first.VehicleStep);
         string consoleDir = Path.Combine(directory, "console");
         Directory.CreateDirectory(consoleDir);
         File.WriteAllText(Path.Combine(consoleDir, "commands.txt"), first.Console);
@@ -316,6 +322,7 @@ static class FileOracle
         string cells = RingsOracle.CaptureCells();
         string crossing = CrossingOracle.Capture();
         string vehicle = VehicleParamsOracle.Capture();
+        string vehicleStep = VehicleStepOracle.Capture();
         string console = ConsoleOracle.Capture();
         string physicsEnabled = PhysicsEnabledOracle.Capture();
         string sculpt = SculptOracle.Capture();
@@ -325,7 +332,7 @@ static class FileOracle
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, vehicleStep, console, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -833,7 +840,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string VehicleStep, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
 
     static string AnalyticText(string directory)
     {
