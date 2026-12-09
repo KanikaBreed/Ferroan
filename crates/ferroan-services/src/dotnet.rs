@@ -332,6 +332,27 @@ mod tests {
         assert_eq!(parse_u32("- 5"), None);
         assert_eq!(parse_u32("+-5"), None);
         assert_eq!(parse_u32("+0"), Some(0));
+        // The interleavings the first probe round left open, probed a second
+        // time on the runtime the host rolls to now (10.0.15), which
+        // reproduced every first-round answer: a NUL is accepted only where
+        // whitespace is accepted, after it and never before it, and
+        // whitespace after a NUL refuses the text however the two are
+        // interleaved.
+        assert_eq!(parse_i32("5 \0\0"), Some(5));
+        assert_eq!(parse_i32("5\0\0 "), None);
+        assert_eq!(parse_i32("5\0\x0B"), None);
+        assert_eq!(parse_i32("5\x0B\0"), Some(5));
+        assert_eq!(convert_i32("5 \0 "), Err(ConvertError::Format));
+        assert_eq!(convert_i32("5\0 \0"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("5\0\0\0"), Ok(5));
+        assert_eq!(parse_i32("+5\0"), Some(5));
+        assert_eq!(parse_i32("-5\0 "), None);
+        assert_eq!(parse_i32("\0 5"), None);
+        assert_eq!(parse_i32("\0\05"), None);
+        assert_eq!(parse_i32(" \0 5"), None);
+        assert_eq!(parse_u32("-0 \0"), Some(0));
+        assert_eq!(parse_u32("-0\0 "), None);
+        assert_eq!(parse_u32("-0\x0B"), Some(0));
     }
 
     #[test]
