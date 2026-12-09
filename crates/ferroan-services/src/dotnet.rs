@@ -308,11 +308,16 @@ mod tests {
         assert_eq!(convert_i32("\t5\0"), Ok(5));
         assert_eq!(convert_i32("5\0 "), Err(ConvertError::Format));
         assert_eq!(convert_i32("5\0\t"), Err(ConvertError::Format));
-        assert_eq!(convert_i32("\05"), Err(ConvertError::Format));
-        assert_eq!(convert_i32(" \05"), Err(ConvertError::Format));
+        // The character after a NUL is written as its hex escape — `\x35` is
+        // `5` and `\x37` is `7` — because the literal `\05` and `\07` look
+        // like octal escapes, and clippy's `octal_escapes` refuses them
+        // under `-D warnings`. The strings are the probed ones, byte for
+        // byte.
+        assert_eq!(convert_i32("\0\x35"), Err(ConvertError::Format));
+        assert_eq!(convert_i32(" \0\x35"), Err(ConvertError::Format));
         assert_eq!(parse_i32("7\0"), Some(7));
         assert_eq!(parse_i32("7 \0"), Some(7));
-        assert_eq!(parse_i32("\07"), None);
+        assert_eq!(parse_i32("\0\x37"), None);
         assert_eq!(parse_i32("7\0 "), None);
         assert_eq!(parse_u32("0\0\0"), Some(0));
         assert_eq!(parse_u32("5\0"), Some(5));
@@ -348,7 +353,7 @@ mod tests {
         assert_eq!(parse_i32("+5\0"), Some(5));
         assert_eq!(parse_i32("-5\0 "), None);
         assert_eq!(parse_i32("\0 5"), None);
-        assert_eq!(parse_i32("\0\05"), None);
+        assert_eq!(parse_i32("\0\0\x35"), None);
         assert_eq!(parse_i32(" \0 5"), None);
         assert_eq!(parse_u32("-0 \0"), Some(0));
         assert_eq!(parse_u32("-0\0 "), None);
