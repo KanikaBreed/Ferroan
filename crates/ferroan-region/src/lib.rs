@@ -34,4 +34,5 @@ pub mod simulation_client;
 pub mod source_hop;
 pub mod staff;
 pub mod status;
+pub mod take_drive;
 pub mod viewer_bakes;
