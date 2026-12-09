@@ -252,6 +252,70 @@ async fn seed_failures_are_typed() {
         Err(CapsError::TooLarge { limit, .. }) if limit == MAX_SEED_BODY
     ));
     server.await.unwrap();
+    assert!(ferroan_diag::metrics().contains(&refused(BOT_SEED_BODY)));
+}
+
+fn refused(limit: &str) -> String {
+    format!("limit=\"{limit}\",action=\"refuse\"")
+}
+
+/// The `bot.event-body` hits so far. The counter is process-wide, so the
+/// test compares it before and after its own polls.
+fn event_body_refusals() -> u64 {
+    let line = refused(BOT_EVENT_BODY);
+    ferroan_diag::metrics()
+        .lines()
+        .find(|row| row.contains(&line))
+        .and_then(|row| row.rsplit(' ').next())
+        .map_or(0, |count| count.parse().unwrap())
+}
+
+#[tokio::test]
+async fn an_event_reply_over_the_limit_ends_the_queue_and_is_reported() {
+    let http = crate::login::http_client().unwrap();
+    let before = event_body_refusals();
+
+    // A declared length over the limit is refused before the body is read.
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        MAX_EVENT_BODY + 1
+    );
+    let (url, server) = serve_once(head.into_bytes()).await;
+    let result = poll_event_queue(&http, &url, None).await;
+    assert!(
+        matches!(&result, Err(EqPollError::Fatal(text)) if text.contains(&MAX_EVENT_BODY.to_string())),
+        "{result:?}"
+    );
+    server.await.unwrap();
+
+    // A body with no length, closed by the server, is counted as it arrives.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/cap", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        read_http_request(&mut sock).await;
+        let head =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nConnection: close\r\n\r\n";
+        let body = vec![b' '; MAX_EVENT_BODY + 1];
+        // The client stops reading at the limit, so the rest may not go.
+        let _ = sock.write_all(head).await;
+        let _ = sock.write_all(&body).await;
+        let _ = sock.shutdown().await;
+    });
+    let result = poll_event_queue(&http, &url, None).await;
+    assert!(matches!(result, Err(EqPollError::Fatal(_))), "{result:?}");
+    server.await.unwrap();
+
+    assert!(event_body_refusals() >= before + 2);
+
+    // The limit is the event reply's own, larger than the seed's.
+    let size = MAX_SEED_BODY + 1;
+    let mut body = b"<llsd><map><key>id</key><integer>1</integer><key>events</key><array></array></map></llsd>".to_vec();
+    body.resize(size, b' ');
+    let (url, server) = serve_once(reply("200 OK", &body)).await;
+    let batch = poll_event_queue(&http, &url, None).await.unwrap();
+    assert!(batch.events.is_empty());
+    server.await.unwrap();
 }
 
 #[tokio::test]
