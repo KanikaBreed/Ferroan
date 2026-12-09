@@ -720,9 +720,8 @@ mod tests {
     // produced for Take and TakeCopy (Q212), read back through Ferroan's own
     // XML reader, narrowed and bundled the way the frame and the region task
     // do, and compared field by field with the recording. The service-call
-    // sequence, the folder lookups and the UpdateCreateInventoryItem replies
-    // belong to the region task; tools/take-oracle/README.md records them for
-    // the wire tests and for P2.8d2.
+    // sequence belongs to the region task; tools/take-oracle/README.md records
+    // it for the wire tests and for P2.8d2.
 
     use crate::{from_original_xml, to_coalesced_xml, to_original_xml};
     use serde::Deserialize;
@@ -769,9 +768,10 @@ mod tests {
         coalesce_multiple_objects_to_inventory: bool,
     }
 
-    // `calls` and `folderLookups` record the service sequence the plan cannot
-    // observe; the worker's own sequence is pinned over a mock service in
-    // `crates/ferroan-region`'s take tests.
+    // `calls` records the service sequence the plan cannot observe; the
+    // worker's own sequence is pinned over a mock service in
+    // `crates/ferroan-region`'s take tests. `folderLookups` is read by
+    // `the_recorded_folder_lookups_name_the_types_ferroan_resolves`.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     #[allow(dead_code)]
@@ -951,26 +951,17 @@ mod tests {
             );
             // C# answers every item with UpdateCreateInventoryItem, isowner
             // holding for every take; Ferroan's reply stays out until P2.8d2.
-            // The reply carries the added item's folder, owner and name
-            // (623–640), so the plan's item is what it would carry.
+            // What the reply would carry is compared with the plan inside the
+            // loop below, where the planned folder is in hand (623–640).
             assert_eq!(
                 case.expected.create_updates.len(),
                 case.expected.copied_count,
                 "{name}: C# updates every copied item"
             );
-            for (update, item) in case
-                .expected
-                .create_updates
-                .iter()
-                .zip(&case.expected.items)
-            {
-                assert_eq!(update.folder, item.folder, "{name}: update folder");
-                assert_eq!(update.owner, item.owner, "{name}: update owner");
-                assert_eq!(update.name, item.name, "{name}: update name");
-            }
             for (index, bundle) in bundles.iter().enumerate() {
                 let asset = &case.expected.assets[index];
                 let item = &case.expected.items[index];
+                let update = &case.expected.create_updates[index];
                 let wanted = match bundle.folder {
                     FolderSpec::Objects => objects,
                     FolderSpec::LostAndFound => lost_and_found,
@@ -993,9 +984,27 @@ mod tests {
                         objects,
                         "{name}: the fallback moved the item"
                     );
+                    // The reply describes the item that was added, so it
+                    // carries the folder the fallback moved it to.
+                    assert_eq!(
+                        fixture_uuid(&update.folder),
+                        objects,
+                        "{name}: update folder"
+                    );
                 } else {
                     assert_eq!(fixture_uuid(&item.folder), wanted, "{name}: item folder");
+                    assert_eq!(
+                        fixture_uuid(&update.folder),
+                        wanted,
+                        "{name}: update folder"
+                    );
                 }
+                // C# answers the added item with UpdateCreateInventoryItem
+                // carrying its folder, owner and name (623–640). Ferroan's
+                // reply stays out until P2.8d2, so the plan is what it would
+                // carry: the taker as the owner and the root's name.
+                assert_eq!(update.owner, taker.to_string(), "{name}: update owner");
+                assert_eq!(update.name, bundle.root.name, "{name}: update name");
                 assert_eq!(fixture_uuid(&item.owner), taker, "{name}: item owner");
                 assert!(item.added, "{name}: the item was added");
                 assert_eq!(item.inv_type, 6, "{name}: InventoryType.Object");
@@ -1071,5 +1080,68 @@ mod tests {
                 assert_same_xml(name, "asset", &xml, stored);
             }
         }
+    }
+
+    /// The folder types C# asked for, read back from the recording. Every code
+    /// is one Ferroan resolves, and the counts follow the paths through
+    /// `CreateItemForObject` (786–877): the zero-destination block (813–834)
+    /// asks Object for another's group and LostAndFound for the taker's own,
+    /// the unconditional TakeCopy override (837–838) asks Object once more, an
+    /// explicit folder asks nothing, and a refused add repeats the type lookup
+    /// through `Scene.AddInventoryItem`'s fallback (626–648). The bundles are
+    /// compared as a set, because the recording lists them in admitted order
+    /// and the plan's own order is what the item comparison above pins.
+    #[test]
+    fn the_recorded_folder_lookups_name_the_types_ferroan_resolves() {
+        let fixture: TakeFixture =
+            serde_json::from_str(include_str!("../../../fixtures/take/cases.json"))
+                .expect("the take fixture parses");
+        let mut every = Vec::new();
+        for case in &fixture.cases {
+            let name = case.input.name.as_str();
+            // C# copied one item per bundle, and each bundle asked for its
+            // folder once.
+            let bundles = case.expected.items.len();
+            let zero_destination = !case.input.explicit_folder;
+            // The oracle's owner rule: every group is the taker's when the case
+            // says so, and `splitOwners` hands the second group to the taker.
+            // Bundles form by owner, so the taker's groups share one bundle
+            // while the region coalesces.
+            let taker_bundles = if !zero_destination {
+                0
+            } else if case.input.taker_owns {
+                bundles
+            } else if case.input.split_owners {
+                1.min(bundles)
+            } else {
+                0
+            };
+            let mut wanted = vec![FOLDER_TYPE_LOST_AND_FOUND; taker_bundles];
+            wanted.resize(
+                wanted.len() + (bundles - taker_bundles) * usize::from(zero_destination),
+                FOLDER_TYPE_OBJECT,
+            );
+            if !case.input.take {
+                wanted.resize(wanted.len() + bundles, FOLDER_TYPE_OBJECT);
+            }
+            if case.input.add_item_fails {
+                // The oracle refused the first add only.
+                wanted.push(FOLDER_TYPE_OBJECT);
+            }
+            let mut got = case.expected.folder_lookups.clone();
+            got.sort_unstable();
+            let mut want = wanted;
+            want.sort_unstable();
+            assert_eq!(got, want, "{name}: folder lookups");
+            every.extend(got);
+        }
+        for code in &every {
+            assert!(
+                *code == -1 || *code == FOLDER_TYPE_OBJECT || *code == FOLDER_TYPE_LOST_AND_FOUND,
+                "a folder type Ferroan does not resolve: {code}"
+            );
+        }
+        assert!(every.contains(&FOLDER_TYPE_OBJECT));
+        assert!(every.contains(&FOLDER_TYPE_LOST_AND_FOUND));
     }
 }
