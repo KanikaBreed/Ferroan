@@ -167,29 +167,35 @@ fn notice(group_id: &str, notice_id: &str, tmstamp: &str) -> NoticeData {
     }
 }
 
-/// How far before the clock phase 6 runs on its fresh notice is stamped, in
-/// days. Both delete-old windows are two weeks wide, so this leaves 46 days of
-/// margin on either side of the instant each side computes.
-const FRESH_NOTICE_DAYS: u64 = 60;
+/// How old phase 6's fresh notice is, in days: it is stamped this many days
+/// before the clock the test runs on.
+///
+/// Both delete-old windows remove what is *older* than two weeks — `TMStamp <
+/// NOW() - INTERVAL 2 WEEK` for the invites and `TMStamp < now - 14 * 24 * 60 *
+/// 60` for the notices — so this number has to stay under 14. One day leaves 13
+/// days of margin, and no run of the phase takes 13 days.
+const FRESH_NOTICE_AGE_DAYS: u64 = 1;
 
-/// Phase 6's fresh notice stamp: `FRESH_NOTICE_DAYS` before the clock this test
-/// runs on, as the unsigned seconds the `int unsigned` column holds.
+/// Phase 6's fresh notice stamp: `FRESH_NOTICE_AGE_DAYS` before the clock this
+/// test runs on, as the unsigned seconds the `int unsigned` column holds.
 ///
 /// An absolute literal is fresh only while the wall clock stays inside the range
-/// it assumed. `2000000000` is 2033-05-18, so a literal there would have made
-/// the phase's "the fresh notice survived both windows" assertions start failing
-/// in May 2033, and the old rows' literals (`1700000000`, `1600000000`) are old
-/// for as long as the clock moves forward and so need no such care. Deriving
-/// the stamp is also what the assertions mean: the plugin's window is `NOW() -
-/// INTERVAL 2 WEEK` in the server's clock and its notices window binds
-/// `(uint)Util.UnixTimeSinceEpoch()` minus the same interval, and this store's
-/// binds `SystemTime::now()` minus it, all three on this host's clock.
+/// it assumed. `2000000000` is 2033-05-18, so from early June 2033 that row is
+/// older than the two-week window and the phase's surviving-row assertions start
+/// failing seven years after the row was written, with no change to the pin and
+/// nothing in the tree to notice. Deriving the stamp is also what the assertions
+/// mean: the plugin's invites window is `NOW() - INTERVAL 2 WEEK` in the
+/// server's clock, its notices window binds `(uint)Util.UnixTimeSinceEpoch()`
+/// minus the same interval, and this store's binds `SystemTime::now()` minus it,
+/// all three on this host's clock. The old rows' literals (`2020-01-01
+/// 00:00:00`, `2019-06-01 00:00:00`, `1700000000`, `1600000000`) need no such
+/// care, because a clock that moves forward only makes them older.
 fn fresh_notice_stamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the system clock is before the Unix epoch");
     now.as_secs()
-        .saturating_sub(FRESH_NOTICE_DAYS.saturating_mul(24 * 60 * 60))
+        .saturating_sub(FRESH_NOTICE_AGE_DAYS.saturating_mul(24 * 60 * 60))
         .to_string()
 }
 
