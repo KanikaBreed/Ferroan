@@ -1412,6 +1412,14 @@ impl StoredScene {
         runtime.physics_dirty.insert(local_id);
     }
 
+    /// The queue flags word a runtime prim was admitted with — the word
+    /// [`rezzed_update_flags`] handed [`Self::insert_runtime`]. Tests read it
+    /// to pin what a rez leaves on the part.
+    #[cfg(test)]
+    pub(crate) fn runtime_flags(&self, local_id: u32) -> Option<u32> {
+        self.runtime().parts.get(&local_id).map(|prim| prim.flags)
+    }
+
     /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
     pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
         if let Some(limits) = self.prim_limits {

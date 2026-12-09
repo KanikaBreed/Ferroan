@@ -13135,6 +13135,207 @@ mod tests {
         );
     }
 
+    /// Q73 self-review: the corners of the rezzed root's queue flags word.
+    /// `ScheduleGroupForUpdate` (`SceneObjectGroup.cs` 4096–4115) strips the
+    /// Animations bit unless the root's shape carries the mesh-flags entry, so
+    /// an animated root without the entry keeps the plain word. The
+    /// material-override bit is Ferroan's gate for a non-empty override list
+    /// without a probe: a part with a reflection probe keeps the probe, not
+    /// the override bit.
+    #[test]
+    fn the_rezzed_flag_corners_follow_the_pin() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::stored_scene::rezzed_update_flags;
+        use crate::xml::blank_part;
+
+        // One mesh-flags entry: a count byte, then kind, a zero, the u32
+        // length and the payload — the form `push_entry` writes.
+        let mesh_flags = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        // The same entry plus a full nine-byte probe entry.
+        let mut probed = mesh_flags.clone();
+        probed[0] = 2;
+        probed.extend_from_slice(&[0x90, 0x00, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let animated = || {
+            let mut part = blank_part();
+            part.animations = Some(vec![ObjectAnimation {
+                id: Uuid::from_u128(0x81),
+                name: "walk".into(),
+                sequence: 1,
+            }]);
+            part
+        };
+        let overrides = || RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        };
+
+        // The animated root with the entry and the overrides: both bits.
+        let mut rich = animated();
+        rich.shape.extra_params = mesh_flags;
+        rich.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&rich),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR
+        );
+        // The animations without the entry: the pin strips the bit, and the
+        // overrides still carry their own.
+        let mut no_entry = animated();
+        no_entry.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&no_entry),
+            FULL_UPDATE | MATERIAL_OVR,
+            "the animation bit needs the mesh-flags entry"
+        );
+        // The probe suppresses the override bit; the animation bit stays.
+        let mut with_probe = animated();
+        with_probe.shape.extra_params = probed;
+        with_probe.shape.materials = Some(overrides());
+        assert_eq!(
+            rezzed_update_flags(&with_probe),
+            FULL_UPDATE_WITH_ANIM,
+            "a probe keeps the probe, not the override bit"
+        );
+        // A plain box: neither bit.
+        assert_eq!(rezzed_update_flags(&blank_part()), FULL_UPDATE);
+    }
+
+    /// Q73 self-review: the flags word a rez leaves on the part. C# rezzes
+    /// with `ScheduleGroupForUpdate(PrimUpdateFlags.FullUpdatewithAnimMatOvr)`
+    /// (`InventoryAccessModule.cs` 1117); Ferroan computes the same word when
+    /// it admits the part, from the asset the service fetched — so the
+    /// animation, extra-params and material fields must survive the XML round
+    /// trip into the stored part. A plain box carries neither bit.
+    #[test]
+    fn a_rezzed_root_carries_the_anim_and_material_override_flags() {
+        use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::payloads::{MaterialOverride, ObjectAnimation, RenderMaterials};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+
+        let stored = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = owner;
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            part
+        };
+        let mut rich = stored(0x61, "Rich");
+        rich.animations = Some(vec![ObjectAnimation {
+            id: Uuid::from_u128(0x81),
+            name: "walk".into(),
+            sequence: 1,
+        }]);
+        rich.shape.extra_params = vec![1u8, 0x70, 0x00, 0x04, 0, 0, 0, 0x01, 0, 0, 0];
+        rich.shape.materials = Some(RenderMaterials {
+            overrides: Some(vec![MaterialOverride {
+                te_index: 0,
+                data: "material".into(),
+            }]),
+        });
+        let plain = stored(0x62, "Plain");
+
+        let group = |part: crate::ObjectPart| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        // A lone rez renames the root to the item's, so the parts are found
+        // by their item names.
+        let rez = |name: &str, asset: Vec<u8>| RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x51),
+                asset_id: Uuid::from_u128(0x52),
+                folder: Uuid::from_u128(0x53),
+                owner,
+                name: name.into(),
+                description: String::new(),
+                current_permissions: PERM_ALL_AND_EXPORT,
+                base_permissions: PERM_ALL_AND_EXPORT,
+                next_permissions: PERM_MOVE | PERM_TRANSFER,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(asset),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let flags_of = |name: &str| {
+            frame
+                .objects
+                .runtime_ids()
+                .into_iter()
+                .find(|id| frame.objects.view(*id).unwrap().part.name == name)
+                .map(|id| frame.objects.runtime_flags(id).expect("a runtime part"))
+                .unwrap_or_else(|| panic!("no rezzed part named {name}"))
+        };
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Rich Box", to_original_xml(&group(rich)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        assert_eq!(
+            flags_of("Rich Box"),
+            FULL_UPDATE_WITH_ANIM | MATERIAL_OVR,
+            "the animated root with overrides carries both bits"
+        );
+
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                rez("Plain Box", to_original_xml(&group(plain)).into_bytes()),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed);
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        assert_eq!(
+            flags_of("Plain Box"),
+            FULL_UPDATE,
+            "a plain box carries neither bit"
+        );
+    }
+
     /// Q114: the region's terrain and water inputs reach the worker.
     /// `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122) sets the region
     /// field and the water on the physics scene at startup, and the frame's
