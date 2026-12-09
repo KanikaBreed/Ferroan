@@ -11973,6 +11973,64 @@ mod tests {
         assert_eq!(take_kills(&feed, local_id), (1, 1));
     }
 
+    /// A Delete without trash on a freshly rezzed prim (Q213): the review
+    /// asked for the one combination the two delete tests left open. The
+    /// uuid resolves through `parts_of`, which answers a runtime part as its
+    /// own root, the row delete rides the backup queue for that uuid, the
+    /// prim leaves the scene with both kills, and no copy job rides.
+    #[test]
+    fn a_rezzed_prim_deleted_without_trash_leaves_the_scene_and_the_store() {
+        use crate::rez;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        let mut backup = frame.take_backup_inbox().unwrap();
+        frame.set_use_trash_on_delete(false).unwrap();
+        let _ = frames(&frame);
+        drain_feed(&feed);
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let uuid = frame
+            .objects
+            .parts_of(local_id)
+            .map(|(_, root)| root.uuid)
+            .expect("the runtime part resolves");
+        drain_feed(&feed);
+
+        frame.derez_delete(owner, vec![local_id]).unwrap();
+        let _ = frames(&frame);
+        assert!(
+            inbox.try_recv().is_err(),
+            "no copy job rides a plain delete"
+        );
+        assert!(frame.objects.describe(local_id).is_none());
+        assert!(!frame.objects.runtime_ids().contains(&local_id));
+        assert_eq!(take_kills(&feed, local_id), (1, 1));
+        let queued = backup.try_recv().expect("the row delete rides the queue");
+        assert_eq!(queued.batch.delete, vec![uuid]);
+        assert!(queued.batch.save.is_empty());
+        assert!(!queued.finish);
+    }
+
     /// The `UpdateCreateInventoryItem` reply's recipient
     /// (`CopyBundleToInventory` 623–640): the deleter's own client when the
     /// item owner is the deleter, the item owner's presence otherwise, and
