@@ -11529,6 +11529,83 @@ mod tests {
         assert!(inbox.try_recv().is_err());
     }
 
+    /// The friend arm of `CanTakeObject` (1986) asks `IsFriendWithPerms(object,
+    /// owner)` — the object's UUID, the TB96 overload — and `friend_roots`
+    /// injects exactly that answer, the engine passing the root as the grantee
+    /// on the Take arm. `CanTakeCopyObject` (2005–2027) has no such arm: the
+    /// copy path's only friend query is the acting agent's friend list
+    /// (`GetObjectPermissions` 1022), which the region does not wire, so a
+    /// friend's take-copy falls to the masks like any stranger's. The delete
+    /// side pins the same arm in its rights walk; this is the take side's.
+    #[test]
+    fn a_friend_of_the_owner_takes_the_box_but_not_its_copy() {
+        let (frame, feeds, _owner, _stranger, watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let local = |id: u128| take_local(&frame, id);
+
+        // The watcher holds no grant on the stranger's locked box: a denied
+        // Take is silent (2944–2948) and the box stays.
+        let locked = local(0x43);
+        frame
+            .derez_take(watcher, false, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        for feed in feeds.iter() {
+            assert!(alert_texts(feed).is_empty());
+        }
+        assert!(frame.objects.describe(locked).is_some());
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A friend of the box's owner takes it: the TB96 arm fires on the root
+        // id, with the two kills on every viewer.
+        let friend = Uuid::from_u128(8);
+        let friend_feed = attach(&frame, friend).1;
+        login(&frame, friend, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.friend_roots.insert(Uuid::from_u128(0x43));
+        // Both boxes carry the grant, so the copy step below tells a closure
+        // that honours `friend_roots` for the acting agent apart from one that
+        // only answers the root-keyed TB96 query.
+        rights.friend_roots.insert(Uuid::from_u128(0x44));
+        frame.set_delete_rights(friend, rights).unwrap();
+        drain_feed(&friend_feed);
+        frame
+            .derez_take(friend, false, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, friend);
+        assert!(!job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
+        assert!(frame.objects.describe(locked).is_none());
+        for feed in feeds.iter().chain(std::iter::once(&friend_feed)) {
+            assert_eq!(take_kills(feed, locked), (1, 1));
+        }
+
+        // The same friend's take-copy of the everyone-locked Another Box: the
+        // copy path has no TB96 arm, so the denial names the box to the taker
+        // alone and the prim stays.
+        let another = local(0x44);
+        frame
+            .derez_take(friend, true, Uuid::nil(), vec![another])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&friend_feed),
+            ["No permission to take copy object Another Box"]
+        );
+        for feed in feeds.iter() {
+            assert!(alert_texts(feed).is_empty());
+        }
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+    }
+
     /// A freshly rezzed prim is takeable: the permission check resolves the
     /// runtime part as its own root. The take-copy leaves it in the runtime
     /// set; the take removes it with the two kills.
