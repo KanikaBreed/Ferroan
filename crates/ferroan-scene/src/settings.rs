@@ -73,8 +73,11 @@
 //! PostgreSQL, where a failed spawn insert leaves the row committed with its
 //! spawns missing; Ferroan's one transaction rolls both back together, the
 //! D140 and TB205 reasoning applied to this writer. Startup does not call the
-//! writer; the OAR load rows do, where `RegionSettings.Save()` calls it
-//! (`ArchiveReadRequest.cs` 775 for the telehub fix-up and 1251 for a load).
+//! writer; the OAR load rows do (`ArchiveReadRequest.cs` 775 for the telehub
+//! fix-up and 1251 for a load), where `RegionSettings.Save()` invokes the
+//! `OnSave` handler each store's `LoadRegionSettings` wires to
+//! `StoreRegionSettings` (SQLiteSimulationData.cs 493 and 502,
+//! MySQLSimulationData.cs 860 and 866, PGSQLSimulationData.cs 972 and 985).
 //!
 //! The writer stores what the C# `RegionSettings` properties hold, not what
 //! this file's struct retains: `SunVector`, `FixedSun` and `SunPosition` are
@@ -1708,6 +1711,10 @@ mod tests {
     }
 
     #[tokio::test]
+    // The counter lock is a test-only serializer. Each `#[tokio::test]` runs
+    // on its own current-thread runtime and no other task on that thread asks
+    // for this lock, so holding the guard across the awaits cannot deadlock.
+    #[allow(clippy::await_holding_lock)]
     async fn regionstore_spawn_points_keep_the_first_rows_and_report_the_rest() {
         // The writer bound test reports the same limit id; serialize the two.
         let _limits = crate::parcels::limits_lock();
@@ -2464,37 +2471,7 @@ mod tests {
         odd.cache_id = None;
         store_region_settings(&pool, &odd).await.unwrap();
         let sqlite = pool.sqlite().unwrap();
-        let (
-            texture_1,
-            pbr_1,
-            elevation_1_sw,
-            elevation_1_nw,
-            elevation_1_se,
-            elevation_1_ne,
-            elevation_2_sw,
-            elevation_2_nw,
-            elevation_2_se,
-            elevation_2_ne,
-            water_height,
-            terrain_raise_limit,
-            terrain_lower_limit,
-            cache_id,
-        ): (
-            String,
-            String,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            f64,
-            Option<String>,
-        ) = sqlx::query_as(
+        let row = sqlx::query(
             "SELECT terrain_texture_1, TerrainPBR1, elevation_1_sw, elevation_1_nw, \
              elevation_1_se, elevation_1_ne, elevation_2_sw, elevation_2_nw, elevation_2_se, \
              elevation_2_ne, water_height, terrain_raise_limit, terrain_lower_limit, cacheID \
@@ -2504,26 +2481,36 @@ mod tests {
         .fetch_one(sqlite)
         .await
         .unwrap();
-        // The classic-texture setter substitutes the shipped default; the PBR
-        // setter does not, and the load-side fill is not the writer's.
-        assert_eq!(texture_1, Uuid::from_u128(DEFAULT_TEXTURES[0]).to_string());
-        assert_eq!(pbr_1, Uuid::nil().to_string());
+        let real = |name: &str| row.try_get::<f64, _>(name).unwrap();
+        // The classic-texture setter substitutes the shipped default
+        // (RegionSettings.cs 109, DEFAULT_TERRAIN_TEXTURE_1). The literal is
+        // hardcoded, not read from DEFAULT_TEXTURES, so a divergence between
+        // the two fails here. The PBR setter does not substitute, and the
+        // load-side fill is not the writer's.
+        assert_eq!(
+            row.try_get::<String, _>("terrain_texture_1").unwrap(),
+            "b8d3965a-ad78-bf43-699b-bff8eca6c975"
+        );
+        assert_eq!(
+            row.try_get::<String, _>("TerrainPBR1").unwrap(),
+            Uuid::nil().to_string()
+        );
         // Utils.Clamp ranks a NaN above every value, so a NaN clamps to the
         // maximum; the others clamp to the terrain, water and limit ranges.
-        assert_eq!(elevation_1_sw, 4000.0);
-        assert_eq!(elevation_1_nw, -100.0);
-        assert_eq!(elevation_1_se, 4000.0);
-        assert_eq!(elevation_1_ne, 12.5);
-        assert_eq!(elevation_2_sw, 4000.0);
-        assert_eq!(elevation_2_nw, 62.5);
-        assert_eq!(elevation_2_se, -100.0);
-        assert_eq!(elevation_2_ne, 65.5);
-        assert_eq!(water_height, 8000.0);
-        assert_eq!(terrain_raise_limit, 200.0);
-        assert_eq!(terrain_lower_limit, -200.0);
+        assert_eq!(real("elevation_1_sw"), 4000.0);
+        assert_eq!(real("elevation_1_nw"), -100.0);
+        assert_eq!(real("elevation_1_se"), 4000.0);
+        assert_eq!(real("elevation_1_ne"), 12.5);
+        assert_eq!(real("elevation_2_sw"), 4000.0);
+        assert_eq!(real("elevation_2_nw"), 62.5);
+        assert_eq!(real("elevation_2_se"), -100.0);
+        assert_eq!(real("elevation_2_ne"), 65.5);
+        assert_eq!(real("water_height"), 8000.0);
+        assert_eq!(real("terrain_raise_limit"), 200.0);
+        assert_eq!(real("terrain_lower_limit"), -200.0);
         // A C# object always has a cache id; this state only comes from a
         // NULL or unreadable cell, and the writer preserves it as NULL.
-        assert_eq!(cache_id, None);
+        assert_eq!(row.try_get::<Option<String>, _>("cacheID").unwrap(), None);
         pool.close().await;
     }
 
@@ -2628,6 +2615,9 @@ mod tests {
     }
 
     #[tokio::test]
+    // The counter lock is a test-only serializer; see the read-side bound test
+    // above for why holding it across the awaits is safe here.
+    #[allow(clippy::await_holding_lock)]
     async fn regionsettings_writer_bounds_spawn_points_like_a_read() {
         let _limits = crate::parcels::limits_lock();
         let (_dir, connection) = scratch_region_store("bound");
@@ -2665,6 +2655,69 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(last.0, (MAX_SPAWN_POINTS - 1) as f64);
+        pool.close().await;
+    }
+
+    /// The writer's headline deviation from the pin: one transaction, so a
+    /// spawn insert that fails after the row write rolls the row back. C#
+    /// commits the row and the spawn statements separately (MySQL and
+    /// PostgreSQL), so there a failed spawn insert leaves the new row with no
+    /// spawns. This is the D140 and TB205 reasoning applied to the writer.
+    /// The test drives SQLite because a unit test reaches no container; each
+    /// backend's writer runs its row and spawn statements in one transaction
+    /// of its own, and the rollback of an uncommitted transaction is the
+    /// driver's, not the backend's.
+    #[tokio::test]
+    async fn regionsettings_writer_rolls_the_row_back_when_a_spawn_fails() {
+        let (_dir, connection) = scratch_region_store("rollback");
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        let pool = scratch_pool(&connection).await;
+        let sqlite = pool.sqlite().unwrap();
+        // A first good write to roll back against.
+        let mut first = decoy(region);
+        first.water_height = 11.0;
+        first.agent_limit = 44;
+        first.spawn_points = vec![SpawnPoint {
+            yaw: 1.0,
+            pitch: 2.0,
+            distance: 3.0,
+        }];
+        store_region_settings(&pool, &first).await.unwrap();
+        // An ABORT trigger refuses every spawn insert from here on.
+        sqlx::query(
+            "CREATE TRIGGER spawn_abort BEFORE INSERT ON spawn_points \
+             BEGIN SELECT RAISE(ABORT, 'spawn insert refused'); END",
+        )
+        .execute(sqlite)
+        .await
+        .unwrap();
+        // The decoy write upserts the row and deletes the spawn points before
+        // its insert aborts, and the whole transaction rolls back.
+        let mut second = decoy(region);
+        second.water_height = 22.0;
+        second.agent_limit = 77;
+        assert!(
+            store_region_settings(&pool, &second).await.is_err(),
+            "the aborted spawn insert must fail the write"
+        );
+        let (water_height, agent_limit): (f64, i64) = sqlx::query_as(
+            "SELECT water_height, agent_limit FROM regionsettings WHERE regionUUID = ?",
+        )
+        .bind(&id)
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(water_height, 11.0);
+        assert_eq!(agent_limit, 44);
+        // The first write's spawn point survived the rolled-back delete.
+        let spawns: Vec<f64> =
+            sqlx::query_scalar("SELECT Yaw FROM spawn_points WHERE RegionID = ? ORDER BY rowid")
+                .bind(&id)
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(spawns, vec![1.0]);
         pool.close().await;
     }
 
@@ -2716,9 +2769,12 @@ mod tests {
             "the stored row differs from the pin's"
         );
 
-        // The pin reads Ferroan's row as the same object, and its own
-        // load-then-save (the Save() wiring the OAR rows call) leaves the
-        // same cells.
+        // The pin reads Ferroan's row as the same object. The resave runs the
+        // pin's writer through the OnSave wiring its own loader adds; on
+        // SQLite the loader is faithful, so the rewrite is cell-identical and
+        // this step is a stability check, not proof the wiring fired. The
+        // PostgreSQL cross test is where the write is observable, through that
+        // loader's gapped reader (TB258).
         let after = oracle(&dll, &["settings-read", &db, &id, pin]);
         assert_eq!(after, read_dump, "the pin read of Ferroan's row");
         let resaved = oracle(&dll, &["settings-resave", &db, &id, pin]);
@@ -2930,6 +2986,8 @@ mod tests {
                 assert_eq!(resaved_raw.0.rows[0][index].as_deref(), Some("false"));
             }
         } else {
+            // MySQL's loader is faithful, so the pin's rewrite is
+            // cell-identical: a stability check, not proof the wiring fired.
             assert_eq!(
                 ferroan_raw, resaved_raw,
                 "the pin's resave changed the cells"
