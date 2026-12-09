@@ -346,7 +346,12 @@ pub fn experience_service(writing: bool) -> ExitCode {
 pub fn groups_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &GROUPS_CROSS,
-        "groups_plugins_cross_read",
+        // The whole path, not the tail: `cargo test` matches a filter as a
+        // substring, and `groups_plugins_cross_read` is a substring of
+        // `mysql_groups_plugins_cross_read`, so the short name would also run
+        // the MySQL cross-read here — against a database this task does not
+        // set up.
+        "groups::tests::groups_plugins_cross_read",
         "FERROAN_GROUPS_CROSS",
         false,
     )
@@ -462,11 +467,16 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
         "-p",
         "ferroan-services",
         "--lib",
-        "mysql_groups_plugins_cross_read",
+        // The whole path, not the tail, so the filter cannot also match
+        // `groups::tests::groups_plugins_cross_read`.
+        "groups::mysql_tests::mysql_groups_plugins_cross_read",
         "--",
         "--nocapture",
     ]);
-    println!("$ cargo test -p ferroan-services --lib mysql_groups_plugins_cross_read");
+    println!(
+        "$ cargo test -p ferroan-services --lib \
+         groups::mysql_tests::mysql_groups_plugins_cross_read"
+    );
     // The exit status alone proves nothing here. `cargo test <filter>` exits 0
     // when no test matches the filter, and the test skips when an environment
     // variable is missing, so a renamed test or a database that is not at

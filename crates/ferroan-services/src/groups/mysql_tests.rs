@@ -9,8 +9,11 @@
 //! `cargo xtask groups cross mysql` sets `FERROAN_GROUPS_CROSS`,
 //! `FERROAN_GROUPS_ORACLE`, `FERROAN_GROUPS_ADO_MYSQL` and `FERROAN_MYSQL_URL`;
 //! the pinned plugin reads the rows this store wrote, then writes rows this
-//! store reads. Every literal below is the pin's, probed through
-//! `tools/groups-oracle` at Pin10 `7dbaf74dd6`.
+//! store reads. With `FERROAN_GROUPS_CROSS` set, one of those missing or a
+//! database that is not at version 5 fails the test instead of skipping it,
+//! because `cargo test <filter>` exits 0 when no test matches and a skip would
+//! let the task report SUCCESS without comparing a row. Every literal below is
+//! the pin's, probed through `tools/groups-oracle` at Pin10 `7dbaf74dd6`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
