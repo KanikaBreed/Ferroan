@@ -1891,12 +1891,15 @@ impl RegionScene {
     /// step has drained it since. Each child newly linked in `linked` loses
     /// its own body and is placed on the object where it is now
     /// (`LinkOffsetOf`, 1540–1546); a child already welded is put where the
-    /// root has carried it (`SyncFromLink`, 1521–1537). With children, the
-    /// parts' shapes take their densities relative to the root's, a static
-    /// compound holds the root's shape at the origin and each child's at its
-    /// place in the root body's frame with the child's local id, and the
-    /// root's body is replaced by one dynamic body of that compound. Its mass
-    /// is the parts' volumes times their densities (`LinksetMass`,
+    /// root has carried it (`SyncFromLink`, 1521–1537). Each part in `linked`
+    /// is re-checked at the drain, and one that grew a linkset of its own in
+    /// the meantime or whose `link_root` is no longer this root is left as its
+    /// own body. With children, the parts' shapes take their densities
+    /// relative to the root's, a static compound holds the root's shape at
+    /// the origin and each child's at its place in the root body's frame
+    /// with the child's local id, and the root's body is replaced by one
+    /// dynamic body of that compound. Its mass is the parts' volumes times
+    /// their densities (`LinksetMass`,
     /// 1346–1352), and each child keeps its own material
     /// (`SetBodyPartMaterial`). With none left, the root gets a plain body of
     /// its own shape again. The new body carries the root's velocity and is
@@ -1904,6 +1907,17 @@ impl RegionScene {
     /// the root's body as it was, as the rebuild's catch does.
     fn rebuild(&mut self, root: u32, linked: &[u32]) {
         let Some(held) = self.prims.get(&root) else {
+            // The root left `prims` before this drain — it was welded into
+            // another root in the same beat, or it was removed. Its pending
+            // children stay the parts with bodies of their own they never
+            // stopped being, and nothing names the root that is gone.
+            for local in linked {
+                if let Some(part) = self.prims.get_mut(local)
+                    && part.link_root == root
+                {
+                    part.link_root = *local;
+                }
+            }
             return;
         };
         let Some(mut root_part) = held.weld else {
@@ -1942,9 +1956,23 @@ impl RegionScene {
                 crate::physical_limits::quaternion_mul(child.part.axis, prim_rotation);
         }
         for &local in linked {
-            let Some(held) = self.prims.remove(&local) else {
+            let Some(mut held) = self.prims.remove(&local) else {
                 continue;
             };
+            // The drain-time re-check. `link` refused a part that was
+            // already a root when it was taken, but the weld waits for this
+            // loop and the part's state can change in between: its own drain
+            // may have given it a compound and children, which makes it a
+            // linkset root now, or a later `link` or a `sync_prims`
+            // replacement may have given it another root or none. Each of
+            // those stays the part it is: the entry goes back into `prims`
+            // with its `link_root` reset to itself, so nothing names a root
+            // that did not take it and no shape moves into this compound.
+            if !held.compound.is_null() || !held.children.is_empty() || held.link_root != root {
+                held.link_root = local;
+                self.prims.insert(local, held);
+                continue;
+            }
             let Some(mut part) = held.weld else {
                 self.prims.insert(local, held);
                 continue;
@@ -1969,9 +1997,10 @@ impl RegionScene {
             }
             // SAFETY:
             // Ownership: the entry left `prims`, so this is the one destroy of
-            // its body. Its shape moves into the root's child list, whose
-            // `remove_prim` and `Drop` are its one destroy. A part placed in
-            // this sync never holds a compound.
+            // its body. The re-check above passed it only with no compound and
+            // no children of its own, so the one shape it holds moves into the
+            // root's child list, whose `remove_prim` and `Drop` are its one
+            // destroy, and dropping the entry frees nothing else.
             // Lifetime: `bodies` lives until `Drop`.
             // Threading: the physics thread holds `system_lock`.
             // Bounds: the id is one this system issued.
@@ -2525,7 +2554,9 @@ impl RegionScene {
     /// state the engine can neither read nor release. Core forms flat linksets
     /// (`child.link(root)` per child, 1991–1992) and no recording nests them, so
     /// nothing depends on the outcome and the refusal is recorded in
-    /// [docs/found/Q142.md](../../../docs/found/Q142.md).
+    /// [docs/found/Q142.md](../../../docs/found/Q142.md). The refusal sees the
+    /// part at link time only; the drain re-checks it, because a part can grow
+    /// a linkset of its own, or change its root, before the weld runs.
     pub(crate) fn link_prim(&mut self, child: u32, root: u32) -> bool {
         if child == root {
             return false;
@@ -10190,6 +10221,237 @@ mod tests {
         assert!(
             (root.center_of_mass[0] - (1280.0 + 650.0) / 15.0).abs() < 1e-3,
             "{root:?}"
+        );
+    }
+
+    /// The drain-time re-check of the nested-root refusal: `link_prim` sees a
+    /// part at link time only, and the weld waits for the drain, so one beat
+    /// can link a child into a root and the root into another root. Both
+    /// calls are taken, because the root has no compound and no children
+    /// until its own drain runs. The drain welds the child into its root
+    /// first, then meets the root holding a compound at the other root's
+    /// rebuild and leaves it: the root stays the root of its own linkset,
+    /// the child stays readable through it, and the counts add up. Welding
+    /// the root instead would destroy its compound, drop the child's shape
+    /// without a destroy, and leave `linked_to` naming a local that has left
+    /// `prims` — the state the refusal exists to prevent, which
+    /// `a_refused_link_delink_or_spin_leaves_the_part_as_it_was` covers at
+    /// link time and this test covers at the drain.
+    #[test]
+    fn a_root_welded_in_the_same_beat_stays_a_root_with_its_child() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxBodies = 64\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let part = |local: u32, at: f32, density: f32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        // The recording's two densities: a one-metre cube at 1000 is 10 kg and
+        // one at 500 is 5 kg.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(800, 128.0, 1000.0),
+                        part(801, 130.0, 500.0),
+                        part(802, 132.0, 1000.0)
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        let counts = physics.scene_counts().expect("counts");
+        // One beat, two links: the child into the root, then the root into
+        // another root. Both are taken at link time.
+        assert!(physics.link_scene_prim(801, 800).expect("link"));
+        assert!(physics.link_scene_prim(800, 802).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        // The drain welded 801 into 800 first, then skipped 800 at 802's
+        // rebuild: it holds a compound, so it stays the root of its own
+        // linkset and 802 stays a part with a body of its own.
+        let child = physics
+            .scene_prim_state(801)
+            .expect("read")
+            .expect("the child is readable");
+        assert!(!child.body && child.welded, "{child:?}");
+        let root = physics
+            .scene_prim_state(800)
+            .expect("read")
+            .expect("the root is readable");
+        assert!(root.body && !root.welded, "{root:?}");
+        assert!((root.body_mass - 15.0).abs() < 1e-3, "{root:?}");
+        // The root's centre is its linkset's weighted one — (10 × 128 + 5 ×
+        // 130) / 15 — which also pins the reset: a root left naming 802 as
+        // its link root would read its own centre instead.
+        assert!(
+            (root.center_of_mass[0] - (1280.0 + 650.0) / 15.0).abs() < 1e-3,
+            "{root:?}"
+        );
+        let other = physics
+            .scene_prim_state(802)
+            .expect("read")
+            .expect("the other root is readable");
+        assert!(other.body && !other.welded, "{other:?}");
+        assert!((other.body_mass - 10.0).abs() < 1e-3, "{other:?}");
+        // The counts add up: the child's body is gone and the compound is one
+        // more shape, and every part is still in them.
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            (after.bodies, after.shapes),
+            (counts.bodies - 1, counts.shapes + 1),
+            "{counts:?} then {after:?}"
+        );
+    }
+
+    /// The other ways a marked part's state changes before the drain, each of
+    /// which the drain-time re-check leaves as its own body: a child re-linked
+    /// to another root in the same beat (where the root marked first used to
+    /// win), a part `sync_prims` replaces after its `link_prim` and before the
+    /// drain with an entry naming itself, and a child whose root is itself
+    /// welded into another root first in the same beat (where the root leaves
+    /// `prims` before the child's rebuild runs and the child's `link_root`
+    /// would keep naming it). The third also pins the reset the absent root's
+    /// drain makes: the child is refused a delink once the beat is over,
+    /// because it is neither welded nor pending.
+    #[test]
+    fn a_relinked_or_replaced_child_is_left_as_its_own_body() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxBodies = 64\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        let part = |local: u32, at: f32, root: u32| crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [at, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        let read = |local: u32| {
+            physics
+                .scene_prim_state(local)
+                .expect("read")
+                .expect("the part is in the scene")
+        };
+
+        // A child re-linked to another root before the drain: the last call
+        // named 812, but neither root takes the part — each rebuild skips it
+        // and the reset leaves it naming itself, so it keeps the body it has.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(810, 128.0, 810),
+                        part(811, 130.0, 811),
+                        part(812, 132.0, 812)
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        let counts = physics.scene_counts().expect("counts");
+        assert!(physics.link_scene_prim(811, 810).expect("link"));
+        assert!(physics.link_scene_prim(811, 812).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let relinked = read(811);
+        assert!(relinked.body && !relinked.welded, "{relinked:?}");
+        assert!((relinked.body_mass - 10.0).abs() < 1e-3, "{relinked:?}");
+        assert!(read(810).body && !read(810).welded);
+        assert!(read(812).body && !read(812).welded);
+        assert_eq!(physics.scene_counts().expect("counts"), counts);
+
+        // A part `sync_prims` replaces after its link and before the drain:
+        // the replacement entry names itself, so the root's rebuild skips it
+        // and the part keeps the new body the replacement placed.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![part(820, 128.0, 820), part(821, 130.0, 821)],
+                )
+                .expect("sync"),
+            2
+        );
+        assert!(physics.link_scene_prim(821, 820).expect("link"));
+        let counts = physics.scene_counts().expect("counts");
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![part(821, 131.0, 821)])
+                .expect("sync"),
+            1
+        );
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let replaced = read(821);
+        assert!(replaced.body && !replaced.welded, "{replaced:?}");
+        assert!((replaced.position[0] - 131.0).abs() < 0.5, "{replaced:?}");
+        assert_eq!(physics.scene_counts().expect("counts"), counts);
+
+        // A child whose root is itself welded into another root first in the
+        // same beat: the root leaves `prims` before the child's rebuild runs,
+        // and the absent root's drain leaves the child naming itself, so the
+        // child is refused a delink once the beat is over.
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(830, 128.0, 830),
+                        part(831, 130.0, 831),
+                        part(832, 132.0, 832)
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        let counts = physics.scene_counts().expect("counts");
+        assert!(physics.link_scene_prim(830, 831).expect("link"));
+        assert!(physics.link_scene_prim(832, 830).expect("link"));
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let orphan = read(832);
+        assert!(orphan.body && !orphan.welded, "{orphan:?}");
+        assert!(!physics.delink_scene_prim(832).expect("delink"));
+        // The root 830 was welded into 831, and 832 is beside them with a
+        // body of its own: one body released, one compound more.
+        let after = physics.scene_counts().expect("counts");
+        assert_eq!(
+            (after.bodies, after.shapes),
+            (counts.bodies - 1, counts.shapes + 1),
+            "{counts:?} then {after:?}"
         );
     }
 }
