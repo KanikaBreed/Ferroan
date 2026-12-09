@@ -1748,7 +1748,11 @@ async fn inventory_plugins_cross_read_postgres() {
             .expect("the rust item")
     );
 
-    // The four rows a wrong gesture filter would keep or drop.
+    // The three rows a wrong gesture filter would keep or drop, beside the
+    // gesture above: an unflagged gesture, a flagged non-gesture and another
+    // principal's gesture. A filter on the asset type alone keeps the first and
+    // the third, one on the flag alone keeps the second and the third, and one
+    // on the principal alone keeps all three.
     let mut off = item(GESTURE_OFF, ROOT);
     off.asset_type = 21;
     off.flags = 0;
@@ -1774,7 +1778,12 @@ async fn inventory_plugins_cross_read_postgres() {
             .expect("the other principal's gesture")
     );
 
-    // The three rows the permission OR has to reach, and the two it must not.
+    // The rows the permission read has to separate. Four match (AGENT, ASSET):
+    // the gesture at 4, this one at 16, the group-owned item at 4 again and
+    // ITEM_ONE at 0. The OR of those four is 20 and the sum of the same four
+    // cells is 24, so the bits the gesture row and the group-owned row share are
+    // what tells `bit_or` apart from an addition. The other asset's 32 and the
+    // other principal's 8 match neither term of this read.
     let mut two = item(PERM_TWO, ROOT);
     two.inventory_current_permissions = 16;
     assert!(
@@ -1794,6 +1803,10 @@ async fn inventory_plugins_cross_read_postgres() {
     );
     let mut group = item(GROUP_ITEM, ROOT);
     group.group_owned = 1;
+    // The gesture row's own bits, so the four matching cells OR to 20 and add to
+    // 24. This row is TB275's, and giving it the same bits is what makes the
+    // assertion below tell `bit_or` apart from a sum.
+    group.inventory_current_permissions = 4;
     assert!(
         store
             .store_item(&group)
@@ -1849,7 +1862,7 @@ async fn inventory_plugins_cross_read_postgres() {
     assert_eq!(
         rust_gestures.len(),
         1,
-        "one active gesture of the six seeded: {:?}",
+        "one active gesture of the eight items seeded: {:?}",
         rust_gestures
             .iter()
             .map(|row| row.inventory_id.to_string())
