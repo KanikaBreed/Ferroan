@@ -22,8 +22,12 @@ pub mod asset;
 pub mod auth;
 pub mod avatar;
 pub mod bakes;
+mod connector;
+pub mod estate;
+pub mod experience;
 pub mod griduser;
 pub mod presence;
+mod request_query;
 
 #[cfg(test)]
 mod shard_header;
@@ -34,6 +38,8 @@ pub use alias::AliasHttp;
 pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
+pub use estate::EstateHttp;
+pub use experience::ExperienceHttp;
 pub use griduser::GridUserHttp;
 pub use presence::PresenceHttp;
 
