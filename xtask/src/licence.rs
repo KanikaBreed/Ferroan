@@ -29,8 +29,10 @@ const TAG: &str = concat!("SPDX-", "License-Identifier:");
 
 /// Licence families that require a work built on them to keep their terms.
 /// Compared case-insensitively against the start of an SPDX identifier.
+/// Creative Commons share-alike licences are matched separately, by
+/// `is_share_alike`, because `SA` can follow other elements (`CC-BY-NC-SA`).
 const COPYLEFT: [&str; 9] = [
-    "GPL", "LGPL", "AGPL", "SSPL", "EUPL", "OSL-", "RPL-", "CPAL-", "CC-BY-SA",
+    "GPL", "LGPL", "AGPL", "GFDL", "SSPL", "EUPL", "OSL-", "RPL-", "CPAL-",
 ];
 
 pub(crate) fn headers(root: &Path) -> bool {
@@ -213,7 +215,14 @@ fn header_expression(content: &str) -> Option<&str> {
 
 fn is_copyleft(id: &str) -> bool {
     let id = id.trim_end_matches('+').to_ascii_uppercase();
-    COPYLEFT.iter().any(|family| id.starts_with(family))
+    COPYLEFT.iter().any(|family| id.starts_with(family)) || is_share_alike(&id)
+}
+
+/// A Creative Commons identifier with a share-alike element: `CC-BY-SA-4.0`,
+/// `CC-BY-NC-SA-4.0`, `CC-BY-SA-3.0-AT`. Expects an upper-case identifier.
+fn is_share_alike(id: &str) -> bool {
+    id.strip_prefix("CC-")
+        .is_some_and(|rest| rest.split('-').any(|element| element == "SA"))
 }
 
 /// Every licence identifier in an expression that is copyleft. Exception
@@ -400,6 +409,10 @@ mod tests {
             "GPL-3.0 OR MIT",
             "BSD-3-Clause AND (GPL-2.0 OR Zlib)",
             "MIT OR Apache-2.0 AND GPL-3.0",
+            "CC-BY-4.0",
+            "CC-BY-NC-ND-4.0",
+            "CC0-1.0",
+            "CC-BY-NC-SA-4.0 OR MIT",
         ] {
             assert_eq!(has_permissive_choice(passing), Ok(true), "{passing}");
         }
@@ -414,6 +427,13 @@ mod tests {
             "(MIT OR Apache-2.0) AND GPL-3.0 AND MIT",
             "EUPL-1.2",
             "SSPL-1.0",
+            "GFDL-1.3-or-later",
+            "GFDL-1.2-invariants-only",
+            "CC-BY-SA-4.0",
+            "CC-BY-NC-SA-4.0",
+            "cc-by-nc-sa-2.0",
+            "CC-BY-SA-3.0-AT",
+            "MIT AND CC-BY-NC-SA-4.0",
         ] {
             assert_eq!(has_permissive_choice(failing), Ok(false), "{failing}");
         }
@@ -438,7 +458,23 @@ mod tests {
         let mixed = format!("/* {TAG} MIT OR AGPL-3.0-only */");
         let found = header_expression(&mixed).map(copyleft_ids);
         assert_eq!(found, Some(vec!["AGPL-3.0-only".to_string()]));
-        for clean in ["MIT", "MPL-2.0 AND BSD-3-Clause", "BSD-3-Clause"] {
+        let share_alike = format!("<!-- {TAG} CC-BY-NC-SA-4.0 AND GFDL-1.3-only -->");
+        let found = header_expression(&share_alike).map(copyleft_ids);
+        assert_eq!(
+            found,
+            Some(vec![
+                "CC-BY-NC-SA-4.0".to_string(),
+                "GFDL-1.3-only".to_string()
+            ])
+        );
+        for clean in [
+            "MIT",
+            "MPL-2.0 AND BSD-3-Clause",
+            "BSD-3-Clause",
+            "CC-BY-4.0",
+            "CC-BY-NC-ND-4.0",
+            "CC0-1.0",
+        ] {
             let line = format!("// {TAG} {clean}");
             assert_eq!(header_expression(&line).map(copyleft_ids), Some(vec![]));
         }

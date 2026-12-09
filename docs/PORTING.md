@@ -58,7 +58,7 @@ A file written fresh:
 
 A file drawn from several sources lists all of them.
 
-`cargo xtask check` (and `--docs-only`) refuses a tracked file whose `SPDX-License-Identifier` names a GPL, LGPL or AGPL licence, and a locked dependency whose declared licence has no non-copyleft choice ([D162](DECISIONS.md)). Text that discusses those licences without an SPDX line is not affected.
+`cargo xtask check` (and `--docs-only`) refuses a tracked file whose `SPDX-License-Identifier` names a GPL, LGPL or AGPL licence or another copyleft licence (GFDL, SSPL, EUPL, OSL, RPL, CPAL, or a Creative Commons share-alike licence such as `CC-BY-NC-SA`), and a locked dependency whose declared licence has no non-copyleft choice ([D162](DECISIONS.md)). Text that discusses those licences without an SPDX line is not affected.
 
 ## Assets
 
