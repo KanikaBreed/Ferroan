@@ -95,7 +95,7 @@ use ferroan_protocol::msgs::{
     ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
     ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
     ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RezObject, SetAlwaysRun, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
     packet_ack, start_ping_check,
 };
@@ -387,6 +387,9 @@ pub enum SceneCall {
     },
     /// `ObjectAdd`. One post, no answer. A mismatched agent or session is dropped.
     ObjectAdd(AddedPrim),
+    /// `RezObject` with `FromTaskID` zero: rez from the agent's own
+    /// inventory. One post, no answer.
+    RezObject(InventoryRez),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -405,6 +408,22 @@ pub enum SceneCall {
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+}
+
+/// One `RezObject` from the agent's inventory, as `HandlerRezObject`
+/// (`LLClientView.cs` 9197–9208) passes it to `Scene.RezObject`. The group
+/// is the packet's; the frame zeroes it unless the agent is a member.
+/// `RemoveItem` and the masks in `RezData` and `InventoryData` are not read by
+/// the pin's rez.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryRez {
+    pub item_id: Uuid,
+    pub group: Uuid,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: bool,
+    pub rez_selected: bool,
 }
 
 /// One `ObjectAdd`. The frame places it and checks the parcel.
@@ -1179,6 +1198,7 @@ impl State {
                 },
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
+                AvatarPacket::AgentAlert(alert) => encode_payload(alert)?,
                 // `SendSimStats` writes the buffer with `SendUDPPacket`, so
                 // the reliable flag stays off.
                 AvatarPacket::SimStats(stats) => Payload {
@@ -1951,6 +1971,27 @@ impl State {
                 )
             {
                 self.post_scene(expect.agent_id, SceneCall::ObjectAdd(rez_request(&request)));
+            }
+        } else if packet.id == RezObject::ID {
+            // `HandlerRezObject` reads no AgentData id; NeedValidateIDs already
+            // did. A non-zero `FromTaskID` rezzes from a prim's inventory,
+            // which has no Ferroan path yet and stays unhandled.
+            if let Ok(request) = packet.decode::<RezObject>()
+                && request.rez_data.from_task_id.is_nil()
+            {
+                let rez = &request.rez_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RezObject(InventoryRez {
+                        item_id: request.inventory_data.item_id,
+                        group: request.agent_data.group_id,
+                        ray_start: rez.ray_start.to_array(),
+                        ray_end: rez.ray_end.to_array(),
+                        ray_target: rez.ray_target_id,
+                        ray_end_is_intersection: rez.ray_end_is_intersection,
+                        rez_selected: rez.rez_selected,
+                    }),
+                );
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -4633,6 +4674,7 @@ mod tests {
                 | SceneCall::DeRezTake { .. }
                 | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
+                | SceneCall::RezObject(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectDeselect(_)

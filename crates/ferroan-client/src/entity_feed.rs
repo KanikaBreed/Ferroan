@@ -59,7 +59,7 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
     ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
@@ -103,6 +103,9 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
+    /// `SendAgentAlertMessage`: `OutPacket` on the task category, reliable
+    /// and not zero-coded (`LLClientView.cs` 3232–3244).
+    AgentAlert(AgentAlertMessage),
     /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
     /// not zero-coded (`LLClientView.cs` 6126–6170).
     SimStats(Box<ferroan_protocol::msgs::SimStats>),
@@ -113,6 +116,27 @@ pub enum AvatarPacket {
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = str_field(text);
+    message
+}
+
+/// `SendAgentAlertMessage(text, false)` (`LLClientView.cs` 3232–3244): a
+/// non-modal alert gains a leading slash unless it already starts with
+/// `ALERT: ` or `NOTIFY: ` or is one of the two home messages, and the text is
+/// `Util.StringToBytes256`, 255 bytes with the terminator.
+pub fn agent_alert_message(agent: uuid::Uuid, text: &str) -> AgentAlertMessage {
+    let plain = text.starts_with("ALERT: ")
+        || text.starts_with("NOTIFY: ")
+        || text == "Home position set."
+        || text == "You died and have been teleported to your home location";
+    let shown = if plain {
+        text.to_owned()
+    } else {
+        format!("/{text}")
+    };
+    let mut message = AgentAlertMessage::default();
+    message.agent_data.agent_id = agent;
+    message.alert_data.modal = false;
+    message.alert_data.message = crate::arrival::string_to_bytes(&shown, 255);
     message
 }
 
@@ -561,5 +585,41 @@ mod tests {
         expect.extend_from_slice(&body);
         expect.push(0);
         assert_eq!(writer.buf, expect);
+    }
+
+    /// Q73: `SendAgentAlertMessage(text, false)` (`LLClientView.cs`
+    /// 3232–3244) gains a leading slash unless the text already carries one of
+    /// the special formats, and the text is `Util.StringToBytes256`: the 255
+    /// cap includes the terminator.
+    #[test]
+    fn the_agent_alert_gains_a_slash_unless_the_text_already_carries_one() {
+        let agent = uuid::Uuid::from_u128(7);
+        let text = "Unable to rez: could not find asset 00000000-0000-0000-0000-000000000041 for item Inventory Name";
+        let message = agent_alert_message(agent, text);
+        assert_eq!(message.agent_data.agent_id, agent);
+        assert!(!message.alert_data.modal);
+        assert_eq!(
+            message.alert_data.message,
+            crate::arrival::string_to_bytes(&format!("/{text}"), 255)
+        );
+        for plain in [
+            "ALERT: an alert",
+            "NOTIFY: a notification",
+            "Home position set.",
+            "You died and have been teleported to your home location",
+        ] {
+            let message = agent_alert_message(agent, plain);
+            assert_eq!(
+                message.alert_data.message,
+                crate::arrival::string_to_bytes(plain, 255),
+                "{plain}"
+            );
+        }
+        // The slash counts against the cap: 254 bytes of text plus the NUL.
+        let long = "x".repeat(300);
+        let message = agent_alert_message(agent, &long);
+        assert_eq!(message.alert_data.message.len(), 255);
+        assert!(message.alert_data.message.starts_with(b"/xxx"));
+        assert_eq!(message.alert_data.message[254], 0);
     }
 }

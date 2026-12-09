@@ -422,6 +422,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::DeRezTake { .. }
             | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
+            | SceneCall::RezObject(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectDeselect(_)
@@ -4641,5 +4642,91 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .is_empty()
+    );
+}
+
+/// One packet per call, so the circuit's retransmission dedup never eats one.
+static REZ_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+fn rez_packet(
+    expect: &CircuitExpect,
+    item_id: Uuid,
+    group: Uuid,
+    from_task_id: Uuid,
+    selected: bool,
+) -> Vec<u8> {
+    let sequence = REZ_SEQUENCE.fetch_add(1, Ordering::SeqCst) as u32 + 1;
+    let mut message = ferroan_protocol::msgs::RezObject::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_data.group_id = group;
+    message.inventory_data.item_id = item_id;
+    message.rez_data.from_task_id = from_task_id;
+    message.rez_data.ray_start = glam::Vec3::new(128.0, 128.0, 40.0);
+    message.rez_data.ray_end = glam::Vec3::new(128.0, 128.0, 25.0);
+    message.rez_data.ray_target_id = Uuid::from_u128(0xaa);
+    message.rez_data.ray_end_is_intersection = true;
+    message.rez_data.rez_selected = selected;
+    // `RemoveItem` is not read by the pin's rez; the packet carries it anyway.
+    message.rez_data.remove_item = true;
+    wire(&message, sequence, &[])
+}
+
+/// `HandlerRezObject` (`LLClientView.cs` 9197–9208): the zero `FromTaskID`
+/// path posts one `RezObject` carrying the packet's item, group, ray and
+/// selection. The group passes through as the packet sent it: the pin's
+/// handler zeroes a non-member group, and Ferroan's frame answers
+/// `IsGroupMember` from the login rights at the same place it places the
+/// object. A non-zero `FromTaskID` rezzes from a prim's inventory, which has
+/// no Ferroan path yet and posts nothing.
+#[tokio::test]
+async fn the_rez_object_packet_posts_the_inventory_rez() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<crate::circuit::InventoryRez>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::RezObject(rez) = call {
+                calls.push(rez);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let item_id = Uuid::from_u128(0x40);
+    let group = Uuid::from_u128(0x41);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &rez_packet(&expect, item_id, group, Uuid::nil(), true),
+    )
+    .await;
+    // A prim-inventory rez posts nothing.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &rez_packet(&expect, item_id, Uuid::nil(), Uuid::from_u128(0x42), false),
+    )
+    .await;
+
+    let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "only the zero FromTaskID posts");
+    assert_eq!(
+        calls[0],
+        crate::circuit::InventoryRez {
+            item_id,
+            group,
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::from_u128(0xaa),
+            ray_end_is_intersection: true,
+            rez_selected: true,
+        }
     );
 }
