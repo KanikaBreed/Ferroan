@@ -2733,10 +2733,17 @@ static void SettingsRead(ISimulationDataStore store, string connection, string r
     WriteSettingsDump(pin, region.ToString(), settings);
 }
 
-// The cited call site: a load wires OnSave to StoreRegionSettings, and the
-// OAR path calls Save() on the loaded object (ArchiveReadRequest.cs 775 and
-// 1251). Resave through that wiring; the dump is the loaded object, and the
-// row effect is what Ferroan's own load-then-write must reproduce.
+// The cited call sites: each store's LoadRegionSettings wires OnSave to
+// StoreRegionSettings (SQLiteSimulationData.cs 493/502, MySQLSimulationData.cs
+// 860/866, PGSQLSimulationData.cs 972/985), RegionSettings.Save() invokes
+// OnSave (RegionSettings.cs 120-122), and the OAR load path calls Save() on
+// the loaded object (ArchiveReadRequest.cs 775 and 1251). This resave runs
+// that writer on a row Ferroan wrote. On SQLite and MySQL the loader is
+// faithful, so the rewrite is cell-identical and this is a stability check:
+// it confirms the row survives the pin's load-then-save cycle, and it cannot
+// tell a fired write from a no-op. On PostgreSQL the loader drops block_search
+// and casino (TB258), so the write is observable there. The dump is the loaded
+// object.
 static void SettingsResave(ISimulationDataStore store, string connection, string regionText, string pin)
 {
     UUID region = new UUID(regionText);
