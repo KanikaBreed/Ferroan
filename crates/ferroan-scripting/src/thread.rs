@@ -2985,6 +2985,61 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A posted event the current state has no handler for is dropped, not
+    /// run, and the queue moves on the outcome (P4.6): the pin's delivery
+    /// drops an event `FindEventHandler` finds no handler for
+    /// (`PhloxExecutionScheduler.cs` 1811). The recording's script carries
+    /// both handlers, so this is the outcome the recording cannot reach —
+    /// the session keeps its place, the queue empties, nothing is said and
+    /// no event ran (P4.6's self-review).
+    #[test]
+    fn a_posted_event_without_a_handler_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The state has no listen handler: nothing answers the posted event.
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(244),
+                asset(244),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The start's own trace may ride in between; the channel holds
+        // nothing else once the start settles.
+        while let Ok(note) = notes.try_recv() {
+            assert!(
+                matches!(note, RegionNote::Ran(_)),
+                "the start handed over {note:?}"
+            );
+        }
+        // The posted event joins the queue and makes the session runnable;
+        // the scheduler drives it before the next command, so the read-back
+        // below is the post-drop state.
+        thread
+            .post_listen(item(244), 7, b"tester", [0x74; 16], b"hello")
+            .unwrap();
+        let state = thread
+            .session_state(item(244))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the dropped event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        match notes.try_recv() {
+            Ok(note) => panic!("the dropped event handed a note over: {note:?}"),
+            Err(_) => {}
+        }
+        thread.stop().unwrap();
+    }
+
     /// The started instance stays held by item id after its start
     /// finishes, as the pin keeps the interpreter in `m_AllScripts`
     /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
