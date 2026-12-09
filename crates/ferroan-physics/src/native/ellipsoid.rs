@@ -1184,9 +1184,7 @@ mod tests {
                         path_shear_x: u8_at("shear"),
                         path_shear_y: tokens[at("shear") + 1].parse().expect("shear y"),
                         path_twist: i8_at("twist"),
-                        path_twist_begin: tokens[at("twist") + 1]
-                            .parse()
-                            .expect("twist begin"),
+                        path_twist_begin: tokens[at("twist") + 1].parse().expect("twist begin"),
                         path_taper_x: i8_at("taper"),
                         path_taper_y: tokens[at("taper") + 1].parse().expect("taper y"),
                         path_skew: i8_at("skew"),
@@ -1253,8 +1251,7 @@ mod tests {
                 assert!(
                     build.success,
                     "{}: Build failed with {}",
-                    case.name,
-                    build.failure
+                    case.name, build.failure
                 );
                 assert_eq!(
                     build.winner.expect("winner").cells.len(),
@@ -1267,7 +1264,8 @@ mod tests {
                     let (_shape, cost) = cooked.expect("the cells cook");
                     assert_eq!(
                         cost.count as usize, case.cells,
-                        "{}: the cost count", case.name
+                        "{}: the cost count",
+                        case.name
                     );
                     assert_eq!(
                         cost.mass_volume.map(f64::to_bits),
@@ -1318,7 +1316,11 @@ mod tests {
                     JPH_ShapeSubType_ConvexHull
                 };
                 assert_eq!(sub_type, want, "{}: the shape's subtype", case.name);
-                let want_kind = if case.cells > 1 { "hulls(prim x2)" } else { "hull(mesher)" };
+                let want_kind = if case.cells > 1 {
+                    "hulls(prim x2)"
+                } else {
+                    "hull(mesher)"
+                };
                 assert_eq!(case.kind, want_kind, "{}: the recorded kind", case.name);
                 assert_eq!(
                     case.hulls,

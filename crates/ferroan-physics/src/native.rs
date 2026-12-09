@@ -12642,7 +12642,8 @@ mod tests {
                 assert_eq!(tokens[at("physical")], "1", "{local} is physical");
                 assert_eq!(tokens[at("buoyancy")], "1", "{local} holds its place");
                 assert_eq!(
-                    tokens[at("convex")], "0",
+                    tokens[at("convex")],
+                    "0",
                     "{local} is of shape type PRIM, the cells route"
                 );
                 parts.push(FallbackPart {
@@ -12661,9 +12662,7 @@ mod tests {
                             path_shear_x: u8_at("shear"),
                             path_shear_y: tokens[at("shear") + 1].parse().expect("shear y"),
                             path_twist: i8_at("twist"),
-                            path_twist_begin: tokens[at("twist") + 1]
-                                .parse()
-                                .expect("twist begin"),
+                            path_twist_begin: tokens[at("twist") + 1].parse().expect("twist begin"),
                             path_taper_x: i8_at("taper"),
                             path_taper_y: tokens[at("taper") + 1].parse().expect("taper y"),
                             path_skew: i8_at("skew"),
@@ -12714,7 +12713,11 @@ mod tests {
                     .iter_mut()
                     .find(|part| part.prim.local == local)
                     .expect("a shape line precedes the build");
-                let success = tokens.iter().position(|w| *w == "success").expect("success") + 1;
+                let success = tokens
+                    .iter()
+                    .position(|w| *w == "success")
+                    .expect("success")
+                    + 1;
                 part.build_success = tokens[success] == "1";
                 // The winning candidate's cells: the `cells` token after
                 // `winner`, not the `cells_volume` that follows it.
@@ -12854,7 +12857,11 @@ mod tests {
         // refused one-cell route, the cut box the cells route beside them.
         for part in &parts {
             if part.name == "cut-box" {
-                assert_eq!(part.build_cells, 2, "{}: the control cooked cells", part.name);
+                assert_eq!(
+                    part.build_cells, 2,
+                    "{}: the control cooked cells",
+                    part.name
+                );
                 assert_eq!(part.kind, "hulls(prim x2)", "{}: the cells kind", part.name);
                 assert_eq!(part.hulls, 2, "{}: the hull count", part.name);
                 assert_ne!(
@@ -12864,7 +12871,11 @@ mod tests {
                 );
             } else {
                 assert_eq!(part.build_cells, 1, "{}: the build won one cell", part.name);
-                assert_eq!(part.kind, "hull(mesher)", "{}: the fallback kind", part.name);
+                assert_eq!(
+                    part.kind, "hull(mesher)",
+                    "{}: the fallback kind",
+                    part.name
+                );
                 assert_eq!(part.hulls, 1, "{}: the one hull", part.name);
                 assert_eq!(
                     part.mass_volume_bits, 0,
@@ -12976,8 +12987,18 @@ mod tests {
                     "{}: distance",
                     ray.name
                 );
-                assert_eq!(hit.point.map(f32::to_bits), want.point, "{}: point", ray.name);
-                assert_eq!(hit.normal.map(f32::to_bits), want.normal, "{}: normal", ray.name);
+                assert_eq!(
+                    hit.point.map(f32::to_bits),
+                    want.point,
+                    "{}: point",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.normal.map(f32::to_bits),
+                    want.normal,
+                    "{}: normal",
+                    ray.name
+                );
             }
         }
     }
