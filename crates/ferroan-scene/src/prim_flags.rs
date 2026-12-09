@@ -282,9 +282,7 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
             .iter()
             .enumerate()
             .map(|(index, part)| {
-                let steps = if index == 0 {
-                    1
-                } else if broadcast_masks_changed(&before[index], part) {
+                let steps = if index == 0 || broadcast_masks_changed(&before[index], part) {
                     1
                 } else {
                     0

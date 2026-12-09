@@ -11370,8 +11370,10 @@ mod tests {
         let god = Uuid::from_u128(4);
         let god_feed = attach(&frame, god).1;
         login(&frame, god, pose_at([120.0, 128.0, 25.0]));
-        let mut rights = DeleteRights::default();
-        rights.is_god = true;
+        let rights = DeleteRights {
+            is_god: true,
+            ..Default::default()
+        };
         frame.set_delete_rights(god, rights).unwrap();
         for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
             drain_feed(feed);

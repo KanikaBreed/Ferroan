@@ -740,8 +740,12 @@ mod tests {
         expected: TakeExpected,
     }
 
+    // The input block mirrors the fixture's `input` object one key per field.
+    // The replay drives from the recording, so the keys that only document how
+    // the oracle built the case stay unread.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
     struct TakeInput {
         name: String,
         take: bool,
@@ -765,8 +769,12 @@ mod tests {
         coalesce_multiple_objects_to_inventory: bool,
     }
 
+    // `calls` and `folderLookups` record the service sequence the plan cannot
+    // observe; the worker's own sequence is pinned over a mock service in
+    // `crates/ferroan-region`'s take tests.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
+    #[allow(dead_code)]
     struct TakeExpected {
         source_xml: Vec<String>,
         assets: Vec<TakeAsset>,
@@ -916,7 +924,7 @@ mod tests {
                 groups,
                 case.settings.propagate_permissions,
             );
-            if name == "no-coalesce-config" {
+            if !case.settings.coalesce_multiple_objects_to_inventory {
                 // C# splits one item per group when the region config refuses
                 // to coalesce. Ferroan's region does not read that key and
                 // always coalesces by owner, so the plan yields the single
@@ -943,11 +951,23 @@ mod tests {
             );
             // C# answers every item with UpdateCreateInventoryItem, isowner
             // holding for every take; Ferroan's reply stays out until P2.8d2.
+            // The reply carries the added item's folder, owner and name
+            // (623–640), so the plan's item is what it would carry.
             assert_eq!(
                 case.expected.create_updates.len(),
                 case.expected.copied_count,
                 "{name}: C# updates every copied item"
             );
+            for (update, item) in case
+                .expected
+                .create_updates
+                .iter()
+                .zip(&case.expected.items)
+            {
+                assert_eq!(update.folder, item.folder, "{name}: update folder");
+                assert_eq!(update.owner, item.owner, "{name}: update owner");
+                assert_eq!(update.name, item.name, "{name}: update name");
+            }
             for (index, bundle) in bundles.iter().enumerate() {
                 let asset = &case.expected.assets[index];
                 let item = &case.expected.items[index];

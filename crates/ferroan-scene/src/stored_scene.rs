@@ -1928,13 +1928,10 @@ impl StoredScene {
             return None;
         }
         let ids = self.group_local_ids(root)?;
-        let Some(views) = ids
+        let views = ids
             .iter()
             .map(|id| self.view(*id))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return None;
-        };
+            .collect::<Option<Vec<_>>>()?;
         let mut parts: Vec<ObjectPart> = views
             .iter()
             .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
@@ -1942,9 +1939,7 @@ impl StoredScene {
         let before = parts.clone();
         crate::take::copy_next_owner_mask(&mut parts[0]);
         if parts[0] != before[0] {
-            let Some((root_part, children)) = parts.split_first() else {
-                return None;
-            };
+            let (root_part, children) = parts.split_first()?;
             let linkset = LinksetUpdateFlags::from_parts(root_part, children);
             let revised = match views[0].update.as_ref() {
                 Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
