@@ -115,15 +115,16 @@ use oxijolt_sys::{
     JPH_EstimateCollisionResponse, JPH_HeightFieldShapeSettings_Create,
     JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
     JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
-    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
-    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
-    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
-    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
-    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
-    JPH_PhysicsStepListener_Create, JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
+    JPH_MotionProperties_GetInverseMassUnchecked, JPH_MotionProperties_GetLinearDamping,
+    JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
+    JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2,
+    JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer, JPH_ObjectLayerFilter_Create,
+    JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsStepListener, JPH_PhysicsStepListener_Create,
+    JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
     JPH_PhysicsStepListener_SetProcs, JPH_PhysicsStepListenerContext, JPH_PhysicsSystem,
     JPH_PhysicsSystem_AddStepListener, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
     JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetBodyInterfaceNoLock,
@@ -619,13 +620,6 @@ struct HeldPrim {
     hulls: u32,
     mass_volume: Option<f64>,
     mass_factor: f32,
-    /// The mass this part's body was created with: the pin's `JoltPrim.Mass`
-    /// for a lone dynamic body (`JoltPrim.cs` 1228–1236, `GetBodyMass`
-    /// `JoltPhysicsBackend.cs` 2520–2523), 0 for a static one. Test-only, as
-    /// `HeldBody`'s is: the toggle recording carries no mass, and this is the
-    /// value the create asked the backend for, not a readback.
-    #[cfg(test)]
-    mass: f32,
 }
 
 /// A welded child: its own shape, which the root's compound also holds,
@@ -2408,8 +2402,6 @@ impl RegionScene {
             // body, and 0 for one that is not (`JoltPhysicsBackend.cs`
             // 2113–2123 and 5499).
             let mut body_mass = 0.0;
-            #[cfg(test)]
-            let mut recorded_mass = 0.0;
             let added = match prim.dynamics {
                 Some(dynamics) => {
                     let density = dynamics.physical_density();
@@ -2442,10 +2434,6 @@ impl RegionScene {
                     };
                     let mass = (volume * density).max(MIN_DYNAMIC_MASS);
                     body_mass = mass;
-                    #[cfg(test)]
-                    {
-                        recorded_mass = mass;
-                    }
                     add_dynamic_posed(
                         self.bodies,
                         shape,
@@ -2476,8 +2464,6 @@ impl RegionScene {
                             hulls,
                             mass_volume,
                             mass_factor: factor,
-                            #[cfg(test)]
-                            mass: recorded_mass,
                         },
                     );
                     id
@@ -2727,8 +2713,6 @@ impl RegionScene {
                 kinematic: false,
             };
             let mut weld = None;
-            #[cfg(test)]
-            let mut recorded_mass = 0.0;
             let added = if physical {
                 let density = dynamics.physical_density();
                 let gravity_factor = dynamics.gravity_factor(gravity_z);
@@ -2755,10 +2739,6 @@ impl RegionScene {
                     _ => JPH_Shape_GetVolume(shape),
                 };
                 let mass = (volume * density).max(MIN_DYNAMIC_MASS);
-                #[cfg(test)]
-                {
-                    recorded_mass = mass;
-                }
                 add_dynamic_posed(
                     self.bodies,
                     shape,
@@ -2819,10 +2799,6 @@ impl RegionScene {
                         held.hulls = hulls;
                         held.mass_volume = mass_volume;
                         held.mass_factor = factor;
-                        #[cfg(test)]
-                        {
-                            held.mass = recorded_mass;
-                        }
                     }
                     (carried, state)
                 }
@@ -2896,12 +2872,26 @@ impl RegionScene {
         }
     }
 
-    /// The mass this part's body was created with, or `None` for an id that is
-    /// not placed. Test-only: the value the create asked the backend for, not
-    /// a readback (`JoltPrim.Mass`, `JoltPrim.cs` 1228–1236).
-    #[cfg(test)]
-    pub(crate) fn held_mass(&self, local: u32) -> Option<f32> {
-        self.prims.get(&local).map(|held| held.mass)
+    /// The mass one placed part's built body holds, read back from the backend
+    /// ([`body_mass`]), or `None` for an id that is not placed and for a body
+    /// that is not dynamic. This is the live-body counterpart of the pin's
+    /// `JoltPrim.Mass` for a lone dynamic part (`JoltPrim.cs` 1228–1236),
+    /// which reads the backend's creation-time record (`GetBodyMass`,
+    /// `JoltPhysicsBackend.cs` 2518–2523); the record and the body agree
+    /// because the create hands Jolt the mass it records
+    /// (`JoltPhysicsBackend.cs` 2121–2123).
+    pub(crate) fn prim_mass(&self, local: u32) -> Option<f32> {
+        let held = self.prims.get(&local)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls read the body's motion properties; they neither
+        // take nor free them.
+        // Lifetime: `held.id` is a body an entry of `prims` holds; `system`
+        // and `bodies` live until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`;
+        // the body's own read lock serialises the motion-property read.
+        // Bounds: the id is one this system issued, not an index.
+        unsafe { body_mass(self.system, self.bodies, held.id) }
     }
 
     /// `RemovePrim` for a restored prim (`Destroy`, `JoltPrim.cs` 987–1011).
@@ -4595,6 +4585,54 @@ unsafe fn write_body_mass(
     }
     JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
     applied
+}
+
+/// The mass the body holds, read back from the backend: Jolt keeps a dynamic
+/// body's inverse mass in its motion properties (`mInvMass = 1.0f / mass`,
+/// `MotionProperties.cpp` 32 of the joltc this crate links), so the reading is
+/// `1.0 / inverse_mass`. `None` when the body is not dynamic — a static body
+/// has no motion properties, and the pin's backend records no mass for one
+/// either (`JoltPhysicsBackend.cs` 2080 and 2113–2158: `mass` is initialised
+/// to 0 and only the dynamic branch computes it) — or when the lock, the body
+/// or the properties are not there, or the inverse mass is not finite and
+/// positive.
+///
+/// # Safety
+/// The caller is the physics thread, outside `Update2`. `id` is a live body
+/// of `system` and `bodies`: a dead or unassigned id fails the motion-type
+/// read, and the read lock refuses it. The body and motion-property pointers
+/// are borrowed only inside the lock and are not kept; the cast to a mutable
+/// pointer reads through a non-const joltc entry point without writing.
+unsafe fn body_mass(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    id: JPH_BodyID,
+) -> Option<f32> {
+    if JPH_BodyInterface_GetMotionType(bodies, id) != JPH_MotionType_Dynamic {
+        return None;
+    }
+    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(system);
+    if lock_iface.is_null() {
+        return None;
+    }
+    let mut held = JPH_BodyLockRead {
+        lockInterface: std::ptr::null(),
+        mutex: std::ptr::null_mut(),
+        body: std::ptr::null(),
+    };
+    JPH_BodyLockInterface_LockRead(lock_iface, id, &mut held);
+    let mut mass = None;
+    if !held.body.is_null() {
+        let properties = JPH_Body_GetMotionProperties(held.body.cast_mut());
+        if !properties.is_null() {
+            let inverse = JPH_MotionProperties_GetInverseMassUnchecked(properties);
+            if inverse.is_finite() && inverse > 0.0 {
+                mass = Some(1.0 / inverse);
+            }
+        }
+    }
+    JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
+    mass
 }
 
 fn vec3_of(v: [f32; 3]) -> JPH_Vec3 {
@@ -12278,11 +12316,13 @@ mod tests {
     /// toggle that supplies no material reads the entry's stored one and then
     /// the actor defaults `AddToPhysics` starts from (`SceneObjectPart.cs`
     /// 5072–5076). The mass that default weighs is the one number here that
-    /// tells it from an injected material, and it is read out of
-    /// [`analytic-envelope.txt`]'s `box-dynamic` line rather than written as a
-    /// literal here: a one-metre box at the default density weighs what the pin
-    /// recorded for the same box, and the stored material at 2000 sim units is
-    /// twice that.
+    /// tells it from an injected material, and both legs are measured off the
+    /// body the recreate built — `scene_prim_mass` reads the backend's motion
+    /// properties back — against the bits [`analytic-envelope.txt`]'s
+    /// `box-dynamic` line recorded for the same box rather than a literal
+    /// here: a one-metre box at the default density weighs what the pin
+    /// recorded, and the stored material at 2000 sim units is twice that. A
+    /// static body reads no mass: it has no motion properties.
     #[test]
     fn the_toggle_refuses_a_welded_root_and_recooks_an_analytic_part() {
         let _hold = hold_jolt();
@@ -12413,16 +12453,16 @@ mod tests {
         let mass = physics
             .scene_prim_mass(8103)
             .expect("mass")
-            .expect("placed");
+            .expect("the dynamic body reads a mass");
         let recorded = recorded_dynamic_box_mass_bits();
         assert_eq!(
             mass.to_bits(),
             recorded,
-            "a one-metre box at the default density weighs what the pin recorded"
+            "the built body weighs what the pin recorded for a one-metre box at the default density"
         );
 
         // And back: an analytic part is analytic in both states, as the pin's
-        // constructor records it (P3.4), and a static body carries no mass.
+        // constructor records it (P3.4), and a static body reads no mass.
         let back = physics
             .set_scene_prim_physical(8103, false, None)
             .expect("toggle");
@@ -12440,8 +12480,8 @@ mod tests {
         assert_eq!(static_again.position, state.position, "it never moved");
         assert_eq!(
             physics.scene_prim_mass(8103).expect("mass"),
-            Some(0.0),
-            "a static body records no mass"
+            None,
+            "a static body has no motion properties to read a mass from"
         );
 
         // The middle leg of the fallback: a part synced with a material and no
@@ -12476,7 +12516,7 @@ mod tests {
             physics
                 .scene_prim_mass(8104)
                 .expect("mass")
-                .expect("placed")
+                .expect("the dynamic body reads a mass")
                 .to_bits(),
             (f32::from_bits(recorded) * 2.0).to_bits(),
             "the entry's stored density, not the default: 2000 sim units are twice the default, and the pin weighs volume x density (`JoltPrim.cs` 1322)"
