@@ -2870,8 +2870,13 @@ mod tests {
     /// handler resumes and says "never".
     #[test]
     fn an_oversized_lane_answer_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
         let before = limit_hits("script.lane-answer-bytes", "refuse");
-        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let over = 131_072 + 1;
         let message = lane_answer_fault(vec![b'x'; over], None, item(105));
         assert!(
             message.contains("the lane answer value exceeds the byte cap"),
@@ -2887,8 +2892,13 @@ mod tests {
     /// carries: one byte over is refused before the event is queued.
     #[test]
     fn an_oversized_lane_event_key_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
         let before = limit_hits("script.lane-answer-bytes", "refuse");
-        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let over = 131_072 + 1;
         let message = lane_answer_fault(
             b"answer".to_vec(),
             Some((vec![b'k'; over], b"data".to_vec())),
@@ -2909,8 +2919,13 @@ mod tests {
     /// shim refuses.
     #[test]
     fn an_oversized_lane_event_data_is_refused_before_it_is_copied() {
+        // The published literal, not the constant under test: only it catches
+        // the Rust constant and the C++ macro moving together, which is the
+        // drift `script.lane-answer-bytes` would then report a `configured`
+        // value for that neither side enforces nor docs/LIMITS.md publishes.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
         let before = limit_hits("script.lane-answer-bytes", "refuse");
-        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let over = 131_072 + 1;
         let message = lane_answer_fault(
             b"answer".to_vec(),
             Some((b"key".to_vec(), vec![b'd'; over])),
@@ -2943,8 +2958,11 @@ mod tests {
     #[test]
     fn a_lane_answer_at_the_byte_cap_is_not_refused() {
         use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        // The published literal, not the constant under test, for the reason
+        // the three refusal probes above give.
+        assert_eq!(executor::LANE_ANSWER_BYTES, 131_072);
         let mut thread = ScriptThread::start().unwrap();
-        let value = vec![b'x'; executor::LANE_ANSWER_BYTES as usize];
+        let value = vec![b'x'; 131_072];
         thread
             .lane_register(
                 "llReadKeyValue",
