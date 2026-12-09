@@ -487,6 +487,47 @@ async fn the_null_provider_refuses_a_box_search_past_its_bound() {
     assert_eq!(error.observed, MAX_RESULTS + 1);
 }
 
+/// The cap counts the rows a lookup answers, not the rows it visits. A store
+/// holding the cap matching rows and further rows the pattern and the box both
+/// refuse still answers the cap, on both searches.
+#[tokio::test]
+async fn the_null_provider_counts_matches_not_rows_visited() {
+    let store = NullRegionData::local();
+    for index in 0..MAX_RESULTS {
+        assert!(store.store(bulk(index as u128, "0")).await.unwrap());
+    }
+    // Two rows stored after the matches: another name, and a box far away.
+    for index in MAX_RESULTS as u128..MAX_RESULTS as u128 + 2 {
+        assert!(
+            store
+                .store(Arc::new(RegionData::new(
+                    id(index),
+                    Uuid::nil(),
+                    format!("Other {index}"),
+                    0,
+                    0,
+                    256,
+                    256,
+                    fields("0"),
+                )))
+                .await
+                .unwrap()
+        );
+    }
+
+    let named = store
+        .get_by_name("Bulk%", Uuid::nil())
+        .await
+        .unwrap()
+        .expect("a name search that matches answers a list");
+    assert_eq!(named.len(), MAX_RESULTS);
+    let boxed = store
+        .get_range(4200, 4200, 4455, 4455, Uuid::nil())
+        .await
+        .unwrap();
+    assert_eq!(boxed.len(), MAX_RESULTS);
+}
+
 #[tokio::test]
 async fn the_null_provider_refuses_a_region_past_its_bound() {
     let store = NullRegionData::local();

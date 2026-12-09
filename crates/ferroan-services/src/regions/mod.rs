@@ -641,8 +641,11 @@ impl RegionStore for NullRegionData {
             let regions = lock(&store);
             let mut result = Vec::new();
             for row in regions.rows() {
-                check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
+                // The bound counts the rows this lookup answers, not the rows it
+                // visits: a store with the cap matching and further rows the
+                // pattern refuses still answers the cap.
                 if matches(&row.region_name()) {
+                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
                     result.push(Arc::clone(row));
                 }
             }
@@ -698,8 +701,9 @@ impl RegionStore for NullRegionData {
             let regions = lock(&store);
             let mut result = Vec::new();
             for row in regions.rows() {
-                check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
+                // As in the name search: the cap counts the rows the box answers.
                 if overlaps(row, start_x, start_y, end_x, end_y) {
+                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
                     result.push(Arc::clone(row));
                 }
             }
@@ -733,8 +737,9 @@ impl RegionStore for NullRegionData {
             let regions = lock(&regions);
             let mut result = Vec::new();
             for row in regions.rows() {
-                check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
+                // As in the name search: the cap counts the rows the flag answers.
                 if flagged(row, flag) {
+                    check(REGIONS_RESULTS, MAX_RESULTS, result.len() + 1)?;
                     result.push(Arc::clone(row));
                 }
             }
