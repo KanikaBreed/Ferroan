@@ -34,25 +34,29 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The region's copy worker for the frame's admitted Take and TakeCopy jobs
-//! (Q212, P2.8d1). One task drains the take channel the way
-//! `InventoryDeQueueAndDelete` drains the deleter queue: each job's owner
-//! bundles are planned by [`plan_bundles`], serialized, stored as assets and
-//! added as items over HTTP, and a take's store rows are queued for deletion
-//! once the copy ran (`DeleteSceneObject`, `AsyncSceneObjectGroupDeleter.cs`
-//! 131–135). C# ignores the asset store and item add results and swallows a
-//! failed batch; this logs and keeps draining, and only a bundle whose XML
-//! cannot be built stops the rest of its job, the way a serializer exception
-//! does. The `UpdateCreateInventoryItem` reply stays out until P2.8d2, as the
-//! P2.5c1 record says. Shutdown aborts the task, as it aborts the child drive:
-//! a copy in flight is abandoned the way the pin's worker thread dies with the
-//! process.
+//! The region's copy worker for the frame's admitted Take, TakeCopy and
+//! Delete-with-trash jobs (Q212, P2.8d1; the delete side Q213, P2.8d2). One
+//! task drains the take channel the way `InventoryDeQueueAndDelete` drains the
+//! deleter queue: each job's owner bundles are planned by [`plan_bundles`],
+//! serialized, stored as assets and added as items over HTTP, and a take's or
+//! a trashed delete's store rows are queued for deletion once the copy ran
+//! (`DeleteSceneObject`, `AsyncSceneObjectGroupDeleter.cs` 131–135). Each
+//! added item ends with the `UpdateCreateInventoryItem` reply
+//! (`CopyBundleToInventory` 623–640): the worker posts it to the frame, which
+//! resolves the recipient — the deleter when the item owner is the deleter,
+//! the item owner's presence otherwise. C# ignores the asset store and item
+//! add results and swallows a failed batch; this logs and keeps draining, and
+//! only a bundle whose XML cannot be built stops the rest of its job, the way
+//! a serializer exception does. Shutdown aborts the task, as it aborts the
+//! child drive: a copy in flight is abandoned the way the pin's worker thread
+//! dies with the process.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::{
-    ASSET_TYPE_OBJECT, BackupBatch, FolderSpec, QueuedBackup, TakeBundle, TakeInbox, TakeJob,
-    to_coalesced_xml, to_original_xml,
+    ASSET_TYPE_OBJECT, BackupBatch, CreateUpdateItem, DerezAction, FolderSpec, QueuedBackup,
+    TakeBundle, TakeInbox, TakeJob, TerrainFrame, to_coalesced_xml, to_original_xml,
 };
 use ferroan_services::Asset;
 use uuid::Uuid;
@@ -70,17 +74,20 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 /// and carries the frame's `region.take-jobs` slot counter: taking a job back
 /// frees its slot, so the frame's reservations keep counting the jobs accepted
 /// and untaken. `backup_tx` is the frame's backup sender, `None` when the
-/// region's store is not SQLite and takes no writes. `propagate` is the
-/// region's `PropagatePermissions()` answer.
+/// region's store is not SQLite and takes no writes. `frame` carries each
+/// added item's `UpdateCreateInventoryItem` reply to the scene thread, which
+/// resolves its recipient. `propagate` is the region's `PropagatePermissions()`
+/// answer.
 pub fn spawn(
     inbox: TakeInbox,
     inventory: InventoryClient,
     assets: AssetClient,
     backup_tx: Option<tokio::sync::mpsc::Sender<QueuedBackup>>,
+    frame: Arc<TerrainFrame>,
     propagate: bool,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(inbox, inventory, assets, backup_tx, propagate).await;
+        run(inbox, inventory, assets, backup_tx, frame, propagate).await;
     })
 }
 
@@ -89,10 +96,19 @@ async fn run(
     inventory: InventoryClient,
     assets: AssetClient,
     backup_tx: Option<tokio::sync::mpsc::Sender<QueuedBackup>>,
+    frame: Arc<TerrainFrame>,
     propagate: bool,
 ) {
     while let Some(job) = inbox.recv().await {
-        copy_job(job, &inventory, &assets, backup_tx.as_ref(), propagate).await;
+        copy_job(
+            job,
+            &inventory,
+            &assets,
+            backup_tx.as_ref(),
+            &frame,
+            propagate,
+        )
+        .await;
     }
 }
 
@@ -104,18 +120,19 @@ async fn copy_job(
     inventory: &InventoryClient,
     assets: &AssetClient,
     backup_tx: Option<&tokio::sync::mpsc::Sender<QueuedBackup>>,
+    frame: &Arc<TerrainFrame>,
     propagate: bool,
 ) {
     let TakeJob {
         agent,
-        take_copy,
+        action,
         destination,
         groups,
     } = job;
-    let bundles = ferroan_scene::plan_bundles(agent, take_copy, destination, groups, propagate);
-    let store_deletes = store_delete_ids(take_copy, &bundles);
+    let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
+    let store_deletes = store_delete_ids(action, &bundles);
     for bundle in &bundles {
-        if !copy_bundle(bundle, agent, destination, inventory, assets).await {
+        if !copy_bundle(bundle, agent, frame, destination, inventory, assets).await {
             tracing::error!(
                 "ferroan-region: a take bundle had no XML; the rest of the job and its store deletes were skipped"
             );
@@ -130,9 +147,9 @@ async fn copy_job(
 }
 
 /// The roots whose store rows the job deletes: every admitted group for a
-/// take, none for a take-copy that leaves the prims.
-fn store_delete_ids(take_copy: bool, bundles: &[TakeBundle]) -> Vec<Uuid> {
-    if take_copy {
+/// take or a trashed delete, none for a take-copy that leaves the prims.
+fn store_delete_ids(action: DerezAction, bundles: &[TakeBundle]) -> Vec<Uuid> {
+    if action == DerezAction::TakeCopy {
         return Vec::new();
     }
     bundles
@@ -152,10 +169,19 @@ fn store_delete_ids(take_copy: bool, bundles: &[TakeBundle]) -> Vec<Uuid> {
 async fn copy_bundle(
     bundle: &TakeBundle,
     agent: Uuid,
+    frame: &Arc<TerrainFrame>,
     destination: Uuid,
     inventory: &InventoryClient,
     assets: &AssetClient,
 ) -> bool {
+    // `CreateItemForObject`'s zero-userID guard (766–770): an item whose
+    // owner is zero — a group-owned delete whose last owner was never set —
+    // is skipped whole: no folder lookup, no asset, no item, no reply. The
+    // job's store rows still go, as the worker's `DeleteSceneObject` ignores
+    // the copy result.
+    if bundle.item_owner.is_nil() {
+        return true;
+    }
     let xml = if bundle.groups.len() > 1 {
         match to_coalesced_xml(&bundle.groups) {
             Some(text) => text,
@@ -198,7 +224,10 @@ async fn copy_bundle(
             );
         }
     }
-    let folder = resolve_folder(bundle.folder, agent, destination, inventory).await;
+    // The folder lookup rides the item owner's principal (786–812): the
+    // object owner's Trash or Lost and Found folder for a delete, the taker's
+    // for a take — the same id the item carries as its owner.
+    let folder = resolve_folder(bundle.folder, bundle.item_owner, destination, inventory).await;
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i32)
@@ -219,7 +248,9 @@ async fn copy_bundle(
         flags: bundle.flags,
         creator_id: bundle.root.creator_id.clone(),
         creator_data: bundle.root.creator_data.clone(),
-        owner: agent,
+        // `CreateItemForObject`'s `Owner = userID` (786–800, 878–884): the
+        // taker for a take, the object owner or last owner for a delete.
+        owner: bundle.item_owner,
         group_id: Uuid::nil(),
         group_owned: false,
         sale_price: bundle.root.sale_price,
@@ -227,6 +258,42 @@ async fn copy_bundle(
         creation_date: created,
     };
     add_inventory_item(inventory, &mut item).await;
+    // `CopyBundleToInventory` 623–640: the reply describes the added item —
+    // the folder `AddInventoryItem` left it in when a fallback moved it — and
+    // the frame resolves the recipient: the deleter when the item owner is
+    // the deleter, the item owner's presence otherwise. C# ignores the add
+    // result, so the reply rides regardless; a frame that is gone drops it
+    // with its own line, a failure mode C# does not have.
+    let reply = CreateUpdateItem {
+        item_id: item.id,
+        asset_id: item.asset_id,
+        folder: item.folder,
+        // `Item.CreatorIdAsUuid` (InventoryItemBase.cs 95–106): the creator
+        // text parsed as a uuid, zero when it does not parse.
+        creator_id: Uuid::parse_str(&item.creator_id).unwrap_or_default(),
+        owner_id: item.owner,
+        group_id: item.group_id,
+        group_owned: item.group_owned,
+        base_mask: item.base_permissions,
+        owner_mask: item.current_permissions,
+        group_mask: item.group_permissions,
+        everyone_mask: item.everyone_permissions,
+        next_owner_mask: item.next_permissions,
+        asset_type: item.asset_type as i8,
+        inv_type: item.inv_type as i8,
+        flags: item.flags,
+        sale_type: item.sale_type as u8,
+        sale_price: item.sale_price,
+        name: item.name.clone(),
+        description: item.description.clone(),
+        creation_date: item.creation_date,
+    };
+    if let Err(error) = frame.inventory_create_update(agent, reply) {
+        tracing::error!(
+            "ferroan-region: the create-update reply for item {} was not posted: {error}",
+            item.id
+        );
+    }
     true
 }
 
@@ -377,7 +444,17 @@ mod tests {
             },
             flags: 0,
             asset_creator: Uuid::from_u128(1),
+            // A take's item owner is the taker; the delete test below moves
+            // it to the object owner.
+            item_owner: Uuid::from_u128(1),
         }
+    }
+
+    /// A frame the worker can post its replies to. No viewer is attached, so
+    /// the frame resolves no recipient and drops each reply, as it does for a
+    /// deleted-away owner.
+    fn test_frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().unwrap())
     }
 
     #[test]
@@ -391,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn store_deletes_collect_every_root_and_a_take_copy_collects_none() {
+    fn store_deletes_collect_every_root_for_a_take_and_a_delete_and_none_for_a_copy() {
         let groups: Vec<_> = (0..2u128)
             .map(|index| ferroan_scene::ObjectGroup {
                 from_item_id: Uuid::nil(),
@@ -404,11 +481,21 @@ mod tests {
                 }],
             })
             .collect();
-        let bundles =
-            ferroan_scene::plan_bundles(Uuid::from_u128(1), false, Uuid::nil(), groups, true);
-        let uuids = store_delete_ids(false, &bundles);
-        assert_eq!(uuids, vec![Uuid::from_u128(200), Uuid::from_u128(201)]);
-        assert!(store_delete_ids(true, &bundles).is_empty());
+        let bundles = ferroan_scene::plan_bundles(
+            Uuid::from_u128(1),
+            DerezAction::Take,
+            Uuid::nil(),
+            groups,
+            true,
+        );
+        let uuids = vec![Uuid::from_u128(200), Uuid::from_u128(201)];
+        assert_eq!(store_delete_ids(DerezAction::Take, &bundles), uuids);
+        assert_eq!(
+            store_delete_ids(DerezAction::Delete, &bundles),
+            uuids,
+            "a trashed delete's rows go with the copy, as the worker's DeleteSceneObject does"
+        );
+        assert!(store_delete_ids(DerezAction::TakeCopy, &bundles).is_empty());
     }
 
     // The mock services below answer the worker's real HTTP path — the asset
@@ -627,7 +714,8 @@ mod tests {
         // The asset creator is the bundle owner, which the plan can take from
         // an object the part creator does not own.
         bundle.asset_creator = Uuid::from_u128(9);
-        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+        let frame = test_frame();
+        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
 
         assert_eq!(
             services.paths(),
@@ -707,7 +795,8 @@ mod tests {
         let agent = Uuid::from_u128(1);
         let bundle = bundle(1);
         let destination = Uuid::from_u128(0x30);
-        assert!(copy_bundle(&bundle, agent, destination, &inventory, &assets).await);
+        let frame = test_frame();
+        assert!(copy_bundle(&bundle, agent, &frame, destination, &inventory, &assets).await);
 
         let lookups = services.bodies("GETFOLDERFORTYPE");
         assert_eq!(lookups.len(), 1);
@@ -736,7 +825,8 @@ mod tests {
         let mut bundle = bundle(1);
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
-        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+        let frame = test_frame();
+        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
 
         let adds = services.bodies("ADDITEM");
         assert_eq!(adds.len(), 2);
@@ -768,7 +858,8 @@ mod tests {
         let mut bundle = bundle(1);
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
-        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+        let frame = test_frame();
+        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
 
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
         let roots = services.bodies("GETROOTFOLDER");
@@ -806,7 +897,8 @@ mod tests {
         let mut bundle = bundle(1);
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
-        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+        let frame = test_frame();
+        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
 
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
         let roots = services.bodies("GETROOTFOLDER");
@@ -834,6 +926,33 @@ mod tests {
         }
     }
 
+    /// One admitted group with a pinned root uuid, local id and owner, and
+    /// the masks the frame tests' admitted prims carry, so the store proof's
+    /// admission reads the same as the frame's.
+    fn admitted_group(root: u128, local_id: u32, owner: Uuid) -> ferroan_scene::ObjectGroup {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+        let mut group = root_group(root, 0);
+        // The owner and the rest move off root_group's placeholders.
+        let part = &mut group.parts[0];
+        part.local_id = local_id;
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = format!("box {root:x}");
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        group
+    }
+
+    /// The root uuids a stored snapshot holds.
+    fn roots_of(stored: &[ferroan_scene::ObjectGroup]) -> Vec<Uuid> {
+        stored
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .map(|part| part.uuid)
+            .collect()
+    }
+
     /// The worker's loop and the job's ordering: every job on the channel is
     /// copied, in order, and a take queues its store rows only once the copy
     /// ran (`InventoryDeQueueAndDelete` 123–146 — `DeleteSceneObject` follows
@@ -854,14 +973,25 @@ mod tests {
         // The frame reserves one slot per admitted call before it copies.
         let waiting = Arc::new(AtomicUsize::new(0));
         let inbox = TakeInbox::new(rx, Arc::clone(&waiting));
-        let worker = tokio::spawn(run(inbox, inventory, assets, Some(backup_tx), true));
+        let worker = tokio::spawn(run(
+            inbox,
+            inventory,
+            assets,
+            Some(backup_tx),
+            test_frame(),
+            true,
+        ));
         for index in 0..2u128 {
             let root = root_group(500 + index, 1);
             waiting.fetch_add(1, Ordering::AcqRel);
             tx.send(TakeJob {
                 agent: Uuid::from_u128(1),
                 // The first job takes, the second copies.
-                take_copy: index == 1,
+                action: if index == 1 {
+                    DerezAction::TakeCopy
+                } else {
+                    DerezAction::Take
+                },
                 destination: Uuid::nil(),
                 groups: vec![root],
             })
@@ -911,10 +1041,12 @@ mod tests {
         let (inventory, assets) = mock_clients(&base);
         let mut bundle = bundle(1);
         bundle.groups.clear();
+        let frame = test_frame();
         assert!(
             !copy_bundle(
                 &bundle,
                 Uuid::from_u128(1),
+                &frame,
                 Uuid::nil(),
                 &inventory,
                 &assets
@@ -922,5 +1054,367 @@ mod tests {
             .await
         );
         assert!(services.paths().is_empty(), "nothing was stored or added");
+    }
+
+    /// A trashed delete's copy (Q213): the item owner is the object owner,
+    /// not the deleter; the folder lookup rides that owner's principal
+    /// (`CreateItemForObject` 786–812: the deleter's own object goes to
+    /// Trash under the owner's id); the item carries the object owner; and
+    /// the job queues the group's store rows like a take's.
+    #[tokio::test]
+    async fn a_trashed_delete_carries_the_object_owner_and_its_store_rows() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        let deleter = Uuid::from_u128(1);
+        let object_owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        bundle.folder = FolderSpec::Trash;
+        bundle.item_owner = object_owner;
+        bundle.asset_creator = object_owner;
+        assert!(copy_bundle(&bundle, deleter, &frame, Uuid::nil(), &inventory, &assets).await);
+
+        // The Trash lookup rides the object owner's principal and type 14.
+        let lookups = services.bodies("GETFOLDERFORTYPE");
+        assert_eq!(lookups.len(), 1);
+        assert!(lookups[0].contains("TYPE=14"), "the Trash folder type");
+        assert!(
+            lookups[0].contains(&format!("PRINCIPAL={object_owner}")),
+            "the lookup principal is the object owner, not the deleter"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        let item = item_fields(&adds[0]);
+        assert_eq!(
+            item.get("Owner").map(String::as_str),
+            Some(object_owner.to_string().as_str()),
+            "the item owner is the object owner, not the deleter"
+        );
+        assert_eq!(
+            item.get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str())
+        );
+
+        // The job's store rows go like a take's: the bundle's roots.
+        let uuids = store_delete_ids(DerezAction::Delete, &[bundle]);
+        assert_eq!(uuids, vec![Uuid::from_u128(100)]);
+    }
+
+    /// `CreateItemForObject`'s zero-userID guard (766–770): a delete whose
+    /// item owner is zero — a group-owned object whose last owner was never
+    /// set — copies nothing: no lookup, no asset, no item. The job's store
+    /// rows still go, as the worker's `DeleteSceneObject` ignores the copy
+    /// result.
+    #[tokio::test]
+    async fn a_zero_item_owner_skips_the_copy_whole() {
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = test_frame();
+        let mut bundle = bundle(1);
+        bundle.folder = FolderSpec::LostAndFound;
+        bundle.item_owner = Uuid::nil();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+        assert!(services.paths().is_empty(), "nothing was stored or added");
+        let uuids = store_delete_ids(DerezAction::Delete, &[bundle]);
+        assert_eq!(uuids, vec![Uuid::from_u128(100)], "the rows still go");
+    }
+
+    /// The SQLite delete-to-trash proof (Q213): the rows a Take, a
+    /// Delete-with-trash and a Delete-without-trash leave behind go through
+    /// the real path — the frame's admission, the copy worker's store-delete
+    /// batch and the backup writer's SQL into a copy of the region store
+    /// fixture — and the reopened store no longer holds them. The untouched
+    /// group stays, a later backup cycle does not bring the deleted groups
+    /// back, and the two admitted copies answer the deleter with
+    /// `UpdateCreateInventoryItem` while the plain delete, which copies
+    /// nothing, answers nobody. Cross-backend reopens and the viewer-driven
+    /// sequences stay in the P2.12 manifest.
+    #[tokio::test]
+    async fn the_store_loses_taken_and_deleted_groups_and_keeps_the_rest() {
+        use ferroan_scene::{
+            AvatarLook, AvatarPacket, DeleteRights, ObjectStoreKind, Presence, ViewerLink,
+            open_objects,
+        };
+        use std::sync::atomic::AtomicBool;
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-q213-store");
+        let path = dir.path().join("objects.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/objects.db"),
+            &path,
+        )
+        .unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        // The test's own region: the fixture's seeded rows live in another
+        // one and stay out of every reading.
+        let region = Uuid::parse_str("00000000-0000-4000-8000-000000000213").unwrap();
+        let store = crate::config::ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+
+        let owner = Uuid::from_u128(1);
+        let taken = Uuid::from_u128(0x41);
+        let trashed = Uuid::from_u128(0x42);
+        let plain = Uuid::from_u128(0x43);
+        let kept = Uuid::from_u128(0x44);
+        let groups = vec![
+            admitted_group(0x41, 10, owner),
+            admitted_group(0x42, 11, owner),
+            admitted_group(0x43, 12, owner),
+            admitted_group(0x44, 13, owner),
+        ];
+        let frame =
+            Arc::new(TerrainFrame::with_objects(None, Arc::new(groups.clone()), None).unwrap());
+
+        // The writer over the copied fixture: its SQL is what the reopened
+        // store is checked against.
+        let inbox = frame
+            .take_backup_inbox()
+            .expect("the frame has a backup inbox");
+        let _writer = crate::objects::spawn_backup_writer(
+            inbox,
+            store,
+            region,
+            ferroan_scene::DefaultParcel {
+                id: Uuid::nil(),
+                owner: Uuid::nil(),
+                claim_date: 0,
+                local_id: 1,
+            },
+        );
+        // Seed the store through the same queue the frame's backups ride.
+        let (tx, ack) = tokio::sync::oneshot::channel();
+        frame
+            .backup_sender()
+            .send(QueuedBackup {
+                batch: BackupBatch {
+                    save: groups.clone(),
+                    delete: Vec::new(),
+                },
+                done: Some(tx),
+                finish: false,
+            })
+            .await
+            .unwrap();
+        ack.await.unwrap().unwrap();
+        let stored = open_objects(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        let mut present = roots_of(&stored);
+        present.sort_unstable();
+        let mut wanted = vec![taken, trashed, plain, kept];
+        wanted.sort_unstable();
+        assert_eq!(present, wanted, "the seed batch stored every group");
+
+        // The copy worker over the mock services, wired the way the region
+        // task wires it.
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let _worker = spawn(
+            frame.take_inbox().expect("the frame has a take inbox"),
+            inventory,
+            assets,
+            Some(frame.backup_sender()),
+            Arc::clone(&frame),
+            true,
+        );
+
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                owner,
+                ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Trash".into(),
+                        last_name: "Proof".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .post_login(
+                owner,
+                Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The take and the trashed delete ride with the setting on; the
+        // flush bounds them before the setting moves. Admission reassigns
+        // every part's local id from the frame's counter, so the ids come
+        // back off the admitted groups the way the frame tests read them.
+        let local = |uuid: Uuid| -> u32 {
+            frame
+                .stored_groups()
+                .iter()
+                .flat_map(|group| group.parts.iter())
+                .find(|part| part.uuid == uuid)
+                .map(|part| part.local_id)
+                .unwrap_or_else(|| panic!("the frame admits {uuid}"))
+        };
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![local(taken)])
+            .unwrap();
+        frame.derez_delete(owner, vec![local(trashed)]).unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+        frame
+            .set_use_trash_on_delete(false)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.derez_delete(owner, vec![local(plain)]).unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+        // The admitted copies answered, and nothing else did: the plain
+        // delete queued no job, so it copied nothing and answered nobody.
+        let mut replies: Vec<ferroan_protocol::msgs::UpdateCreateInventoryItem> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while replies.len() < 2 {
+            for packet in feed.take_avatar_packets(64) {
+                if let AvatarPacket::CreateUpdate(reply) = packet {
+                    // The wire name: the text `StringToBytes256` wrote, NUL
+                    // terminated.
+                    names.push(
+                        String::from_utf8_lossy(&reply.inventory_data[0].name)
+                            .trim_end_matches('\0')
+                            .to_owned(),
+                    );
+                    replies.push(*reply);
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the deleter held {} of the two replies: {names:?}",
+                replies.len()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["box 41".to_owned(), "box 42".to_owned()],
+            "the take and the trashed delete answered; the plain delete did not"
+        );
+        for reply in &replies {
+            assert_eq!(
+                reply.agent_data.agent_id, owner,
+                "the reply went to the deleter"
+            );
+            assert_eq!(
+                reply.inventory_data[0].owner_id, owner,
+                "the item owner is the deleter's own object"
+            );
+        }
+        assert_eq!(
+            services.bodies("ADDITEM").len(),
+            2,
+            "the plain delete queued no copy"
+        );
+
+        // The rows go through the worker's queue and the writer's SQL; the
+        // reopened store is the check. A snapshot the writer holds retries
+        // until the deadline.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        // Every path that reaches the deadline assert assigns `note` first.
+        let mut note: String;
+        loop {
+            match open_objects(&connection, region, ObjectStoreKind::Sqlite).await {
+                Ok(stored) => {
+                    let present = roots_of(&stored);
+                    if !present.contains(&taken)
+                        && !present.contains(&trashed)
+                        && !present.contains(&plain)
+                        && present.contains(&kept)
+                    {
+                        assert_eq!(present, vec![kept], "only the untouched group remains");
+                        break;
+                    }
+                    note = format!("the reopened store held {present:?}");
+                }
+                Err(error) => note = format!("the reopened store did not open: {error}"),
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{note} after the deletes were queued"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // A later backup cycle — the queue the next periodic backup would
+        // ride, carrying what the scene still holds. The frame hides the
+        // removed groups from every later batch (the frame tests pin it), so
+        // the deleted rows stay gone.
+        let (tx, ack) = tokio::sync::oneshot::channel();
+        frame
+            .backup_sender()
+            .send(QueuedBackup {
+                batch: BackupBatch {
+                    save: vec![groups[3].clone()],
+                    delete: Vec::new(),
+                },
+                done: Some(tx),
+                finish: false,
+            })
+            .await
+            .unwrap();
+        ack.await.unwrap().unwrap();
+        let stored = open_objects(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        assert_eq!(
+            roots_of(&stored),
+            vec![kept],
+            "the deleted groups do not come back"
+        );
     }
 }

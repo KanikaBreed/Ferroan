@@ -385,6 +385,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                             inventory,
                             assets,
                             backup_tx,
+                            Arc::clone(frame),
                             config.propagate_permissions,
                         ));
                     }
@@ -982,6 +983,12 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     frame.set_physical_prims(config.physical_prims);
     frame
         .set_fly_slow(config.fly_slow)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    frame
+        .set_use_trash_on_delete(config.use_trash_on_delete)
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2210,6 +2217,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::SimStats(stats) => {
                     out.push(ferroan_client::AvatarPacket::SimStats(stats));
+                }
+                ferroan_scene::AvatarPacket::CreateUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::CreateUpdate(packet));
                 }
             }
         }

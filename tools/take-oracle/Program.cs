@@ -19,14 +19,18 @@ namespace Ferroan.TakeOracle;
 
 /// <summary>
 /// Observes what the pinned <c>BasicInventoryAccessModule</c> writes for the
-/// Take and TakeCopy admissions of Q212: the asset fields and XML, the
-/// inventory item fields, the folder lookups, the item permissions
-/// <c>AddPermissions</c> computes, the owner bundling, the creator zeroing,
-/// the sale fields, the next-owner-mask narrowing the copy keeps on the group,
-/// and the <c>UpdateCreateInventoryItem</c> replies. The services are fakes
-/// that record; the module, the scene and the serializers are the pinned ones,
-/// and the propagate decision is wired to the configured value the permissions
-/// module would hand the scene.
+/// Take, TakeCopy and Delete-with-trash admissions of Q212 and Q213: the
+/// asset fields and XML, the inventory item fields, the folder lookups, the
+/// item permissions <c>AddPermissions</c> computes, the owner bundling, the
+/// creator zeroing, the sale fields, the next-owner-mask narrowing the copy
+/// keeps on the group, and the <c>UpdateCreateInventoryItem</c> replies. The
+/// delete cases pin the delete side of Q213: the item belongs to the object
+/// owner (or the last owner of a group-owned object), the folder is that
+/// owner's Trash or Lost and Found, the packet's destination is never read,
+/// and the reply reaches the deleter only when the deleter owns the item.
+/// The services are fakes that record; the module, the scene and the
+/// serializers are the pinned ones, and the propagate decision is wired to
+/// the configured value the permissions module would hand the scene.
 ///
 /// The groups never enter the scene graph: the copy path reads part fields,
 /// narrows the next-owner mask, serializes and writes through the services.
@@ -43,8 +47,10 @@ static class Program
     static readonly UUID ObjectsFolderId = new("00000000-0000-4000-8000-000000000010");
     static readonly UUID LostAndFoundFolderId = new("00000000-0000-4000-8000-000000000011");
     static readonly UUID RootFolderId = new("00000000-0000-4000-8000-000000000012");
+    static readonly UUID TrashFolderId = new("00000000-0000-4000-8000-000000000013");
     static readonly UUID ExplicitFolderId = new("00000000-0000-4000-8000-000000000030");
     static readonly UUID TaskItemId = new("00000000-0000-4000-8000-000000000020");
+    static readonly UUID GroupId = new("00000000-0000-4000-8000-000000000040");
     static readonly Vector3 Position = new(128, 130, 22);
     static readonly int FixedDate = 1_700_000_000;
 
@@ -70,6 +76,8 @@ static class Program
     record Case(
         string Name,
         bool Take = false,
+        bool Delete = false,
+        bool GroupOwned = false,
         bool TakerOwns = false,
         bool ExplicitFolder = false,
         int GroupCount = 1,
@@ -118,6 +126,16 @@ static class Program
         // the type folder and re-adds, and the item no longer rides the
         // viewer's destination.
         new("take-explicit-folder-add-fails") { Take = true, ExplicitFolder = true, AddItemFails = true },
+        // The delete side (Q213, P2.8d2): a delete with trash copies through
+        // the same path, but the item belongs to the object owner, the folder
+        // is that owner's Trash or Lost and Found, the packet's destination is
+        // never read, and a group-owned object goes to its last owner — which
+        // for these cases is the deleter, so the delete passes the client to
+        // AddPermissions and the propagate arm fires on the group id.
+        new("delete-own-trash", Delete: true, TakerOwns: true),
+        new("delete-other-lost-and-found", Delete: true),
+        new("delete-explicit-folder-ignored", Delete: true, TakerOwns: true, ExplicitFolder: true),
+        new("delete-group-owned-last-owner", Delete: true, GroupOwned: true),
     ];
 
     static int Main(string[] args)
@@ -134,7 +152,8 @@ static class Program
             .Select((input, ci) => new { input, settings = input.Settings, expected = Observe(input, ci) })
             .ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        string json = JsonSerializer.Serialize(new { revision = args[3], cases = rows }, options).ReplaceLineEndings("\n") + "\n";
+        string json = JsonSerializer.Serialize(
+            new { revision = args[3], crc = DescribeCrc(), cases = rows }, options).ReplaceLineEndings("\n") + "\n";
         if (args[0] == "generate")
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -210,10 +229,15 @@ static class Program
         public List<string> Calls { get; } = [];
         public List<AssetBase> Assets { get; } = [];
         public List<InventoryItemBase> Added { get; } = [];
-        public List<InventoryItemBase> CreateUpdates { get; } = [];
+        public List<(InventoryItemBase Item, uint CallbackId)> CreateUpdates { get; } = [];
         public List<int> FolderLookups { get; } = [];
         public bool AddItemFails { get; init; }
         public int AddItemSeen { get; set; }
+        /// The principal every folder lookup must ride: `CreateItemForObject`'s
+        /// userID (733–764) — the taker for a take or a take-copy, the object
+        /// owner or last owner for a delete. A lookup for another principal
+        /// fails the run.
+        public UUID ExpectedPrincipal { get; init; }
     }
 
     static object Observe(Case c, int caseIndex)
@@ -228,7 +252,21 @@ static class Program
         bool propagate = c.Settings.propagate_permissions;
         scene.Permissions.OnPropagatePermissions += () => propagate;
 
-        var recording = new Recording { AddItemFails = c.AddItemFails };
+        // The admitted groups, before the copy. Every group carries a pinned
+        // UUID so the recorded XML is stable across runs. A group-owned object
+        // (`CreateItemForObject` 749–752) is owned by the group and goes to
+        // its last owner, which for the delete cases is the taker — the
+        // deleter.
+        UUID owner = c.GroupOwned ? GroupId : c.TakerOwns ? Taker : Other;
+        // `CreateItemForObject`'s userID (733–764): the taker for a take or a
+        // take-copy; for a delete the object owner, or the last owner when the
+        // object is group-owned. Every folder lookup rides this principal.
+        UUID expectedPrincipal = c.Delete ? (c.GroupOwned ? Taker : owner) : Taker;
+        var recording = new Recording
+        {
+            AddItemFails = c.AddItemFails,
+            ExpectedPrincipal = expectedPrincipal,
+        };
         scene.RegisterModuleInterface<IAssetService>(InputProxy.For<IAssetService>((m, a) =>
             m == "Store" ? RecordAsset(recording, (AssetBase)a[0]) : throw Unexpected(m)));
         scene.RegisterModuleInterface<IInventoryService>(InputProxy.For<IInventoryService>((m, a) =>
@@ -243,13 +281,11 @@ static class Program
         var client = InputProxy.For<IClientAPI>((m, a) => m switch
         {
             "get_AgentId" => Taker,
-            "SendInventoryItemCreateUpdate" => RecordCreateUpdate(recording, (InventoryItemBase)a[0]),
+            "SendInventoryItemCreateUpdate" =>
+                RecordCreateUpdate(recording, (InventoryItemBase)a[0], (uint)a[1]),
             _ => throw Unexpected(m),
         });
 
-        // The admitted groups, before the copy. Every group carries a pinned
-        // UUID so the recorded XML is stable across runs.
-        UUID owner = c.TakerOwns ? Taker : Other;
         var groups = new List<SceneObjectGroup>();
         for (int index = 0; index < c.GroupCount; index++)
         {
@@ -265,7 +301,9 @@ static class Program
             throw new InvalidOperationException("BasicInventoryAccessModule did not register");
 
         UUID folderID = c.ExplicitFolder ? ExplicitFolderId : UUID.Zero;
-        var action = c.Take ? DeRezAction.Take : DeRezAction.TakeCopy;
+        var action = c.Delete
+            ? DeRezAction.Delete
+            : c.Take ? DeRezAction.Take : DeRezAction.TakeCopy;
         List<InventoryItemBase> copied = module.CopyToInventory(action, folderID, groups, client, false)
             ?? new List<InventoryItemBase>();
 
@@ -278,7 +316,9 @@ static class Program
             folderLookups = recording.FolderLookups.ToArray(),
             nextOwnerMasks = groups.Select(group => group.RootPart.NextOwnerMask).ToArray(),
             fromFolderIds = groups.Select(group => group.FromFolderID.ToString()).ToArray(),
-            createUpdates = recording.CreateUpdates.Select(DescribeCreateUpdate).ToArray(),
+            createUpdates = recording.CreateUpdates
+                .Select(entry => DescribeCreateUpdate(entry.Item, entry.CallbackId))
+                .ToArray(),
             copiedCount = copied.Count,
         };
     }
@@ -288,7 +328,15 @@ static class Program
         var group = new SceneObjectGroup(owner, Position, PrimitiveBaseShape.CreateBox());
         group.UUID = new UUID($"00000000-0000-4000-8000-{uuidSeed:X4}00000001");
         var root = group.RootPart;
-        root.GroupID = UUID.Zero;
+        root.GroupID = c.GroupOwned ? GroupId : UUID.Zero;
+        if (c.GroupOwned)
+        {
+            // The part initialization set the last owner to the group id
+            // (`SceneObjectPart.cs` 486); a transferred group-owned object
+            // carries the last owner before the transfer, which for these
+            // cases is the taker — the deleter.
+            root.LastOwnerID = Taker;
+        }
         root.Name = index == 0 ? "Box One" : "Box Two";
         root.Description = index == 0 ? "first" : "second";
         root.OwnerMask = (uint)Mask.AllEffective;
@@ -346,13 +394,15 @@ static class Program
 
     static InventoryFolderBase RecordFolderLookup(Recording recording, UUID principal, FolderType type)
     {
-        if (principal != Taker) throw new InvalidOperationException("folder lookup for another principal");
+        if (principal != recording.ExpectedPrincipal)
+            throw new InvalidOperationException("folder lookup for another principal");
         recording.Calls.Add("GetFolderForType");
         recording.FolderLookups.Add((int)type);
         UUID id = type switch
         {
             FolderType.Object => ObjectsFolderId,
             FolderType.LostAndFound => LostAndFoundFolderId,
+            FolderType.Trash => TrashFolderId,
             _ => throw new InvalidOperationException($"unexpected folder type {type}"),
         };
         return new InventoryFolderBase(id, "fixture", principal, UUID.Zero);
@@ -360,16 +410,17 @@ static class Program
 
     static InventoryFolderBase RecordRootLookup(Recording recording, UUID principal)
     {
-        if (principal != Taker) throw new InvalidOperationException("root lookup for another principal");
+        if (principal != recording.ExpectedPrincipal)
+            throw new InvalidOperationException("root lookup for another principal");
         recording.Calls.Add("GetRootFolder");
         recording.FolderLookups.Add(-1);
         return new InventoryFolderBase(RootFolderId, "root", principal, UUID.Zero);
     }
 
-    static object RecordCreateUpdate(Recording recording, InventoryItemBase item)
+    static object RecordCreateUpdate(Recording recording, InventoryItemBase item, uint callbackId)
     {
         recording.Calls.Add("createUpdate");
-        recording.CreateUpdates.Add(item);
+        recording.CreateUpdates.Add((item, callbackId));
         return null;
     }
 
@@ -407,12 +458,90 @@ static class Program
         added,
     };
 
-    static object DescribeCreateUpdate(InventoryItemBase item) => new
+    /// <summary>
+    /// The wire block `SendInventoryItemCreateUpdate` writes
+    /// (`LLClientView.cs` 2879–2907) minus the two random ids, which the
+    /// fixture aliases the way the item record does. The text fields are the
+    /// `Util.StringToBytes256` bytes the wire carries, as hex. The CRC is not
+    /// storable per case — the random ids feed it — so the top-level `crc`
+    /// block pins the formula's two parts and the replay re-computes the sum.
+    /// </summary>
+    static object DescribeCreateUpdate(InventoryItemBase item, uint callbackId) => new
     {
+        itemIdRandom = item.ID.Guid.Version == 4,
+        assetIdRandom = item.AssetID.Guid.Version == 4,
         folder = item.Folder.ToString(),
-        owner = item.Owner.ToString(),
-        name = item.Name,
+        callbackId,
+        creatorId = item.CreatorIdAsUuid.ToString(),
+        ownerId = item.Owner.ToString(),
+        groupId = item.GroupID.ToString(),
+        groupOwned = item.GroupOwned,
+        baseMask = item.BasePermissions,
+        ownerMask = item.CurrentPermissions,
+        groupMask = item.GroupPermissions,
+        everyoneMask = item.EveryOnePermissions,
+        nextOwnerMask = item.NextPermissions,
+        assetType = (sbyte)item.AssetType,
+        invType = (sbyte)item.InvType,
+        flags = item.Flags & 0x2000ff,
+        saleType = item.SaleType,
+        salePrice = item.SalePrice,
+        nameWire = Convert.ToHexString(Util.StringToBytes256(item.Name)).ToLowerInvariant(),
+        descriptionWire = Convert.ToHexString(
+            Util.StringToBytes256(item.Description)).ToLowerInvariant(),
+        creationDateUnix = item.CreationDate > FixedDate,
     };
+
+    /// <summary>
+    /// The CRC pins: `Helpers.InventoryCRC` over all-zero ids with the call
+    /// site's constants (`LLClientView.cs` 2869, 2909–2915: creation date
+    /// 1000, sale type 0, sale price 100, flags 1, the full permission mask
+    /// four times), and the pinned library's own `UUID.CRC()` word sum for
+    /// every fixture uuid a reply can carry. Ferroan's replay compares its
+    /// port against both; addition is the only combination the wire CRC makes,
+    /// and Ferroan's unit test pins the wrapping.
+    /// </summary>
+    static object DescribeCrc()
+    {
+        const uint full = 0x7fff_ffff;
+        UUID zero = UUID.Zero;
+        UUID[] ids =
+        [
+            zero,
+            Taker,
+            Other,
+            CreatorA,
+            CreatorB,
+            ObjectsFolderId,
+            LostAndFoundFolderId,
+            TrashFolderId,
+            RootFolderId,
+            ExplicitFolderId,
+            TaskItemId,
+            GroupId,
+        ];
+        return new
+        {
+            zeroIds = Helpers.InventoryCRC(
+                1000,
+                0,
+                (sbyte)InventoryType.Object,
+                (sbyte)AssetType.Object,
+                zero,
+                zero,
+                100,
+                zero,
+                zero,
+                zero,
+                zero,
+                full,
+                1,
+                full,
+                full,
+                full),
+            uuids = ids.Select(id => new { id = id.ToString(), crc = id.CRC() }).ToArray(),
+        };
+    }
 
     static Exception Unexpected(string method) => new InvalidOperationException("unexpected fixture input: " + method);
 }

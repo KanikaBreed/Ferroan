@@ -1185,6 +1185,9 @@ impl State {
                     reliable: false,
                     ..encode_payload(stats.as_ref())?
                 },
+                // `UpdateCreateInventoryItemPacket`'s constructor sets both
+                // the reliable flag and zero coding, as the template says.
+                AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
             };
             self.pending_task.push_back(payload);
         }

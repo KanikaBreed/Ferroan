@@ -647,13 +647,6 @@ pub(crate) struct PartFacts {
     pub attachment: bool,
 }
 
-/// One live part and the rest of its linkset. The slices borrow the stored group.
-pub(crate) struct LiveLinkset<'a> {
-    pub part: &'a ObjectPart,
-    pub root: &'a ObjectPart,
-    pub children: &'a [ObjectPart],
-}
-
 /// A hidden part of a removed group, for the deleted-update kill conversion.
 pub(crate) struct RemovedPart {
     pub root_local_id: u32,
@@ -1320,28 +1313,6 @@ impl StoredScene {
             // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
             // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
             attachment: false,
-        })
-    }
-
-    /// The addressed part, with the root first in `parts`. A removed id is absent.
-    pub(crate) fn live_linkset(&self, local_id: u32) -> Option<LiveLinkset<'_>> {
-        if self.hidden(local_id) {
-            return None;
-        }
-        let index = *self.by_local_id.get(&local_id)?;
-        let entry = self.parts.get(index)?;
-        let group = &self.groups[entry.group];
-        let root = group.parts.first()?;
-        let part = group.parts.get(entry.part)?;
-        let children = if group.parts.len() > 1 {
-            &group.parts[1..]
-        } else {
-            &[]
-        };
-        Some(LiveLinkset {
-            part,
-            root,
-            children,
         })
     }
 
@@ -2618,8 +2589,10 @@ impl StoredScene {
         }
     }
 
-    /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary.
-    fn queue_storage_delete(&self, uuid: Uuid) {
+    /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary,
+    /// or that a Delete without trash removed (`Scene.Inventory.cs` 3027–3030,
+    /// whose `RemoveObject` this queues for the backup batch).
+    pub(crate) fn queue_storage_delete(&self, uuid: Uuid) {
         if uuid.is_nil() {
             return;
         }

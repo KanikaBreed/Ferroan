@@ -35,8 +35,9 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The copy-to-inventory decision code behind `DeRezAction.Take` and
-//! `DeRezAction.TakeCopy` (Q212, P2.8d1).
+//! The copy-to-inventory decision code behind `DeRezAction.Take`,
+//! `DeRezAction.TakeCopy` (Q212, P2.8d1) and `DeRezAction.Delete` with trash
+//! (Q213, P2.8d2).
 //!
 //! The frame runs the `DeRezObjects` checks (`Scene.Inventory.cs` 2870–3033),
 //! adjusts each candidate the way `AdjustChildPrimPermissions(false)` does,
@@ -49,9 +50,8 @@
 //! permissions from `AddPermissions` (665–712), the destination folder from
 //! `CreateItemForObject` (786–888), and the asset and item fields from
 //! `CopyBundleToInventory` (569–615). The task serializes the snapshots,
-//! stores the asset and adds the item over HTTP; the
-//! `UpdateCreateInventoryItem` reply stays out until P2.8d2, as the P2.5c1
-//! record says.
+//! stores the asset, adds the item over HTTP and posts the
+//! `UpdateCreateInventoryItem` reply the copy ends with (623–640, Q213).
 //!
 //! The C# deleter restores each group's position and rotation after the
 //! serialization and suspends keyframe motion (506–567). For a non-attachment
@@ -79,10 +79,35 @@ pub const ITEM_FLAG_SLAM_PERM: u32 = 0x100;
 pub const ITEM_FLAG_HAS_MULTIPLE_ITEMS: u32 = 0x200_000;
 /// `AssetType.Object` and `InventoryType.Object`.
 pub const ASSET_TYPE_OBJECT: i32 = 6;
+/// `InventoryType.Object` (libopenmetaverse `OpenMetaverse.Types/Enums.cs`,
+/// at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b): the item's `InvType`, which
+/// `CreateItemForObject` 880–887 and the reply packet both carry.
+pub const INV_TYPE_OBJECT: i32 = 6;
 /// `FolderType.Object`.
 pub const FOLDER_TYPE_OBJECT: i32 = 6;
 /// `FolderType.LostAndFound`.
 pub const FOLDER_TYPE_LOST_AND_FOUND: i32 = 16;
+/// `FolderType.Trash` (libopenmetaverse `OpenMetaverse.Types/Enums.cs` 146,
+/// at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b): a delete of the deleter's
+/// own object (`CreateItemForObject` 800–812).
+pub const FOLDER_TYPE_TRASH: i32 = 14;
+
+/// The three `DeRezAction` values a viewer derez packet carries that Ferroan
+/// handles (`Scene.Inventory.cs` 2926–2990). The wire codes live in the
+/// circuit: TakeCopy 1, Take 4, Delete 6. A delete with trash joins the same
+/// `takeDeleteGroups` queue an admitted Take joins (2962–2963), so all three
+/// actions ride one [`TakeJob`]; a delete without trash never reaches here —
+/// `DeleteSceneObject(g, false)` removes it at once (3027–3030).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DerezAction {
+    /// `DeRezAction.Take`: the taker owns the copy and the prim leaves.
+    Take,
+    /// `DeRezAction.TakeCopy`: the taker owns the copy and the prim stays.
+    TakeCopy,
+    /// `DeRezAction.Delete` with trash: the item goes to its owner's Trash
+    /// or Lost and Found folder and the prim leaves.
+    Delete,
+}
 /// `InventoryType.Landmark`, skipped by the permission folds. The pin's
 /// OpenMetaverse dependency (utopiaskye.openmetaverse.types 1.2.9) declares
 /// it 3, beside Texture 0, Sound 1 and CallingCard 2.
@@ -101,14 +126,17 @@ pub struct ItemPerms {
     pub flags: u32,
 }
 
-/// Where `CreateItemForObject` (786–888) sends the item. `Objects` and
-/// `LostAndFound` are looked up by type on the inventory service; `Explicit`
-/// is the viewer's destination folder, used as the C# uses it: without a
-/// lookup and without a validity check.
+/// Where `CreateItemForObject` (786–888) sends the item. `Objects`,
+/// `LostAndFound` and `Trash` are looked up by type on the inventory service;
+/// `Explicit` is the viewer's destination folder, used as the C# uses it:
+/// without a lookup and without a validity check. A delete never reaches
+/// `Explicit`: `CreateItemForObject` sets the folder before the packet's
+/// destination is read (800–812), so the destination is ignored for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderSpec {
     Objects,
     LostAndFound,
+    Trash,
     Explicit(Uuid),
 }
 
@@ -118,6 +146,7 @@ impl FolderSpec {
         match self {
             Self::Objects => Some(FOLDER_TYPE_OBJECT),
             Self::LostAndFound => Some(FOLDER_TYPE_LOST_AND_FOUND),
+            Self::Trash => Some(FOLDER_TYPE_TRASH),
             Self::Explicit(_) => None,
         }
     }
@@ -162,9 +191,14 @@ pub struct TakeBundle {
     /// `ObjectHasMultipleItems` when the bundle coalesced.
     pub flags: u32,
     /// The bundle owner (`g.OwnerID`): the asset's creator
-    /// (`CreateAsset(..., objlist[0].OwnerID.ToString())`, 605–609). The item
-    /// owner is the taker, carried by the job.
+    /// (`CreateAsset(..., objlist[0].OwnerID.ToString())`, 605–609).
     pub asset_creator: Uuid,
+    /// The item's `Owner` (`CreateItemForObject` 786–800): the taker for a
+    /// Take or TakeCopy; for a Delete the object owner, or the last owner
+    /// when the object is group-owned (`RootPart.OwnerID.Equals(RootPart.
+    /// GroupID)` sends `LastOwnerID` instead). The folder lookup and the
+    /// `UpdateCreateInventoryItem` reply name this id, not the deleter's.
+    pub item_owner: Uuid,
 }
 
 /// One `DeRezObjects` admission, already checked, adjusted and narrowed,
@@ -172,15 +206,18 @@ pub struct TakeBundle {
 /// `CopyToInventory` does. The task plans each owner bundle with
 /// [`TakeJob::bundles`] and deletes every group's store row once the copy ran
 /// (`DeleteSceneObject`, `AsyncSceneObjectGroupDeleter.cs` 131–135) unless
-/// [`TakeJob::take_copy`] left the prims in the world.
+/// [`DerezAction::TakeCopy`] left the prims in the world.
 #[derive(Clone, Debug)]
 pub struct TakeJob {
-    /// The taker: the item owner and the HTTP principal.
+    /// The taker or deleter: the HTTP principal, and the `UpdateCreate-
+    /// InventoryItem` reply's recipient when the item owner is this agent.
     pub agent: Uuid,
-    /// `DeRezAction.TakeCopy`; false is `DeRezAction.Take`.
-    pub take_copy: bool,
+    /// Which `DeRezAction` the admission carries.
+    pub action: DerezAction,
     /// The packet's `DestinationID`. A take uses it as the item's folder when
-    /// it is not zero; a take-copy always overrides it with the Objects folder.
+    /// it is not zero; a take-copy always overrides it with the Objects folder;
+    /// a delete ignores it (`CreateItemForObject` 800–812 sets the folder
+    /// first).
     pub destination: Uuid,
     /// The admitted group snapshots, in admitted order. Each root already
     /// carries the next-owner mask narrowing [`copy_next_owner_mask`] wrote
@@ -193,11 +230,11 @@ impl TakeJob {
     pub fn bundles(self, propagate: bool) -> Vec<TakeBundle> {
         let TakeJob {
             agent,
-            take_copy,
+            action,
             destination,
             groups,
         } = self;
-        plan_bundles(agent, take_copy, destination, groups, propagate)
+        plan_bundles(agent, action, destination, groups, propagate)
     }
 }
 
@@ -249,7 +286,7 @@ impl TakeInbox {
 /// logs the skip the way C# logs a null item.
 pub fn plan_bundles(
     agent: Uuid,
-    take_copy: bool,
+    action: DerezAction,
     destination: Uuid,
     groups: Vec<ObjectGroup>,
     propagate: bool,
@@ -271,10 +308,31 @@ pub fn plan_bundles(
         let Some(root) = take_root(&refs) else {
             continue;
         };
-        let taker_is_owner = root_part.owner_id == agent;
-        let perms = add_permissions(&refs, root_part, !taker_is_owner && propagate);
+        // `CreateItemForObject` 786–800: a group-owned object (`RootPart.
+        // OwnerID.Equals(RootPart.GroupID)`, both readings of a zero pair
+        // included, as the pin reads it) sends its copy to the last owner;
+        // every other action's item belongs to the taker.
+        let group_owned = root_part.owner_id == root_part.group_id;
+        let item_owner = match action {
+            DerezAction::Delete if group_owned => root_part.last_owner_id,
+            DerezAction::Delete => root_part.owner_id,
+            _ => agent,
+        };
+        // `AddPermissions`' next-owner arm (677–694). A Take or TakeCopy
+        // always passes the client, so the arm needs only a differing agent
+        // and the region's propagate decision. A Delete passes the client
+        // only when the deleter owns the item (626–630): the arm then needs
+        // the item owner to differ from the root's owner, which for a delete
+        // means a group-owned object deleted by its last owner.
+        let agent_differs = root_part.owner_id != agent;
+        let owns_item = item_owner == agent;
+        let next_owner_arm = match action {
+            DerezAction::Delete => owns_item && agent_differs && propagate,
+            _ => agent_differs && propagate,
+        };
+        let perms = add_permissions(&refs, root_part, next_owner_arm);
         let flags = bundle_flags(bundle.len(), &perms);
-        let folder = folder_for(take_copy, destination, taker_is_owner);
+        let folder = folder_for(action, destination, root_part.owner_id == agent);
         let asset_creator = root_part.owner_id;
         bundles.push(TakeBundle {
             groups: bundle,
@@ -283,6 +341,7 @@ pub fn plan_bundles(
             flags,
             root,
             asset_creator,
+            item_owner,
         });
     }
     bundles
@@ -363,7 +422,10 @@ pub fn copy_next_owner_mask(part: &mut ObjectPart) {
 /// `InventoryAccessModule.AddPermissions` (665–712). `groups` are the bundle
 /// members' parts, root first; `root` is `objlist[0]`'s root part after
 /// [`copy_next_owner_mask`]; `propagate` is the C# condition
-/// `remoteClient.AgentId != so.RootPart.OwnerID && PropagatePermissions()`.
+/// `remoteClient.AgentId != so.RootPart.OwnerID && PropagatePermissions()`,
+/// with the client passed only as `CopyBundleToInventory` 623–630 passes it:
+/// always for a Take or TakeCopy, and for a Delete only when the deleter owns
+/// the item. [`plan_bundles`] folds both into the flag it passes here.
 pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: bool) -> ItemPerms {
     let mut effective =
         PERM_COPY | PERM_TRANSFER | PERM_MODIFY | PERM_MOVE | PERM_EXPORT | PERM_FOLDED_MASK;
@@ -397,25 +459,37 @@ pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: b
     }
 }
 
-/// `CreateItemForObject`'s folder decision for Take and TakeCopy (786–867),
+/// `CreateItemForObject`'s folder decision for the three actions (786–867),
 /// with Ferroan's `FromFolderID` always zero: no region path rezzes an object
 /// from an inventory item yet (P2.8e, Q73), so the "put it back where it came
 /// from" branch at 839–866 cannot fire. A take-copy always overrides the
 /// viewer's destination to the taker's Objects folder (837–838); a take of
 /// someone else's object goes to Objects (822–828); a take of the taker's own
 /// object goes to Lost and Found (829–833); an explicit destination is used
-/// as it is (869–877).
-pub fn folder_for(take_copy: bool, destination: Uuid, taker_is_owner: bool) -> FolderSpec {
-    if take_copy {
-        return FolderSpec::Objects;
-    }
-    if !destination.is_nil() {
-        return FolderSpec::Explicit(destination);
-    }
-    if taker_is_owner {
-        FolderSpec::LostAndFound
-    } else {
-        FolderSpec::Objects
+/// as it is (869–877). A delete reads the destination never (800–812): the
+/// deleter's own object goes to the Trash folder, and someone else's — the
+/// god delete that joins `takeDeleteGroups` — to the item owner's Lost and
+/// Found. `owner_is_deleter` is `so.OwnerID.NotEqual(remoteClient.AgentId)`
+/// read backwards: the root's owner against the deleter.
+pub fn folder_for(action: DerezAction, destination: Uuid, owner_is_deleter: bool) -> FolderSpec {
+    match action {
+        DerezAction::TakeCopy => FolderSpec::Objects,
+        DerezAction::Delete => {
+            if owner_is_deleter {
+                FolderSpec::Trash
+            } else {
+                FolderSpec::LostAndFound
+            }
+        }
+        DerezAction::Take => {
+            if !destination.is_nil() {
+                FolderSpec::Explicit(destination)
+            } else if owner_is_deleter {
+                FolderSpec::LostAndFound
+            } else {
+                FolderSpec::Objects
+            }
+        }
     }
 }
 
@@ -703,15 +777,41 @@ mod tests {
     #[test]
     fn folder_follows_the_create_item_rules() {
         let dest = Uuid::from_u128(7);
-        assert_eq!(folder_for(true, Uuid::nil(), true), FolderSpec::Objects);
-        // A take-copy ignores the destination.
-        assert_eq!(folder_for(true, dest, false), FolderSpec::Objects);
-        assert_eq!(folder_for(false, dest, true), FolderSpec::Explicit(dest));
         assert_eq!(
-            folder_for(false, Uuid::nil(), true),
+            folder_for(DerezAction::TakeCopy, Uuid::nil(), true),
+            FolderSpec::Objects
+        );
+        // A take-copy ignores the destination.
+        assert_eq!(
+            folder_for(DerezAction::TakeCopy, dest, false),
+            FolderSpec::Objects
+        );
+        assert_eq!(
+            folder_for(DerezAction::Take, dest, true),
+            FolderSpec::Explicit(dest)
+        );
+        assert_eq!(
+            folder_for(DerezAction::Take, Uuid::nil(), true),
             FolderSpec::LostAndFound
         );
-        assert_eq!(folder_for(false, Uuid::nil(), false), FolderSpec::Objects);
+        assert_eq!(
+            folder_for(DerezAction::Take, Uuid::nil(), false),
+            FolderSpec::Objects
+        );
+        // A delete reads the destination never (800–812): the deleter's own
+        // object goes to Trash, someone else's to Lost and Found.
+        assert_eq!(
+            folder_for(DerezAction::Delete, dest, true),
+            FolderSpec::Trash
+        );
+        assert_eq!(
+            folder_for(DerezAction::Delete, Uuid::nil(), true),
+            FolderSpec::Trash
+        );
+        assert_eq!(
+            folder_for(DerezAction::Delete, dest, false),
+            FolderSpec::LostAndFound
+        );
     }
 
     #[test]
@@ -763,11 +863,13 @@ mod tests {
     }
 
     // The take oracle replay: every case the pinned BasicInventoryAccessModule
-    // produced for Take and TakeCopy (Q212), read back through Ferroan's own
-    // XML reader, narrowed and bundled the way the frame and the region task
-    // do, and compared field by field with the recording. The service-call
-    // sequence belongs to the region task; tools/take-oracle/README.md records
-    // it for the wire tests and for P2.8d2.
+    // produced for Take, TakeCopy and Delete-with-trash (Q212, Q213), read back
+    // through Ferroan's own XML reader, narrowed and bundled the way the frame
+    // and the region task do, and compared field by field with the recording —
+    // the item, the asset and the `UpdateCreateInventoryItem` reply the packet
+    // builder sends, down to its text conversion and CRC reading. The
+    // service-call sequence belongs to the region task;
+    // tools/take-oracle/README.md records it for the wire tests.
 
     use crate::{from_original_xml, to_coalesced_xml, to_original_xml};
     use serde::Deserialize;
@@ -775,7 +877,26 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct TakeFixture {
+        crc: FixtureCrc,
         cases: Vec<TakeCase>,
+    }
+
+    // The CRC pins: the library's `Helpers.InventoryCRC` sum over all-zero ids
+    // with the call site's constants, and every fixture uuid's `UUID.CRC()`.
+    // The per-case item and asset ids are random, so a per-case CRC literal is
+    // not storable; the formula is what the fixture pins.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureCrc {
+        zero_ids: u32,
+        uuids: Vec<FixtureUuidCrc>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureUuidCrc {
+        id: String,
+        crc: u32,
     }
 
     #[derive(Deserialize)]
@@ -794,6 +915,8 @@ mod tests {
     struct TakeInput {
         name: String,
         take: bool,
+        delete: bool,
+        group_owned: bool,
         taker_owns: bool,
         explicit_folder: bool,
         group_count: i32,
@@ -870,12 +993,33 @@ mod tests {
         added: bool,
     }
 
+    // The reply's wire block (`LLClientView.cs` 2879–2907) minus the two
+    // random ids and the CRC, which the fixture aliases and pins the way the
+    // item record and the top-level `crc` block do.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct TakeCreateUpdate {
+        item_id_random: bool,
+        asset_id_random: bool,
         folder: String,
-        owner: String,
-        name: String,
+        callback_id: u32,
+        creator_id: String,
+        owner_id: String,
+        group_id: String,
+        group_owned: bool,
+        base_mask: u32,
+        owner_mask: u32,
+        group_mask: u32,
+        everyone_mask: u32,
+        next_owner_mask: u32,
+        asset_type: i8,
+        inv_type: i8,
+        flags: u32,
+        sale_type: u8,
+        sale_price: i32,
+        name_wire: String,
+        description_wire: String,
+        creation_date_unix: bool,
     }
 
     fn fixture_uuid(text: &str) -> Uuid {
@@ -900,15 +1044,180 @@ mod tests {
         );
     }
 
+    /// A recorded hex text field, byte for byte.
+    fn hex_bytes(text: &str) -> Vec<u8> {
+        assert!(
+            text.len().is_multiple_of(2),
+            "the recorded hex text has an odd length"
+        );
+        (0..text.len() / 2)
+            .map(|i| {
+                u8::from_str_radix(&text[2 * i..2 * i + 2], 16)
+                    .unwrap_or_else(|error| panic!("{text}: {error}"))
+            })
+            .collect()
+    }
+
+    /// The recorded `UpdateCreateInventoryItem` reply against the packet
+    /// ferroan builds for it: the worker's `copy_bundle` mirrors the added
+    /// item into a [`CreateUpdateItem`] and posts it, and
+    /// [`create_update_packet`] writes the wire block. Every field of
+    /// `LLClientView.cs` 2879–2907 is compared — the masks, the types, the
+    /// flags through the packet's `& 0x2000ff`, the sale fields, and the name
+    /// and description as the hex `Util.StringToBytes256` bytes. The item and
+    /// asset ids are the random version-4 ids the recording aliases, and the
+    /// CRC is not storable per case; the CRC-pins test below checks the
+    /// formula's two halves against the recorded library sums.
+    fn assert_reply(name: &str, reply: &TakeCreateUpdate, bundle: &TakeBundle, folder: Uuid) {
+        use crate::create_update::{CreateUpdateItem, create_update_packet};
+        assert!(
+            reply.item_id_random && reply.asset_id_random,
+            "{name}: the reply's ids are random"
+        );
+        assert!(reply.creation_date_unix, "{name}: reply unix creation date");
+        let packet_item = CreateUpdateItem {
+            // The worker stamps fresh version-4 ids; the packet's CRC rides
+            // them, so the replay builds neither and compares the rest.
+            item_id: Uuid::nil(),
+            asset_id: Uuid::nil(),
+            folder,
+            // `Item.CreatorIdAsUuid` (InventoryItemBase.cs 95–106): the
+            // creator text parsed as a uuid, zero when it does not parse.
+            creator_id: Uuid::parse_str(&bundle.root.creator_id).unwrap_or_default(),
+            owner_id: bundle.item_owner,
+            // The copy path sets neither (CreateItemForObject 878–884).
+            group_id: Uuid::nil(),
+            group_owned: false,
+            base_mask: bundle.perms.base,
+            owner_mask: bundle.perms.current,
+            group_mask: bundle.perms.group,
+            everyone_mask: bundle.perms.everyone,
+            next_owner_mask: bundle.perms.next,
+            asset_type: ASSET_TYPE_OBJECT as i8,
+            inv_type: INV_TYPE_OBJECT as i8,
+            flags: bundle.flags,
+            sale_type: bundle.root.sale_type,
+            sale_price: bundle.root.sale_price,
+            name: bundle.root.name.clone(),
+            description: bundle.root.description.clone(),
+            // The worker stamps the copy time; the recording aliases it as a
+            // unix timestamp.
+            creation_date: 0,
+        };
+        let packet = create_update_packet(Uuid::nil(), &packet_item);
+        let block = &packet.inventory_data[0];
+        // The packet carries the folder through untouched; the caller pins
+        // the folder against the recording.
+        assert_eq!(
+            block.folder_id,
+            fixture_uuid(&reply.folder),
+            "{name}: packet folder passthrough"
+        );
+        assert_eq!(block.callback_id, reply.callback_id, "{name}: callback id");
+        assert_eq!(
+            block.creator_id,
+            fixture_uuid(&reply.creator_id),
+            "{name}: reply creator"
+        );
+        assert_eq!(
+            block.owner_id,
+            fixture_uuid(&reply.owner_id),
+            "{name}: reply owner"
+        );
+        assert_eq!(
+            block.group_id,
+            fixture_uuid(&reply.group_id),
+            "{name}: reply group"
+        );
+        assert_eq!(
+            block.group_owned, reply.group_owned,
+            "{name}: reply group owned"
+        );
+        assert_eq!(block.base_mask, reply.base_mask, "{name}: reply base mask");
+        assert_eq!(
+            block.owner_mask, reply.owner_mask,
+            "{name}: reply owner mask"
+        );
+        assert_eq!(
+            block.group_mask, reply.group_mask,
+            "{name}: reply group mask"
+        );
+        assert_eq!(
+            block.everyone_mask, reply.everyone_mask,
+            "{name}: reply everyone mask"
+        );
+        assert_eq!(
+            block.next_owner_mask, reply.next_owner_mask,
+            "{name}: reply next-owner mask"
+        );
+        assert_eq!(block.type_, reply.asset_type, "{name}: reply asset type");
+        assert_eq!(block.inv_type, reply.inv_type, "{name}: reply inv type");
+        assert_eq!(block.flags, reply.flags, "{name}: reply flags");
+        assert_eq!(block.sale_type, reply.sale_type, "{name}: reply sale type");
+        assert_eq!(
+            block.sale_price, reply.sale_price,
+            "{name}: reply sale price"
+        );
+        assert_eq!(
+            block.name,
+            hex_bytes(&reply.name_wire),
+            "{name}: reply name wire"
+        );
+        assert_eq!(
+            block.description,
+            hex_bytes(&reply.description_wire),
+            "{name}: reply description wire"
+        );
+    }
+
+    /// The fixture's `crc` block: the pinned library's own sums —
+    /// `Helpers.InventoryCRC` over all-zero ids with the
+    /// `SendInventoryItemCreateUpdate` call site's constants, and every
+    /// fixture uuid's `UUID.CRC()`. The per-case sums are not storable (the
+    /// item and asset ids are random version-4 ids), so these two halves are
+    /// what the replay recomputes from: Ferroan's `uuid_crc` word reading
+    /// and `inventory_crc`'s constants must reproduce them exactly.
+    #[test]
+    fn the_recorded_crc_sums_pin_the_wire_crc_reading() {
+        let fixture: TakeFixture =
+            serde_json::from_str(include_str!("../../../fixtures/take/cases.json"))
+                .expect("the take fixture parses");
+        for pinned in &fixture.crc.uuids {
+            let id = fixture_uuid(&pinned.id);
+            assert_eq!(
+                crate::create_update::uuid_crc(id),
+                pinned.crc,
+                "{}: the uuid CRC",
+                pinned.id
+            );
+        }
+        let zero = Uuid::nil();
+        assert_eq!(
+            crate::create_update::inventory_crc(
+                INV_TYPE_OBJECT as i8,
+                ASSET_TYPE_OBJECT as i8,
+                zero,
+                zero,
+                zero,
+                zero,
+                zero,
+                zero
+            ),
+            fixture.crc.zero_ids,
+            "the zero-ids CRC sum"
+        );
+    }
+
     #[test]
     fn the_take_oracle_records_match_ferroan_s_plan_and_xml() {
         let fixture: TakeFixture =
             serde_json::from_str(include_str!("../../../fixtures/take/cases.json"))
                 .expect("the take fixture parses");
-        assert_eq!(fixture.cases.len(), 16);
+        assert_eq!(fixture.cases.len(), 20);
         let taker = fixture_uuid("00000000-0000-4000-8000-000000000001");
         let objects = fixture_uuid("00000000-0000-4000-8000-000000000010");
         let lost_and_found = fixture_uuid("00000000-0000-4000-8000-000000000011");
+        let trash = fixture_uuid("00000000-0000-4000-8000-000000000013");
         let explicit = fixture_uuid("00000000-0000-4000-8000-000000000030");
         for case in &fixture.cases {
             let name = case.input.name.as_str();
@@ -963,9 +1272,16 @@ mod tests {
             } else {
                 Uuid::nil()
             };
+            let action = if case.input.delete {
+                DerezAction::Delete
+            } else if case.input.take {
+                DerezAction::Take
+            } else {
+                DerezAction::TakeCopy
+            };
             let bundles = plan_bundles(
                 taker,
-                !case.input.take,
+                action,
                 destination,
                 groups,
                 case.settings.propagate_permissions,
@@ -995,22 +1311,39 @@ mod tests {
                 case.expected.items.len(),
                 "{name}: item count"
             );
-            // C# answers every item with UpdateCreateInventoryItem, isowner
-            // holding for every take; Ferroan's reply stays out until P2.8d2.
-            // What the reply would carry is compared with the plan inside the
-            // loop below, where the planned folder is in hand (623–640).
+            // C# answers an added item with UpdateCreateInventoryItem when the
+            // deleter owns the item (`isowner`, `CopyBundleToInventory`
+            // 623–640): every take and take-copy, whose item is the taker's,
+            // and a delete only when the deleter owns the copy. A delete of
+            // another's object answers the item owner's presence instead, and
+            // the fixture scene holds no presence for that owner — the
+            // recording shows the silence.
+            let replied = bundles
+                .iter()
+                .filter(|bundle| bundle.item_owner == taker)
+                .count();
             assert_eq!(
                 case.expected.create_updates.len(),
-                case.expected.copied_count,
-                "{name}: C# updates every copied item"
+                replied,
+                "{name}: C# answers the items the deleter owns"
             );
+            let mut replies = case.expected.create_updates.iter();
             for (index, bundle) in bundles.iter().enumerate() {
                 let asset = &case.expected.assets[index];
                 let item = &case.expected.items[index];
-                let update = &case.expected.create_updates[index];
+                // This bundle's recorded reply, when the deleter owns the
+                // item; the recording lists the replies in admitted order.
+                let reply = if bundle.item_owner == taker {
+                    Some(replies.next().unwrap_or_else(|| {
+                        panic!("{name}: the recording stopped replying at bundle {index}")
+                    }))
+                } else {
+                    None
+                };
                 let wanted = match bundle.folder {
                     FolderSpec::Objects => objects,
                     FolderSpec::LostAndFound => lost_and_found,
+                    FolderSpec::Trash => trash,
                     FolderSpec::Explicit(id) => id,
                 };
                 if name == "take-explicit-folder-add-fails" {
@@ -1030,28 +1363,32 @@ mod tests {
                         objects,
                         "{name}: the fallback moved the item"
                     );
-                    // The reply describes the item that was added, so it
-                    // carries the folder the fallback moved it to.
-                    assert_eq!(
-                        fixture_uuid(&update.folder),
-                        objects,
-                        "{name}: update folder"
-                    );
                 } else {
                     assert_eq!(fixture_uuid(&item.folder), wanted, "{name}: item folder");
-                    assert_eq!(
-                        fixture_uuid(&update.folder),
-                        wanted,
-                        "{name}: update folder"
-                    );
                 }
-                // C# answers the added item with UpdateCreateInventoryItem
-                // carrying its folder, owner and name (623–640). Ferroan's
-                // reply stays out until P2.8d2, so the plan is what it would
-                // carry: the taker as the owner and the root's name.
-                assert_eq!(update.owner, taker.to_string(), "{name}: update owner");
-                assert_eq!(update.name, bundle.root.name, "{name}: update name");
-                assert_eq!(fixture_uuid(&item.owner), taker, "{name}: item owner");
+                // `CreateItemForObject`'s `Owner = userID` (786–800): the
+                // taker for a take, the object owner or the last owner for a
+                // delete.
+                assert_eq!(
+                    fixture_uuid(&item.owner),
+                    bundle.item_owner,
+                    "{name}: item owner"
+                );
+                // The reply describes the item that was added, so it carries
+                // the folder the fallback moved it to when one did.
+                let reply_folder = if name == "take-explicit-folder-add-fails" {
+                    objects
+                } else {
+                    wanted
+                };
+                if let Some(reply) = reply {
+                    assert_eq!(
+                        fixture_uuid(&reply.folder),
+                        reply_folder,
+                        "{name}: reply folder"
+                    );
+                    assert_reply(name, reply, bundle, reply_folder);
+                }
                 assert!(item.added, "{name}: the item was added");
                 assert_eq!(item.inv_type, 6, "{name}: InventoryType.Object");
                 assert_eq!(
@@ -1133,10 +1470,13 @@ mod tests {
     /// `CreateItemForObject` (786–877): the zero-destination block (813–834)
     /// asks Object for another's group and LostAndFound for the taker's own,
     /// the unconditional TakeCopy override (837–838) asks Object once more, an
-    /// explicit folder asks nothing, and a refused add repeats the type lookup
-    /// through `Scene.AddInventoryItem`'s fallback (626–648). The bundles are
-    /// compared as a set, because the recording lists them in admitted order
-    /// and the plan's own order is what the item comparison above pins.
+    /// explicit folder asks nothing, a refused add repeats the type lookup
+    /// through `Scene.AddInventoryItem`'s fallback (626–648), and the delete
+    /// branch (800–812) asks Trash for the deleter's own object and Lost and
+    /// Found for another's once per bundle, reading no destination. The
+    /// bundles are compared as a set, because the recording lists them in
+    /// admitted order and the plan's own order is what the item comparison
+    /// above pins.
     #[test]
     fn the_recorded_folder_lookups_name_the_types_ferroan_resolves() {
         let fixture: TakeFixture =
@@ -1152,24 +1492,42 @@ mod tests {
             // The oracle's owner rule: every group is the taker's when the case
             // says so, and `splitOwners` hands the second group to the taker.
             // Bundles form by owner, so the taker's groups share one bundle
-            // while the region coalesces.
-            let taker_bundles = if !zero_destination {
-                0
-            } else if case.input.taker_owns {
-                bundles
-            } else if case.input.split_owners {
-                1.min(bundles)
+            // while the region coalesces. Two cases never count one: a
+            // group-owned delete, whose root owner is the group, and a take
+            // with an explicit destination, which asks no type lookup at all.
+            let taker_bundles =
+                if case.input.group_owned || (!case.input.delete && !zero_destination) {
+                    0
+                } else if case.input.taker_owns {
+                    bundles
+                } else if case.input.split_owners {
+                    1.min(bundles)
+                } else {
+                    0
+                };
+            let mut wanted = if case.input.delete {
+                // A Delete never reads the destination: the folder branch
+                // (800–812) runs before the zero-destination tail (813–834)
+                // can fire, so an explicit destination asks nothing and the
+                // plain case asks once — Trash for the deleter's own object,
+                // Lost and Found for another's.
+                let mut wanted = vec![FOLDER_TYPE_TRASH; taker_bundles];
+                wanted.resize(
+                    wanted.len() + (bundles - taker_bundles),
+                    FOLDER_TYPE_LOST_AND_FOUND,
+                );
+                wanted
             } else {
-                0
+                let mut wanted = vec![FOLDER_TYPE_LOST_AND_FOUND; taker_bundles];
+                wanted.resize(
+                    wanted.len() + (bundles - taker_bundles) * usize::from(zero_destination),
+                    FOLDER_TYPE_OBJECT,
+                );
+                if !case.input.take {
+                    wanted.resize(wanted.len() + bundles, FOLDER_TYPE_OBJECT);
+                }
+                wanted
             };
-            let mut wanted = vec![FOLDER_TYPE_LOST_AND_FOUND; taker_bundles];
-            wanted.resize(
-                wanted.len() + (bundles - taker_bundles) * usize::from(zero_destination),
-                FOLDER_TYPE_OBJECT,
-            );
-            if !case.input.take {
-                wanted.resize(wanted.len() + bundles, FOLDER_TYPE_OBJECT);
-            }
             if case.input.add_item_fails {
                 // The oracle refused the first add only.
                 wanted.push(FOLDER_TYPE_OBJECT);
@@ -1183,11 +1541,15 @@ mod tests {
         }
         for code in &every {
             assert!(
-                *code == -1 || *code == FOLDER_TYPE_OBJECT || *code == FOLDER_TYPE_LOST_AND_FOUND,
+                *code == -1
+                    || *code == FOLDER_TYPE_OBJECT
+                    || *code == FOLDER_TYPE_LOST_AND_FOUND
+                    || *code == FOLDER_TYPE_TRASH,
                 "a folder type Ferroan does not resolve: {code}"
             );
         }
         assert!(every.contains(&FOLDER_TYPE_OBJECT));
         assert!(every.contains(&FOLDER_TYPE_LOST_AND_FOUND));
+        assert!(every.contains(&FOLDER_TYPE_TRASH));
     }
 }
