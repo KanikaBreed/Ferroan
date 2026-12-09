@@ -43,9 +43,9 @@ The recent-events ring keeps 1000 warning, error and limit lines per process. A 
 | `event.queue-bytes` | 4 MiB per agent | `crates/ferroan-client/src/event_queue.rs` | soft | no | Each accepted agent has its own queue. The queue is not capped. Sixteen maximum events fit. The previous 1 MiB held five 4096 m ParcelProperties elements and refused the sixth. |
 | `parcel.reply` | `(metres_x/64)*(metres_y/64)`, at most 256 elements | `crates/ferroan-scene/src/parcels/properties.rs` | hard | no | Pin8 sends one element per selected parcel with no cap (D127). A 256 m region allows 16. A 4096 m region allows 256. An edge under 64 allows none of a multi-parcel reply. The single-cell request is not this cap. The drop sends the prefix in scan order. |
 | `parcel.text` | empty element for the region plus 8192 bytes | `crates/ferroan-scene/src/parcels/properties.rs` | hard | no | Pin8 does not bound one event (D127). Arrival, a walk and a request all refuse an element longer than the empty element for the region plus 8192 bytes. The empty element already holds the region's bitmap and the fixed fields. `event.bytes` remains the queue's 256 KiB cap. |
-| `control.hosts` | 256 names | `crates/ferroan-region/src/control_plane.rs` | hard | no | [D20](DECISIONS.md) keeps Ferroan's list bound. C# does not. |
-| `control.host-bytes` | 2048 bytes | `crates/ferroan-region/src/control_plane.rs` | hard | no | [D20](DECISIONS.md). |
-| `control.addresses` | 4096 addresses | `crates/ferroan-region/src/control_plane.rs` | hard | no | [D20](DECISIONS.md). |
+| `control.hosts` | 256 names | `crates/ferroan-http/src/control_plane.rs` | hard | no | [D20](DECISIONS.md) keeps Ferroan's list bound. C# does not. |
+| `control.host-bytes` | 2048 bytes | `crates/ferroan-http/src/control_plane.rs` | hard | no | [D20](DECISIONS.md). |
+| `control.addresses` | 4096 addresses | `crates/ferroan-http/src/control_plane.rs` | hard | no | [D20](DECISIONS.md). |
 | `timer.milliseconds` | `i32::MAX` | `crates/ferroan-region/src/config.rs` | hard | no | [D19](DECISIONS.md). C# accepts a timer that overflows signed milliseconds. |
 | `timer.seconds` | `i32::MAX / 1000` | `crates/ferroan-region/src/config.rs` | hard | no | [D19](DECISIONS.md). Zero is also refused. |
 | `library.files` | 64 | `crates/ferroan-region/src/library.rs` | hard | no | The library loader does not cap the file count. |
