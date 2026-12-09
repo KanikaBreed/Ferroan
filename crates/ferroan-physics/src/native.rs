@@ -12282,8 +12282,65 @@ mod tests {
         }
     }
 
+    /// The C# "torus" recipe of `PrimHullProbeShapes` (`Spec.Build`): the
+    /// circle profile (`ProfileCurve` 0 — `ProfileShape` is the low bits of
+    /// `ProfileCurve`) swept on the `Extrusion.Curve1` path (32) at the 100 /
+    /// 175 scales, one metre. The upstream count test cooks it to twelve
+    /// hulls.
+    fn torus() -> ProfilePrim {
+        ProfilePrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: 0,
+            path_curve: 32,
+            profile_hollow: 0,
+            path_scale_x: 100,
+            path_scale_y: 175,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size: [1.0; 3],
+        }
+    }
+
     fn analytic_box() -> ScenePrimShape {
         ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] })
+    }
+
+    /// P3.61 (Q181), the count of the upstream tests' torus: the circle
+    /// profile on the Curve1 path cooks to twelve cells, so one physical
+    /// torus over a limit of five refuses "(12 of 5 convex hulls)" — the
+    /// detail the recording carries, read through the scene's own cook.
+    #[test]
+    fn a_torus_counts_twelve_hulls() {
+        run_complexity_scene(5, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[complexity_part(
+                    1010,
+                    128.0,
+                    1010,
+                    ScenePrimShape::Profile(torus()),
+                    false,
+                    Some(wood()),
+                )],
+            );
+            assert_eq!(placed, 1);
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), 1, "{refusals:?}");
+            assert_eq!(refusals[0].root, 1010);
+            assert_eq!(refusals[0].total, 12);
+            assert_eq!(refusals[0].detail, "(12 of 5 convex hulls)");
+            Ok(())
+        });
     }
 
     /// P3.61 (Q181), the sync trigger: a compound whose hull count crosses
@@ -12495,17 +12552,26 @@ mod tests {
             assert!(scene.drain_complexity_refusals().is_empty());
             Ok(())
         });
-        // Not physical: the pair has no dynamic root, so the check stays
-        // silent no matter the count.
+        // Not physical: each part is a triangle mesh and counts one, so six
+        // of them read six over a limit of five — and the check stays silent
+        // anyway, because the root is not physical (`JoltPrim.cs` 326:
+        // `!root._isPhysical`). The count alone would not silence it; the
+        // gate does.
         run_complexity_scene(5, |scene| {
-            let placed = scene.sync_prims(
-                &[],
-                &[
-                    complexity_part(1310, 126.0, 1310, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, None),
-                    complexity_part(1311, 130.0, 1310, ScenePrimShape::Profile(hollow_box([1.0; 3])), false, None),
-                ],
-            );
-            assert_eq!(placed, 2);
+            let mut parts = Vec::new();
+            for (n, local) in (1310..1316).enumerate() {
+                parts.push(complexity_part(
+                    local as u32,
+                    126.0 + 2.0 * n as f32,
+                    1310,
+                    ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                    false,
+                    None,
+                ));
+            }
+            let placed = scene.sync_prims(&[], &parts);
+            assert_eq!(placed, 6);
+            assert_eq!(scene.object_complexity(1310), Some(6));
             assert!(scene.drain_complexity_refusals().is_empty());
             Ok(())
         });
