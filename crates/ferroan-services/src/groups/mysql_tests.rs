@@ -1389,10 +1389,22 @@ async fn cross_batch(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
     // 504 entries, 503 distinct: 498 ids that exist nowhere, then the missing
     // one, then the four stored groups and a repeat of the first. The ids are
     // in first-occurrence order, so `Distinct` keeps that order and
-    // `Chunk(GroupsBatch.Size)` (500) splits it into 500 and 3: the first
-    // statement carries `G1` and finds it, the second carries `G2`, `G3` and
-    // `G4` and finds them. A batch that collapsed the duplicate, or that ran
-    // one statement, answers a different set here.
+    // `Chunk(GroupsBatch.Size)` (500) splits it into 500 and 3: `G1` is the
+    // first chunk's last id and `G2`, `G3` and `G4` are the second chunk's.
+    // The phase proves the deduplication and the chunking, and not the
+    // statement count. The four stored groups sit past the first 500 keys, so
+    // an implementation that reads only the first chunk, or that takes the
+    // first `BATCH_SIZE` ids and drops the rest, answers `[G1]`; and the
+    // repeated `G1` is the 504th key, so one that drops `Distinct` answers `G1`
+    // twice out of the second chunk. Mutating `chunks(BATCH_SIZE)` to
+    // `chunks(BATCH_SIZE).take(1)`, and pushing every id past the `HashSet`,
+    // are each red here on "the batch answered different groups". What is not
+    // observable, and is not claimed, is that the lookup issued two statements
+    // rather than one: `IN` over 503 disjoint keys answers the same four rows
+    // either way, and nothing a query can see counts statements. The order
+    // `Distinct` keeps is not compared either, because both sides are sorted by
+    // group id below, so first-occurrence order is the pin's and is not proved
+    // here. `docs/found/Q33b.md` records this.
     let mut batch: Vec<Uuid> = Vec::with_capacity(504);
     for index in 0..498u32 {
         batch.push(uuid(&format!("00000000-0000-4000-9000-{:012}", index)));
