@@ -6,14 +6,13 @@
 //! `tools/script-oracle` writes one `<set>.sha256` beside each recording
 //! `<set>.txt`: the SHA-256 of that file alone, so two rows that add sets
 //! never edit the same digest line. This test walks the fixtures directory
-//! instead of listing the sets: every `<set>.sha256` it finds must match its
-//! recording, and the count must not fall below the fifteen the tool records,
-//! so a digest lost from those fifteen is caught without an edit. What the walk
-//! cannot see is a recording that lands with no `<set>.sha256` beside it — the
-//! loop keys on the digest names, so such a file is never read and the count
-//! does not move — and two other checks cover that case: `tools/script-oracle`'s
-//! `verify`, which fails on any file no set writes, and a row's own replay test,
-//! which per the recipe reads `<set>.sha256` and so does not compile without it.
+//! instead of listing the sets, and holds three things: every `<set>.sha256` it
+//! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
+//! input must have its `<set>.sha256`; and the count must not fall below the
+//! fifteen the tool records. So neither a digest lost from those fifteen nor a
+//! digest never written at all passes unseen, and no row has to keep a list
+//! here. `verify` adds the other half, failing on any file in the directory no
+//! set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -62,4 +61,22 @@ fn every_recording_set_matches_its_digest() {
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
     );
+    // The loop above keys on the `.sha256` names, so on its own a recording that
+    // lands with no digest beside it is never read and `sets` does not move.
+    // This requires the sibling, which is what the recipe already tells every row
+    // to write. The two files that are inputs and not recordings end in
+    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`), the convention the tool's
+    // own `Inputs` lists follow, so the rule needs no list a row has to keep.
+    for name in &names {
+        let Some(stem) = name.strip_suffix(".txt") else {
+            continue;
+        };
+        if stem.ends_with("-cases") {
+            continue;
+        }
+        assert!(
+            names.contains(&format!("{stem}.sha256")),
+            "{name} has no {stem}.sha256: a recording the oracle wrote is not checked by the walk above"
+        );
+    }
 }
