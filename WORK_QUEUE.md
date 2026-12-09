@@ -302,7 +302,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | DONE (#415) |
 | Q27 | P1.4: avatars and baked textures | SPLIT into Q27a to Q27e (#167) |
 | Q27a | P1.4a: avatar stores on SQLite, MySQL and PostgreSQL, fixtures and cross-read | DONE (#174) |
-| Q27b | P1.4b: avatar service and `POST /avatar`, the codec and the preserve-and-replace rules | BLOCKED (split into Q27b1–Q27b2) |
+| Q27b | P1.4b: avatar service and `POST /avatar`, the codec and the preserve-and-replace rules | DONE (split into Q27b1–Q27b2: #282, #288) |
 | Q27b1 | P1.4b1: avatar service and the five `POST /avatar` forms against Pin8 | DONE (#282) |
 | Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (#288) |
 | Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (#297) |
@@ -338,7 +338,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q34b | P1.11b: MySQL profiles store with a two-way C# cross-read | READY after Q34a |
 | Q34c | P1.11c: PostgreSQL profiles store with a two-way C# cross-read | READY after Q34a |
 | Q34d | P1.11d: the JSON-RPC wire layer for profiles | READY after Q34a |
-| Q34e | P1.11e: profiles service and its eighteen methods | READY after Q34d; waits for the manager's `ControlPlaneAccess` decision |
+| Q34e | P1.11e: profiles service and its eighteen methods | BLOCKED (waits for the manager's `ControlPlaneAccess` decision; then READY after Q34d) |
 | Q34f | P1.11f: `live compare profiles` and `--rust profiles` | READY after Q34b, Q34c and Q34e |
 | Q35 | P1.12: estates and Experiences over Robust | IN PROGRESS (`feat/q35-estates-experiences`, issue #75) |
 | Q36 | P1.13: login | READY after Q35 |
