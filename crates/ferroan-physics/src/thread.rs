@@ -841,6 +841,19 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
     }
 
+    /// The speed a script's `llSetVelocity` reaches a placed part
+    /// (`SetBodyLinearVelocity`, `JoltPhysicsBackend.cs` 2380–2392, Pin9):
+    /// Jolt wakes a sleeping body whose new speed is not near zero. A speed
+    /// that is not a number is refused and leaves the last one. False for a
+    /// local the scene does not hold.
+    pub fn set_scene_prim_linear(
+        &self,
+        local: u32,
+        linear: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_linear(local, linear)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -858,6 +871,13 @@ impl Physics {
     /// a report past its cap is counted as `physics.contacts` and not held.
     pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
         self.with_scene(|scene| Ok(scene.drain_contacts()))
+    }
+
+    /// The begins the fast-body sensor sweep has raised that the engine did
+    /// not (`SensorCrossingsRaised`, `JoltPhysicsBackend.cs` 3483–3485,
+    /// Pin9): the counter the `fast-body` recording reads per beat.
+    pub fn scene_sensor_crossings(&self) -> Result<u64, NativeError> {
+        self.with_scene(|scene| Ok(scene.sensor_crossings()))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
