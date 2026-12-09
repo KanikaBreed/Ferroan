@@ -813,6 +813,17 @@ fn limit_hits(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// The diagnostics counters are process-global and libtest runs `#[tokio::test]`
+/// bodies in parallel, so the two bound tests below share this mutex: a refusal
+/// from one test landing between the other's `before` snapshot and its re-read
+/// would pass the `> before` assertion even when that test's own call never
+/// reported through the limit id. Each bound test holds the guard for its whole
+/// body, so every counter delta below is a delta of that test's own calls. No
+/// other test in this crate moves an `inventory.` counter: the fixture holds no
+/// rows, and only these tests seed rows or field lists past the bounds.
+static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 /// The three bounds a caller or a table can reach, each reporting through its
 /// own limit id: a field list past `MAX_FIELDS`, a read past `MAX_ROWS`, and a
 /// read past `MAX_ROW_BYTES` of measured text. The pin has no matching cap for
@@ -820,6 +831,8 @@ fn limit_hits(id: &str) -> u64 {
 /// The test below pins the uuid cells to the same bound.
 #[tokio::test]
 async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
+    // Serialised against the other bound test; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let fixture = Fixture::new();
     let store = fixture.store().await;
     let raw = fixture.raw().await;
@@ -931,6 +944,8 @@ async fn inventory_store_bounds_a_field_list_a_row_count_and_a_row() {
 /// the running total to the uuid cells specifically.
 #[tokio::test]
 async fn inventory_store_bounds_the_uuid_cells_of_both_tables() {
+    // Serialised against the other bound test; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
     let fixture = Fixture::new();
     let store = fixture.store().await;
     let raw = fixture.raw().await;
