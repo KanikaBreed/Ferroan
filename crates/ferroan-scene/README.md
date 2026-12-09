@@ -36,6 +36,10 @@ Attachments, parcel-hidden avatars and the collision plane are still later phase
 
 Each open viewer keeps a property queue beside its entity queue. A family request queues the root and a select queues each live part. The drain sends `ObjectProperties`, then `ObjectPropertiesFamily`, and an `ObjectPhysicsProperties` event for an object-flag update. `DeRezObject` Delete removes an allowed root from the in-memory scene, and every open viewer receives `KillObject` at once and again from the delayed kill. The store row stays. A queued update for the root of a removed group becomes one more root kill in that pass.
 
+## Take and take-copy
+
+`DeRezObject` Take and TakeCopy run `Scene.DeRezObjects`' admission (`Scene.Inventory.cs` 2870–3033) on the frame thread. A child part is skipped, an attachment never reaches the check (TB184), and `AdjustChildPrimPermissions(false)` runs on every candidate before `CanTakeObject` or `CanTakeCopyObject` answers; a freshly rezzed prim answers through its runtime part, which the delete check does not. A denied take-copy names every denied group in one alert; a denied take is silent. Each admitted group is narrowed by its next-owner mask the way `CopyBundleToInventory` does and snapshotted, and the snapshots ride one `TakeJob` to the region's copy worker. A take removes each root and kills it on every open viewer, dropping the adjust's queued full update as `SendKillObject` drops queued updates; a take-copy leaves the prim and that update for the viewer. A full take queue refuses before any kill, as C#'s enqueue precedes `DeleteGroupFromScene`. `ferroan-scene::take` plans the owner bundles, the item permissions, the destination folder and the asset and item fields, and [replays the take oracle's fixture](../../tools/take-oracle/README.md) against them.
+
 ## Stored prims
 
 It reads and writes object XML2 and original XML, and it loads one region's prims, shapes and task items from SQLite, MySQL and PostgreSQL.
