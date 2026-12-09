@@ -64,6 +64,10 @@ impl AuthService {
         self.store.pool_occupancy()
     }
 
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.store.closer()
+    }
+
     pub(crate) async fn set_password(
         &self,
         principal: Uuid,

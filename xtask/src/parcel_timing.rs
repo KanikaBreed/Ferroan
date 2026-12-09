@@ -572,12 +572,14 @@ mod tests {
         events.splice(logout..logout, markers);
         land.extend(datagrams);
 
-        let dir = std::env::temp_dir().join(format!("parcel-timing-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("owner.json"), serde_json::to_vec(&events).unwrap()).unwrap();
-        fs::write(dir.join("owner.cap"), write_capture(&land).unwrap()).unwrap();
-        let result = viewer(&dir, "owner");
-        let _ = fs::remove_dir_all(dir);
+        let dir = ferroan_testkit::TempDir::new("parcel-timing");
+        fs::write(
+            dir.path().join("owner.json"),
+            serde_json::to_vec(&events).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.path().join("owner.cap"), write_capture(&land).unwrap()).unwrap();
+        let result = viewer(dir.path(), "owner");
         assert_eq!(
             result.err().as_deref(),
             Some("owner: expected terrain and exactly one four-chunk overlay through logout")

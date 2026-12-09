@@ -620,17 +620,9 @@ mod tests {
     }
     const OTHER: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0002);
 
-    fn scratch_store(name: &str) -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-environment-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+    fn scratch_store(name: &str) -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-environment-{name}"));
+        let path = dir.path().join("RegionStore.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/RegionStore.db");
         std::fs::copy(&fixture, &path).unwrap();
@@ -705,16 +697,15 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_environment_replaces_and_removes_one_region() {
-        let (dir, connection) = scratch_store("unit");
+        let (_dir, connection) = scratch_store("unit");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         round_trip(&pool).await;
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn an_environment_past_the_byte_cap_is_refused() {
-        let (dir, connection) = scratch_store("cap");
+        let (_dir, connection) = scratch_store("cap");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         let before = crate::parcels::limit_hits(REGION_ENVIRONMENT_BYTES, "refuse");
         let at_cap = "a".repeat(ENVIRONMENT_BYTES);
@@ -767,7 +758,6 @@ mod tests {
             before + 2
         );
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     struct Cross {
@@ -889,12 +879,11 @@ mod tests {
             return;
         }
         let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
-        let (dir, connection) = scratch_store("oracle");
+        let (_dir, connection) = scratch_store("oracle");
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         let path = ferroan_db::sqlite_filename(&connection).unwrap();
         pin_swap(&pool, &path.display().to_string(), "", &dll).await;
         pool.close().await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn server_swap(cross: Cross) {
@@ -959,7 +948,7 @@ mod tests {
         let dump = apply_fixture();
         let sample = case(&dump, "sample");
         let text = sample["text"].as_str().unwrap();
-        let (dir, connection) = copied_settings_db();
+        let (_dir, connection) = copied_settings_db();
         let region = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         sqlx::query(
@@ -977,7 +966,6 @@ mod tests {
             .unwrap();
         assert_eq!(loaded, text);
         assert_applied(&apply_region_environment(&loaded), sample);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Region `33333333-3333-3333-3333-333333333333` is the Pin9 reopen seed.
@@ -1349,17 +1337,9 @@ mod tests {
         }
     }
 
-    fn copied_settings_db() -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-environment-settings-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+    fn copied_settings_db() -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-environment-settings");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),

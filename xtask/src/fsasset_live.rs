@@ -2154,12 +2154,12 @@ mod tests {
             provider: FsassetDb::Mysql.provider(),
             ado: "hidden",
             grid: false,
-            base: "/tmp/fs-base",
-            spool: "/tmp/fs-spool",
+            base: "fs-base",
+            spool: "fs-spool",
             access_days: TIMED_ACCESS_DAYS,
         });
         assert!(ini.contains("FSAssetConnector"));
-        assert!(ini.contains("BaseDirectory = \"/tmp/fs-base\""));
+        assert!(ini.contains("BaseDirectory = \"fs-base\""));
         assert!(ini.contains("DaysBetweenAccessTimeUpdates = 365"));
         assert!(!ini.contains("ServiceList"));
         let grid = service_ini(&IniSpec {
@@ -2167,8 +2167,8 @@ mod tests {
             provider: "OpenSim.Data.PGSQL.dll",
             ado: "hidden",
             grid: true,
-            base: "/tmp/fs-base",
-            spool: "/tmp/fs-spool",
+            base: "fs-base",
+            spool: "fs-spool",
             access_days: 0,
         });
         assert!(grid.contains("AssetServiceConnector"));
