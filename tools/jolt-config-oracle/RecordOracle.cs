@@ -175,6 +175,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("avatar-stand").Append('\n');
         manifest.Append("avatar-walk").Append('\n');
+        manifest.Append("avatar-stand-up-inside").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);

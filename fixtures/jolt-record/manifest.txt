@@ -28,3 +28,4 @@ camera-tip
 camera-unlink
 avatar-stand
 avatar-walk
+avatar-stand-up-inside
