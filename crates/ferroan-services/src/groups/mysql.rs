@@ -93,7 +93,7 @@ use super::model::TABLES;
 use super::model::{
     BANS, BATCH_SIZE, BanData, DEFAULT_REALM, GROUPS, GroupData, INVITES, InvitationData,
     MEMBERSHIP, MembershipData, NOTICES, NoticeData, OLD_ROWS_SECONDS, PRINCIPALS, PrincipalData,
-    ROLEMEMBERSHIP, ROLES, RoleData, RoleMembershipData, Table,
+    ROLEMEMBERSHIP, ROLES, RoleData, RoleMembershipData, Table, omv_uuid,
 };
 use super::store::StoreError;
 
@@ -1200,12 +1200,18 @@ fn data_map(row: &MySqlRow, spec: &Table) -> Result<BTreeMap<String, String>, St
 /// A declared id field. Every one of them is a `char(36)` column, so
 /// MySqlConnector answers a `Guid`: `DBGuid.FromDB` (`DBGuids.cs` 42-65) takes
 /// it and `UUID.ToString()` writes the lowercase dashed form. A value that is
-/// not a `Guid` makes the plugin's read throw `System.FormatException`; this
-/// store answers the zero id instead, as the SQLite store's `omv_uuid`
-/// answers text it cannot parse.
+/// not a `Guid` makes the plugin's reader throw `System.FormatException` and
+/// lose the whole row set. This store answers the zero id instead, through the
+/// same `omv_uuid` the SQLite store answers its id columns with (`model.rs`
+/// 325-341, probed against the pin's `UtopiaSkye.OpenMetaverse` 1.2.9 over
+/// fifteen spellings), so the two stores read the same row the same way. The
+/// throw is the divergence, recorded in `docs/found/Q33b.md` and not
+/// reproduced here, as `ExecuteNonQuery`'s swallowed write failures are not.
+/// `cross_refusals` pins the choice with a row only a raw statement can write,
+/// because every id this store binds goes through `Uuid::to_string()`.
 fn declared_uuid(row: &MySqlRow, spec: &Table, column: &str) -> Result<Uuid, StoreError> {
     let text = cell(row, spec, column)?;
-    Ok(Uuid::parse_str(&text).unwrap_or_default())
+    Ok(omv_uuid(&text))
 }
 
 fn group_from_row(row: &MySqlRow) -> Result<GroupData, StoreError> {
