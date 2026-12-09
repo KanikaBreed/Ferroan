@@ -12745,6 +12745,884 @@ mod tests {
         assert_eq!(refusals[0].detail, "(4 of 3 convex hulls)");
     }
 
+    // ------------------------------------------------ P3.61 (Q181) replays
+    //
+    // [`complexity.txt`](../../../fixtures/jolt-record/complexity.txt)
+    // records the row on both layers: the config lines, the module layer's
+    // counts, object totals, trigger refusals and heard details, and the
+    // framework layer's groups, states, cumulative alert reads and cost
+    // sums. The replays below read every recorded value back through the
+    // load and the worker; no literal of their own.
+
+    /// One recorded config line: the raw text the load re-parses (`-` for the
+    /// key absent), the value it answers and whether it warned.
+    struct CxConfigLine {
+        name: String,
+        raw: String,
+        value: i32,
+        warns: bool,
+    }
+
+    /// One folded prim of a recorded module case: the `shape` line's recipe
+    /// and the state the `step` lines fold onto it.
+    struct CxPrim {
+        local: u32,
+        profile: ProfilePrim,
+        physical: bool,
+        convex: bool,
+        shape_none: bool,
+        position: [f32; 3],
+        link_root: u32,
+    }
+
+    /// One recorded module run: its limit, the folded prims in placement
+    /// order, and every value the run recorded — the heard details in raise
+    /// order, the per-prim counts and the object totals (`object` from the
+    /// root and `object-child` from a member, which C# resolves to the root).
+    struct CxModuleCase {
+        name: String,
+        limit: i32,
+        prims: Vec<CxPrim>,
+        heard: Vec<(u32, String)>,
+        counts: Vec<(u32, u32)>,
+        objects: Vec<(bool, u32, i64)>,
+    }
+
+    /// One recorded framework group: the tail's parts, each part's shape kind
+    /// and shape type, and whether the case makes the group physical.
+    #[derive(Clone)]
+    struct CxFrameGroup {
+        tail: u32,
+        kinds: Vec<String>,
+        types: Vec<String>,
+        physical: bool,
+    }
+
+    /// The table folded when one `Alerts()` read happened: the groups as C#
+    /// held them at that point, the cumulative alert list the read printed,
+    /// and how many state lines had been recorded before it.
+    struct CxPhase {
+        groups: Vec<CxFrameGroup>,
+        alerts: Vec<(String, String)>,
+        state_boundary: usize,
+    }
+
+    /// One recorded `state` line: the group after its case's operations, the
+    /// told mark read without taking it (`SceneObjectGroup.cs` 3484–3491).
+    struct CxFrameState {
+        tail: u32,
+        uses: bool,
+        physical: usize,
+        parts: usize,
+        told: bool,
+        flags: Vec<bool>,
+    }
+
+    /// One recorded `costs` line: the phase, the group and parts sums as the
+    /// float bits the oracle recorded, and each part's cost.
+    struct CxFrameCosts {
+        tail: u32,
+        phase: String,
+        group_bits: u32,
+        parts_bits: u32,
+        per_part: Vec<(usize, u32)>,
+    }
+
+    /// One recorded framework case: its limit and owner, the groups as the
+    /// operations fold them (`flink` moves the linked group's parts into the
+    /// group that stays the root), the table at each `Alerts()` read, every
+    /// recorded state and the cost sums.
+    struct CxFrameCase {
+        name: String,
+        limit: i32,
+        owner: String,
+        groups: Vec<CxFrameGroup>,
+        phases: Vec<CxPhase>,
+        states: Vec<CxFrameState>,
+        costs: Vec<CxFrameCosts>,
+    }
+
+    /// The worker shape of one recorded recipe: `CookPrimShape`'s fast path
+    /// that the frame runs before the worker (`StoredScene::physics_prims`
+    /// calls [`crate::analytic_shape`] with the profile's low nibble), else
+    /// the profile cook. The recorded recipes carry no twist, taper, shear or
+    /// path cut, and a simple shape's scale is the 100 the fast path reads.
+    fn complexity_shape(profile: ProfilePrim) -> ScenePrimShape {
+        let cuts = crate::PrimCuts {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            profile_hollow: profile.profile_hollow,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: 0,
+            path_shear_y: 0,
+        };
+        match crate::analytic_shape(
+            profile.profile_curve & 0x0F,
+            profile.path_curve,
+            cuts,
+            profile.size,
+        ) {
+            Some(analytic) => ScenePrimShape::Analytic(analytic),
+            None => ScenePrimShape::Profile(profile),
+        }
+    }
+
+    /// The worker placement of one framework group: its root at `tail << 8`
+    /// and its parts after it, each part's recorded kind's recipe, and the
+    /// group's physicality. C#'s framework parts all sit at the origin, and
+    /// the counts read the same wherever they sit.
+    fn complexity_batch(
+        table: &std::collections::BTreeMap<String, ProfilePrim>,
+        group: &CxFrameGroup,
+        physical: bool,
+        case: &str,
+    ) -> Vec<ScenePrim> {
+        group
+            .kinds
+            .iter()
+            .enumerate()
+            .map(|(index, kind)| {
+                let profile = *table
+                    .get(kind)
+                    .unwrap_or_else(|| panic!("case {case}: kind {kind} was never recorded"));
+                ScenePrim {
+                    local: (group.tail << 8) | index as u32,
+                    shape: complexity_shape(profile),
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical,
+                    convex: group.types[index] == "convex",
+                    shape_none: group.types[index] == "none",
+                    dynamics: physical.then(wood),
+                    link_root: group.tail << 8,
+                    friction: 0.6,
+                    restitution: 0.5,
+                }
+            })
+            .collect()
+    }
+
+    /// The groups an `flink` did not consume, in the order they were made.
+    fn folded_groups(groups: &[CxFrameGroup], consumed: &[u32]) -> Vec<CxFrameGroup> {
+        groups
+            .iter()
+            .filter(|group| !consumed.contains(&group.tail))
+            .cloned()
+            .collect()
+    }
+
+    /// Closes the open framework case.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_frame(
+        frames: &mut Vec<CxFrameCase>,
+        open: Option<CxFrameCase>,
+        groups: &mut Vec<CxFrameGroup>,
+        consumed: &mut Vec<u32>,
+        states: &mut Vec<CxFrameState>,
+        phases: &mut Vec<CxPhase>,
+        costs: &mut Vec<CxFrameCosts>,
+    ) {
+        if let Some(open) = open {
+            frames.push(CxFrameCase {
+                groups: folded_groups(groups, consumed),
+                phases: std::mem::take(phases),
+                states: std::mem::take(states),
+                costs: std::mem::take(costs),
+                ..open
+            });
+            groups.clear();
+            consumed.clear();
+        }
+    }
+
+    /// The parsed recording: the config lines, the shape recipe every
+    /// `shape` and `fshape` kind names, the module cases and the framework
+    /// cases, in file order.
+    fn parse_complexity(
+        recording: &str,
+    ) -> (
+        Vec<CxConfigLine>,
+        std::collections::BTreeMap<String, ProfilePrim>,
+        Vec<CxModuleCase>,
+        Vec<CxFrameCase>,
+    ) {
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let at = |tokens: &[&str], name: &str| {
+            tokens
+                .iter()
+                .position(|token| *token == name)
+                .unwrap_or_else(|| panic!("{name} is not in {tokens:?}"))
+        };
+        let recipe = |tokens: &[&str]| ProfilePrim {
+            profile_begin: tokens[at(tokens, "begin") + 1].parse().expect("begin"),
+            profile_end: tokens[at(tokens, "end") + 1].parse().expect("end"),
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: tokens[at(tokens, "profile") + 1].parse().expect("profile"),
+            path_curve: tokens[at(tokens, "path") + 1].parse().expect("path"),
+            profile_hollow: tokens[at(tokens, "hollow") + 1].parse().expect("hollow"),
+            path_scale_x: tokens[at(tokens, "scale") + 1].parse().expect("scale x"),
+            path_scale_y: tokens[at(tokens, "scale") + 2].parse().expect("scale y"),
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size: [
+                f32::from_bits(hex(tokens[at(tokens, "size") + 1])),
+                f32::from_bits(hex(tokens[at(tokens, "size") + 2])),
+                f32::from_bits(hex(tokens[at(tokens, "size") + 3])),
+            ],
+        };
+        let position = |tokens: &[&str]| {
+            [
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 1])),
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 2])),
+                f32::from_bits(hex(tokens[at(tokens, "pos") + 3])),
+            ]
+        };
+
+        let mut config_lines: Vec<CxConfigLine> = Vec::new();
+        let mut table: std::collections::BTreeMap<String, ProfilePrim> =
+            std::collections::BTreeMap::new();
+        let mut cases: Vec<CxModuleCase> = Vec::new();
+        let mut frames: Vec<CxFrameCase> = Vec::new();
+
+        // The module case in progress, and the open framework case with the
+        // table the operations fold into.
+        let mut open_case: Option<CxModuleCase> = None;
+        let mut frame: Option<CxFrameCase> = None;
+        let mut groups: Vec<CxFrameGroup> = Vec::new();
+        let mut consumed: Vec<u32> = Vec::new();
+        let mut states: Vec<CxFrameState> = Vec::new();
+        let mut alerts: Vec<(String, String)> = Vec::new();
+        let mut phases: Vec<CxPhase> = Vec::new();
+        let mut pending_alerts: Option<usize> = None;
+        let mut costs: Vec<CxFrameCosts> = Vec::new();
+
+        for line in recording.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("config ") {
+                if !rest.contains(" raw ") {
+                    continue; // the citation line
+                }
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                config_lines.push(CxConfigLine {
+                    name: tokens[0].to_owned(),
+                    raw: tokens[at(&tokens, "raw") + 1].to_owned(),
+                    value: tokens[at(&tokens, "value") + 1].parse().expect("value"),
+                    warns: tokens[at(&tokens, "warns") + 1] == "1",
+                });
+            } else if let Some(rest) = line.strip_prefix("case ") {
+                if let Some(done) = open_case.take() {
+                    cases.push(done);
+                }
+                finish_frame(
+                    &mut frames,
+                    frame.take(),
+                    &mut groups,
+                    &mut consumed,
+                    &mut states,
+                    &mut phases,
+                    &mut costs,
+                );
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                open_case = Some(CxModuleCase {
+                    name: tokens[0].to_owned(),
+                    limit: tokens[at(&tokens, "limit") + 1].parse().expect("limit"),
+                    prims: Vec::new(),
+                    heard: Vec::new(),
+                    counts: Vec::new(),
+                    objects: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("fcase ") {
+                if let Some(done) = open_case.take() {
+                    cases.push(done);
+                }
+                finish_frame(
+                    &mut frames,
+                    frame.take(),
+                    &mut groups,
+                    &mut consumed,
+                    &mut states,
+                    &mut phases,
+                    &mut costs,
+                );
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                frame = Some(CxFrameCase {
+                    name: tokens[0].to_owned(),
+                    limit: tokens[at(&tokens, "limit") + 1].parse().expect("limit"),
+                    owner: tokens[at(&tokens, "owner") + 1].to_owned(),
+                    groups: Vec::new(),
+                    phases: Vec::new(),
+                    states: Vec::new(),
+                    costs: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("shape ") {
+                let case = open_case.as_mut().expect("a shape line follows a case");
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local = tokens[0].parse().expect("local");
+                let kind = tokens[at(&tokens, "kind") + 1];
+                let profile = recipe(&tokens);
+                table.insert(kind.to_owned(), profile);
+                case.prims.push(CxPrim {
+                    local,
+                    profile,
+                    physical: tokens[at(&tokens, "physical") + 1] == "1",
+                    convex: tokens[at(&tokens, "convex") + 1] == "1",
+                    shape_none: false,
+                    position: position(&tokens),
+                    link_root: local,
+                });
+            } else if let Some(rest) = line.strip_prefix("step ") {
+                let case = open_case.as_mut().expect("a step line follows a case");
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let local: u32 = tokens[1].parse().expect("local");
+                let prim = case
+                    .prims
+                    .iter_mut()
+                    .find(|prim| prim.local == local)
+                    .unwrap_or_else(|| panic!("step {rest:?} names a prim never added"));
+                match tokens[0] {
+                    // The building flag has no entry in the worker: its
+                    // placement is the end of building the check runs at.
+                    "building" => {}
+                    "isphysical" => prim.physical = tokens[2] == "1",
+                    "link" => prim.link_root = tokens[2].parse().expect("root"),
+                    "shape" => {
+                        let kind = tokens[2];
+                        prim.profile = *table
+                            .get(kind)
+                            .unwrap_or_else(|| panic!("kind {kind} was never recorded"));
+                    }
+                    "shapetype" => {
+                        prim.shape_none = tokens[2] == "none";
+                        prim.convex = tokens[2] == "convex";
+                    }
+                    other => panic!("unknown step {other}"),
+                }
+            } else if let Some(rest) = line.strip_prefix("heard ") {
+                let case = open_case.as_mut().expect("a heard line follows a case");
+                let split = rest.find(' ').expect("a detail follows the local");
+                case.heard.push((
+                    rest[..split].parse().expect("local"),
+                    rest[split + 1..].to_owned(),
+                ));
+            } else if let Some(rest) = line.strip_prefix("count ") {
+                let case = open_case.as_mut().expect("a count line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.counts.push((
+                    tokens.next().expect("local").parse().expect("local"),
+                    tokens.next().expect("count").parse().expect("count"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("object-child ") {
+                let case = open_case.as_mut().expect("an object line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.objects.push((
+                    true,
+                    tokens.next().expect("local").parse().expect("local"),
+                    tokens.next().expect("total").parse().expect("total"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("object ") {
+                let case = open_case.as_mut().expect("an object line follows a case");
+                let mut tokens = rest.split_whitespace();
+                case.objects.push((
+                    false,
+                    tokens.next().expect("root").parse().expect("root"),
+                    tokens.next().expect("total").parse().expect("total"),
+                ));
+            } else if let Some(rest) = line.strip_prefix("fgroup ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let parts: usize = tokens[at(&tokens, "parts") + 1].parse().expect("parts");
+                groups.push(CxFrameGroup {
+                    tail: hex(tokens[0]),
+                    kinds: vec!["box".to_owned(); parts],
+                    types: vec!["prim".to_owned(); parts],
+                    physical: false,
+                });
+            } else if let Some(rest) = line.strip_prefix("faddflag ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the flagged group")
+                    .physical = tokens[1] == "1";
+            } else if let Some(rest) = line.strip_prefix("fphysics ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let on = tokens[tokens.len() - 1] == "1";
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the switched group")
+                    .physical = on;
+            } else if let Some(rest) = line.strip_prefix("fupdateflags ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the flagged group")
+                    .physical = tokens[1] == "1";
+            } else if let Some(rest) = line.strip_prefix("fshape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let index: usize = tokens[1].parse().expect("index");
+                let kind = tokens[2].to_owned();
+                table
+                    .get(&kind)
+                    .unwrap_or_else(|| panic!("kind {kind} was never recorded"));
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the shaped group")
+                    .kinds[index] = kind;
+            } else if let Some(rest) = line.strip_prefix("fshapetype ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let tail = hex(tokens[0]);
+                let index: usize = tokens[1].parse().expect("index");
+                groups
+                    .iter_mut()
+                    .find(|group| group.tail == tail)
+                    .expect("the typed group")
+                    .types[index] = tokens[2].to_owned();
+            } else if line.starts_with("fscale ") || line.starts_with("fphysactor ") {
+                // The scale does not move the count, and the re-cook re-cooks
+                // the shape the placement cooks; neither folds.
+            } else if let Some(rest) = line.strip_prefix("flink ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let from = hex(tokens[0]);
+                let to = hex(tokens[1]);
+                // The linked group's parts move into the group that stays the
+                // root, and the root's flags stay (`grpusephys`,
+                // `SceneObjectGroup.LinkPartsToGroup`).
+                let linked = groups
+                    .iter()
+                    .find(|group| group.tail == to)
+                    .expect("the linked group")
+                    .clone();
+                let staying = groups
+                    .iter_mut()
+                    .find(|group| group.tail == from)
+                    .expect("the staying group");
+                staying.kinds.extend(linked.kinds);
+                staying.types.extend(linked.types);
+                consumed.push(to);
+            } else if line.starts_with("fadd ") || line.starts_with("frestore ") {
+                // The group joins the scene; the placements below place what
+                // the join leaves.
+            } else if let Some(rest) = line.strip_prefix("state ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let flags_at = at(&tokens, "flags");
+                states.push(CxFrameState {
+                    tail: hex(tokens[0]),
+                    uses: tokens[at(&tokens, "uses") + 1] == "1",
+                    physical: tokens[at(&tokens, "physical") + 1]
+                        .parse()
+                        .expect("physical"),
+                    parts: tokens[at(&tokens, "parts") + 1].parse().expect("parts"),
+                    told: tokens[at(&tokens, "told") + 1] == "1",
+                    flags: tokens[flags_at + 1..]
+                        .iter()
+                        .map(|flag| *flag == "1")
+                        .collect(),
+                });
+            } else if let Some(rest) = line.strip_prefix("alerts ") {
+                // The read prints its count and then the list; the empty read
+                // closes at once, and the folded table is the groups as they
+                // stand when the read happens.
+                let count: usize = rest.trim().parse().expect("count");
+                if count == 0 {
+                    phases.push(CxPhase {
+                        groups: folded_groups(&groups, &consumed),
+                        alerts: Vec::new(),
+                        state_boundary: states.len(),
+                    });
+                } else {
+                    pending_alerts = Some(count);
+                    alerts.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("alert ") {
+                let split = rest.find(' ').expect("a message follows the agent");
+                alerts.push((rest[..split].to_owned(), rest[split + 1..].to_owned()));
+                if pending_alerts == Some(alerts.len()) {
+                    phases.push(CxPhase {
+                        groups: folded_groups(&groups, &consumed),
+                        alerts: std::mem::take(&mut alerts),
+                        state_boundary: states.len(),
+                    });
+                    pending_alerts = None;
+                }
+            } else if let Some(rest) = line.strip_prefix("costs ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let mut per_part = Vec::new();
+                for (at_index, token) in tokens.iter().enumerate() {
+                    if *token == "parts" {
+                        continue; // the sum token, not a part
+                    }
+                    if let Some(part) = token.strip_prefix("part") {
+                        let index: usize = part.parse().expect("the part index");
+                        per_part.push((index, hex(tokens[at_index + 1])));
+                    }
+                }
+                costs.push(CxFrameCosts {
+                    tail: hex(tokens[0]),
+                    phase: tokens[1].to_owned(),
+                    group_bits: hex(tokens[at(&tokens, "group") + 1]),
+                    parts_bits: hex(tokens[at(&tokens, "parts") + 1]),
+                    per_part,
+                });
+            } else if !line.starts_with("format ")
+                && !line.starts_with("scenario ")
+                && !line.starts_with("baseline ")
+                && !line.starts_with("source ")
+                && !line.starts_with("scene ")
+                && !line.starts_with("group ")
+                && !line.starts_with("part ")
+                && !line.starts_with("dialog ")
+                && !line.starts_with("client ")
+                && !line.starts_with("util ")
+                && !line.starts_with("terrain ")
+            {
+                panic!("unparsed recording line: {line:?}");
+            }
+        }
+        if let Some(done) = open_case.take() {
+            cases.push(done);
+        }
+        finish_frame(
+            &mut frames,
+            frame.take(),
+            &mut groups,
+            &mut consumed,
+            &mut states,
+            &mut phases,
+            &mut costs,
+        );
+        assert!(
+            pending_alerts.is_none(),
+            "every announced alert list was read"
+        );
+        assert!(
+            !cases.is_empty() && !frames.is_empty() && !config_lines.is_empty(),
+            "the recording has its sections"
+        );
+        (config_lines, table, cases, frames)
+    }
+
+    /// P3.61 (Q181), the recording's config lines through the load: the key
+    /// absent, a whole number and the negative each answer the recorded value
+    /// with the recorded warning (`JoltConfig.cs` 110–113, 286). The Rust
+    /// `i()` helper clamps to the default the same way and names the key in
+    /// the warning.
+    #[test]
+    fn the_complexity_config_replays_through_the_load() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "scenario"), "complexity");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        // The harness's flat ground: the refusals never read the terrain.
+        assert_eq!(fixture_word(recording, "terrain"), "41C80000");
+        let (config_lines, _table, _cases, _frames) = parse_complexity(recording);
+        for line in &config_lines {
+            let ini = if line.raw == "-" {
+                "[Jolt]\nPhysicsStepRate = 45\n".to_owned()
+            } else {
+                format!(
+                    "[Jolt]\nPhysicsStepRate = 45\nMaxPhysicalComplexity = {}\n",
+                    line.raw
+                )
+            };
+            let config = ferroan_config::Config::parse(&ini).expect("config");
+            let loaded = crate::jolt_config::load(&config, 1.0 / 11.0);
+            assert_eq!(
+                loaded.config.max_physical_complexity, line.value,
+                "config {} raw {}",
+                line.name, line.raw
+            );
+            assert_eq!(
+                loaded
+                    .logged_warnings()
+                    .iter()
+                    .any(|w| w.contains("MaxPhysicalComplexity")),
+                line.warns,
+                "config {} raw {}",
+                line.name,
+                line.raw
+            );
+        }
+    }
+
+    /// P3.61 (Q181), the module cases through the worker. C#'s harness drives
+    /// the property setters — the part made physical, the parts linked one by
+    /// one, the shape or shape type changed — and every setter that can grow
+    /// a count checks the root (`JoltPrim.cs` 286–291, 448, 1151–1185,
+    /// 2041); the worker checks every root a placement batch touches, which
+    /// is the frame's analog of all of them at once, the placement being the
+    /// end of building. The replay folds each case's `shape` and `step` lines
+    /// into the state it converged to, places it in one batch and compares
+    /// every `heard` detail, `count`, `object` and `object-child` line: the
+    /// counts read from the placed prims and the object totals resolved
+    /// through each member's `link_root`, as `ObjectComplexity` resolves them
+    /// (`JoltPrim.cs` 294–304).
+    #[test]
+    fn the_complexity_module_cases_replay_through_the_worker() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, _table, cases, _frames) = parse_complexity(recording);
+        for case in cases {
+            run_complexity_scene(case.limit, move |scene| {
+                let batch: Vec<ScenePrim> = case
+                    .prims
+                    .iter()
+                    .map(|prim| ScenePrim {
+                        local: prim.local,
+                        shape: complexity_shape(prim.profile),
+                        position: prim.position,
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: prim.physical,
+                        convex: prim.convex,
+                        shape_none: prim.shape_none,
+                        dynamics: prim.physical.then(wood),
+                        link_root: prim.link_root,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    })
+                    .collect();
+                let placed = scene.sync_prims(&[], &batch);
+                assert_eq!(placed, batch.len(), "case {}", case.name);
+                let refusals = scene.drain_complexity_refusals();
+                assert_eq!(
+                    refusals.len(),
+                    case.heard.len(),
+                    "case {} raised {} refusals, the recording heard {}",
+                    case.name,
+                    refusals.len(),
+                    case.heard.len()
+                );
+                for (refusal, (local, detail)) in refusals.iter().zip(&case.heard) {
+                    assert_eq!(refusal.root, *local, "case {}", case.name);
+                    assert_eq!(refusal.limit, case.limit, "case {}", case.name);
+                    assert_eq!(&refusal.detail, detail, "case {}", case.name);
+                }
+                for (local, want) in &case.counts {
+                    let held = scene.prims.get(local).expect("the counted prim");
+                    assert_eq!(
+                        held.complexity_count(),
+                        *want,
+                        "case {}: the count of {local}",
+                        case.name
+                    );
+                }
+                for (child, local, want) in &case.objects {
+                    // C#'s `ObjectComplexity` walks to the root first; the
+                    // worker's takes the root, so the child line resolves
+                    // through the member's own `link_root`.
+                    let root = if *child {
+                        scene
+                            .prims
+                            .get(local)
+                            .map(|held| held.link_root)
+                            .unwrap_or(*local)
+                    } else {
+                        *local
+                    };
+                    assert_eq!(
+                        scene.object_complexity(root),
+                        Some(*want),
+                        "case {}: object {local}",
+                        case.name
+                    );
+                }
+                Ok(())
+            });
+        }
+    }
+
+    /// P3.61 (Q181), the framework cases through the worker at their recorded
+    /// configurations. Each `Alerts()` read replays the table C# had folded
+    /// when it read, and the refusals those placements raise must be exactly
+    /// the alerts that read added, in the case's owner's name; the state the
+    /// carry-out left carries the told mark that tells the build tool its own
+    /// message is not needed (`SceneObjectGroup.cs` 3484–3491, 3528–3534).
+    /// The shape change the object does not come back from is the row's own
+    /// case: the torus crossing refuses its recorded detail and the reverted
+    /// group adds no alert. The last `state` line of a group refused in some
+    /// phase records the row's non-physical result — no uses physics, no
+    /// physics flag on any part — and a group kept physical stays so, part
+    /// for part except a NONE part, which gets no body. The `costs` lines
+    /// read the group back in both phases: the idle sum of the static cooks
+    /// and the physical one, each part's and the group's.
+    #[test]
+    fn the_complexity_framework_cases_replay_their_counts() {
+        let recording = include_str!("../../../fixtures/jolt-record/complexity.txt");
+        let (_config_lines, table, _cases, frames) = parse_complexity(recording);
+        for case in frames {
+            let table = table.clone();
+            run_complexity_scene(case.limit, move |scene| {
+                // The cost sums, in each recorded phase.
+                for line in &case.costs {
+                    let group = case
+                        .groups
+                        .iter()
+                        .find(|group| group.tail == line.tail)
+                        .expect("the costed group");
+                    let physical = line.phase == "physical";
+                    let batch = complexity_batch(&table, group, physical, &case.name);
+                    let placed = scene.sync_prims(&[], &batch);
+                    assert_eq!(placed, batch.len(), "case {}", case.name);
+                    assert!(
+                        scene.drain_complexity_refusals().is_empty(),
+                        "case {}: the costs run raises nothing",
+                        case.name
+                    );
+                    let root = group.tail << 8;
+                    let mut total: i64 = 0;
+                    for (index, bits) in &line.per_part {
+                        let part = scene
+                            .prims
+                            .get(&(root | *index as u32))
+                            .unwrap_or_else(|| panic!("case {}: part {index}", case.name));
+                        assert_eq!(
+                            *bits,
+                            (part.complexity_count() as f32).to_bits(),
+                            "case {}: part {index} of {:x}",
+                            case.name,
+                            line.tail
+                        );
+                        total += i64::from(part.complexity_count());
+                    }
+                    assert_eq!(
+                        line.parts_bits,
+                        (total as f32).to_bits(),
+                        "case {}: the parts sum",
+                        case.name
+                    );
+                    assert_eq!(
+                        line.group_bits, line.parts_bits,
+                        "case {}: the group cost is the parts' sum",
+                        case.name
+                    );
+                    assert_eq!(
+                        Some(total),
+                        scene.object_complexity(root),
+                        "case {}: the object total",
+                        case.name
+                    );
+                }
+
+                // Each `Alerts()` read: the placements at its configuration,
+                // the alerts that read added, and the told marks they left.
+                let mut refused: Vec<u32> = Vec::new();
+                let mut previous: Vec<(String, String)> = Vec::new();
+                for phase in &case.phases {
+                    let mut refusals = Vec::new();
+                    for group in &phase.groups {
+                        let batch = complexity_batch(&table, group, group.physical, &case.name);
+                        let placed = scene.sync_prims(&[], &batch);
+                        assert_eq!(placed, batch.len(), "case {}", case.name);
+                        refusals.extend(scene.drain_complexity_refusals());
+                    }
+                    assert!(
+                        phase.alerts.starts_with(&previous[..]),
+                        "case {}: the alert list only grows",
+                        case.name
+                    );
+                    let added = &phase.alerts[previous.len()..];
+                    let mut details: Vec<&str> = refusals
+                        .iter()
+                        .map(|refusal| refusal.detail.as_str())
+                        .collect();
+                    details.sort_unstable();
+                    for (agent, text) in added {
+                        assert_eq!(agent, &case.owner, "case {}: the owner is told", case.name);
+                        let detail = text
+                            .strip_prefix("Object was too complex to be made physical: ")
+                            .unwrap_or_else(|| {
+                                panic!("case {}: the alert text {text:?}", case.name)
+                            });
+                        match details.iter().position(|want| *want == detail) {
+                            Some(at) => {
+                                details.remove(at);
+                            }
+                            None => panic!(
+                                "case {}: the refusal {detail:?} is not in the recording",
+                                case.name
+                            ),
+                        }
+                    }
+                    assert!(
+                        details.is_empty(),
+                        "case {}: the recording heard of no refusal for {details:?}",
+                        case.name
+                    );
+                    for refusal in &refusals {
+                        assert_eq!(refusal.limit, case.limit, "case {}", case.name);
+                        let tail = refusal.root >> 8;
+                        refused.push(tail);
+                        if let Some(state) = case.states[..phase.state_boundary]
+                            .iter()
+                            .rev()
+                            .find(|state| state.tail == tail)
+                        {
+                            assert!(
+                                state.told,
+                                "case {}: the told mark of {tail:x} that the build tool reads",
+                                case.name
+                            );
+                        }
+                    }
+                    previous = phase.alerts.clone();
+                }
+
+                // The states: a group refused in some phase comes back as the
+                // row says it does not; a kept-physical group stays so.
+                for group in &case.groups {
+                    let Some(state) = case
+                        .states
+                        .iter()
+                        .rev()
+                        .find(|state| state.tail == group.tail)
+                    else {
+                        continue;
+                    };
+                    assert_eq!(state.parts, group.kinds.len(), "case {}", case.name);
+                    assert_eq!(state.flags.len(), state.parts, "case {}", case.name);
+                    if refused.contains(&group.tail) {
+                        assert!(!state.uses, "case {}", case.name);
+                        assert_eq!(state.physical, 0, "case {}", case.name);
+                        assert!(state.flags.iter().all(|flag| !flag), "case {}", case.name);
+                    } else if group.physical {
+                        let bodies = group.types.iter().filter(|kind| **kind != "none").count();
+                        assert!(state.uses, "case {}", case.name);
+                        assert_eq!(state.physical, bodies, "case {}", case.name);
+                        assert!(state.flags.iter().all(|flag| *flag), "case {}", case.name);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     /// A part a frame places into a linkset the scene already holds.
     /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
     /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for
