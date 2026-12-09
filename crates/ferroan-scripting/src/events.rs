@@ -253,6 +253,8 @@ mod tests {
     fn the_flood_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -262,7 +264,9 @@ mod tests {
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{text}{reset}{permissions}{int}{int_kill}{min_delay}")
+                format!(
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{min_delay}"
+                )
                     .as_bytes()
             ),
             digest.trim()
@@ -386,6 +390,8 @@ mod tests {
     fn the_reset_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -395,7 +401,9 @@ mod tests {
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{permissions}{int}{int_kill}{min_delay}")
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{min_delay}"
+                )
                     .as_bytes()
             ),
             digest.trim()

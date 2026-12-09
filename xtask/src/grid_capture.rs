@@ -2426,16 +2426,18 @@ mod tests {
         assert_eq!(height, NEIGHBOUR_AVATAR_HEIGHT);
         let half_box = (height + NEIGHBOUR_PHYSICS_BOX_ADJUST) * 0.5_f32;
 
-        let dir = std::env::temp_dir().join(format!("neighbour-landing-{}", uuid::Uuid::new_v4()));
-        super::super::prepare_neighbour_landing("child-view", &dir)
+        let dir = ferroan_testkit::TempDir::new("neighbour-landing");
+        super::super::prepare_neighbour_landing("child-view", dir.path())
             .await
             .unwrap();
-        assert!(!dir.exists());
-        super::super::prepare_neighbour_landing("neighbour", &dir)
+        // The guard owns the folder, so a child-view pass must leave it empty
+        // rather than seed the neighbour store.
+        assert!(!dir.path().join("OpenSim.db").exists());
+        super::super::prepare_neighbour_landing("neighbour", dir.path())
             .await
             .unwrap();
         let map = ferroan_scene::open_terrain(
-            &format!("Data Source={}", dir.join("OpenSim.db").display()),
+            &format!("Data Source={}", dir.path().join("OpenSim.db").display()),
             super::super::NEIGHBOUR_UUID.parse().unwrap(),
             256,
             256,
@@ -2444,7 +2446,6 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let _ = fs::remove_dir_all(dir);
         let [x, y, z] = LANDING;
         let seeded = map.height_at(x, y);
         assert_eq!(seeded, neighbour_landing_floor(height));

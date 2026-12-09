@@ -26,7 +26,7 @@
 //! wake releases them on the pin's two-step schedule - 500 releasing the held
 //! touch and the scale changed together, with the position changed held, and
 //! 1000 releasing it - and the queue ends empty. That shape is the evidence for
-//! TB256, the pin's bug that the wake's delivery does not arm the floor, so the
+//! TB258, the pin's bug that the wake's delivery does not arm the floor, so the
 //! test compares the steps as records and not as one list of names: a delivery
 //! spaced one floor apart, or released in a single step, fails here. The three
 //! queued events also replay into [`EventQueue`] - the one class of observation
@@ -96,6 +96,8 @@ mod tests {
     fn the_min_delay_recording_matches_the_p4_19f_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -107,7 +109,10 @@ mod tests {
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{text}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
@@ -306,7 +311,7 @@ mod tests {
         // flattened list of names: the pin's schedule is two steps. At the
         // floor's expiry (500) the wake releases the held touch and the scale
         // changed together - they start at the same instant because the wake's
-        // delivery does not arm the floor, which is TB256 - and leaves the
+        // delivery does not arm the floor, which is TB258 - and leaves the
         // position changed queued; one floor later (1000) the second wake
         // releases it. Comparing the records is what makes that shape the
         // recording, so a delivery that released all three at 500, or spaced

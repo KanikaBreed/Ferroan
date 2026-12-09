@@ -517,12 +517,10 @@ mod tests {
 
     #[test]
     fn the_summary_is_a_titled_text_block() {
-        let directory = std::env::temp_dir().join(format!("ferroan-memory-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("summary.md");
+        let directory = ferroan_testkit::TempDir::new("ferroan-memory");
+        let path = directory.path().join("summary.md");
         append_summary(&path, "live run login grid", &["memory: a".to_string()]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(
             text,
             "\n#### live run login grid\n\n```text\nmemory: a\n```\n"

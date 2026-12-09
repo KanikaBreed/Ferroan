@@ -135,7 +135,8 @@ async fn constructed_appearances_write_the_pin8_rows() {
         );
     }
     drop(service);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
+    copy.assert_removed();
 }
 
 #[test]

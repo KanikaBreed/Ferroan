@@ -399,43 +399,32 @@ fn scrub(text: &str) -> String {
 mod tests {
     use super::*;
 
-    struct TempTree(PathBuf);
-
-    impl Drop for TempTree {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn pin_tree() -> TempTree {
-        let root =
-            std::env::temp_dir().join(format!("ferroan-console-pin-{}", uuid::Uuid::new_v4()));
+    fn pin_tree() -> ferroan_testkit::TempDir {
+        let root = ferroan_testkit::TempDir::new("ferroan-console-pin");
         let project = root
+            .path()
             .join("OpenSim-Tranquillity")
             .join("Source")
             .join("OpenSim.ConsoleClient");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("OpenSim.ConsoleClient.csproj"), b"<Project />").unwrap();
-        TempTree(root)
+        root
     }
 
     #[test]
     fn the_pin_comes_from_ferroan_ref_or_the_documented_reference() {
         let tree = pin_tree();
-        let found = choose_pin(Some(&tree.0), None).unwrap();
-        assert_eq!(found, tree.0.join("OpenSim-Tranquillity"));
+        let found = choose_pin(Some(tree.path()), None).unwrap();
+        assert_eq!(found, tree.path().join("OpenSim-Tranquillity"));
 
-        let home =
-            std::env::temp_dir().join(format!("ferroan-console-home-{}", uuid::Uuid::new_v4()));
-        let documented = home.join("Git").join("reference");
+        let home = ferroan_testkit::TempDir::new("ferroan-console-home");
+        let documented = home.path().join("Git").join("reference");
         fs::create_dir_all(&documented).unwrap();
-        let home_guard = TempTree(home.clone());
         // Move the pin under the documented ~/Git/reference location.
         let placed = documented.join("OpenSim-Tranquillity");
-        fs::rename(tree.0.join("OpenSim-Tranquillity"), &placed).unwrap();
-        let found = choose_pin(None, Some(&home)).unwrap();
+        fs::rename(tree.path().join("OpenSim-Tranquillity"), &placed).unwrap();
+        let found = choose_pin(None, Some(home.path())).unwrap();
         assert_eq!(found, placed);
-        drop(home_guard);
 
         let missing = choose_pin(None, None).unwrap_err();
         assert!(missing.contains("FERROAN_REF"), "{missing}");
