@@ -161,7 +161,10 @@ fn library_loads_through_the_robust_config_path() {
     let bare = library
         .item("00000000-0000-2222-4444-100000001001".parse().unwrap())
         .expect("bare item");
-    assert_eq!(bare.description, "bare", "the description defaults to the name");
+    assert_eq!(
+        bare.description, "bare",
+        "the description defaults to the name"
+    );
     assert_eq!(
         bare.asset_id.to_string(),
         bare.id.to_string(),
@@ -169,7 +172,10 @@ fn library_loads_through_the_robust_config_path() {
     );
     assert_eq!(bare.current_permissions, 0x9e000);
     assert_eq!(bare.everyone_permissions, 0x9a000);
-    assert_eq!(bare.group_permissions, 0, "GroupPermissions reads basePermissions");
+    assert_eq!(
+        bare.group_permissions, 0,
+        "GroupPermissions reads basePermissions"
+    );
 
     assert_eq!(library.child_items(parent.id).len(), 1);
     assert_eq!(library.child_items(nested[0].id).len(), 1);
@@ -199,7 +205,13 @@ fn library_defaults_and_the_missing_control_file() {
     let error = Library::open(&location, &name).expect_err("the default file is absent");
     assert!(matches!(error, LibraryError::Missing));
     let root_only = Library::root_only(&name);
-    assert_eq!(root_only.root_id().to_string(), "00000112-000f-0000-0000-000100bba000");
-    assert_eq!(root_only.folder(root_only.root_id()).expect("root").name, "OpenSim Library");
+    assert_eq!(
+        root_only.root_id().to_string(),
+        "00000112-000f-0000-0000-000100bba000"
+    );
+    assert_eq!(
+        root_only.folder(root_only.root_id()).expect("root").name,
+        "OpenSim Library"
+    );
     assert!(root_only.child_folders(root_only.root_id()).is_empty());
 }

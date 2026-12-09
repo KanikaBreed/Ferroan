@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ferroan_services::library::{Library, LibraryItem};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -176,7 +176,12 @@ fn digest(library: &Library) -> String {
 fn probe_returned(library: &Library, ids: &[Uuid]) -> Value {
     match library.items_by_id(ids) {
         None => Value::Null,
-        Some(items) => json!(items.iter().map(|item| item.id.to_string()).collect::<Vec<_>>()),
+        Some(items) => json!(
+            items
+                .iter()
+                .map(|item| item.id.to_string())
+                .collect::<Vec<_>>()
+        ),
     }
 }
 
@@ -202,9 +207,19 @@ fn check_item_defaults(library: &Library, probe: &Value) {
         probe["sale_price"].as_i64().expect("sale_price") as i32,
         "sale_price"
     );
-    assert_eq!(item.sale_type, probe["sale_type"].as_i64().expect("sale_type") as i32, "sale_type");
-    assert_eq!(item.group_id.to_string(), probe["group_id"].as_str().expect("group_id"));
-    assert_eq!(item.group_owned, probe["group_owned"].as_bool().expect("group_owned"));
+    assert_eq!(
+        item.sale_type,
+        probe["sale_type"].as_i64().expect("sale_type") as i32,
+        "sale_type"
+    );
+    assert_eq!(
+        item.group_id.to_string(),
+        probe["group_id"].as_str().expect("group_id")
+    );
+    assert_eq!(
+        item.group_owned,
+        probe["group_owned"].as_bool().expect("group_owned")
+    );
     assert_eq!(
         probe["experience_id"].as_str().expect("experience_id"),
         "00000000-0000-0000-0000-000000000000",
@@ -232,8 +247,11 @@ fn check_probes(library: &Library, probes: &Value) {
     for probe in probes {
         let name = probe["name"].as_str().expect("probe name");
         match name {
-            "multiple_items_empty" | "multiple_items_zero" | "multiple_items_root"
-            | "multiple_items_filter" | "multiple_items_order" => {
+            "multiple_items_empty"
+            | "multiple_items_zero"
+            | "multiple_items_root"
+            | "multiple_items_filter"
+            | "multiple_items_order" => {
                 let ids = parse_ids(&probe["ids"]);
                 assert_eq!(
                     probe_returned(library, &ids),
@@ -274,7 +292,9 @@ fn load_fixture() -> Value {
 /// The reference root the way the loader's own shipped-library test reads
 /// it: `FERROAN_REF`, else `~/Git/reference`.
 fn reference_root() -> Option<PathBuf> {
-    let set = std::env::var("FERROAN_REF").ok().filter(|value| !value.is_empty());
+    let set = std::env::var("FERROAN_REF")
+        .ok()
+        .filter(|value| !value.is_empty());
     let path = if let Some(value) = set {
         if let Some(rest) = value.strip_prefix("~/") {
             std::env::var_os("HOME")
@@ -318,14 +338,7 @@ fn assert_folder(library: &Library, recorded: &Value, label: &str) {
     let id = Uuid::parse_str(recorded["id"].as_str().expect("folder id")).expect("uuid");
     let got = folder_record(library, id);
     for field in [
-        "id",
-        "parent",
-        "name",
-        "type",
-        "version",
-        "owner",
-        "children",
-        "items",
+        "id", "parent", "name", "type", "version", "owner", "children", "items",
     ] {
         assert_eq!(got[field], recorded[field], "{label}: {field}");
     }
@@ -333,12 +346,17 @@ fn assert_folder(library: &Library, recorded: &Value, label: &str) {
 
 fn assert_item(library: &Library, recorded: &Value, label: &str) {
     let id = Uuid::parse_str(recorded["id"].as_str().expect("item id")).expect("uuid");
-    let item = library.item(id).unwrap_or_else(|| panic!("{label}: item {id} is missing"));
+    let item = library
+        .item(id)
+        .unwrap_or_else(|| panic!("{label}: item {id} is missing"));
     let got = item_record(item);
     for (field, expected) in recorded.as_object().expect("item object") {
         assert_eq!(got[field.as_str()], *expected, "{label}: {field}");
     }
-    assert_eq!(got.as_object().expect("record").len(), recorded.as_object().expect("object").len());
+    assert_eq!(
+        got.as_object().expect("record").len(),
+        recorded.as_object().expect("object").len()
+    );
 }
 
 /// The committed fixture against the loader, when the checkout stands at
@@ -372,8 +390,11 @@ fn library_tree_replays_the_recorded_pin() {
         }
     }
     let control = control_file(&root).expect("control file");
-    let library = Library::open(&control, fixture["library_name"].as_str().expect("library_name"))
-        .expect("the shipped library loads");
+    let library = Library::open(
+        &control,
+        fixture["library_name"].as_str().expect("library_name"),
+    )
+    .expect("the shipped library loads");
 
     assert_eq!(
         digest(&library),
@@ -392,7 +413,10 @@ fn library_tree_replays_the_recorded_pin() {
         "item count"
     );
 
-    for case in fixture["cases"]["folders"].as_array().expect("case folders") {
+    for case in fixture["cases"]["folders"]
+        .as_array()
+        .expect("case folders")
+    {
         assert_folder(&library, case, "case folder");
     }
     for case in fixture["cases"]["items"].as_array().expect("case items") {
@@ -451,8 +475,11 @@ fn library_tree_matches_the_oracle() {
         "the live pin and the committed fixture disagree; regenerate on purpose"
     );
 
-    let library = Library::open(&control, fixture["library_name"].as_str().expect("library_name"))
-        .expect("the shipped library loads");
+    let library = Library::open(
+        &control,
+        fixture["library_name"].as_str().expect("library_name"),
+    )
+    .expect("the shipped library loads");
 
     // The whole tree, in the pin's order, field by field.
     let recorded_folders = recorded["folders"].as_array().expect("folders array");
@@ -509,7 +536,10 @@ fn library_tree_matches_the_oracle() {
         );
     }
 
-    assert_eq!(digest(&library), recorded["digest"].as_str().expect("digest"));
+    assert_eq!(
+        digest(&library),
+        recorded["digest"].as_str().expect("digest")
+    );
     check_probes(&library, &recorded["probes"]);
     check_creation_dates(&library);
 }
