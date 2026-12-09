@@ -224,6 +224,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask viewer-cache generate
+       cargo xtask viewer-cache verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -450,6 +452,18 @@ fn main() -> ExitCode {
             "compressed-split",
             "CompressedSplitOracle.csproj",
             &repo_root().join("fixtures/compressed-split"),
+            "verify",
+        ),
+        ["viewer-cache", "generate"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
+            "generate",
+        ),
+        ["viewer-cache", "verify"] => fixture_oracle::run(
+            "viewer-cache",
+            "ViewerCacheOracle.csproj",
+            &repo_root().join("fixtures/viewer-cache"),
             "verify",
         ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
