@@ -212,7 +212,14 @@ pub(crate) fn rez_cast(
 /// and a double one matched three, and the reciprocal multiply matched all
 /// five where a component-wise division matched three. The recording emits
 /// the direction and the length the pinned runtime used, and the replay
-/// asserts these bits, so a different rounding cannot pass both sides.
+/// asserts these bits. Its `oblique-ground` case is the one that does the
+/// work: that segment is not axis-aligned and its squared sum is not exactly
+/// representable, so a component-wise division answers `0xBF7FE295` where the
+/// reciprocal multiply answers `0xBF7FE296`, and accumulating the same
+/// products in a double answers `0x4219445B` where the float accumulation
+/// answers `0x4219445A`. Every other case is axis-aligned with a whole-number
+/// length, where all four forms agree bit for bit, so that one case is what
+/// pins the rounding this file keeps.
 pub fn rez_block(
     ray_start: [f32; 3],
     ray_end: [f32; 3],
@@ -490,7 +497,7 @@ mod tests {
         assert_eq!(value("hit_count "), REZ_HIT_COUNT.to_string());
         let physics = recorded_scene(text);
         let parsed = cases(text);
-        assert_eq!(parsed.len(), 11, "every recorded case parsed");
+        assert_eq!(parsed.len(), 12, "every recorded case parsed");
         let mut cast_cases = 0;
         for case in &parsed {
             // The block's own gate and direction (Scene.cs 2526-2533), then
@@ -552,7 +559,7 @@ mod tests {
                 assert_eq!(bits(got.depth), bits(want.depth), "{}: depth", case.name);
             }
         }
-        assert_eq!(cast_cases, 9, "the two gate cases cast nothing");
+        assert_eq!(cast_cases, 10, "the two gate cases cast nothing");
     }
 
     /// The placement `Scene.GetNewRezLocation` leaves each recorded case: the
@@ -570,7 +577,7 @@ mod tests {
         let parsed = cases(text);
         // (case, expected pos bits, the wrong choice's bits it must not be).
         type Row = (&'static str, [u32; 3], Option<[u32; 3]>);
-        let expected: [Row; 8] = [
+        let expected: [Row; 9] = [
             // A nil target scans past the box and takes the ground (2555).
             // The wrong answer is the box's own top plus the offset.
             ("terrain", [0x4281_0000, 0x4281_0000, 0x41CA_0008], None),
@@ -605,6 +612,17 @@ mod tests {
             ("face-side", [0x435E_4000, 0x4281_0000, 0x41F0_0000], None),
             // The extra metre reached a box whose top is below RayEnd.
             ("extra-metre", [0x4281_0000, 0x42C1_0000, 0x421F_0000], None),
+            // An oblique ray onto the ground: the placement carries the hit's
+            // skewed X and Y through unchanged, and the terrain rule's
+            // stand-in — `RayEnd` plus half the scale's Z (2658–2666) — is not
+            // the answer, because the ray hit. The recorded normal's Y is
+            // 5.96e-8, and its bump is below this Y's float resolution, so it
+            // vanishes and only Z moves.
+            (
+                "oblique-ground",
+                [0x4280_E5EB, 0x4301_65EB, 0x41CA_0006],
+                Some([0x4281_0000, 0x4301_8000, 0x41AB_999A]),
+            ),
             // `physcount` 4 cut the ground out of this column, so the nil
             // target's scan finds no terrain and falls to the first box.
             ("many", [0x42C1_0000, 0x42C1_0000, 0x4241_0000], None),

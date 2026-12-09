@@ -21,8 +21,11 @@
 // physcount 4 truncates a six-box column, and the extra metre reaches a box
 // whose top is below RayEnd. Two gate cases cast nothing: an intersection
 // flag and a zero-length ray (2526-2529). A horizontal ray records a side
-// face's normal, so the offset is a vector and not only a Z bump. Two reads
-// must match.
+// face's normal, so the offset is a vector and not only a Z bump. One oblique
+// case is not axis-aligned and its squared sum is not exactly representable,
+// so the direction's rounding form is pinned: `dir * (1 / dist)` answers one
+// bit away from a component-wise division, and a float accumulation of the
+// squares answers one bit away from a double one. Two reads must match.
 //
 // The recording raises [Jolt] RayCastSimulatorBudgetMs to an hour, as the
 // camera and landing recordings raise their budgets: a cast the simulator's
@@ -93,9 +96,10 @@ static partial class RecordOracle
             Shapes = shapes,
         };
 
-    // Eleven cases over flat 25 m terrain, in rows 32 m apart so no case's
+    // Twelve cases over flat 25 m terrain, in rows 32 m apart so no case's
     // ray passes another's box. A box is 4 x 4 x 1 unless stated, so its top
-    // is its Z plus 0.5.
+    // is its Z plus 0.5. The oblique case is the only one with no box, in the
+    // Y 128.5 row nothing else occupies.
     static readonly RezCase[] RezCases =
     {
         // A bare column and a nil target: the rez filter carries the terrain
@@ -147,6 +151,22 @@ static partial class RecordOracle
         // alone stops at RayEnd and answers nothing.
         Down("extra-metre", 64.5f, 96.5f, 60f, 40f,
             null, 0, RezBox(7451u, new Vector3(4f, 4f, 1f), new Vector3(64.5f, 96.5f, 39f))),
+        // An oblique rez ray, in a row no other case's box occupies. Its
+        // segment is not axis-aligned and its squared sum is not exactly
+        // representable, so `dir * (1 / dist)`, a component-wise `dir / dist`,
+        // and a float against a double square root of the accumulated sum give
+        // three different sets of bits here. Every other case is axis-aligned
+        // with a whole-number length, so none of them can tell those forms
+        // apart (Scene.cs 2529-2533). The ray descends through the 25 m
+        // ground, so it answers the terrain hit and a nil target takes it.
+        new RezCase
+        {
+            Name = "oblique-ground",
+            Start = new Vector3(64.0f, 128.5f, 58.5f),
+            End = new Vector3(64.5f, 129.5f, 21.2f),
+            Target = null,
+            Intersection = 0,
+        },
         // Six boxes 3.5 m apart in one column, so seven surfaces lie on the
         // ray and `physcount` 4 (Scene.cs 2544) truncates the answer to
         // four. A cast that asked for the landing ray's 30 would record
