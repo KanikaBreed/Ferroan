@@ -2088,7 +2088,14 @@ impl RegionScene {
         let mut placed = 0;
         // The roots the batch touched, in first-touched order: every placed
         // part names its group root, itself for a part that stands alone.
+        // `touched` keeps the dedup linear in the batch: a full startup sync
+        // places up to the body table's 65,536 prims, and a `contains` scan
+        // of the order-carrying `roots` per prim would make that one
+        // placement quadratic on the physics thread. The set holds no order
+        // of its own; `roots` carries the first-touched order the checks
+        // below run in, as `MarkLinksetDirty`'s list does.
         let mut roots: Vec<u32> = Vec::new();
+        let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         for prim in place {
             self.remove_prim(prim.local, &mut dirty);
             if self.admit_body().is_err() {
@@ -2099,7 +2106,7 @@ impl RegionScene {
                 // `SceneObjectPart.AddToPhysics` links a physical child's new
                 // actor to its root's (`SceneObjectPart.cs` 5123–5133).
                 let root = prim.link_root;
-                if !roots.contains(&root) {
+                if touched.insert(root) {
                     roots.push(root);
                 }
                 if prim.dynamics.is_some()
