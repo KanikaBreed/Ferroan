@@ -865,6 +865,17 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.prim_state(local)))
     }
 
+    /// The mass one placed part's body was created with: the pin's
+    /// `JoltPrim.Mass` for a lone dynamic body (`JoltPrim.cs` 1228–1236), 0
+    /// for a static one. Test-only, as the read it stands in for is: no
+    /// recording this crate replays carries a mass, and a test that pins the
+    /// material a recreate reads compares it against the bits the pin recorded
+    /// for the same part.
+    #[cfg(test)]
+    pub fn scene_prim_mass(&self, local: u32) -> Result<Option<f32>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.held_mass(local)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
