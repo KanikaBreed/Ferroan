@@ -2696,10 +2696,13 @@ impl RegionScene {
     /// (`RecookLinkedShape` 494–509). A part the scene does not hold is placed
     /// as [`Self::sync_prims`] places it, which is `Rebuild`'s
     /// `if (!_body.IsValid) Build()` branch (967–968). Returns how many were
-    /// applied. A welded part's new shape reaches its root's compound at the
-    /// next [`Self::drain_dirty_links`], as `RecookLinkedShape`'s
-    /// `MarkLinksetDirty` does: the root is marked here and rebuilt on the next
-    /// heartbeat, before that heartbeat's rays and steps.
+    /// applied, so a caller can see a part the guard refused: the count is the
+    /// only readout the channel gives, and each refusal is also noted in the
+    /// call trace beside the parts that were applied. A welded part's new shape
+    /// reaches its root's compound at the next [`Self::drain_dirty_links`], as
+    /// `RecookLinkedShape`'s `MarkLinksetDirty` does: the root is marked here
+    /// and rebuilt on the next heartbeat, before that heartbeat's rays and
+    /// steps.
     pub(crate) fn recook_prims(&mut self, place: &[ScenePrim]) -> usize {
         let mut dirty: Vec<u32> = Vec::new();
         let mut applied = 0;
@@ -2707,8 +2710,20 @@ impl RegionScene {
             match self.recook_prim(prim, &mut dirty) {
                 Ok(true) => applied += 1,
                 // `NonFiniteGuard.Rejected` returns before the assignment, so a
-                // refused part keeps its body, its shape and its pose.
-                Err(_) => {}
+                // refused part keeps its body, its shape and its pose. The
+                // refusal is noted as the placement refusals are and left out of
+                // the applied count, which is what the caller compares. The
+                // size and the variant are both written: `Bounds` is the
+                // guard's existing error and its message names a region bound,
+                // which is not always what was refused.
+                Err(error) => {
+                    let (_, size, _, _) = Self::cook_inputs(prim);
+                    self.note(format!(
+                        "RecookRejected prim={:X} size={} reason={error:?}",
+                        prim.local,
+                        fmt3(size)
+                    ));
+                }
                 // No body and no weld: `Rebuild` builds one.
                 Ok(false) => {
                     self.remove_prim(prim.local, &mut dirty);
@@ -13535,6 +13550,65 @@ mod tests {
         // swapped, and every ray still answers on the placed geometry bit for bit,
         // on the same handle and the same points.
         compare_resize_rays(&physics, &fixture, "lone", "placed", filter, true);
+    }
+
+    /// Q137: a refused re-cook leaves a readout and is left out of the applied
+    /// count. `JoltPrim.Size`'s guard (`NonFiniteGuard.cs` 53) refuses before the
+    /// assignment, so the part keeps the geometry the scene placed it with — and
+    /// the frame that asked has already written the new shape into
+    /// `physics_placed`, so nothing else would say the two now differ. The
+    /// applied count is what the frame compares and warns on, and each refusal is
+    /// noted in the call trace beside the parts that were applied, so a silent
+    /// `Err(_) => {}` would leave neither.
+    #[test]
+    fn a_refused_recook_is_noted_and_left_out_of_the_applied_count() {
+        let _hold = hold_jolt();
+        let (calls, applied, refused) = run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let part = |size: [f32; 3]| ScenePrim {
+                local: 7701,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 7701,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(scene.sync_prims(&[], &[part([1.0; 3])]), 1);
+            // A legal size and then the non-finite axis the guard refuses.
+            let applied = scene.recook_prims(&[part([1.0, 1.0, 0.5])]);
+            let refused = scene.recook_prims(&[part([f32::NAN, 1.0, 1.0])]);
+            Ok((scene.calls.clone(), applied, refused))
+        });
+        assert_eq!(applied, 1, "the legal size was not applied");
+        assert_eq!(refused, 0, "the non-finite axis was applied");
+        // 7701 is `1E15`: the trace writes a local id in hex, as it writes every
+        // other one.
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.starts_with("Rebuild prim user=1E15")),
+            "the applied part was not noted\n{}",
+            calls.join("\n")
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|line| line.starts_with("RecookRejected prim=1E15 size=7FC00000")),
+            "the refusal left no readout\n{}",
+            calls.join("\n")
+        );
     }
 
     /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box

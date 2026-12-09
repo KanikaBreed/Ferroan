@@ -3927,10 +3927,21 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     {
         log::error!("ferroan-scene: physics materials: {error}");
     }
-    if !recook.is_empty()
-        && let Err(error) = physics.recook_scene_prims(recook)
-    {
-        log::error!("ferroan-scene: physics re-cook: {error}");
+    if !recook.is_empty() {
+        // The re-cook's own count is the readout for a part the guard refused:
+        // `JoltPrim.Size` returns before the assignment, so that part keeps the
+        // geometry the worker placed it with while `physics_placed` above already
+        // carries the new shape. The warning is what the placement below makes for
+        // the same shortfall, so a refused re-cook is not silent.
+        let wanted = recook.len();
+        match physics.recook_scene_prims(recook) {
+            Ok(applied) if applied < wanted => log::warn!(
+                "ferroan-scene: {applied} of {wanted} prims re-cooked in place; \
+                 the rest keep the geometry the physics scene placed them with"
+            ),
+            Ok(_) => {}
+            Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
+        }
     }
     if remove.is_empty() && place.is_empty() {
         return;
