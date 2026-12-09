@@ -598,7 +598,7 @@ fn a_set_inside_the_dynamic_window_repositions_the_body_and_begins_no_series() {
     // `JoltPrim.cs` 1059–1061 sends a set on a prim whose body is not kinematic to
     // `WatchesMoves && NoteMoveSet`, and `WatchesMoves`
     // (`JoltPrim.Kinematic.cs` 225) is false for a physical prim, so the set falls
-    // through to `RepositionBody()` (1100–1127), which sets the body's transform at
+    // through to `RepositionBody()` (1100–1124), which sets the body's transform at
     // once. A series kept across the toggle must not turn that set into a waiting
     // pose on a body no heartbeat steps, and must not begin a second series; the
     // recording does not reach this branch, because no run sets a prim inside the
