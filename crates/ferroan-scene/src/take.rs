@@ -133,7 +133,8 @@ pub struct TakeRoot {
     pub description: String,
     pub sale_type: u8,
     pub sale_price: i32,
-    /// `RootPart.CreatorID`, the item's `CreatorId`.
+    /// `RootPart.CreatorID`, the item's `CreatorId`: the bare uuid the part's
+    /// creator identification carries.
     pub creator_id: String,
     /// `RootPart.CreatorData`. A stored part carries `None`; C# sends the
     /// empty string, so the item gets the empty string.
@@ -410,14 +411,21 @@ pub fn bundle_by_owner<T>(items: impl IntoIterator<Item = (Uuid, T)>) -> Vec<Vec
 pub fn take_root(bundle: &[&[ObjectPart]]) -> Option<TakeRoot> {
     let first = bundle.first()?;
     let root = first.first()?;
-    let mut creator_id = root.creator_id.clone();
+    // The part keeps its creator in the database spelling: the uuid with the
+    // creator data combined (`ObjectPart.creator_id`, combined by
+    // `xml_read.rs` 726 on a parse and `objects.rs` 928 on a store load).
+    // C#'s item fields are the bare `CreatorID` uuid and the `CreatorData`
+    // text (578–580), so the identification splits here.
+    let (creator, _) = crate::xml::part_creator(&root.creator_id);
+    let mut creator_id = creator.to_string();
     let mut creator_data = root.xml_creator_data.clone().unwrap_or_default();
     if bundle.len() > 1 {
         // Different creators in one coalesced item: name none of them.
         for parts in bundle {
             let part = parts.first()?;
+            let (id, _) = crate::xml::part_creator(&part.creator_id);
             let data = part.xml_creator_data.clone().unwrap_or_default();
-            if part.creator_id != creator_id || data != creator_data {
+            if id.to_string() != creator_id || data != creator_data {
                 creator_id = Uuid::nil().to_string();
                 creator_data = String::new();
                 break;
@@ -691,5 +699,20 @@ mod tests {
         let data = take_root(&[&[first], &[third]]).unwrap();
         assert_eq!(data.creator_id, Uuid::nil().to_string());
         assert!(data.creator_data.is_empty());
+        // The database spelling combines the uuid with the creator data
+        // (`objects.rs` 928, `xml_read.rs` 726); the item's creator is the
+        // bare uuid and, with no CreatorData text of its own, the empty string.
+        let mut combined = part(0, 0);
+        combined.creator_id = "00000000-0000-4000-8000-000000000001;https://host/agent/;Name".into();
+        let split = take_root(&[&[combined.clone()]]).unwrap();
+        assert_eq!(split.creator_id, "00000000-0000-4000-8000-000000000001");
+        assert!(split.creator_data.is_empty());
+        // Two identifications with different uuids still zero out; the data
+        // segment alone does not enter the comparison, because the item's
+        // CreatorData is the CreatorData text C# compares (578–580).
+        let mut twin = combined.clone();
+        twin.creator_id = "00000000-0000-4000-8000-000000000002;https://host/agent/;Name".into();
+        let mixed = take_root(&[&[combined], &[twin]]).unwrap();
+        assert_eq!(mixed.creator_id, Uuid::nil().to_string());
     }
 }
