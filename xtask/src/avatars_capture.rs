@@ -1156,10 +1156,10 @@ mod tests {
 
     #[test]
     fn a_capture_over_the_cap_is_refused() {
-        let path = std::env::temp_dir().join(format!("ferroan-capture-cap-{}", std::process::id()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-capture-cap");
+        let path = dir.path().join("capture.cap");
         std::fs::write(&path, b"12345").unwrap();
         let error = read_limited(&path, 4).unwrap_err();
-        let _ = std::fs::remove_file(&path);
         assert!(error.contains(ferroan_diag::CAPTURE_FILE_BYTES));
     }
 }

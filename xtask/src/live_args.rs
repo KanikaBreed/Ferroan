@@ -1124,11 +1124,11 @@ mod tests {
             })
         ));
         assert!(matches!(
-            parse(&["login-fixtures", "/tmp/capture"]),
+            parse(&["login-fixtures", "capture"]),
             Ok(Command::Fixture {
                 kind: Fixture::Login,
                 path
-            }) if path == "/tmp/capture"
+            }) if path == "capture"
         ));
     }
 

@@ -91,6 +91,10 @@ impl XAssetStore {
         self.pool.occupancy()
     }
 
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub async fn get(&self, id: Uuid) -> Result<Option<Asset>, StoreError> {
         match self.backend() {
             Backend::Mysql => super::xmysql::get(self.mysql()?, id).await,
