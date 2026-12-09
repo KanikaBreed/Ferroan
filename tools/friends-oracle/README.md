@@ -30,13 +30,19 @@ are not printed, and an error message redacts anything after `password`.
 - `kind: "post"`, one request: `route`, `body`, `shard`, the `status`, `contentType` and the
   lowercase-hex `reply`, and for a step that recorded the table afterwards, `table`.
 
-A step that omits `mutestamp` also records `unix`: the stamp the pinned handler chose for
-itself, read back from the row it stored. A replay fixes its own clock to that number. A step
-whose clock crossed a second boundary during the run makes the oracle fail and say so, rather
-than record a fixture nobody can reproduce.
+A step that omits `mutestamp` also records `unix`. The oracle samples `Util.UnixTimeSinceEpoch()`
+before the request and reads the row's stamp back, and a step whose clock crossed a second
+boundary during the run makes it fail and say so rather than record an observation nobody can
+repeat. The number it writes is the fixed `1700000008` (`DefaultStamp`), because the measured one
+differs between two runs a second apart and `service-verify` compares whole files; every snapshot
+from that step on carries the same number, and a replay fixes its own clock to it.
 
 `rows` is the whole table after the last step. Every column is cast to text and aliased in the
-statement, so both sides read strings and a `char(16)` that PostgreSQL pads shows its padding.
+statement, so both sides read strings. A PostgreSQL `char(16)` is padded in storage — a stored
+`Flags` measures 16 bytes with `octet_length` — but the `::text` cast trims the blanks, so a
+snapshot compares the value and not the column width. The pinned handlers read through ADO and
+see the padding; that is why `FriendsService` converts every flag with `Convert.ToInt32`, which
+trims (`FriendsService.cs` 54-55 and 76-77).
 
 ## Cases the three backends answer differently
 

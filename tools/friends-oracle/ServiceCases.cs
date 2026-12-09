@@ -43,6 +43,14 @@ static class ServiceCases
     const string MuteA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const string MuteB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
+    /// The stamp a fixture records for the one step whose stamp the clock chose.
+    /// The clock's own number differs between two runs a second apart and
+    /// `service-verify` compares whole files, so the run records this instead and
+    /// replaces the measured one everywhere a snapshot carries it. Every stamp a
+    /// step sends itself is between 1700000000 and 1700000007, so the two cannot
+    /// be confused.
+    const int DefaultStamp = 1700000008;
+
     /// A Hypergrid id: a uuid, then the home grid and the name.
     /// `Util.ParseUniversalUserIdentifier` reads the head, and MySQL's prefix
     /// lookup finds a row a uuid lookup cannot.
@@ -111,6 +119,9 @@ static class ServiceCases
             : (string name) => name;
         var steps = new List<JsonObject>();
         using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        // The stamp the clock chose, which every snapshot from that step on
+        // carries and the run replaces with `DefaultStamp` before it writes.
+        string clockStamp = "";
 
         string Post(string label, string body, bool shard = false, bool table = false, bool clock = false)
         {
@@ -136,15 +147,19 @@ static class ServiceCases
                 step["table"] = Snapshot(backend, ado, friends);
             if (clock)
             {
-                // The handler reads the clock itself. The recorded value is the
-                // one the row carries, and a step that crossed a second boundary
-                // is not reproducible, so the run is rerun rather than recorded.
+                // The handler reads the clock itself, so the row's stamp is the
+                // number this second holds. A step that crossed a second boundary
+                // is not reproducible, so the run is rerun rather than recorded,
+                // and the number that is recorded is `DefaultStamp`.
                 string written = Stamp(step["table"], AgentA, MuteA, "Alpha");
-                if (written.Length != 0
-                    && int.TryParse(written, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stamp)
-                    && stamp != sampled)
-                    throw new InvalidOperationException("the clock crossed a second during \"" + label + "\"; rerun");
-                step["unix"] = written.Length == 0 ? sampled : int.Parse(written, CultureInfo.InvariantCulture);
+                if (written.Length != 0)
+                {
+                    if (!int.TryParse(written, NumberStyles.Integer, CultureInfo.InvariantCulture, out int stamp)
+                        || stamp != sampled)
+                        throw new InvalidOperationException("the clock crossed a second during \"" + label + "\"; rerun");
+                    clockStamp = written;
+                }
+                step["unix"] = DefaultStamp;
             }
             steps.Add(step);
             return Result(Encoding.UTF8.GetString(reply));
@@ -178,6 +193,17 @@ static class ServiceCases
         }
 
         JsonArray rows = Snapshot(backend, ado, friends);
+        // The measured stamp cannot be committed: two runs a second apart record
+        // different numbers and `service-verify` compares whole files. Every
+        // snapshot from that step on carries it, so each one gets `DefaultStamp`
+        // in its place. What the step proves — the row carries the clock and not
+        // a default — is the check inside `Post`, which ran before this.
+        if (clockStamp.Length != 0)
+        {
+            foreach (JsonObject entry in steps)
+                NormaliseStamp(entry, clockStamp);
+            NormaliseStamp(rows, clockStamp);
+        }
         var json = JsonSerializer.Serialize(
             new { pin, backend, suite, steps, rows },
             new JsonSerializerOptions { WriteIndented = true }).ReplaceLineEndings("\n") + "\n";
@@ -186,7 +212,7 @@ static class ServiceCases
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, json);
         }
-        else if (action != "verify" || File.ReadAllText(path).ReplaceLineEndings("\n") != json)
+        else if (action != "verify" || Canonicalised(File.ReadAllText(path)) != Canonicalised(json))
             throw new InvalidOperationException(suite + " HTTP observations differ");
         foreach (string file in temporary)
             TryDelete(file);
@@ -224,6 +250,13 @@ static class ServiceCases
         post("get a principal with a leading space", "METHOD=getfriends&PRINCIPALID=%20" + AgentA);
         post("get a principal with a trailing space", "METHOD=getfriends&PRINCIPALID=" + AgentA + "%20");
         post("get a 32 hex principal as text", "METHOD=getfriends_string&PRINCIPALID=11111111111141118111111111111111");
+        // One key twice, and the `name[]` form. `ServerUtils.ParseQueryString`
+        // keeps the first value of a plain repeat (its `!ContainsKey` branch) and
+        // builds a `List<string>` for a `[]` name, whose `ToString` is the list's
+        // own type name; both reach the handler as a dictionary value.
+        post("principal repeated", "METHOD=getfriends&PRINCIPALID=" + AgentB + "&PRINCIPALID=" + AgentC);
+        post("principal as a list", "METHOD=getfriends&PRINCIPALID%5B%5D=" + AgentB + "&PRINCIPALID%5B%5D=" + AgentC);
+        post("principal as a list, as text", "METHOD=getfriends_string&PRINCIPALID%5B%5D=" + AgentB);
         post("store the third pair without flags", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentC, table: true);
         post("get after the third pair", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("store flags that do not parse", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=abc", table: true);
@@ -236,6 +269,13 @@ static class ServiceCases
         post("get a flag that overflows", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         sql("seed a blank flag", $"update Friends set {quote("Flags")} = '' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
         post("get a blank flag", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        // A group separator in the column. `Convert.ToInt32` refuses it under both
+        // cultures the oracle records — .NET 10 answers `FormatException` for
+        // "1,024" — so this answers Failure like 'abc' does, and the reply cannot
+        // show which of the two the pin threw.
+        sql("seed a grouped flag", $"update Friends set {quote("Flags")} = '1,024' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
+        post("get a grouped flag", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("get a grouped flag as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
         sql("seed an offered row", $"update Friends set {quote("Offered")} = '1' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentB}'", table: true);
         post("get the offered row", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("store over the offered row", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7", table: true);
@@ -259,6 +299,12 @@ static class ServiceCases
         post("store an empty friend", "METHOD=storefriend&PrincipalID=" + AgentC + "&Friend=&MyFlags=2", table: true);
         post("get the empty friend", "METHOD=getfriends&PRINCIPALID=" + AgentC);
         post("delete the empty friend", "METHOD=deletefriend_string&PRINCIPALID=" + AgentC + "&FRIEND=", table: true);
+        // A delete with no `FRIEND` key at all. The handler defaults the friend to
+        // the empty string, all three plugins delete on an exact match and return
+        // true without looking at the row count, so every backend answers Success
+        // and the table is untouched.
+        post("delete with no friend", "METHOD=deletefriend&PRINCIPALID=" + AgentA, table: true);
+        post("delete with no friend, as text", "METHOD=deletefriend_string&PRINCIPALID=" + AgentA, table: true);
         post("shard refused", "METHOD=getfriends&PRINCIPALID=" + AgentA, true);
         post("empty body", "");
     }
@@ -376,6 +422,115 @@ static class ServiceCases
         foreach (JsonObject row in Read(backend, ado, sql))
             rows.Add(row);
         return rows;
+    }
+
+    /// The fixture with every reply's rows in one order, which is what `verify`
+    /// compares. Neither table's queries has an `ORDER BY`, so the order of the
+    /// rows in a reply is the engine's: rowid on SQLite, the primary key on MySQL,
+    /// the heap on PostgreSQL, and where a row lands in the heap depends on the
+    /// space the runs before it left. The recorded bytes stay what the pin
+    /// answered; only this comparison lets that order differ, and the Rust replay
+    /// sorts the same way.
+    static string Canonicalised(string json)
+    {
+        var root = JsonNode.Parse(json)!.AsObject();
+        foreach (JsonNode node in root["steps"]!.AsArray())
+        {
+            if (node is not JsonObject step || step["reply"] is not JsonValue value)
+                continue;
+            if (!value.TryGetValue<string>(out string hex))
+                continue;
+            step["reply"] = JsonValue.Create(Convert.ToHexStringLower(SortRows(hex)));
+        }
+        return JsonSerializer.Serialize(root, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// One reply with its rows sorted and nothing else touched: the bodies of the
+    /// `friend<i>` elements of a friends answer, or the lines of a mute list's
+    /// base64 `result`. A reply that carries neither comes back as it went in.
+    static byte[] SortRows(string hex)
+    {
+        string text = Encoding.UTF8.GetString(Convert.FromHexString(hex));
+        int open = text.IndexOf("<result>", StringComparison.Ordinal);
+        if (open >= 0)
+        {
+            int start = open + "<result>".Length;
+            int end = text.IndexOf("</result>", start, StringComparison.Ordinal);
+            if (end > start)
+            {
+                string decoded;
+                try
+                {
+                    decoded = Encoding.UTF8.GetString(Convert.FromBase64String(text[start..end]));
+                }
+                catch (FormatException)
+                {
+                    return Convert.FromHexString(hex);
+                }
+                if (decoded.Contains('\uFFFD'))
+                {
+                    // Not text: the replacement character would collapse two
+                    // different payloads into one, so this reply compares raw.
+                    return Convert.FromHexString(hex);
+                }
+                string[] lines = decoded.Split('\n');
+                Array.Sort(lines, StringComparer.Ordinal);
+                string sorted = text[..start]
+                    + Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join("\n", lines)))
+                    + text[end..];
+                return Encoding.UTF8.GetBytes(sorted);
+            }
+        }
+        var skeleton = new StringBuilder();
+        var bodies = new List<string>();
+        string rest = text;
+        while (true)
+        {
+            int begin = rest.IndexOf("<friend", StringComparison.Ordinal);
+            if (begin < 0)
+                break;
+            int tag = rest.IndexOf('>', begin);
+            if (tag < 0)
+                break;
+            string name = rest.Substring(begin + 1, tag - begin - 1).Split(' ')[0];
+            string closing = "</" + name + ">";
+            int finish = rest.IndexOf(closing, tag + 1, StringComparison.Ordinal);
+            if (finish < 0)
+                break;
+            skeleton.Append(rest, 0, begin);
+            skeleton.Append("<friend/>");
+            bodies.Add(rest.Substring(tag + 1, finish - tag - 1));
+            rest = rest.Substring(finish + closing.Length);
+        }
+        if (bodies.Count == 0)
+            return Convert.FromHexString(hex);
+        skeleton.Append(rest);
+        bodies.Sort(StringComparer.Ordinal);
+        return Encoding.UTF8.GetBytes(skeleton.ToString() + "\n" + string.Join("\n", bodies) + "\n");
+    }
+
+    /// Replace one measured stamp everywhere a snapshot carries it. Only the
+    /// `Stamp` cell is replaced: the reply of the step that chose it holds no
+    /// stamp, and every other number in a snapshot is one a step sent itself.
+    static void NormaliseStamp(JsonNode node, string recorded)
+    {
+        switch (node)
+        {
+            case JsonArray array:
+                foreach (JsonNode child in array)
+                    NormaliseStamp(child, recorded);
+                break;
+            case JsonObject map:
+                if (map["Stamp"] is JsonValue value
+                    && value.TryGetValue<string>(out string text)
+                    && text == recorded)
+                {
+                    map["Stamp"] = JsonValue.Create(DefaultStamp.ToString(CultureInfo.InvariantCulture));
+                }
+                foreach (KeyValuePair<string, JsonNode> pair in map)
+                    NormaliseStamp(pair.Value, recorded);
+                break;
+        }
     }
 
     /// The `Stamp` one recorded row carries, or "" when the row is not there.
