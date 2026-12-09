@@ -9,7 +9,7 @@
 //   dotnet/runtime v10.0.14
 // The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `DateTime.TryParse(string, out DateTime)` under the en-US culture
 //! (`new CultureInfo("en-us", false)`, OpenMetaverse `Utils.EnUsCulture`)

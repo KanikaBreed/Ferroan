@@ -34,7 +34,7 @@
 //   ExtrudeLinear 2196, ExtrudeCircular 2207, Scale 2398)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The mesher remains available under BSD-3-Clause and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 

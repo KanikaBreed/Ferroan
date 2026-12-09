@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Fuzz finding F131: the "texture entry default" panic in
 //! `crates/ferroan-types/src/texture.rs`.

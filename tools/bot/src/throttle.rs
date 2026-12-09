@@ -56,11 +56,12 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The rates are the bot's AgentThrottle as fixtures/throttle/rates.json
 // (case `bot_6000`, produced by tools/throttle-oracle from that C#) records
-// it.
+// it. The rate values themselves come from Aurora Viewer's throttle; the
+// maintainer's ruling in D162 covers that reference.
 // This file is a clean rewrite for the MIT relicense (Q408) and contains no
 // Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The seven AgentThrottle channel rates.
 
