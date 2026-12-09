@@ -2005,6 +2005,13 @@ impl StoredScene {
         })
     }
 
+    /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
+    /// take refusal tests read it to prove a refused call copies no group.
+    #[cfg(test)]
+    pub(crate) fn take_prepared(&self) -> usize {
+        self.take_prepared.load(Ordering::Acquire)
+    }
+
     /// Applies the live write [`Self::take_copy_prepare`] deferred: the
     /// narrowed root part and its full update revised at the CRC the adjust
     /// already advanced. The frame calls this for each job the take queue

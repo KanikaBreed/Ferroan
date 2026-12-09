@@ -370,7 +370,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // log line rather than pile up; only a full queue reports
         // `region.take-jobs`.
         match frame.take_inbox() {
-            Some(rx) => {
+            Some(inbox) => {
                 let http = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(30))
@@ -384,7 +384,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                     (Some(inventory), Some(assets)) => {
                         let backup_tx = object_backup.as_ref().map(|backup| backup.tx.clone());
                         take_drive = Some(ferroan_region::take_drive::spawn(
-                            rx,
+                            inbox,
                             inventory,
                             assets,
                             backup_tx,

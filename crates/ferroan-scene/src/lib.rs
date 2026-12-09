@@ -195,7 +195,7 @@ pub use store::{
 };
 pub use take::{
     ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
-    TakeJob, plan_bundles,
+    TakeInbox, TakeJob, plan_bundles,
 };
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;

@@ -51,7 +51,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_scene::{
-    ASSET_TYPE_OBJECT, BackupBatch, FolderSpec, QueuedBackup, TakeBundle, TakeJob,
+    ASSET_TYPE_OBJECT, BackupBatch, FolderSpec, QueuedBackup, TakeBundle, TakeInbox, TakeJob,
     to_coalesced_xml, to_original_xml,
 };
 use ferroan_services::Asset;
@@ -66,30 +66,32 @@ const INV_TYPE_OBJECT: i32 = 6;
 /// bound; a sender that never frees is a stopped backup writer.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Spawn the one copy worker. The receiver comes from `TerrainFrame::take_inbox`;
-/// `backup_tx` is the frame's backup sender, `None` when the region's store is
-/// not SQLite and takes no writes. `propagate` is the region's
-/// `PropagatePermissions()` answer.
+/// Spawn the one copy worker. The inbox comes from `TerrainFrame::take_inbox`
+/// and carries the frame's `region.take-jobs` slot counter: taking a job back
+/// frees its slot, so the frame's reservations keep counting the jobs accepted
+/// and untaken. `backup_tx` is the frame's backup sender, `None` when the
+/// region's store is not SQLite and takes no writes. `propagate` is the
+/// region's `PropagatePermissions()` answer.
 pub fn spawn(
-    rx: tokio::sync::mpsc::Receiver<TakeJob>,
+    inbox: TakeInbox,
     inventory: InventoryClient,
     assets: AssetClient,
     backup_tx: Option<tokio::sync::mpsc::Sender<QueuedBackup>>,
     propagate: bool,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(rx, inventory, assets, backup_tx, propagate).await;
+        run(inbox, inventory, assets, backup_tx, propagate).await;
     })
 }
 
 async fn run(
-    mut rx: tokio::sync::mpsc::Receiver<TakeJob>,
+    mut inbox: TakeInbox,
     inventory: InventoryClient,
     assets: AssetClient,
     backup_tx: Option<tokio::sync::mpsc::Sender<QueuedBackup>>,
     propagate: bool,
 ) {
-    while let Some(job) = rx.recv().await {
+    while let Some(job) = inbox.recv().await {
         copy_job(job, &inventory, &assets, backup_tx.as_ref(), propagate).await;
     }
 }
@@ -726,16 +728,21 @@ mod tests {
     /// copied, in order, and a take queues its store rows only once the copy
     /// ran (`InventoryDeQueueAndDelete` 123–146 — `DeleteSceneObject` follows
     /// `CopyToInventory`, 131–135). A take-copy leaves the prims, so it queues
-    /// nothing.
+    /// nothing. Each receipt frees one `region.take-jobs` slot the frame
+    /// reserved before the copy, so the counter ends where it began.
     #[tokio::test]
     async fn the_worker_copies_every_job_and_queues_the_store_rows_once() {
         let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
         let (inventory, assets) = mock_clients(&base);
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (backup_tx, mut backup_rx) = tokio::sync::mpsc::channel(4);
-        let worker = tokio::spawn(run(rx, inventory, assets, Some(backup_tx), true));
+        // The frame reserves one slot per admitted call before it copies.
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let inbox = TakeInbox::new(rx, Arc::clone(&waiting));
+        let worker = tokio::spawn(run(inbox, inventory, assets, Some(backup_tx), true));
         for index in 0..2u128 {
             let root = root_group(500 + index, 1);
+            waiting.fetch_add(1, Ordering::AcqRel);
             tx.send(TakeJob {
                 agent: Uuid::from_u128(1),
                 // The first job takes, the second copies.
@@ -749,6 +756,11 @@ mod tests {
         // The channel closes, the worker drains it and returns.
         drop(tx);
         worker.await.unwrap();
+        assert_eq!(
+            waiting.load(Ordering::Acquire),
+            0,
+            "each receipt freed its reserved slot"
+        );
 
         assert_eq!(services.bodies("ADDITEM").len(), 2);
         assert_eq!(

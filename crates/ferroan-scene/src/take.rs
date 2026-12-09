@@ -59,11 +59,15 @@
 //! Ferroan part carries no force or keyframe state to suspend, so neither runs.
 //! Attachments never reach this code: `DeRezObjects` skips them (2915–2921).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ferroan_types::{
     PERM_COPY, PERM_EXPORT, PERM_FOLDED_COPY, PERM_FOLDED_EXPORT, PERM_FOLDED_MASK,
     PERM_FOLDED_TRANSFER, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER, apply_no_mod_folded_permissions,
     fix_and_fold_permissions,
 };
+use tokio::sync::mpsc::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
 use crate::{InventoryItem, ObjectGroup, ObjectPart};
@@ -194,6 +198,46 @@ impl TakeJob {
             groups,
         } = self;
         plan_bundles(agent, take_copy, destination, groups, propagate)
+    }
+}
+
+/// The take channel's receiver paired with the `region.take-jobs` slot
+/// counter. The frame reserves one slot per admitted `DeRezObjects` call
+/// before it copies any group; taking the job back — by the region's copy
+/// worker or by a test draining the inbox — frees that slot, so the counter
+/// holds the jobs accepted and not yet taken, the depth the bound reports.
+pub struct TakeInbox {
+    rx: Receiver<TakeJob>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl TakeInbox {
+    /// Pair a receiver with the counter the frame reserves against.
+    pub fn new(rx: Receiver<TakeJob>, waiting: Arc<AtomicUsize>) -> Self {
+        Self { rx, waiting }
+    }
+
+    /// Take the next job, freeing its slot when one arrives. `None` once the
+    /// channel is closed and drained.
+    pub async fn recv(&mut self) -> Option<TakeJob> {
+        let job = self.rx.recv().await?;
+        self.free_slot();
+        Some(job)
+    }
+
+    /// The non-blocking [`Self::recv`].
+    pub fn try_recv(&mut self) -> Result<TakeJob, TryRecvError> {
+        match self.rx.try_recv() {
+            Ok(job) => {
+                self.free_slot();
+                Ok(job)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn free_slot(&self) {
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

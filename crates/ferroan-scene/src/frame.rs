@@ -1153,6 +1153,11 @@ struct Scene {
     /// Keeps the take channel open when no region task has taken the receiver.
     /// The value is held for its drop, so nothing reads it.
     _take_hold: Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>,
+    /// Take jobs accepted and not yet taken by the copy worker — the
+    /// `region.take-jobs` count. A [`TakeSlot`] is reserved before the frame
+    /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
+    /// takes the job.
+    take_waiting: Arc<AtomicUsize>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
 }
@@ -1165,7 +1170,8 @@ pub const REZ_REQUESTS: usize = 64;
 /// Take jobs the frame has accepted and the region's copy worker has not
 /// taken yet (`region.take-jobs`). One job is one admitted `DeRezObjects`
 /// call; C#'s deleter queue is unbounded, so this is a Ferroan bound. A full
-/// queue refuses the job before any kill, and the prims stay.
+/// queue refuses the call before any group is copied and before any kill, and
+/// the prims stay.
 pub const TAKE_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
@@ -1194,6 +1200,47 @@ impl RezTicket {
 impl Drop for RezTicket {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// One `region.take-jobs` slot. The frame reserves it before it snapshots any
+/// admitted group, so a call the queue refuses allocates nothing. Dropping it
+/// — the call sent nothing, or the queue dropped the job — frees the slot;
+/// [`TakeSlot::keep`] hands it to the queued job, whose
+/// [`crate::take::TakeInbox`] frees it when the copy worker takes the job.
+struct TakeSlot(Option<Arc<AtomicUsize>>);
+
+impl TakeSlot {
+    /// Take a slot, or refuse and report when [`TAKE_JOBS`] jobs are already
+    /// accepted and untaken.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < TAKE_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_TAKE_JOBS,
+            Kind::Hard,
+            TAKE_JOBS as u64,
+            held as u64 + 1,
+            "take",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the copy worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TakeSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -1245,6 +1292,10 @@ pub struct TerrainFrame {
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    /// Take jobs the frame has accepted and the copy worker has not taken
+    /// yet — the `region.take-jobs` count, shared with the frame's
+    /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
+    take_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
 }
@@ -1391,6 +1442,7 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
+        let take_waiting = Arc::new(AtomicUsize::new(0));
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -1432,6 +1484,7 @@ impl TerrainFrame {
             backup_stopped: false,
             take_tx: take_tx.clone(),
             _take_hold: None,
+            take_waiting: Arc::clone(&take_waiting),
             script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -1467,6 +1520,7 @@ impl TerrainFrame {
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
+            take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -1487,11 +1541,14 @@ impl TerrainFrame {
     }
 
     /// The region's copy worker takes this once and copies each admitted job.
-    pub fn take_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>> {
+    /// Every job the inbox takes back its `region.take-jobs` slot, so the
+    /// frame's reservation keeps counting the jobs accepted and untaken.
+    pub fn take_inbox(&self) -> Option<crate::take::TakeInbox> {
         self.take_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
+            .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
     }
 
     /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
@@ -5770,10 +5827,12 @@ impl Scene {
     /// next-owner mask the way `CopyBundleToInventory` does (538–545) and
     /// snapshots the group; the snapshots ride one [`crate::take::TakeJob`] to
     /// the region's copy worker. C# enqueues before `DeleteGroupFromScene`, so
-    /// the refusal here precedes any kill: an overloaded region leaves the
-    /// prims in the world with the adjust's full update still queued, and the
-    /// narrowing lands on the live part only once the queue admits the job, so
-    /// a refused job copies nothing and strips nothing. A Take then removes
+    /// the refusal here precedes any copy and any kill: a [`TakeSlot`] is
+    /// reserved before the first group is snapshotted, so a refused caller
+    /// allocates nothing, and an overloaded region leaves the prims in the
+    /// world with the adjust's full update still queued. The narrowing lands
+    /// on the live part only once the queue admits the job, so a refused job
+    /// strips nothing. A Take then removes
     /// each root and kills it everywhere (the immediate kill drops the adjust's queued
     /// full update, as `SendKillObject` drops the queued updates); a TakeCopy
     /// leaves the prim and its revised full update for the viewer. The
@@ -5812,6 +5871,13 @@ impl Scene {
         if admitted.is_empty() {
             return;
         }
+        // The slot is reserved before any group is copied: a full queue
+        // refuses here, so a refused caller allocates nothing. The adjust's
+        // full updates above are already queued, as C#'s per-candidate work
+        // runs before its enqueue.
+        let Some(slot) = TakeSlot::take(&self.take_waiting) else {
+            return;
+        };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
         // no copy, and for a Take no kill either. The narrowing lands on the
@@ -5824,6 +5890,7 @@ impl Scene {
             }
         }
         if kept.is_empty() {
+            // Nothing was sent: dropping the slot frees it.
             return;
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
@@ -5838,11 +5905,19 @@ impl Scene {
         };
         match self.take_tx.try_send(job) {
             Ok(()) => {
+                // The job is queued; its inbox frees the slot when the copy
+                // worker takes it, so the frame keeps nothing.
+                slot.keep();
                 for (_, prepare) in &kept {
                     self.objects.take_copy_commit(prepare);
                 }
             }
             Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                // The reservation makes this arm a fallback: the frame is the
+                // channel's one sender and the counter never trails the queue,
+                // so a send only ever follows a reservation the queue had room
+                // for. Should that change, this stays the refusal that
+                // reports; the slot drops and frees on the return.
                 refuse(
                     REGION_TAKE_JOBS,
                     Kind::Hard,
@@ -5858,7 +5933,8 @@ impl Scene {
                 // asset URI, or an inbox already taken. That is not the queue
                 // bound and no queue depth was measured, so the job is dropped
                 // with its own line instead of borrowing `region.take-jobs`
-                // and an invented observed value.
+                // and an invented observed value. The slot drops and frees on
+                // the return.
                 tracing::error!(
                     "ferroan-scene: the take queue is closed; the admitted take job was dropped without a copy worker"
                 );
@@ -6204,6 +6280,7 @@ mod tests {
             backup_stopped: false,
             take_tx,
             _take_hold: Some(take_rx),
+            take_waiting: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -8207,6 +8284,7 @@ mod tests {
             backup_stopped: false,
             take_tx,
             _take_hold: Some(take_rx),
+            take_waiting: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -11080,7 +11158,7 @@ mod tests {
         Uuid,
         Uuid,
         Uuid,
-        tokio::sync::mpsc::Receiver<crate::take::TakeJob>,
+        crate::take::TakeInbox,
     ) {
         use crate::xml::blank_part;
         use crate::{ObjectGroup, ObjectPart};
@@ -11509,13 +11587,17 @@ mod tests {
     }
 
     /// The take queue is a Ferroan bound (`region.take-jobs`): the sixteenth
-    /// job rides out, the seventeenth refuses before any kill, and the prim
-    /// stays with its next-owner mask and its pending update alone — the
-    /// narrowing lands on the live part only once the queue admits the job,
-    /// as C# narrows inside the copy that always runs. C#'s deleter queue is
-    /// unbounded. Both refused calls are made: a TakeCopy, which has no kill
-    /// to precede, and a Take, whose kill block runs after the queue — the
-    /// path the guarantee names is the one that carries a kill.
+    /// job rides out, the seventeenth refuses before any group is copied and
+    /// before any kill — the slot is reserved before the snapshot loop, so
+    /// the refused call snapshots nothing — and the prim stays with its
+    /// next-owner mask and its pending update alone. The narrowing lands on
+    /// the live part only once the queue admits the job, as C# narrows inside
+    /// the copy that always runs. C#'s deleter queue is unbounded. Both
+    /// refused calls are made: a TakeCopy, which has no kill to precede, and
+    /// a Take, whose kill block runs after the queue — the path the guarantee
+    /// names is the one that carries a kill. The tail follows the slot's
+    /// whole life: the inbox frees a reserved slot as it takes the job, and
+    /// the freed slot admits the next call.
     #[test]
     fn a_full_take_queue_refuses_before_any_kill() {
         let _limits = crate::parcels::limits_lock();
@@ -11528,21 +11610,34 @@ mod tests {
         let mask_before = frame.objects.view(root).unwrap().part.next_owner_mask;
         let crc_before = take_wire_crc(&frame, root);
         let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
-        // Sixteen jobs on the copy box fill the queue; the seventeenth refuses
-        // before it is taken out, so the buffer is still full when it sends.
+        // Sixteen jobs on the copy box fill the queue; the seventeenth
+        // refuses at the reservation, before the snapshot loop runs.
         for _ in 0..TAKE_JOBS {
             frame
                 .derez_take(owner, true, Uuid::nil(), vec![filler])
                 .unwrap();
             let _ = frames(&frame);
         }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the sixteen reservations hold the queue count"
+        );
         // The refused call targets the own box, whose folded next-owner bits
         // the narrowing would observably strip.
+        let prepared = frame.objects.take_prepared();
         frame
             .derez_take(owner, true, Uuid::nil(), vec![root])
             .unwrap();
         let _ = frames(&frame);
         assert!(crate::parcels::limit_hits("region.take-jobs", "refuse") > before);
+        // The refusal copied nothing: the refused call never reached the
+        // snapshot loop, so the prepared count is the fillers' alone.
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused call snapshotted no group"
+        );
         // The refusal stripped nothing: the mask is the fixture's, and the
         // pending update is the adjust's, at the CRC the adjust advanced.
         assert_eq!(
@@ -11553,9 +11648,10 @@ mod tests {
         assert!(frame.objects.describe(root).is_some());
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
         // The guarantee on the path a kill follows. The queue is still full —
-        // nothing has been taken out of it — so a Take refuses before the
-        // kill block after `try_send` runs: the root stays in the world, no
-        // viewer is told to kill it, and the bound reports again.
+        // nothing has been taken out of it — so a Take refuses at the
+        // reservation before the kill block after `try_send` runs: the root
+        // stays in the world, no viewer is told to kill it, and the bound
+        // reports again.
         let hits = crate::parcels::limit_hits("region.take-jobs", "refuse");
         frame
             .derez_take(owner, false, Uuid::nil(), vec![root])
@@ -11570,15 +11666,32 @@ mod tests {
             frame.objects.view(root).unwrap().part.next_owner_mask,
             mask_before
         );
+        assert_eq!(frame.objects.take_prepared(), prepared);
         for feed in &feeds {
             assert_eq!(take_kills(feed, root), (0, 0));
         }
-        // Neither refused call rode out; the sixteen fillers did.
+        // Neither refused call rode out; the sixteen fillers did. Each
+        // receipt frees its reserved slot, so the count falls to zero.
         for _ in 0..TAKE_JOBS {
             let job = inbox.try_recv().expect("a job rides out");
             assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
         }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            0,
+            "draining the inbox freed every reserved slot"
+        );
         assert!(inbox.try_recv().is_err());
+        // The freed slots admit the next call: the reservation follows the
+        // queue down and back up, and the job rides out.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![filler])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 1);
+        let job = inbox.try_recv().expect("the freed slot admits the job");
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
     }
 
     /// A closed take queue is not the bound: no copy worker holds the
