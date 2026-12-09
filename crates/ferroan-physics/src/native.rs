@@ -918,6 +918,32 @@ pub struct SceneBodyState {
     pub rotation: [f32; 4],
 }
 
+/// What a placed prim's cook produced, the test read-out
+/// [`RegionScene::prim_cook`] returns: the Rust-side mirror of the
+/// recorder's reads off the live part — `GetShapeVolume` and `GetBodyMass`
+/// (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) and `JoltPrim.ShapeKind`
+/// and `HullCount` (`JoltPrim.cs` 178, 264–267). The kind is the joltc
+/// shape subtype: `hull(mesher)` is the one convex hull,
+/// `JPH_ShapeSubType_ConvexHull`, and the cells compound is a compound
+/// subtype whose count `hulls` carries.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PrimCook {
+    /// The cooked shape's volume, `JPH_Shape_GetVolume`.
+    pub volume: f32,
+    /// The mass the dynamic body was created with; the zero a static or
+    /// kinematic part was created with.
+    pub mass: f32,
+    /// The joltc subtype of the part's own cooked shape
+    /// (`JPH_Shape_GetSubType`), what Ferroan actually built.
+    pub sub_type: oxijolt_sys::JPH_ShapeSubType,
+    /// How many convex hulls the shape is made of, `HullCount`'s law
+    /// (`JoltPrim.cs` 264–267): the compound's sub-shape count for a
+    /// compound, else one — `_hullCount`'s initial value, which every
+    /// non-cells, non-hull-list cook leaves.
+    pub hulls: u32,
+}
+
 /// One part of the region scene as its `JoltPrim` reads it (`JoltPrim.cs`
 /// 1046–1075, 1228–1237, 1453–1502 and 1569–1605): the pose, velocity and
 /// spin the engine's cache holds, the part's own mass and the mass its body's
@@ -3198,6 +3224,95 @@ impl RegionScene {
             out.push((sample, active));
         }
         Ok(out)
+    }
+
+    /// Test read-out: every placed prim's body state in local-id order, the
+    /// `read_more` sample for a restored part (`TryGetBodyState`'s reads,
+    /// `JoltPhysicsBackend.cs` 2500–2523).
+    #[cfg(test)]
+    pub(crate) fn read_prims(&self) -> Result<Vec<(u32, SceneBodyState, bool)>, NativeError> {
+        let _guard = system_lock();
+        let mut out = Vec::with_capacity(self.prims.len());
+        for (local, held) in &self.prims {
+            // SAFETY:
+            // Ownership: `held.id` is a body `CreateAndAddBody` returned for a
+            // shape this entry still owns; `remove_prim` and `Drop` are the
+            // only destroys, and neither runs while this holds the lock.
+            // Lifetime: the out-params are locals Jolt fills before returning.
+            // Threading: the physics thread holds `system_lock`, so no
+            // `Update2` runs during the reads.
+            // Bounds: `IsActive` and the getters read that one body of that
+            // one system.
+            let (state, active) = unsafe {
+                let mut position = zero_vec();
+                let mut rotation = identity_quat();
+                let mut velocity = zero_vec();
+                let mut angular = zero_vec();
+                JPH_BodyInterface_GetPosition(self.bodies, held.id, &mut position);
+                JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
+                JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
+                let active = JPH_BodyInterface_IsActive(self.bodies, held.id);
+                (
+                    SceneBodyState {
+                        active,
+                        position: [position.x, position.y, position.z],
+                        velocity: [velocity.x, velocity.y, velocity.z],
+                        angular: [angular.x, angular.y, angular.z],
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                    },
+                    active,
+                )
+            };
+            out.push((*local, state, active));
+        }
+        Ok(out)
+    }
+
+    /// Test read-out: a placed prim's cooked shape volume and the mass its
+    /// dynamic body was created with — the `GetShapeVolume` and
+    /// `GetBodyMass` reads (`JoltPhysicsBackend.cs` 2520–2523, 2693–2701) —
+    /// and the Rust-side mirror of `JoltPrim.ShapeKind` and `HullCount`
+    /// (`JoltPrim.cs` 178, 264–267): the joltc subtype of the part's own
+    /// cooked shape and how many convex hulls it is made of, the compound's
+    /// sub-shape count for a compound and one for every other cook, the law
+    /// `_hullCount`'s initial value gives. `None` for a local that is not
+    /// placed. A static or kinematic part's mass is the zero it was created
+    /// with.
+    #[cfg(test)]
+    pub(crate) fn prim_cook(&self, local: u32) -> Option<PrimCook> {
+        let held = self.prims.get(&local)?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `held.shape` is live until `remove_prim` or `Drop`
+        // replaces or destroys it; neither runs while this holds the lock.
+        // Lifetime: the reads return copied scalars of the shape's own
+        // fields. The compound cast reads the child count, which the cook
+        // fixed before the shape was stored and nothing changes while the
+        // entry owns it, and it runs only for the two compound subtypes,
+        // where the cast is the shape's true type.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: one shape of one system; `GetNumSubShapes` reads that one
+        // compound's own count.
+        let cooked = unsafe {
+            let sub_type = oxijolt_sys::JPH_Shape_GetSubType(held.shape);
+            let hulls = match sub_type {
+                oxijolt_sys::JPH_ShapeSubType_StaticCompound
+                | oxijolt_sys::JPH_ShapeSubType_MutableCompound => {
+                    oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(
+                        held.shape.cast::<oxijolt_sys::JPH_CompoundShape>(),
+                    )
+                }
+                _ => 1,
+            };
+            (JPH_Shape_GetVolume(held.shape), sub_type, hulls)
+        };
+        Some(PrimCook {
+            volume: cooked.0,
+            mass: held.body_mass,
+            sub_type: cooked.1,
+            hulls: cooked.2,
+        })
     }
 
     /// One part's actor readouts, as [`ScenePrimState`] lists them. None for a
@@ -7973,6 +8088,251 @@ mod tests {
             height.to_bits(),
             22.0f32.to_bits(),
             "the recovered height reads the new field"
+        );
+    }
+
+    /// P3.8 (Q134): one explicit convex hull. A physical cut-box part of
+    /// shape type CONVEX is the case `CookAsHull` true and `UseHullList`
+    /// false (`JoltPrim.cs` 247–262) leaves: `CookMeshShapeCore`
+    /// (`JoltScene.cs` 1546–1712) skips the hull list and the cells and
+    /// `CreateConvexHullShape` (`JoltPhysicsBackend.cs` 1743–1756) cooks
+    /// one hull of every mesher point at the scene's `MeshLod` 32. The body
+    /// is dynamic, created inert and woken at the top of the next simulate,
+    /// and its mass is the hull's `GetShapeVolume` times the SOP density
+    /// scaled by 0.01 (`JoltPhysicsBackend.cs` 2192–2199). The recording
+    /// (`ConvexOracle.cs`, `fixtures/jolt-record/convex.txt`) drops it 1 m
+    /// onto the flat 25 m ground the way rest-ground does and reads the
+    /// cook facts, the sleep heartbeat and pose, and the end pose that
+    /// shows the rest holds. The close reads what Ferroan cooked back
+    /// through the test-only `prim_cook` — the joltc shape subtype and the
+    /// hull count, the mirror of `JoltPrim.ShapeKind` and `HullCount` — and
+    /// compares them against the recorded `kind` and `hulls` lines, so a
+    /// compound, a mesh or an analytic cook fails its own assert, not only
+    /// a different volume. The cells of the default type, the triangle
+    /// mesh, the bounding box and the analytic fast path all answer with
+    /// different volume, mass or point bits than this recording holds.
+    #[test]
+    fn a_convex_hull_prim_holds_one_hull_and_rests_where_the_recording_says() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let recording = include_str!("../../../fixtures/jolt-record/convex.txt");
+        let int = |key: &str| fixture_word(recording, key).parse::<i64>().expect(key);
+        assert_eq!(fixture_word(recording, "scenario"), "convex");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "warmup"), "1");
+        // The `kind` line is what the pin's part cooked: `ConvexOracle.cs`
+        // reads `JoltPrim.ShapeKind` and `HullCount` off the live part and
+        // throws on any difference, so it is a C#-measured fact. What
+        // Ferroan cooked is measured below and compared against it and
+        // against the other two criterion lines the oracle writes after its
+        // throws guard them: the joltc subtype and the hull count, the
+        // non-zero created mass, and the measured sleep time inside the
+        // recorded deadline.
+        assert_eq!(fixture_word(recording, "kind"), "hull(mesher)");
+        assert_eq!(int("lod"), 32, "the scene's MeshLod");
+        let volume = hex_f32(fixture_word(recording, "volume"));
+        let mass = hex_f32(fixture_word(recording, "mass"));
+        assert!(volume > 0.0 && mass > 0.0, "the hull has a volume");
+        let beats = int("beats") as usize;
+        let local = int("local") as u32;
+        let position = fixture_bits(recording, "pos").map(f32::from_bits);
+        let size = fixture_bits(recording, "size").map(f32::from_bits);
+        let terrain = hex_f32(fixture_word(recording, "terrain"));
+        assert_eq!(
+            hex_f32(fixture_word(recording, "gravity_z")),
+            GRAVITY_Z,
+            "the shipped gravity"
+        );
+        let profile = crate::ProfilePrim {
+            profile_begin: int("profile_begin") as u16,
+            profile_end: int("profile_end") as u16,
+            path_begin: int("path_begin") as u16,
+            path_end: int("path_end") as u16,
+            profile_curve: int("profile_curve") as u8,
+            path_curve: int("path_curve") as u8,
+            profile_hollow: int("hollow") as u16,
+            path_scale_x: int("path_scale_x") as u8,
+            path_scale_y: int("path_scale_y") as u8,
+            path_shear_x: int("path_shear_x") as u8,
+            path_shear_y: int("path_shear_y") as u8,
+            path_twist: int("path_twist") as i8,
+            path_twist_begin: int("path_twist_begin") as i8,
+            path_taper_x: int("path_taper_x") as i8,
+            path_taper_y: int("path_taper_y") as i8,
+            path_skew: int("path_skew") as i8,
+            path_radius_offset: int("path_radius_offset") as i8,
+            path_revolutions: int("path_revolutions") as u8,
+            size,
+        };
+        // The cut keeps the part off the analytic fast path, so the scene
+        // cooks it the way `CookPrimShape` sends a mesher shape.
+        let cuts = crate::PrimCuts {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            profile_hollow: profile.profile_hollow,
+            path_twist: profile.path_twist,
+            path_twist_begin: profile.path_twist_begin,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            path_taper_x: profile.path_taper_x,
+            path_taper_y: profile.path_taper_y,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: profile.path_shear_x,
+            path_shear_y: profile.path_shear_y,
+        };
+        assert!(
+            crate::analytic_shape(profile.profile_curve & 0x0F, profile.path_curve, cuts, size)
+                .is_none(),
+            "the cut part is not analytic"
+        );
+        // The hull is cooked from the ring vertices at the recorded lod:
+        // the same point count the mesher gave the recording's cook.
+        let rings = crate::prim_rings::straight_rings(&crate::prim_rings::StraightPrim {
+            profile_begin: profile.profile_begin,
+            profile_end: profile.profile_end,
+            path_begin: profile.path_begin,
+            path_end: profile.path_end,
+            profile_curve: profile.profile_curve,
+            path_curve: profile.path_curve,
+            profile_hollow: profile.profile_hollow,
+            path_scale_x: profile.path_scale_x,
+            path_scale_y: profile.path_scale_y,
+            path_shear_x: profile.path_shear_x,
+            path_shear_y: profile.path_shear_y,
+            path_twist: profile.path_twist,
+            path_twist_begin: profile.path_twist_begin,
+            size,
+            lod: int("lod") as f32,
+        })
+        .expect("the straight-path rings");
+        assert_eq!(
+            rings.vertices.len(),
+            int("points") as usize,
+            "the hull's point count"
+        );
+        let density = hex_f32(fixture_word(recording, "density"));
+        let gravity_modifier = hex_f32(fixture_word(recording, "gravity_modifier"));
+        let buoyancy = hex_f32(fixture_word(recording, "buoyancy"));
+        let friction = hex_f32(fixture_word(recording, "friction"));
+        let restitution = hex_f32(fixture_word(recording, "restitution"));
+        let mut rotation_words = fixture_word(recording, "rotation").split_whitespace();
+        let rotation = std::array::from_fn(|_| {
+            f32::from_bits(
+                u32::from_str_radix(rotation_words.next().expect("a rotation word"), 16)
+                    .expect("hex float"),
+            )
+        });
+        let (cook, slept, last, awake) = run_scene(move |scene| {
+            scene.set_height_map(&level_map(terrain))?;
+            // The harness's one warm-up simulate before Setup.
+            scene.update(heartbeat, 6)?;
+            let placed = scene.sync_prims(
+                &[],
+                &[crate::ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Profile(profile),
+                    position,
+                    rotation,
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: true,
+                    dynamics: Some(crate::PrimDynamics {
+                        density,
+                        gravity_modifier,
+                        buoyancy,
+                    }),
+                    link_root: local,
+                    friction,
+                    restitution,
+                }],
+            );
+            assert_eq!(placed, 1);
+            let cook = scene.prim_cook(local).expect("the placed convex prim");
+            let mut slept = None;
+            let mut last = None;
+            let mut awake = 0;
+            for beat in 0..beats {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+                let states = scene.read_prims().expect("read prims");
+                assert_eq!(states.len(), 1);
+                let (_local, state, active) = states[0];
+                if active {
+                    awake += 1;
+                } else if slept.is_none() {
+                    slept = Some((beat, state));
+                }
+                last = Some((state, active));
+            }
+            Ok((cook, slept, last, awake))
+        });
+        assert_eq!(cook.volume.to_bits(), volume.to_bits(), "the hull volume");
+        assert_eq!(cook.mass.to_bits(), mass.to_bits(), "the body mass");
+        assert!(cook.mass > 0.0, "the created mass is non-zero");
+        assert_eq!(
+            cook.sub_type,
+            oxijolt_sys::JPH_ShapeSubType_ConvexHull,
+            "the shape Ferroan cooked is the convex hull the kind line names"
+        );
+        assert_eq!(
+            i64::from(cook.hulls),
+            int("hulls"),
+            "one hull, not a list or a compound"
+        );
+        let (sleep_beat, sleep_state) = slept.expect("the hull slept");
+        assert_eq!(
+            sleep_beat,
+            fixture_word(recording, "sleep_sample")
+                .parse::<usize>()
+                .expect("the sleep sample"),
+            "the sleep sample"
+        );
+        assert_eq!(
+            sleep_beat + 1,
+            int("sleep_index") as usize,
+            "the sleep heartbeat"
+        );
+        assert_eq!(awake, sleep_beat, "every beat before the sleep was awake");
+        assert_eq!(
+            ((sleep_beat + 1) as f64 * (1.0 / 11.0)).to_bits(),
+            u64::from_str_radix(fixture_word(recording, "sleep_t"), 16).expect("sleep_t"),
+            "the sleep time"
+        );
+        // "At rest under the rest envelope": the measured sleep time sits
+        // inside the recorded deadline (`deadline_s`, the run's end less the
+        // margin), the fact the recording's `asleep_before_deadline` line
+        // states and the oracle's throw guards.
+        assert!(
+            ((sleep_beat + 1) as f64 * (1.0 / 11.0))
+                <= f64::from(hex_f32(fixture_word(recording, "deadline_s"))),
+            "the hull slept inside the rest envelope"
+        );
+        assert_eq!(
+            bits3(&sleep_state),
+            (
+                fixture_bits(recording, "sleep_pos"),
+                fixture_bits(recording, "sleep_vel")
+            ),
+            "the sleep pose"
+        );
+        assert_eq!(
+            [
+                sleep_state.angular[0].to_bits(),
+                sleep_state.angular[1].to_bits(),
+                sleep_state.angular[2].to_bits()
+            ],
+            fixture_bits(recording, "sleep_ang"),
+            "the sleep angular velocity"
+        );
+        let (end_state, end_active) = last.expect("the last sample");
+        assert!(!end_active, "the hull was awake at the end of the run");
+        assert_eq!(
+            bits3(&end_state).0,
+            fixture_bits(recording, "end_pos"),
+            "the end pose"
         );
     }
 
