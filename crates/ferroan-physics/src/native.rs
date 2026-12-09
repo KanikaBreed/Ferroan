@@ -1858,12 +1858,23 @@ impl RegionScene {
         self.water_height
     }
 
-    /// The backend's `_rejectedNonFinite`: the non-finite water heights this
-    /// scene refused and counted. The swap replay reads it on the running
-    /// scene beside the retained water.
+    /// The backend's `_rejectedNonFinite`: the non-finite values this scene
+    /// refused and counted. The swap replay reads it on the running scene
+    /// beside the retained water, and the refusal test reads it for the
+    /// speeds.
     #[cfg(test)]
     pub(crate) fn rejected_non_finite(&self) -> u64 {
         self.rejected_non_finite
+    }
+
+    /// The `_sensorBodies` count for the sweep gate's lifecycle test: C#'s
+    /// backend counts a body when its record's layer is Sensor
+    /// (`JoltPhysicsBackend.cs` 2169–2170) and lowers it at the destroy
+    /// (2245–2246), and the sweep skips entirely while the count reads zero
+    /// (3492–3496).
+    #[cfg(test)]
+    pub(crate) fn sensor_body_count(&self) -> u32 {
+        self.sensor_bodies
     }
 
     /// The retained padded field: the samples `SetTerrain` cooked into the
@@ -10847,6 +10858,189 @@ mod tests {
             refused, control,
             "a refusal left an observable mark on the bodies"
         );
+    }
+
+    /// The sweep gate's lifecycle: `sensor_bodies` is maintained at every
+    /// create and destroy site (C# 2169–2170, 2245–2246), and the sweep skips
+    /// entirely while it reads zero (3492–3496). The count moves exactly —
+    /// the scenario sensor and the placed sensor count at their creates, the
+    /// removal retires the placed one, the re-place counts again; a sensor
+    /// child counts at its create and the weld retires its body; a sensor
+    /// root survives its rebuild at the same count with a new body; the
+    /// delink counts the part's own body once; and the final removals retire
+    /// both sensor bodies — and while the gate is open a shot across the two
+    /// slabs raises both begins the engine missed. A create site that forgets
+    /// the increment silently disables the notification the row exists to
+    /// prove; a destroy site that forgets the decrement keeps the sweep
+    /// casting for the region's life.
+    #[test]
+    fn the_sensor_count_gates_the_sweep_and_moves_with_its_bodies() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            assert_eq!(
+                scene.sensor_body_count(),
+                0,
+                "a fresh scene counts no sensor"
+            );
+            // The scenario sensor counts at its create.
+            scene.add_scenario_static(
+                [0.05, 3.0, 3.0],
+                [128.5, 128.0, 28.0],
+                LAYER_SENSOR,
+                true,
+            )?;
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the scenario sensor was not counted"
+            );
+            // The placed static sensor counts at its create, retires at its
+            // removal and counts again at its re-place.
+            let slab = |local: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.05, 3.0, 3.0],
+                }),
+                position: [128.0, 128.0, 28.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: true,
+                phantom: false,
+                physical: false,
+                convex: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sync_prims(&[], &[slab(9)]),
+                1,
+                "the slab was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the placed sensor was not counted"
+            );
+            assert!(
+                scene.remove_prim(9, &mut Vec::new()),
+                "the placed sensor was not removed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                1,
+                "the removal did not retire the count"
+            );
+            assert_eq!(
+                scene.sync_prims(&[], &[slab(9)]),
+                1,
+                "the re-place did not take"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the re-placed sensor was not counted"
+            );
+            // The gate is open: the shot crosses both slabs wholly between
+            // substep starts — the engine raises nothing — and the sweep
+            // raises one begin for each.
+            let ball = scene.add_scenario_sphere(0.1, [126.7, 128.0, 28.0], [0.0; 3], true)?;
+            scene.activate_more();
+            assert!(
+                scene.set_more_linear(ball, [50.0, 0.0, 0.0]),
+                "the shot was refused"
+            );
+            scene.update(heartbeat, 6)?;
+            assert_eq!(
+                scene.sensor_crossings(),
+                2,
+                "the two crossed sensors did not both raise"
+            );
+            // The linkset paths: a dynamic sensor root and a plain physical
+            // child, then the drain that welds the child away and rebuilds
+            // the root — the count comes back to what the root's create
+            // left, and the root's body is a new one.
+            let floating =
+                |local: u32, link: u32, sensor: bool, half: [f32; 3], y: f32| ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                    position: [132.0, y, 28.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 0.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: link,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(20, 20, true, [0.5; 3], 128.0)]),
+                1,
+                "the sensor root was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the sensor root was not counted"
+            );
+            let root1 = scene.prims[&20].id;
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(21, 20, false, [0.25; 3], 129.0)]),
+                1,
+                "the plain child was not placed"
+            );
+            assert_eq!(scene.sensor_body_count(), 3, "a plain child does not count");
+            scene.drain_dirty_links();
+            let root2 = scene.prims[&20].id;
+            assert_ne!(root2, root1, "the rebuild replaced the root's body");
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the plain weld moved the count"
+            );
+            // A sensor child counts at its create and the weld retires its
+            // body; the root's rebuild replaces it at the same count.
+            assert_eq!(
+                scene.sync_prims(&[], &[floating(22, 20, true, [0.25; 3], 130.0)]),
+                1,
+                "the sensor child was not placed"
+            );
+            assert_eq!(
+                scene.sensor_body_count(),
+                4,
+                "the sensor child was not counted"
+            );
+            scene.drain_dirty_links();
+            assert_eq!(
+                scene.sensor_body_count(),
+                3,
+                "the weld did not retire the sensor child's body"
+            );
+            // The delink gives the child its own body back, counted once.
+            assert!(scene.delink_prim(22), "the sensor child was not delinked");
+            scene.drain_dirty_links();
+            assert_eq!(
+                scene.sensor_body_count(),
+                4,
+                "the delink's own body does not count once"
+            );
+            // The removals retire the root's compound body and the delinked
+            // part's own; the welded plain child has no body to retire.
+            scene.sync_prims(&[20, 22], &[]);
+            assert_eq!(
+                scene.sensor_body_count(),
+                2,
+                "the removals did not retire both sensor bodies"
+            );
+            Ok(())
+        });
     }
 
     /// The quiet case proves the two gates on the same drop the watched case
