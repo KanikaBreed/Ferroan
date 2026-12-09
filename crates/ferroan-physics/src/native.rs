@@ -617,9 +617,10 @@ struct HeldPrim {
     /// The welded compound the body holds (`_compoundShape`), or null.
     compound: *mut JPH_Shape,
     /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns: what the body
-    /// was created with, or the `LinksetMass` a rebuild wrote over it
-    /// (`JoltPhysicsBackend.cs` 2113–2123, 2405–2425). Zero for a body that
-    /// is not dynamic, and for a part that has none.
+    /// was created with, or the `LinksetMass` a rebuild wrote over it, or the
+    /// `LoneMass` a re-cook of a lone part wrote over it
+    /// (`JoltPhysicsBackend.cs` 2113–2123, 2380, 2405–2425 and 2577). Zero for
+    /// a body that is not dynamic, and for a part that has none.
     body_mass: f32,
     /// The welded children in link order (`_linkChildren`). Each left
     /// `prims` when it was welded and has no body of its own.
@@ -2871,12 +2872,16 @@ impl RegionScene {
                         _ => JPH_Shape_GetVolume(shape),
                     };
                     if volume.is_finite() && volume >= 0.0 {
-                        write_body_mass(
-                            self.system,
-                            id,
-                            shape,
-                            (volume * density).max(MIN_DYNAMIC_MASS),
-                        );
+                        let mass = (volume * density).max(MIN_DYNAMIC_MASS);
+                        write_body_mass(self.system, id, shape, mass);
+                        // `JoltBodyRecord.Mass`: the backend records what it
+                        // wrote, on both paths `SetLoneBodyMass` takes —
+                        // `SetBodyMass` (`JoltPhysicsBackend.cs` 2380) and
+                        // `SetBodyDensity` (2577) — and `GetBodyMass` (2487–2490)
+                        // reads the record, not the engine. The mass this entry
+                        // caches therefore follows the swap and not the create,
+                        // as a rebuild's `LinksetMass` follows it too.
+                        held.body_mass = mass;
                     }
                 }
             }
@@ -13415,6 +13420,7 @@ mod tests {
 
         let placed_parts = fixture.placed("lone");
         assert_eq!(placed_parts.len(), 1, "the lone case places one part");
+        let local = placed_parts[0].local;
         assert_eq!(
             physics
                 .sync_scene_prims(Vec::new(), placed_parts)
@@ -13447,6 +13453,20 @@ mod tests {
             "the part reported no contact after the first step"
         );
 
+        // The mass the worker caches for the part, read the way the pin reads
+        // its body record: `SetLoneBodyMass` goes through `SetBodyMass` or
+        // `SetBodyDensity`, both of which write `JoltBodyRecord.Mass`
+        // (`JoltPhysicsBackend.cs` 2380 and 2577), and `GetBodyMass` (2487–2490)
+        // reads that record and not the engine. The recording's own `Mass`
+        // column carries the direction — `40F0000A` at `placed` and `resting`,
+        // `4070000A` at `shrunk`, `40820005` at `notched` — and the bits the
+        // scene writes stay matched-build evidence, so only the direction is
+        // compared here.
+        let rested = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+
         let resized = fixture.part("lone", "resize").expect("the resize input");
         assert_eq!(
             physics.recook_scene_prims(vec![resized]).expect("recook"),
@@ -13457,6 +13477,22 @@ mod tests {
         compare_resize_rays(&physics, &fixture, "lone", "shrunk", filter, true);
         let shrunk = fixture.find("lone", "shrunk", "hollow").expect("a read");
         assert_eq!(shrunk.handle, handle, "the size change replaced the body");
+        let shrunk_state = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+        assert!(
+            shrunk_state.body_mass < rested.body_mass,
+            "the re-cook left the body record's mass at the mass the part was created with: {} then {}",
+            rested.body_mass,
+            shrunk_state.body_mass
+        );
+        assert!(
+            shrunk_state.mass < rested.mass,
+            "the re-cook left the part's mass at the mass it was created with: {} then {}",
+            rested.mass,
+            shrunk_state.mass
+        );
         let lifted = physics.scene_contacts().expect("contacts");
         assert!(
             !lifted
@@ -13475,6 +13511,16 @@ mod tests {
         compare_resize_rays(&physics, &fixture, "lone", "notched", filter, true);
         let notched = fixture.find("lone", "notched", "hollow").expect("a read");
         assert_eq!(notched.handle, handle, "the shape change replaced the body");
+        let notched_state = physics
+            .scene_prim_state(local)
+            .expect("state")
+            .expect("the scene holds the part");
+        assert!(
+            notched_state.body_mass > shrunk_state.body_mass,
+            "the shape change did not move the body record's mass the way the recording's does: {} then {}",
+            shrunk_state.body_mass,
+            notched_state.body_mass
+        );
         // The measured numbers the row asks for, read as the discrete facts they
         // are: the size change re-cooks the unit shape and scales it, so the
         // weight and the mass follow the size while the hull count and the
