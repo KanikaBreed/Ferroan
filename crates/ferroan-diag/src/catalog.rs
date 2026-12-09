@@ -264,6 +264,7 @@ pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
+pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
