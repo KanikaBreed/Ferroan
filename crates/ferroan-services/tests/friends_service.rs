@@ -8,7 +8,7 @@
 //! over SQLite, MySQL and PostgreSQL, and records every reply and every row.
 //! These tests send the same bodies to Ferroan and compare. Nothing here is a
 //! Ferroan round trip: the expected bytes and rows come from C#.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
 
@@ -336,5 +336,45 @@ async fn a_friends_read_past_the_row_bound_is_refused() {
         "{error:?}"
     );
     store.close().await;
+    dir.assert_removed();
+}
+
+/// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`
+/// reads it after `[Network]`: the shard header is served instead of refused.
+/// The fixture's "shard refused" step covers the other answer, the default.
+#[tokio::test]
+async fn a_script_header_is_served_when_the_section_allows_it() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-friends-shard");
+    let path = dir.path().join("FriendsStore.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/FriendsStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let mut cfg = config("OpenSim.Data.SQLite.dll", &connection);
+    cfg.set("FriendsService", "AllowllHTTPRequestIn", "true");
+    let http = FriendsHttp::open(&cfg).await.unwrap();
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/friends")
+                .header("X-SecondLife-Shard", "fixture")
+                .body(Body::from(
+                    "METHOD=getfriends&PRINCIPALID=11111111-1111-4111-8111-111111111111",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&body).contains("ServerResponse"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    http.closer().close().await;
     dir.assert_removed();
 }

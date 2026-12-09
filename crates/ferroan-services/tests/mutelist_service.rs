@@ -8,7 +8,7 @@
 //! server over SQLite, MySQL and PostgreSQL, and records every reply, every
 //! row and the stamp the handler chose for itself. These tests send the same
 //! bodies to Ferroan and compare. The expected bytes and rows come from C#.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,10 +24,13 @@ use ferroan_services::account::Clock;
 use serde_json::Value;
 use sqlx::Row;
 use tower::ServiceExt;
+use uuid::Uuid;
 
-/// The stamp a step records is the one C# stored, because the handler reads
-/// `Util.UnixTimeSinceEpoch()` itself. The replay sets its clock to that value
-/// before sending the step, so the row carries the same number.
+/// The stamp a step records stands in for the one C# stored, because the handler
+/// reads `Util.UnixTimeSinceEpoch()` itself and the measured second cannot be
+/// committed: the oracle checks that the row carries the clock's own second, then
+/// records a fixed number in its place. The replay sets its clock to that number
+/// before sending the step, so the row and every later snapshot carry it.
 struct StepClock(AtomicI32);
 
 impl Clock for StepClock {
@@ -368,4 +371,109 @@ async fn table_rows(pool: &Pool, backend: &str) -> Value {
             ]
         ),
     }
+}
+
+/// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`
+/// reads it after `[Network]`: the shard header is served instead of refused.
+/// The fixture's "shard refused" step covers the other answer, the default.
+#[tokio::test]
+async fn a_script_header_is_served_when_the_section_allows_it() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-shard");
+    let path = dir.path().join("MuteListStore.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/MuteListStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let mut cfg = config("OpenSim.Data.SQLite.dll", &connection);
+    cfg.set("MuteListService", "AllowllHTTPRequestIn", "true");
+    let http = MuteListHttp::open(&cfg).await.unwrap();
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/mutelist")
+                .header("X-SecondLife-Shard", "fixture")
+                .body(Body::from(
+                    "METHOD=get&agentid=11111111-1111-4111-8111-111111111111&mutecrc=0",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&body).contains("ServerResponse"),
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    http.closer().close().await;
+    dir.assert_removed();
+}
+
+/// `mutelist.rows`: one row past the bound, which needs a table that can hold
+/// more than one row per agent. The pin's SQLite `MuteList` keys on `AgentID`
+/// alone (TB258), so one agent holds one row there and a replay of the fixture
+/// cannot reach the bound; MySQL and PostgreSQL key on (`AgentID`, `MuteID`,
+/// `MuteName`) and do. This builds the SQLite table in the shape the other two
+/// have — the pin's own columns, without that key — so the read loop is driven
+/// past `MAX_ROWS` on a database that needs no container, and raising or removing
+/// the bound fails here.
+#[tokio::test]
+async fn a_mute_list_read_past_the_row_bound_is_refused() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-limit");
+    let path = dir.path().join("MuteListStore.db");
+    // Ferroan does not create a store file, so the test starts from a copy of the
+    // committed one and replaces its table with the shape MySQL and PostgreSQL
+    // have: the pin's own columns, and no `PRIMARY KEY(AgentID)`.
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/MuteListStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let pool = Pool::connect(Backend::Sqlite, &connection).await.unwrap();
+    let sqlite = pool.sqlite().expect("a SQLite pool");
+    sqlx::query("drop table MuteList")
+        .execute(sqlite)
+        .await
+        .unwrap();
+    sqlx::query(
+        "create table MuteList (
+            AgentID char(36) not null,
+            MuteID char(36) not null default '00000000-0000-0000-0000-000000000000',
+            MuteName varchar(64) not null default '',
+            MuteType int not null default 1,
+            MuteFlags int not null default 0,
+            Stamp int not null,
+            unique (AgentID, MuteID, MuteName)
+        )",
+    )
+    .execute(sqlite)
+    .await
+    .unwrap();
+    let agent = "77777777-7777-4777-8777-777777777777";
+    let mut tx = sqlite.begin().await.unwrap();
+    for index in 0..4097u32 {
+        sqlx::query("insert into MuteList (AgentID, MuteID, Stamp) values (?, ?, 0)")
+            .bind(agent)
+            .bind(format!("88888888-8888-4888-8888-{index:012x}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let store = ferroan_services::mutelist::MuteListStore::new(pool);
+    let error = store
+        .get(Uuid::parse_str(agent).unwrap())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ferroan_services::mutelist::StoreError::Limit),
+        "{error:?}"
+    );
+    store.close().await;
+    dir.assert_removed();
 }
