@@ -30,6 +30,14 @@
 // MySQLSimulationData.LoadRegionSettings and the spawn-point read, and
 // PGSQLSimulationData.LoadRegionSettings and the spawn-point read, at
 // OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The writer ports SQLiteSimulationData.StoreRegionSettings,
+// fillRegionSettingsRow and StoreSpawnPoints, MySQLSimulationData.
+// StoreRegionSettings, FillRegionSettingsCommand and SaveSpawnPoints,
+// PGSQLSimulationData.StoreRegionSettings, CreateRegionSettingParameters and
+// SaveSpawnPoints, and RegionSettings.Save at
+// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// Those store functions are unchanged from the two pins above; Pin10 changed
+// only the SQLite reader's NULL handling, which this file already follows.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -37,8 +45,8 @@
 //!
 //! A missing SQLite file leaves the caller on fresh handshake defaults. In an
 //! existing SQLite store, first open saves a settings row and its cache id.
-//! MySQL (`LoadRegionSettings` at `MySQLSimulationData.cs` 772) and PostgreSQL
-//! (`PGSQLSimulationData.cs` 897) read an existing row. A missing row on those
+//! MySQL (`LoadRegionSettings` at `MySQLSimulationData.cs` 839) and PostgreSQL
+//! (`PGSQLSimulationData.cs` 958) read an existing row. A missing row on those
 //! two backends is not inserted: Pin9 would store a fresh `RegionSettings`,
 //! and the handshake the viewer receives is the fresh defaults either way.
 //! A zero classic texture takes the shipped default. On SQLite an entirely
@@ -52,6 +60,37 @@
 //! unreadable cell keeps the fresh default and the region still loads (TB70,
 //! D53). A terrain save persists a missing cache id. Otherwise a null cache id
 //! leaves the handshake on its existing id. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
+//!
+//! [`store_region_settings`] is the writer: `StoreRegionSettings` at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, SQLite `SQLiteSimulationData.cs`
+//! 367 (`fillRegionSettingsRow` 2517, `StoreSpawnPoints` 392), MySQL
+//! `MySQLSimulationData.cs` 953 (`FillRegionSettingsCommand` 1824,
+//! `SaveSpawnPoints` 2182) and PostgreSQL `PGSQLSimulationData.cs` 1000
+//! (`CreateRegionSettingParameters` 1638, `SaveSpawnPoints` 2096). Those
+//! functions are unchanged since the two pins above. It replaces the region's
+//! row and all of its spawn points in one transaction on every backend. C#
+//! commits the row and the spawn statements separately on MySQL and
+//! PostgreSQL, where a failed spawn insert leaves the row committed with its
+//! spawns missing; Ferroan's one transaction rolls both back together, the
+//! D140 and TB205 reasoning applied to this writer. Startup does not call the
+//! writer; the OAR load rows do, where `RegionSettings.Save()` calls it
+//! (`ArchiveReadRequest.cs` 775 for the telehub fix-up and 1251 for a load).
+//!
+//! The writer stores what the C# `RegionSettings` properties hold, not what
+//! this file's struct retains: `SunVector`, `FixedSun` and `SunPosition` are
+//! inert properties whose getters are constants (`RegionSettings.cs` 377–381,
+//! 397–401 and 403–407), so Pin stores 0 for those columns whatever a legacy
+//! row held. A zero
+//! classic texture is stored as the shipped default, as the property setter
+//! substitutes it, and the elevation, water and limit setters clamp; a NaN
+//! clamps to the maximum because `Utils.Clamp` compares through
+//! `Double.CompareTo`, which ranks NaN above every value. The spawn list is
+//! bounded by `region.spawn-points` on the way in, truncated and reported like
+//! a read. MySQL and PostgreSQL also carry `loaded_creation_datetime` and
+//! `loaded_creation_id`; the SQLite table has no such columns, so a SQLite
+//! load keeps the fresh 0 and empty string. C# maps a NULL
+//! `loaded_creation_id` to the empty string when it loads a row, and writes
+//! that string back.
 
 use ferroan_db::{Backend, Pool};
 use ferroan_diag::{Action, Hit, Kind, REGION_SPAWN_POINTS};
@@ -128,6 +167,13 @@ pub struct RegionSettings {
     /// A terrain save initializes a null or unreadable cell. Otherwise the
     /// caller keeps its id when this is `None`.
     pub cache_id: Option<Uuid>,
+    /// `RegionSettings.LoadedCreationDateTime`. MySQL and PostgreSQL carry it
+    /// in the row; the SQLite table has no column, so a SQLite load keeps 0.
+    pub loaded_creation_datetime: i32,
+    /// `RegionSettings.LoadedCreationID`. A NULL cell loads as the empty
+    /// string, as `BuildRegionSettings` maps it, and the writer stores that
+    /// string. SQLite has no column and keeps the empty string.
+    pub loaded_creation_id: String,
     pub spawn_points: Vec<SpawnPoint>,
 }
 
@@ -216,7 +262,8 @@ elevation_1_sw, elevation_1_nw, elevation_1_se, elevation_1_ne, \
 elevation_2_sw, elevation_2_nw, elevation_2_se, elevation_2_ne, \
 water_height, terrain_raise_limit, terrain_lower_limit, use_estate_sun, Sandbox AS sandbox, \
 sunvectorx, sunvectory, sunvectorz, fixed_sun, sun_position, covenant, \
-covenant_datetime, map_tile_ID AS map_tile_id, TelehubObject AS telehub_object, \
+covenant_datetime, loaded_creation_datetime, loaded_creation_id, \
+map_tile_ID AS map_tile_id, TelehubObject AS telehub_object, \
 parcel_tile_ID AS parcel_tile_id, block_search, casino, cacheID AS cache_id \
 FROM regionsettings WHERE regionUUID = ? LIMIT 1";
 
@@ -231,7 +278,8 @@ SELECT \"regionUUID\" AS region_uuid, \"block_terraform\", \"block_fly\", \"allo
 \"elevation_2_sw\", \"elevation_2_nw\", \"elevation_2_se\", \"elevation_2_ne\", \
 \"water_height\", \"terrain_raise_limit\", \"terrain_lower_limit\", \"use_estate_sun\", \"Sandbox\" AS sandbox, \
 \"sunvectorx\", \"sunvectory\", \"sunvectorz\", \"fixed_sun\", \"sun_position\", \"covenant\", \
-\"covenant_datetime\", \"map_tile_ID\" AS map_tile_id, \"TelehubObject\" AS telehub_object, \
+\"covenant_datetime\", \"loaded_creation_datetime\", \"loaded_creation_id\", \
+\"map_tile_ID\" AS map_tile_id, \"TelehubObject\" AS telehub_object, \
 \"parcel_tile_ID\" AS parcel_tile_id, \"block_search\", \"casino\", \"cacheID\" AS cache_id \
 FROM regionsettings WHERE \"regionUUID\" = $1 LIMIT 1";
 
@@ -290,6 +338,453 @@ async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
     Err(ObjectError::Store(
         "connection is not MySQL or PostgreSQL".to_owned(),
     ))
+}
+
+/// `StoreRegionSettings` and the spawn-point replacement that follows it on
+/// every backend, for one region's settings row. The row and all of the
+/// region's spawn points are replaced in one transaction. C# commits the row
+/// and the spawn statements separately; the same cells result, and a failed
+/// insert leaves the previous state instead of a half-written region
+/// (D140, TB205).
+///
+/// The stored values are what the C# `RegionSettings` properties hold: see
+/// [`prepared`]. A `None` cache id is stored as NULL; a C# object always has
+/// one, and that state only reaches here from a NULL or unreadable stored
+/// cell, which the writer preserves rather than inventing an id for.
+pub async fn store_region_settings(
+    pool: &Pool,
+    settings: &RegionSettings,
+) -> Result<(), ObjectError> {
+    let stored = prepared(settings);
+    let failed = |error: sqlx::Error| ObjectError::Store(error.to_string());
+    if let Some(sqlite) = pool.sqlite() {
+        store_sqlite(sqlite, &stored).await.map_err(failed)
+    } else if let Some(mysql) = pool.mysql() {
+        store_mysql(mysql, &stored).await.map_err(failed)
+    } else if let Some(postgres) = pool.postgres() {
+        store_postgres(postgres, &stored).await.map_err(failed)
+    } else {
+        Err(ObjectError::Store(
+            "connection is not SQLite, MySQL or PostgreSQL".to_owned(),
+        ))
+    }
+}
+
+/// The values the C# `RegionSettings` properties hold for this struct. The
+/// classic texture setter substitutes the shipped default for a zero texture
+/// (`RegionSettings.cs` 227–255); the PBR setters do not. The elevation,
+/// water and limit setters clamp through `Utils.Clamp`, which ranks a NaN
+/// above every value and so stores the maximum. `SunVector`, `FixedSun` and
+/// `SunPosition` are inert properties whose getters are constants
+/// (`RegionSettings.cs` 377–407), so Pin stores those whatever a legacy row
+/// kept. The spawn list is bounded like a read, `region.spawn-points`.
+fn prepared(settings: &RegionSettings) -> RegionSettings {
+    let mut stored = settings.clone();
+    for (id, default) in stored.terrain_textures.iter_mut().zip(DEFAULT_TEXTURES) {
+        if id.is_nil() {
+            *id = Uuid::from_u128(default);
+        }
+    }
+    stored.terrain_start_heights = stored
+        .terrain_start_heights
+        .map(|height| clamp_csharp(height, MIN_TERRAIN, MAX_TERRAIN));
+    stored.terrain_height_ranges = stored
+        .terrain_height_ranges
+        .map(|height| clamp_csharp(height, MIN_TERRAIN, MAX_TERRAIN));
+    stored.water_height = clamp_csharp(stored.water_height, MIN_WATER, MAX_WATER);
+    stored.terrain_raise_limit = clamp_csharp(stored.terrain_raise_limit, 0.0, 200.0);
+    stored.terrain_lower_limit = clamp_csharp(stored.terrain_lower_limit, -200.0, 0.0);
+    stored.sun_vector = [0.0; 3];
+    stored.fixed_sun = false;
+    stored.sun_position = 0.0;
+    stored.spawn_points = bound_spawns(stored.spawn_points);
+    stored
+}
+
+/// `Utils.Clamp` (`Util.cs` 644): above the maximum returns the maximum,
+/// below the minimum returns the minimum. .NET's `Double.CompareTo` ranks a
+/// NaN above every value, so a NaN returns the maximum.
+fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
+    if value.is_nan() {
+        return max;
+    }
+    if value > max {
+        max
+    } else if value < min {
+        min
+    } else {
+        value
+    }
+}
+
+fn bit(value: bool) -> i32 {
+    i32::from(value)
+}
+
+/// `fillRegionSettingsRow` updates the found row or adds a new one; every
+/// column of the SQLite table is in that fill, so one upsert leaves the same
+/// cells on both paths. Then `StoreSpawnPoints`: the region's rows go, and
+/// the list goes in, in order.
+const SQLITE_STORE_SETTINGS: &str = "INSERT INTO regionsettings (
+regionUUID, block_terraform, block_fly, allow_damage, restrict_pushing,
+allow_land_resell, allow_land_join_divide, block_show_in_search,
+agent_limit, object_bonus, maturity, disable_scripts, disable_collisions,
+disable_physics, terrain_texture_1, terrain_texture_2, terrain_texture_3,
+terrain_texture_4, TerrainPBR1, TerrainPBR2, TerrainPBR3, TerrainPBR4,
+elevation_1_nw, elevation_2_nw, elevation_1_ne, elevation_2_ne,
+elevation_1_se, elevation_2_se, elevation_1_sw, elevation_2_sw,
+water_height, terrain_raise_limit, terrain_lower_limit, use_estate_sun,
+fixed_sun, sun_position, sandbox, covenant, covenant_datetime,
+sunvectorx, sunvectory, sunvectorz, map_tile_ID, TelehubObject,
+parcel_tile_ID, block_search, casino, cacheID)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
+?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45,
+?46, ?47, ?48)
+ON CONFLICT(regionUUID) DO UPDATE SET
+block_terraform = excluded.block_terraform, block_fly = excluded.block_fly,
+allow_damage = excluded.allow_damage, restrict_pushing = excluded.restrict_pushing,
+allow_land_resell = excluded.allow_land_resell,
+allow_land_join_divide = excluded.allow_land_join_divide,
+block_show_in_search = excluded.block_show_in_search,
+agent_limit = excluded.agent_limit, object_bonus = excluded.object_bonus,
+maturity = excluded.maturity, disable_scripts = excluded.disable_scripts,
+disable_collisions = excluded.disable_collisions,
+disable_physics = excluded.disable_physics,
+terrain_texture_1 = excluded.terrain_texture_1,
+terrain_texture_2 = excluded.terrain_texture_2,
+terrain_texture_3 = excluded.terrain_texture_3,
+terrain_texture_4 = excluded.terrain_texture_4,
+TerrainPBR1 = excluded.TerrainPBR1, TerrainPBR2 = excluded.TerrainPBR2,
+TerrainPBR3 = excluded.TerrainPBR3, TerrainPBR4 = excluded.TerrainPBR4,
+elevation_1_nw = excluded.elevation_1_nw,
+elevation_2_nw = excluded.elevation_2_nw, elevation_1_ne = excluded.elevation_1_ne,
+elevation_2_ne = excluded.elevation_2_ne, elevation_1_se = excluded.elevation_1_se,
+elevation_2_se = excluded.elevation_2_se, elevation_1_sw = excluded.elevation_1_sw,
+elevation_2_sw = excluded.elevation_2_sw, water_height = excluded.water_height,
+terrain_raise_limit = excluded.terrain_raise_limit,
+terrain_lower_limit = excluded.terrain_lower_limit,
+use_estate_sun = excluded.use_estate_sun, fixed_sun = excluded.fixed_sun,
+sun_position = excluded.sun_position, sandbox = excluded.sandbox,
+covenant = excluded.covenant, covenant_datetime = excluded.covenant_datetime,
+sunvectorx = excluded.sunvectorx, sunvectory = excluded.sunvectory,
+sunvectorz = excluded.sunvectorz, map_tile_ID = excluded.map_tile_ID,
+TelehubObject = excluded.TelehubObject, parcel_tile_ID = excluded.parcel_tile_ID,
+block_search = excluded.block_search, casino = excluded.casino,
+cacheID = excluded.cacheID";
+
+async fn store_sqlite(
+    sqlite: &sqlx::SqlitePool,
+    stored: &RegionSettings,
+) -> Result<(), sqlx::Error> {
+    let id = stored.region_id.as_hyphenated().to_string();
+    let cache = stored
+        .cache_id
+        .map(|cache_id| cache_id.as_hyphenated().to_string());
+    let mut tx = sqlite.begin().await?;
+    sqlx::query(SQLITE_STORE_SETTINGS)
+        .bind(&id)
+        .bind(bit(stored.block_terraform))
+        .bind(bit(stored.block_fly))
+        .bind(bit(stored.allow_damage))
+        .bind(bit(stored.restrict_pushing))
+        .bind(bit(stored.allow_land_resell))
+        .bind(bit(stored.allow_land_join_divide))
+        .bind(bit(stored.block_show_in_search))
+        .bind(stored.agent_limit)
+        .bind(stored.object_bonus)
+        .bind(stored.maturity)
+        .bind(bit(stored.disable_scripts))
+        .bind(bit(stored.disable_collisions))
+        .bind(bit(stored.disable_physics))
+        .bind(stored.terrain_textures[0].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[1].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[2].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[3].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[0].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[1].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[2].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[3].as_hyphenated().to_string())
+        // The elevation columns interleave NW, NE, SE, SW in the C# column
+        // list; the struct keeps wire order SW, NW, SE, NE.
+        .bind(stored.terrain_start_heights[1])
+        .bind(stored.terrain_height_ranges[1])
+        .bind(stored.terrain_start_heights[3])
+        .bind(stored.terrain_height_ranges[3])
+        .bind(stored.terrain_start_heights[2])
+        .bind(stored.terrain_height_ranges[2])
+        .bind(stored.terrain_start_heights[0])
+        .bind(stored.terrain_height_ranges[0])
+        .bind(stored.water_height)
+        .bind(stored.terrain_raise_limit)
+        .bind(stored.terrain_lower_limit)
+        .bind(bit(stored.use_estate_sun))
+        .bind(bit(stored.fixed_sun))
+        .bind(stored.sun_position)
+        .bind(bit(stored.sandbox))
+        .bind(stored.covenant.as_hyphenated().to_string())
+        .bind(stored.covenant_datetime)
+        .bind(stored.sun_vector[0])
+        .bind(stored.sun_vector[1])
+        .bind(stored.sun_vector[2])
+        .bind(stored.map_tile_id.as_hyphenated().to_string())
+        .bind(stored.telehub_object.as_hyphenated().to_string())
+        .bind(stored.parcel_tile_id.as_hyphenated().to_string())
+        .bind(bit(stored.god_block_search))
+        .bind(bit(stored.casino))
+        .bind(cache.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM spawn_points WHERE RegionID = ?1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    for point in &stored.spawn_points {
+        sqlx::query(
+            "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(&id)
+        .bind(f64::from(point.yaw))
+        .bind(f64::from(point.pitch))
+        .bind(f64::from(point.distance))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+/// `StoreRegionSettings` on MySQL: the `REPLACE INTO` of
+/// `FillRegionSettingsCommand` (`MySQLSimulationData.cs` 953 and 1824), then
+/// `SaveSpawnPoints` (2182). The column list is C#'s, including
+/// `loaded_creation_datetime` and `loaded_creation_id`, which the SQLite
+/// table does not have.
+const MYSQL_STORE_SETTINGS: &str = "REPLACE INTO regionsettings (regionUUID, \
+block_terraform, block_fly, allow_damage, restrict_pushing, allow_land_resell, \
+allow_land_join_divide, block_show_in_search, agent_limit, object_bonus, maturity, \
+disable_scripts, disable_collisions, disable_physics, terrain_texture_1, \
+terrain_texture_2, terrain_texture_3, terrain_texture_4, elevation_1_nw, \
+elevation_2_nw, elevation_1_ne, elevation_2_ne, elevation_1_se, elevation_2_se, \
+elevation_1_sw, elevation_2_sw, water_height, terrain_raise_limit, \
+terrain_lower_limit, use_estate_sun, fixed_sun, sun_position, covenant, \
+covenant_datetime, Sandbox, sunvectorx, sunvectory, sunvectorz, \
+loaded_creation_datetime, loaded_creation_id, map_tile_ID, block_search, casino, \
+TelehubObject, parcel_tile_ID, cacheID, TerrainPBR1, TerrainPBR2, TerrainPBR3, \
+TerrainPBR4) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
+?, ?, ?, ?, ?)";
+
+async fn store_mysql(
+    mysql: &sqlx::mysql::MySqlPool,
+    stored: &RegionSettings,
+) -> Result<(), sqlx::Error> {
+    let id = stored.region_id.as_hyphenated().to_string();
+    let cache = stored
+        .cache_id
+        .map(|cache_id| cache_id.as_hyphenated().to_string());
+    let mut tx = mysql.begin().await?;
+    sqlx::query(MYSQL_STORE_SETTINGS)
+        .bind(&id)
+        .bind(bit(stored.block_terraform))
+        .bind(bit(stored.block_fly))
+        .bind(bit(stored.allow_damage))
+        .bind(bit(stored.restrict_pushing))
+        .bind(bit(stored.allow_land_resell))
+        .bind(bit(stored.allow_land_join_divide))
+        .bind(bit(stored.block_show_in_search))
+        .bind(stored.agent_limit)
+        .bind(stored.object_bonus)
+        .bind(stored.maturity)
+        .bind(bit(stored.disable_scripts))
+        .bind(bit(stored.disable_collisions))
+        .bind(bit(stored.disable_physics))
+        .bind(stored.terrain_textures[0].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[1].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[2].as_hyphenated().to_string())
+        .bind(stored.terrain_textures[3].as_hyphenated().to_string())
+        // The elevation columns interleave NW, NE, SE, SW in the C# column
+        // list; the struct keeps wire order SW, NW, SE, NE.
+        .bind(stored.terrain_start_heights[1])
+        .bind(stored.terrain_height_ranges[1])
+        .bind(stored.terrain_start_heights[3])
+        .bind(stored.terrain_height_ranges[3])
+        .bind(stored.terrain_start_heights[2])
+        .bind(stored.terrain_height_ranges[2])
+        .bind(stored.terrain_start_heights[0])
+        .bind(stored.terrain_height_ranges[0])
+        .bind(stored.water_height)
+        .bind(stored.terrain_raise_limit)
+        .bind(stored.terrain_lower_limit)
+        .bind(bit(stored.use_estate_sun))
+        .bind(bit(stored.fixed_sun))
+        .bind(stored.sun_position)
+        .bind(stored.covenant.as_hyphenated().to_string())
+        .bind(stored.covenant_datetime)
+        .bind(bit(stored.sandbox))
+        .bind(stored.sun_vector[0])
+        .bind(stored.sun_vector[1])
+        .bind(stored.sun_vector[2])
+        .bind(stored.loaded_creation_datetime)
+        .bind(&stored.loaded_creation_id)
+        .bind(stored.map_tile_id.as_hyphenated().to_string())
+        .bind(bit(stored.god_block_search))
+        .bind(bit(stored.casino))
+        .bind(stored.telehub_object.as_hyphenated().to_string())
+        .bind(stored.parcel_tile_id.as_hyphenated().to_string())
+        .bind(cache.as_deref())
+        .bind(stored.terrain_pbr[0].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[1].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[2].as_hyphenated().to_string())
+        .bind(stored.terrain_pbr[3].as_hyphenated().to_string())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM spawn_points WHERE RegionID = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    for point in &stored.spawn_points {
+        sqlx::query(
+            "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(f64::from(point.yaw))
+        .bind(f64::from(point.pitch))
+        .bind(f64::from(point.distance))
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+/// `StoreRegionSettings` on PostgreSQL: the `INSERT ... ON CONFLICT DO
+/// UPDATE` of `PGSQLSimulationData.cs` 1000 with `CreateRegionSettingParameters`
+/// (1638), then `SaveSpawnPoints` (2096). C# commits the upsert in its own
+/// transaction and runs the spawn statements on further connections; Ferroan
+/// runs all of them in one (D140, TB205). The `DO UPDATE` list is C#'s; every
+/// column takes the inserted value, which is what `excluded` names.
+const POSTGRES_STORE_SETTINGS: &str = "INSERT INTO regionsettings (\"regionUUID\", \
+block_terraform, block_fly, allow_damage, restrict_pushing, allow_land_resell, \
+allow_land_join_divide, block_show_in_search, agent_limit, object_bonus, maturity, \
+disable_scripts, disable_collisions, disable_physics, terrain_texture_1, \
+terrain_texture_2, terrain_texture_3, terrain_texture_4, elevation_1_nw, \
+elevation_2_nw, elevation_1_ne, elevation_2_ne, elevation_1_se, elevation_2_se, \
+elevation_1_sw, elevation_2_sw, water_height, terrain_raise_limit, \
+terrain_lower_limit, use_estate_sun, fixed_sun, sun_position, covenant, \
+covenant_datetime, \"Sandbox\", sunvectorx, sunvectory, sunvectorz, \
+loaded_creation_datetime, loaded_creation_id, \"map_tile_ID\", block_search, casino, \
+\"TelehubObject\", \"parcel_tile_ID\", \"cacheID\", \"TerrainPBR1\", \"TerrainPBR2\", \
+\"TerrainPBR3\", \"TerrainPBR4\") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+$11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, \
+$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, \
+$43, $44, $45, $46, $47, $48, $49, $50) ON CONFLICT (\"regionUUID\") DO UPDATE SET \
+\"regionUUID\" = excluded.\"regionUUID\", block_terraform = excluded.block_terraform, \
+block_fly = excluded.block_fly, allow_damage = excluded.allow_damage, \
+restrict_pushing = excluded.restrict_pushing, \
+allow_land_resell = excluded.allow_land_resell, \
+allow_land_join_divide = excluded.allow_land_join_divide, \
+block_show_in_search = excluded.block_show_in_search, \
+agent_limit = excluded.agent_limit, object_bonus = excluded.object_bonus, \
+maturity = excluded.maturity, disable_scripts = excluded.disable_scripts, \
+disable_collisions = excluded.disable_collisions, \
+disable_physics = excluded.disable_physics, \
+terrain_texture_1 = excluded.terrain_texture_1, \
+terrain_texture_2 = excluded.terrain_texture_2, \
+terrain_texture_3 = excluded.terrain_texture_3, \
+terrain_texture_4 = excluded.terrain_texture_4, \
+elevation_1_nw = excluded.elevation_1_nw, elevation_2_nw = excluded.elevation_2_nw, \
+elevation_1_ne = excluded.elevation_1_ne, elevation_2_ne = excluded.elevation_2_ne, \
+elevation_1_se = excluded.elevation_1_se, elevation_2_se = excluded.elevation_2_se, \
+elevation_1_sw = excluded.elevation_1_sw, elevation_2_sw = excluded.elevation_2_sw, \
+water_height = excluded.water_height, \
+terrain_raise_limit = excluded.terrain_raise_limit, \
+terrain_lower_limit = excluded.terrain_lower_limit, \
+use_estate_sun = excluded.use_estate_sun, fixed_sun = excluded.fixed_sun, \
+sun_position = excluded.sun_position, covenant = excluded.covenant, \
+covenant_datetime = excluded.covenant_datetime, \"Sandbox\" = excluded.\"Sandbox\", \
+sunvectorx = excluded.sunvectorx, sunvectory = excluded.sunvectory, \
+sunvectorz = excluded.sunvectorz, \
+loaded_creation_datetime = excluded.loaded_creation_datetime, \
+loaded_creation_id = excluded.loaded_creation_id, \
+\"map_tile_ID\" = excluded.\"map_tile_ID\", block_search = excluded.block_search, \
+casino = excluded.casino, \"TelehubObject\" = excluded.\"TelehubObject\", \
+\"parcel_tile_ID\" = excluded.\"parcel_tile_ID\", \"cacheID\" = excluded.\"cacheID\", \
+\"TerrainPBR1\" = excluded.\"TerrainPBR1\", \"TerrainPBR2\" = excluded.\"TerrainPBR2\", \
+\"TerrainPBR3\" = excluded.\"TerrainPBR3\", \"TerrainPBR4\" = excluded.\"TerrainPBR4\"";
+
+async fn store_postgres(
+    postgres: &sqlx::postgres::PgPool,
+    stored: &RegionSettings,
+) -> Result<(), sqlx::Error> {
+    let cache = stored.cache_id;
+    let mut tx = postgres.begin().await?;
+    sqlx::query(POSTGRES_STORE_SETTINGS)
+        .bind(stored.region_id)
+        .bind(stored.block_terraform)
+        .bind(stored.block_fly)
+        .bind(stored.allow_damage)
+        .bind(stored.restrict_pushing)
+        .bind(stored.allow_land_resell)
+        .bind(stored.allow_land_join_divide)
+        .bind(stored.block_show_in_search)
+        .bind(stored.agent_limit)
+        .bind(stored.object_bonus)
+        .bind(stored.maturity)
+        .bind(stored.disable_scripts)
+        .bind(stored.disable_collisions)
+        .bind(stored.disable_physics)
+        .bind(stored.terrain_textures[0])
+        .bind(stored.terrain_textures[1])
+        .bind(stored.terrain_textures[2])
+        .bind(stored.terrain_textures[3])
+        // The elevation columns interleave NW, NE, SE, SW in the C# column
+        // list; the struct keeps wire order SW, NW, SE, NE.
+        .bind(stored.terrain_start_heights[1])
+        .bind(stored.terrain_height_ranges[1])
+        .bind(stored.terrain_start_heights[3])
+        .bind(stored.terrain_height_ranges[3])
+        .bind(stored.terrain_start_heights[2])
+        .bind(stored.terrain_height_ranges[2])
+        .bind(stored.terrain_start_heights[0])
+        .bind(stored.terrain_height_ranges[0])
+        .bind(stored.water_height)
+        .bind(stored.terrain_raise_limit)
+        .bind(stored.terrain_lower_limit)
+        .bind(stored.use_estate_sun)
+        .bind(stored.fixed_sun)
+        .bind(stored.sun_position)
+        .bind(stored.covenant)
+        .bind(stored.covenant_datetime)
+        .bind(stored.sandbox)
+        .bind(stored.sun_vector[0])
+        .bind(stored.sun_vector[1])
+        .bind(stored.sun_vector[2])
+        .bind(stored.loaded_creation_datetime)
+        .bind(&stored.loaded_creation_id)
+        .bind(stored.map_tile_id.as_hyphenated().to_string())
+        .bind(stored.god_block_search)
+        .bind(stored.casino)
+        .bind(stored.telehub_object)
+        .bind(stored.parcel_tile_id)
+        .bind(cache)
+        .bind(stored.terrain_pbr[0])
+        .bind(stored.terrain_pbr[1])
+        .bind(stored.terrain_pbr[2])
+        .bind(stored.terrain_pbr[3])
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM spawn_points WHERE \"RegionUUID\" = $1")
+        .bind(stored.region_id)
+        .execute(&mut *tx)
+        .await?;
+    for point in &stored.spawn_points {
+        sqlx::query("INSERT INTO spawn_points (\"RegionUUID\", \"Yaw\", \"Pitch\", \"Distance\") VALUES ($1, $2, $3, $4)")
+            .bind(stored.region_id)
+            .bind(f64::from(point.yaw))
+            .bind(f64::from(point.pitch))
+            .bind(f64::from(point.distance))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 fn fill_terrain_defaults(mut settings: RegionSettings) -> RegionSettings {
@@ -366,6 +861,8 @@ fn read_any_row(
         sun_position: any_number(row, "sun_position", 0.0)?,
         covenant: any_uuid(row, "covenant")?,
         covenant_datetime: any_integer(row, "covenant_datetime", 0)?,
+        loaded_creation_datetime: any_integer(row, "loaded_creation_datetime", 0)?,
+        loaded_creation_id: any_loaded_creation_id(row)?,
         map_tile_id: any_uuid(row, "map_tile_id")?,
         telehub_object: any_uuid(row, "telehub_object")?,
         parcel_tile_id: any_uuid(row, "parcel_tile_id")?,
@@ -514,6 +1011,23 @@ fn any_cache_id(row: &impl crate::row_cell::CellRow) -> Result<Option<Uuid>, Obj
 fn needs_terrain_save(settings: &RegionSettings) -> bool {
     settings.terrain_textures.iter().any(Uuid::is_nil)
         || settings.terrain_pbr.iter().all(Uuid::is_nil)
+}
+
+/// `BuildRegionSettings` maps a NULL `loaded_creation_id` to the empty string
+/// and casts any other cell; a missing column or a non-text cell is the same
+/// cast failure and stops the load as an error.
+fn any_loaded_creation_id(row: &impl crate::row_cell::CellRow) -> Result<String, ObjectError> {
+    match any_cell(row, "loaded_creation_id")? {
+        crate::row_cell::Cell::Missing => Err(missing("loaded_creation_id")),
+        crate::row_cell::Cell::Null => Ok(String::new()),
+        crate::row_cell::Cell::Text(text) => Ok(text),
+        crate::row_cell::Cell::Int(_)
+        | crate::row_cell::Cell::Float(_)
+        | crate::row_cell::Cell::Bool(_)
+        | crate::row_cell::Cell::Bytes(_) => Err(ObjectError::Store(
+            "region settings loaded_creation_id is not text".to_owned(),
+        )),
+    }
 }
 
 async fn resolve_terrain_settings(
@@ -718,6 +1232,11 @@ fn read_settings_row(
         sun_position: number(row, "sun_position", 0.0)?,
         covenant: uuid_cell(row, "covenant")?,
         covenant_datetime: integer(row, "covenant_datetime", 0)?,
+        // The SQLite table has no loaded_creation columns and C#'s
+        // buildRegionSettings leaves the fresh object's fields: 0 and null,
+        // which the empty string mirrors (the writer never stores them here).
+        loaded_creation_datetime: 0,
+        loaded_creation_id: String::new(),
         map_tile_id: uuid_cell(row, "map_tile_id")?,
         telehub_object: uuid_cell(row, "telehub_object")?,
         parcel_tile_id: uuid_cell(row, "parcel_tile_id")?,
@@ -1190,6 +1709,8 @@ mod tests {
 
     #[tokio::test]
     async fn regionstore_spawn_points_keep_the_first_rows_and_report_the_rest() {
+        // The writer bound test reports the same limit id; serialize the two.
+        let _limits = crate::parcels::limits_lock();
         let store = CopiedStore::new("regionstore/settings.db");
         let connection = store.connection();
         let region = Uuid::parse_str(REGION).unwrap();
@@ -1372,5 +1893,1105 @@ mod tests {
         );
         let fresh: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(fresh, dump);
+    }
+
+    // ---- The P2.0e4.w2 writer ----
+
+    /// The decoy region for the writer evidence. Distinct from the
+    /// environment and reopen regions so tests on one container do not meet.
+    const DECOY_REGION: u128 = 0x7e45_0000_0000_4000_8000_0000_0000_0225;
+
+    fn uid(text: &str) -> Uuid {
+        Uuid::parse_str(text).unwrap()
+    }
+
+    /// The Rust mirror of the oracle's `DecoySettings`: the same values in
+    /// the same fields. The raw-row compare in the round trips fails if the
+    /// two drift. The inert sun fields carry values a naive writer would
+    /// store; Pin never does, and the writer must overwrite them.
+    fn decoy(region: Uuid) -> RegionSettings {
+        RegionSettings {
+            region_id: region,
+            block_terraform: true,
+            block_fly: true,
+            allow_damage: true,
+            restrict_pushing: true,
+            allow_land_resell: false,
+            allow_land_join_divide: false,
+            block_show_in_search: true,
+            agent_limit: 23,
+            object_bonus: 3.5,
+            maturity: 18,
+            disable_scripts: true,
+            disable_collisions: true,
+            disable_physics: true,
+            terrain_textures: [
+                uid("e1000000-0000-4000-8000-000000000001"),
+                uid("e1000000-0000-4000-8000-000000000002"),
+                uid("e1000000-0000-4000-8000-000000000003"),
+                uid("e1000000-0000-4000-8000-000000000004"),
+            ],
+            terrain_pbr: [
+                uid("e2000000-0000-4000-8000-000000000001"),
+                uid("e2000000-0000-4000-8000-000000000002"),
+                uid("e2000000-0000-4000-8000-000000000003"),
+                uid("e2000000-0000-4000-8000-000000000004"),
+            ],
+            // Wire order SW, NW, SE, NE.
+            terrain_start_heights: [12.5, 13.5, 14.5, 15.5],
+            terrain_height_ranges: [62.5, 63.5, 64.5, 65.5],
+            water_height: 52.5,
+            terrain_raise_limit: 150.0,
+            terrain_lower_limit: -150.0,
+            use_estate_sun: false,
+            sandbox: true,
+            sun_vector: [0.25, -0.5, 0.75],
+            fixed_sun: true,
+            sun_position: 1.25,
+            covenant: uid("e3000000-0000-4000-8000-000000000001"),
+            covenant_datetime: 1700000123,
+            map_tile_id: uid("e4000000-0000-4000-8000-000000000001"),
+            telehub_object: uid("e5000000-0000-4000-8000-000000000001"),
+            parcel_tile_id: uid("e6000000-0000-4000-8000-000000000001"),
+            god_block_search: true,
+            casino: true,
+            cache_id: Some(uid("e7000000-0000-4000-8000-000000000001")),
+            loaded_creation_datetime: 1700000456,
+            loaded_creation_id: "decoy-original-region".to_owned(),
+            spawn_points: vec![
+                SpawnPoint {
+                    yaw: 0.5,
+                    pitch: 0.25,
+                    distance: 3.0,
+                },
+                SpawnPoint {
+                    yaw: -1.0,
+                    pitch: 0.125,
+                    distance: 8.5,
+                },
+                SpawnPoint {
+                    yaw: 12.25,
+                    pitch: -0.5,
+                    distance: 7.75,
+                },
+            ],
+        }
+    }
+
+    fn scratch_region_store(name: &str) -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-settings-writer-{name}"));
+        let path = dir.path().join("RegionStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/RegionStore.db"),
+            &path,
+        )
+        .unwrap();
+        (
+            dir,
+            format!("URI=file:{};UseUTF16Encoding=True", path.display()),
+        )
+    }
+
+    async fn scratch_pool(connection: &str) -> Pool {
+        Pool::open(Backend::Sqlite, connection, &["RegionStore"])
+            .await
+            .unwrap()
+    }
+
+    /// Every field the oracle dump records, against a loaded struct. The
+    /// inert sun fields compare as the constants Pin stores.
+    fn assert_settings_dump(settings: &RegionSettings, dump: &serde_json::Value) {
+        let text = |id: Uuid| id.as_hyphenated().to_string();
+        assert_eq!(
+            dump["cache_id"].as_str(),
+            Some(text(settings.cache_id.expect("a written row keeps its cache id")).as_str())
+        );
+        for (index, expected) in dump["terrain_textures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                expected.as_str(),
+                Some(text(settings.terrain_textures[index]).as_str()),
+                "terrain_textures[{index}]"
+            );
+        }
+        for (index, expected) in dump["terrain_pbr"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                expected.as_str(),
+                Some(text(settings.terrain_pbr[index]).as_str()),
+                "terrain_pbr[{index}]"
+            );
+        }
+        for (index, expected) in dump["terrain_start_heights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                expected.as_f64(),
+                Some(settings.terrain_start_heights[index]),
+                "terrain_start_heights[{index}]"
+            );
+        }
+        for (index, expected) in dump["terrain_height_ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(
+                expected.as_f64(),
+                Some(settings.terrain_height_ranges[index]),
+                "terrain_height_ranges[{index}]"
+            );
+        }
+        assert_eq!(dump["water_height"].as_f64(), Some(settings.water_height));
+        assert_eq!(dump["allow_damage"].as_bool(), Some(settings.allow_damage));
+        assert_eq!(
+            dump["block_terraform"].as_bool(),
+            Some(settings.block_terraform)
+        );
+        assert_eq!(dump["block_fly"].as_bool(), Some(settings.block_fly));
+        assert_eq!(
+            dump["restrict_pushing"].as_bool(),
+            Some(settings.restrict_pushing)
+        );
+        assert_eq!(
+            dump["allow_land_resell"].as_bool(),
+            Some(settings.allow_land_resell)
+        );
+        assert_eq!(
+            dump["allow_land_join_divide"].as_bool(),
+            Some(settings.allow_land_join_divide)
+        );
+        assert_eq!(
+            dump["block_show_in_search"].as_bool(),
+            Some(settings.block_show_in_search)
+        );
+        assert_eq!(dump["sandbox"].as_bool(), Some(settings.sandbox));
+        assert_eq!(dump["casino"].as_bool(), Some(settings.casino));
+        assert_eq!(
+            dump["god_block_search"].as_bool(),
+            Some(settings.god_block_search)
+        );
+        assert_eq!(
+            dump["disable_scripts"].as_bool(),
+            Some(settings.disable_scripts)
+        );
+        assert_eq!(
+            dump["disable_collisions"].as_bool(),
+            Some(settings.disable_collisions)
+        );
+        assert_eq!(
+            dump["disable_physics"].as_bool(),
+            Some(settings.disable_physics)
+        );
+        // The inert properties: the load keeps the getter constants.
+        assert!(!settings.fixed_sun, "FixedSun is inert");
+        assert_eq!(dump["fixed_sun"].as_bool(), Some(false));
+        let sun = dump["sun_vector"].as_array().unwrap();
+        assert_eq!(sun.len(), 3);
+        for (index, expected) in sun.iter().enumerate() {
+            assert_eq!(expected.as_f64(), Some(0.0), "sun_vector[{index}] is inert");
+        }
+        assert_eq!(settings.sun_vector, [0.0; 3]);
+        assert_eq!(dump["sun_position"].as_f64(), Some(0.0));
+        assert_eq!(
+            dump["agent_limit"].as_i64(),
+            Some(i64::from(settings.agent_limit))
+        );
+        assert_eq!(dump["object_bonus"].as_f64(), Some(settings.object_bonus));
+        assert_eq!(
+            dump["maturity"].as_i64(),
+            Some(i64::from(settings.maturity))
+        );
+        assert_eq!(
+            dump["terrain_raise_limit"].as_f64(),
+            Some(settings.terrain_raise_limit)
+        );
+        assert_eq!(
+            dump["terrain_lower_limit"].as_f64(),
+            Some(settings.terrain_lower_limit)
+        );
+        assert_eq!(
+            dump["use_estate_sun"].as_bool(),
+            Some(settings.use_estate_sun)
+        );
+        assert_eq!(
+            dump["covenant"].as_str(),
+            Some(text(settings.covenant).as_str())
+        );
+        assert_eq!(
+            dump["covenant_datetime"].as_i64(),
+            Some(i64::from(settings.covenant_datetime))
+        );
+        assert_eq!(
+            dump["map_tile_id"].as_str(),
+            Some(text(settings.map_tile_id).as_str())
+        );
+        assert_eq!(
+            dump["telehub_object"].as_str(),
+            Some(text(settings.telehub_object).as_str())
+        );
+        assert_eq!(
+            dump["parcel_tile_id"].as_str(),
+            Some(text(settings.parcel_tile_id).as_str())
+        );
+        assert_eq!(
+            dump["loaded_creation_datetime"].as_i64(),
+            Some(i64::from(settings.loaded_creation_datetime))
+        );
+        assert_eq!(
+            dump["loaded_creation_id"].as_str(),
+            Some(settings.loaded_creation_id.as_str())
+        );
+        let mut got: Vec<_> = settings
+            .spawn_points
+            .iter()
+            .map(|point| {
+                (
+                    point.yaw.to_bits(),
+                    point.pitch.to_bits(),
+                    point.distance.to_bits(),
+                )
+            })
+            .collect();
+        got.sort_unstable();
+        let mut want: Vec<_> = dump["spawn_points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|point| {
+                let yaw = point["yaw"].as_f64().unwrap() as f32;
+                let pitch = point["pitch"].as_f64().unwrap() as f32;
+                let distance = point["distance"].as_f64().unwrap() as f32;
+                (yaw.to_bits(), pitch.to_bits(), distance.to_bits())
+            })
+            .collect();
+        want.sort_unstable();
+        assert_eq!(got, want, "spawn points");
+        assert!(!got.is_empty());
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct RawDump {
+        columns: Vec<String>,
+        rows: Vec<Vec<Option<String>>>,
+    }
+
+    fn backend_of(pool: &Pool) -> Backend {
+        if pool.sqlite().is_some() {
+            Backend::Sqlite
+        } else if pool.mysql().is_some() {
+            Backend::Mysql
+        } else if pool.postgres().is_some() {
+            Backend::Postgres
+        } else {
+            panic!("the pool is not a region store");
+        }
+    }
+
+    /// The stored cells as text the way the estate cross compares them:
+    /// SQLite adds `typeof`, MySQL and PostgreSQL cast each column. Both
+    /// dumps come from this one function, so a compare is between what two
+    /// writers left in the same columns of the same engine.
+    async fn raw_dump(pool: &Pool, region: Uuid) -> (RawDump, RawDump) {
+        let settings = raw_table(pool, "regionsettings", region, "regionUUID").await;
+        let spawns = raw_table(
+            pool,
+            "spawn_points",
+            region,
+            if backend_of(pool) == Backend::Postgres {
+                "RegionUUID"
+            } else {
+                "RegionID"
+            },
+        )
+        .await;
+        (settings, spawns)
+    }
+
+    async fn raw_table(pool: &Pool, table: &str, region: Uuid, region_column: &str) -> RawDump {
+        let backend = backend_of(pool);
+        let columns = raw_columns(pool, table).await;
+        let mut exprs = Vec::with_capacity(columns.len());
+        for column in &columns {
+            assert!(
+                column
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "refusing sql name {column}"
+            );
+            exprs.push(match backend {
+                Backend::Sqlite => {
+                    format!("typeof(\"{column}\") || ':' || ifnull(CAST(\"{column}\" AS TEXT), '')")
+                }
+                Backend::Mysql => format!("CAST(`{column}` AS CHAR)"),
+                Backend::Postgres => format!("\"{column}\"::text"),
+            });
+        }
+        let quoted = match backend {
+            Backend::Mysql => format!("`{region_column}`"),
+            _ => format!("\"{region_column}\""),
+        };
+        let select = format!(
+            "SELECT {} FROM {table} WHERE {quoted} = {}",
+            exprs.join(", "),
+            if backend == Backend::Postgres {
+                "$1"
+            } else {
+                "?"
+            }
+        );
+        let mut rows = if let Some(sqlite) = pool.sqlite() {
+            let fetched = sqlx::query(&select)
+                .bind(region.as_hyphenated().to_string())
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+            text_rows(&fetched)
+        } else if let Some(mysql) = pool.mysql() {
+            let fetched = sqlx::query(&select)
+                .bind(region.as_hyphenated().to_string())
+                .fetch_all(mysql)
+                .await
+                .unwrap();
+            text_rows(&fetched)
+        } else {
+            let fetched = sqlx::query(&select)
+                .bind(region)
+                .fetch_all(pool.postgres().unwrap())
+                .await
+                .unwrap();
+            text_rows(&fetched)
+        };
+        rows.sort();
+        RawDump { columns, rows }
+    }
+
+    /// A dump with the named columns projected out, for a compare that must
+    /// ignore the columns the pin's PostgreSQL loader drops (TB258).
+    fn raw_without(dump: &RawDump, names: &[&str]) -> RawDump {
+        let keep: Vec<usize> = dump
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| !names.contains(&column.as_str()))
+            .map(|(index, _)| index)
+            .collect();
+        RawDump {
+            columns: keep.iter().map(|&i| dump.columns[i].clone()).collect(),
+            rows: dump
+                .rows
+                .iter()
+                .map(|row| keep.iter().map(|&i| row[i].clone()).collect())
+                .collect(),
+        }
+    }
+
+    async fn raw_columns(pool: &Pool, table: &str) -> Vec<String> {
+        let sql = match backend_of(pool) {
+            Backend::Sqlite => {
+                format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid")
+            }
+            Backend::Mysql => format!(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' \
+                 ORDER BY ORDINAL_POSITION"
+            ),
+            Backend::Postgres => format!(
+                "SELECT column_name FROM information_schema.columns \
+                 WHERE table_schema = 'public' AND table_name = '{table}' \
+                 ORDER BY ordinal_position"
+            ),
+        };
+        let mut names = Vec::new();
+        if let Some(sqlite) = pool.sqlite() {
+            for row in sqlx::query(&sql).fetch_all(sqlite).await.unwrap() {
+                names.push(row.try_get::<String, _>(0).unwrap());
+            }
+        } else if let Some(mysql) = pool.mysql() {
+            for row in sqlx::query(&sql).fetch_all(mysql).await.unwrap() {
+                names.push(row.try_get::<String, _>(0).unwrap());
+            }
+        } else {
+            for row in sqlx::query(&sql)
+                .fetch_all(pool.postgres().unwrap())
+                .await
+                .unwrap()
+            {
+                names.push(row.try_get::<String, _>(0).unwrap());
+            }
+        }
+        assert!(!names.is_empty(), "{table} has no columns");
+        names
+    }
+
+    fn text_rows<R>(rows: &[R]) -> Vec<Vec<Option<String>>>
+    where
+        R: sqlx::Row,
+        usize: sqlx::ColumnIndex<R>,
+        for<'a> Option<String>: sqlx::Decode<'a, R::Database>,
+        Option<String>: sqlx::Type<R::Database>,
+    {
+        let mut matrix = Vec::with_capacity(rows.len());
+        for row in rows {
+            let width = row.columns().len();
+            let mut cells = Vec::with_capacity(width);
+            for index in 0..width {
+                cells.push(
+                    row.try_get(index)
+                        .map_err(|error| error.to_string())
+                        .unwrap(),
+                );
+            }
+            matrix.push(cells);
+        }
+        matrix
+    }
+
+    fn oracle(dll: &str, args: &[&str]) -> serde_json::Value {
+        let output = std::process::Command::new("dotnet")
+            .arg(dll)
+            .args(args)
+            .env("MSBUILDDISABLENODEREUSE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    #[tokio::test]
+    async fn regionsettings_writer_stores_the_decoy_cells() {
+        let (_dir, connection) = scratch_region_store("cells");
+        let pool = scratch_pool(&connection).await;
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        store_region_settings(&pool, &decoy(region)).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let row = sqlx::query(
+            "SELECT block_terraform, allow_land_resell, agent_limit, object_bonus, maturity, \
+             water_height, fixed_sun, sun_position, sunvectorx, covenant_datetime, cacheID, \
+             terrain_texture_1, TerrainPBR1, covenant, map_tile_ID, TelehubObject, \
+             parcel_tile_ID, elevation_1_nw, elevation_2_sw, elevation_1_sw \
+             FROM regionsettings WHERE regionUUID = ?",
+        )
+        .bind(&id)
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        let cell = |name: &str| row.try_get::<i64, _>(name).unwrap();
+        let real = |name: &str| row.try_get::<f64, _>(name).unwrap();
+        let text = |name: &str| row.try_get::<String, _>(name).unwrap();
+        assert_eq!(cell("block_terraform"), 1);
+        assert_eq!(cell("allow_land_resell"), 0);
+        assert_eq!(cell("agent_limit"), 23);
+        assert_eq!(real("object_bonus"), 3.5);
+        assert_eq!(cell("maturity"), 18);
+        assert_eq!(real("water_height"), 52.5);
+        // The inert sun properties store their getter constants, not the
+        // legacy data the struct kept.
+        assert_eq!(cell("fixed_sun"), 0);
+        assert_eq!(real("sun_position"), 0.0);
+        assert_eq!(real("sunvectorx"), 0.0);
+        assert_eq!(cell("covenant_datetime"), 1700000123);
+        assert_eq!(text("cacheID"), "e7000000-0000-4000-8000-000000000001");
+        assert_eq!(
+            text("terrain_texture_1"),
+            "e1000000-0000-4000-8000-000000000001"
+        );
+        assert_eq!(text("TerrainPBR1"), "e2000000-0000-4000-8000-000000000001");
+        assert_eq!(text("covenant"), "e3000000-0000-4000-8000-000000000001");
+        assert_eq!(text("map_tile_ID"), "e4000000-0000-4000-8000-000000000001");
+        assert_eq!(
+            text("TelehubObject"),
+            "e5000000-0000-4000-8000-000000000001"
+        );
+        assert_eq!(
+            text("parcel_tile_ID"),
+            "e6000000-0000-4000-8000-000000000001"
+        );
+        // The elevation columns interleave NW, NE, SE, SW; the struct keeps
+        // wire order SW, NW, SE, NE.
+        assert_eq!(real("elevation_1_nw"), 13.5);
+        assert_eq!(real("elevation_2_sw"), 62.5);
+        assert_eq!(real("elevation_1_sw"), 12.5);
+        // The three decoy spawn rows, in list order.
+        let spawns: Vec<(f64, f64, f64)> = sqlx::query_as(
+            "SELECT Yaw, Pitch, Distance FROM spawn_points WHERE RegionID = ? ORDER BY rowid",
+        )
+        .bind(&id)
+        .fetch_all(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(
+            spawns,
+            vec![(0.5, 0.25, 3.0), (-1.0, 0.125, 8.5), (12.25, -0.5, 7.75)]
+        );
+        // The SQLite table has no loaded_creation columns.
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('regionsettings')")
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+        assert!(!names.iter().any(|name| name.starts_with("loaded_creation")));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionsettings_writer_applies_the_csharp_setter_semantics() {
+        let (_dir, connection) = scratch_region_store("setters");
+        let pool = scratch_pool(&connection).await;
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        let mut odd = decoy(region);
+        odd.terrain_textures = [Uuid::nil(); 4];
+        odd.terrain_pbr = [Uuid::nil(); 4];
+        odd.terrain_start_heights = [5000.0, -150.0, f64::NAN, 12.5];
+        odd.terrain_height_ranges = [f64::NAN, 62.5, -150.0, 65.5];
+        odd.water_height = 9000.0;
+        odd.terrain_raise_limit = 300.0;
+        odd.terrain_lower_limit = -300.0;
+        odd.cache_id = None;
+        store_region_settings(&pool, &odd).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let (
+            texture_1,
+            pbr_1,
+            elevation_1_sw,
+            elevation_1_nw,
+            elevation_1_se,
+            elevation_1_ne,
+            elevation_2_sw,
+            elevation_2_nw,
+            elevation_2_se,
+            elevation_2_ne,
+            water_height,
+            terrain_raise_limit,
+            terrain_lower_limit,
+            cache_id,
+        ): (
+            String,
+            String,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            f64,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT terrain_texture_1, TerrainPBR1, elevation_1_sw, elevation_1_nw, \
+             elevation_1_se, elevation_1_ne, elevation_2_sw, elevation_2_nw, elevation_2_se, \
+             elevation_2_ne, water_height, terrain_raise_limit, terrain_lower_limit, cacheID \
+             FROM regionsettings WHERE regionUUID = ?",
+        )
+        .bind(&id)
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        // The classic-texture setter substitutes the shipped default; the PBR
+        // setter does not, and the load-side fill is not the writer's.
+        assert_eq!(texture_1, Uuid::from_u128(DEFAULT_TEXTURES[0]).to_string());
+        assert_eq!(pbr_1, Uuid::nil().to_string());
+        // Utils.Clamp ranks a NaN above every value, so a NaN clamps to the
+        // maximum; the others clamp to the terrain, water and limit ranges.
+        assert_eq!(elevation_1_sw, 4000.0);
+        assert_eq!(elevation_1_nw, -100.0);
+        assert_eq!(elevation_1_se, 4000.0);
+        assert_eq!(elevation_1_ne, 12.5);
+        assert_eq!(elevation_2_sw, 4000.0);
+        assert_eq!(elevation_2_nw, 62.5);
+        assert_eq!(elevation_2_se, -100.0);
+        assert_eq!(elevation_2_ne, 65.5);
+        assert_eq!(water_height, 8000.0);
+        assert_eq!(terrain_raise_limit, 200.0);
+        assert_eq!(terrain_lower_limit, -200.0);
+        // A C# object always has a cache id; this state only comes from a
+        // NULL or unreadable cell, and the writer preserves it as NULL.
+        assert_eq!(cache_id, None);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionsettings_writer_replaces_the_row_and_spawn_points() {
+        let (_dir, connection) = scratch_region_store("replace");
+        let pool = scratch_pool(&connection).await;
+        let region = Uuid::from_u128(DECOY_REGION);
+        let other = Uuid::from_u128(DECOY_REGION + 1);
+        let id = region.as_hyphenated().to_string();
+        let other_id = other.as_hyphenated().to_string();
+        let sqlite = pool.sqlite().unwrap();
+        // A stale life of the region: one row and one spawn.
+        let mut stale = decoy(region);
+        stale.agent_limit = 99;
+        stale.spawn_points = vec![SpawnPoint {
+            yaw: 99.0,
+            pitch: 99.0,
+            distance: 99.0,
+        }];
+        store_region_settings(&pool, &stale).await.unwrap();
+        // The decoy write updates that row and replaces its spawns.
+        store_region_settings(&pool, &decoy(region)).await.unwrap();
+        let (agent_limit,): (i64,) =
+            sqlx::query_as("SELECT agent_limit FROM regionsettings WHERE regionUUID = ?")
+                .bind(&id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(agent_limit, 23);
+        let spawns: Vec<f64> =
+            sqlx::query_scalar("SELECT Yaw FROM spawn_points WHERE RegionID = ? ORDER BY rowid")
+                .bind(&id)
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(spawns, vec![0.5, -1.0, 12.25]);
+        // A second write keeps one row: the update path, not a duplicate.
+        let mut changed = decoy(region);
+        changed.water_height = 60.25;
+        changed.spawn_points = vec![SpawnPoint {
+            yaw: 7.5,
+            pitch: -0.25,
+            distance: 1.5,
+        }];
+        store_region_settings(&pool, &changed).await.unwrap();
+        let rows: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM regionsettings WHERE regionUUID = ?")
+                .bind(&id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(rows.0, 1);
+        let spawns: Vec<f64> =
+            sqlx::query_scalar("SELECT Yaw FROM spawn_points WHERE RegionID = ? ORDER BY rowid")
+                .bind(&id)
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(spawns, vec![7.5]);
+        // The insert path for a region that had no row, and the other region
+        // keeps its own row and spawns.
+        store_region_settings(&pool, &decoy(other)).await.unwrap();
+        let kept: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM regionsettings WHERE regionUUID = ?")
+                .bind(&other_id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(kept.0, 1);
+        let other_spawns: Vec<f64> =
+            sqlx::query_scalar("SELECT Yaw FROM spawn_points WHERE RegionID = ? ORDER BY rowid")
+                .bind(&other_id)
+                .fetch_all(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(other_spawns, vec![0.5, -1.0, 12.25]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionsettings_writer_readback_keeps_the_csharp_object_view() {
+        let (_dir, connection) = scratch_region_store("readback");
+        let region = Uuid::from_u128(DECOY_REGION);
+        let pool = scratch_pool(&connection).await;
+        store_region_settings(&pool, &decoy(region)).await.unwrap();
+        pool.close().await;
+        let written = loaded(
+            open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+                .await
+                .unwrap(),
+        );
+        let mut expected = decoy(region);
+        // The inert properties come back as the constants Pin stores, and the
+        // SQLite table has no loaded_creation columns, so those read fresh.
+        expected.sun_vector = [0.0; 3];
+        expected.fixed_sun = false;
+        expected.sun_position = 0.0;
+        expected.loaded_creation_datetime = 0;
+        expected.loaded_creation_id = String::new();
+        assert_eq!(written, expected);
+    }
+
+    #[tokio::test]
+    async fn regionsettings_writer_bounds_spawn_points_like_a_read() {
+        let _limits = crate::parcels::limits_lock();
+        let (_dir, connection) = scratch_region_store("bound");
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        let pool = scratch_pool(&connection).await;
+        let mut many = decoy(region);
+        many.spawn_points = (0..MAX_SPAWN_POINTS + 44)
+            .map(|n| SpawnPoint {
+                yaw: n as f32,
+                pitch: 0.0,
+                distance: 1.0,
+            })
+            .collect();
+        let before = crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate");
+        store_region_settings(&pool, &many).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM spawn_points WHERE RegionID = ?")
+                .bind(&id)
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(count, MAX_SPAWN_POINTS);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate"),
+            before + 1
+        );
+        // The kept rows are the first 256 in list order.
+        let last: (f64,) = sqlx::query_as(
+            "SELECT Yaw FROM spawn_points WHERE RegionID = ? ORDER BY rowid DESC LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_one(sqlite)
+        .await
+        .unwrap();
+        assert_eq!(last.0, (MAX_SPAWN_POINTS - 1) as f64);
+        pool.close().await;
+    }
+
+    /// The SQLite round trip under `cargo xtask regionstore verify`: the pin
+    /// stores its decoy, Ferroan reads that row, Ferroan writes its mirror,
+    /// and the stored cells are the pin's cells.
+    #[tokio::test]
+    async fn regionstore_settings_writer_round_trip_matches_the_pin() {
+        if std::env::var("FERROAN_REGIONSTORE").ok().as_deref() != Some("1") {
+            eprintln!("regionstore settings writer oracle load skipped");
+            return;
+        }
+        let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
+        let pin = ferroan_db::TRANQUILLITY_REVISION;
+        let (_dir, connection) = scratch_region_store("oracle");
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        let pool = scratch_pool(&connection).await;
+        let path = ferroan_db::sqlite_filename(&connection).unwrap();
+        let db = path.display().to_string();
+
+        let decoy_dump = oracle(&dll, &["settings-store", &db, &id, pin]);
+        assert_eq!(decoy_dump["pin"].as_str(), Some(pin));
+        assert_eq!(decoy_dump["region"].as_str(), Some(id.as_str()));
+        // The pin's own load of the row it wrote. On SQLite the loaded object
+        // differs from the decoy only where the table has no column.
+        let read_dump = oracle(&dll, &["settings-read", &db, &id, pin]);
+        let mut expected = decoy_dump.clone();
+        expected["loaded_creation_datetime"] = serde_json::json!(0);
+        expected["loaded_creation_id"] = serde_json::json!("");
+        assert_eq!(read_dump, expected, "the pin's load of its own row");
+
+        // Ferroan reads the row the pin wrote.
+        let ferroan = loaded(
+            open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+                .await
+                .unwrap(),
+        );
+        assert_settings_dump(&ferroan, &read_dump);
+
+        // Ferroan writes its mirror of the same decoy.
+        let pin_raw = raw_dump(&pool, region).await;
+        assert!(!pin_raw.0.rows.is_empty());
+        assert_eq!(pin_raw.1.rows.len(), 3);
+        store_region_settings(&pool, &decoy(region)).await.unwrap();
+        let ferroan_raw = raw_dump(&pool, region).await;
+        assert_eq!(
+            pin_raw, ferroan_raw,
+            "the stored row differs from the pin's"
+        );
+
+        // The pin reads Ferroan's row as the same object, and its own
+        // load-then-save (the Save() wiring the OAR rows call) leaves the
+        // same cells.
+        let after = oracle(&dll, &["settings-read", &db, &id, pin]);
+        assert_eq!(after, read_dump, "the pin read of Ferroan's row");
+        let resaved = oracle(&dll, &["settings-resave", &db, &id, pin]);
+        assert_eq!(resaved, read_dump, "the pin's resave changed the object");
+        let resaved_raw = raw_dump(&pool, region).await;
+        assert_eq!(
+            ferroan_raw, resaved_raw,
+            "the pin's resave changed the cells"
+        );
+
+        // The update path: a changed write, seen by both readers.
+        let mut changed = decoy(region);
+        changed.water_height = 60.25;
+        changed.agent_limit = 31;
+        changed.spawn_points = vec![SpawnPoint {
+            yaw: 7.5,
+            pitch: -0.25,
+            distance: 1.5,
+        }];
+        store_region_settings(&pool, &changed).await.unwrap();
+        let changed_dump = oracle(&dll, &["settings-read", &db, &id, pin]);
+        assert_eq!(changed_dump["water_height"].as_f64(), Some(60.25));
+        assert_eq!(changed_dump["agent_limit"].as_i64(), Some(31));
+        assert_eq!(changed_dump["spawn_points"].as_array().unwrap().len(), 1);
+        let reloaded = loaded(
+            open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+                .await
+                .unwrap(),
+        );
+        assert_settings_dump(&reloaded, &changed_dump);
+        let raw = raw_dump(&pool, region).await;
+        assert_eq!(raw.0.rows.len(), 1);
+        assert_eq!(raw.1.rows.len(), 1);
+        pool.close().await;
+    }
+
+    struct WriterCross {
+        kind: ObjectStoreKind,
+        connection: String,
+        ado: String,
+        prefix: &'static str,
+    }
+
+    fn writer_cross(kind: ObjectStoreKind) -> Option<WriterCross> {
+        if std::env::var("FERROAN_REGIONSTORE_CROSS").ok().as_deref() != Some("1") {
+            return None;
+        }
+        let (url, ado, prefix) = match kind {
+            ObjectStoreKind::Mysql => (
+                "FERROAN_REGIONSTORE_MYSQL",
+                "FERROAN_REGIONSTORE_MYSQL_ADO",
+                "mysql-",
+            ),
+            ObjectStoreKind::Postgres => (
+                "FERROAN_REGIONSTORE_POSTGRES",
+                "FERROAN_REGIONSTORE_POSTGRES_ADO",
+                "postgres-",
+            ),
+            ObjectStoreKind::Sqlite => return None,
+        };
+        Some(WriterCross {
+            kind,
+            connection: std::env::var(url).ok()?,
+            ado: std::env::var(ado).ok()?,
+            prefix,
+        })
+    }
+
+    async fn settings_writer_swap(cross: WriterCross) {
+        let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
+        let pin = ferroan_db::TRANQUILLITY_REVISION;
+        let region = Uuid::from_u128(DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+        let backend = match cross.kind {
+            ObjectStoreKind::Mysql => Backend::Mysql,
+            ObjectStoreKind::Postgres => Backend::Postgres,
+            ObjectStoreKind::Sqlite => Backend::Sqlite,
+        };
+        let pool = Pool::open(backend, &cross.connection, &["RegionStore"])
+            .await
+            .unwrap();
+        // A row left by an earlier run must not hide the insert path.
+        if let Some(mysql) = pool.mysql() {
+            sqlx::query("DELETE FROM regionsettings WHERE regionUUID = ?")
+                .bind(&id)
+                .execute(mysql)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM spawn_points WHERE RegionID = ?")
+                .bind(&id)
+                .execute(mysql)
+                .await
+                .unwrap();
+        } else if let Some(postgres) = pool.postgres() {
+            sqlx::query("DELETE FROM regionsettings WHERE \"regionUUID\" = $1")
+                .bind(region)
+                .execute(postgres)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM spawn_points WHERE \"RegionUUID\" = $1")
+                .bind(region)
+                .execute(postgres)
+                .await
+                .unwrap();
+        }
+
+        let decoy_dump = oracle(
+            &dll,
+            &[
+                &format!("{}settings-store", cross.prefix),
+                &cross.ado,
+                &id,
+                pin,
+            ],
+        );
+        assert_eq!(decoy_dump["pin"].as_str(), Some(pin));
+        // MySQL and PostgreSQL carry loaded_creation_datetime and
+        // loaded_creation_id, so the pin's load sees exactly the decoy —
+        // except on PostgreSQL, whose loader never maps block_search or
+        // casino (PGSQLSimulationData.cs 1077–1141, TB258): those two keep
+        // the fresh defaults whatever the row holds.
+        let read_dump = oracle(
+            &dll,
+            &[
+                &format!("{}settings-read", cross.prefix),
+                &cross.ado,
+                &id,
+                pin,
+            ],
+        );
+        let mut expected = decoy_dump.clone();
+        if cross.kind == ObjectStoreKind::Postgres {
+            expected["casino"] = serde_json::json!(false);
+            expected["god_block_search"] = serde_json::json!(false);
+        }
+        assert_eq!(read_dump, expected, "the pin's load of its own row");
+
+        let ferroan = loaded(
+            open_region_settings(&cross.connection, region, cross.kind)
+                .await
+                .unwrap(),
+        );
+        // Ferroan's reader maps both columns (read_any_row), so its object
+        // view carries the stored flags where the pin's PostgreSQL load
+        // dropped them. Compare every field against the pin's dump with
+        // those two taken from Ferroan, and pin the gap itself.
+        let view = if cross.kind == ObjectStoreKind::Postgres {
+            assert_eq!(read_dump["casino"], serde_json::json!(false));
+            assert_eq!(read_dump["god_block_search"], serde_json::json!(false));
+            let mut view = read_dump.clone();
+            view["casino"] = serde_json::json!(ferroan.casino);
+            view["god_block_search"] = serde_json::json!(ferroan.god_block_search);
+            view
+        } else {
+            read_dump.clone()
+        };
+        assert_settings_dump(&ferroan, &view);
+
+        let pin_raw = raw_dump(&pool, region).await;
+        assert!(!pin_raw.0.rows.is_empty());
+        assert_eq!(pin_raw.1.rows.len(), 3);
+        store_region_settings(&pool, &decoy(region)).await.unwrap();
+        let ferroan_raw = raw_dump(&pool, region).await;
+        assert_eq!(
+            pin_raw, ferroan_raw,
+            "the stored row differs from the pin's"
+        );
+
+        let after = oracle(
+            &dll,
+            &[
+                &format!("{}settings-read", cross.prefix),
+                &cross.ado,
+                &id,
+                pin,
+            ],
+        );
+        assert_eq!(after, read_dump, "the pin read of Ferroan's row");
+        let resaved = oracle(
+            &dll,
+            &[
+                &format!("{}settings-resave", cross.prefix),
+                &cross.ado,
+                &id,
+                pin,
+            ],
+        );
+        assert_eq!(resaved, read_dump, "the pin's resave changed the object");
+        let resaved_raw = raw_dump(&pool, region).await;
+        if cross.kind == ObjectStoreKind::Postgres {
+            // The pin's resave loads through the gapped reader and saves the
+            // loaded object, so it rewrites block_search and casino to false
+            // (TB258). Every other column is unchanged, and Ferroan's own
+            // row keeps the stored true in both.
+            let dropped = ["block_search", "casino"];
+            assert_eq!(
+                raw_without(&ferroan_raw.0, &dropped),
+                raw_without(&resaved_raw.0, &dropped),
+                "the pin's resave changed a column its loader does not drop"
+            );
+            for name in dropped {
+                let index = ferroan_raw
+                    .0
+                    .columns
+                    .iter()
+                    .position(|column| column == name)
+                    .unwrap();
+                assert_eq!(ferroan_raw.0.rows[0][index].as_deref(), Some("true"));
+                assert_eq!(resaved_raw.0.rows[0][index].as_deref(), Some("false"));
+            }
+        } else {
+            assert_eq!(
+                ferroan_raw, resaved_raw,
+                "the pin's resave changed the cells"
+            );
+        }
+
+        let mut changed = decoy(region);
+        changed.water_height = 60.25;
+        changed.agent_limit = 31;
+        changed.spawn_points = vec![SpawnPoint {
+            yaw: 7.5,
+            pitch: -0.25,
+            distance: 1.5,
+        }];
+        store_region_settings(&pool, &changed).await.unwrap();
+        let changed_dump = oracle(
+            &dll,
+            &[
+                &format!("{}settings-read", cross.prefix),
+                &cross.ado,
+                &id,
+                pin,
+            ],
+        );
+        assert_eq!(changed_dump["water_height"].as_f64(), Some(60.25));
+        assert_eq!(changed_dump["agent_limit"].as_i64(), Some(31));
+        assert_eq!(changed_dump["spawn_points"].as_array().unwrap().len(), 1);
+        let reloaded = loaded(
+            open_region_settings(&cross.connection, region, cross.kind)
+                .await
+                .unwrap(),
+        );
+        let changed_view = if cross.kind == ObjectStoreKind::Postgres {
+            let mut view = changed_dump.clone();
+            view["casino"] = serde_json::json!(reloaded.casino);
+            view["god_block_search"] = serde_json::json!(reloaded.god_block_search);
+            view
+        } else {
+            changed_dump.clone()
+        };
+        assert_settings_dump(&reloaded, &changed_view);
+        let raw = raw_dump(&pool, region).await;
+        assert_eq!(raw.0.rows.len(), 1);
+        assert_eq!(raw.1.rows.len(), 1);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_mysql_settings_writer_matches_the_pin() {
+        let Some(cross) = writer_cross(ObjectStoreKind::Mysql) else {
+            eprintln!("regionstore mysql settings writer skipped");
+            return;
+        };
+        settings_writer_swap(cross).await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_postgres_settings_writer_matches_the_pin() {
+        let Some(cross) = writer_cross(ObjectStoreKind::Postgres) else {
+            eprintln!("regionstore postgres settings writer skipped");
+            return;
+        };
+        settings_writer_swap(cross).await;
     }
 }
