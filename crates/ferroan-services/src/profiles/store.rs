@@ -39,8 +39,9 @@
 //! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
 //! written as 0 (415-418, TB266), the classified delete that never binds (223
 //! against 230, TB267), the preference read that always throws (774-776 against
-//! 785, TB268), and the two insert fallbacks that never assign `CommandText`
-//! (797-806 and 847-861, TB269 and TB270).
+//! 785, TB268), the two insert fallbacks that never assign `CommandText`
+//! (797-806 and 847-861, TB269 and TB270), and `SetUserAppData` 894 binding
+//! `DataVal` from `DataKey` (TB271).
 //!
 //! The store has **no realm**. `UserProfilesServiceBase.cs` 77 reads `Realm`
 //! from the section and 80 passes only the connection string to
@@ -68,26 +69,37 @@
 //!   on it gives the empty string.
 //!
 //! Ferroan bounds what a list read keeps (`profiles.rows` and
-//! `profiles.row-bytes`); the pin reads every row a query returns. A database
-//! or cast failure the pin would have caught and answered `false` over is
-//! reported here as a [`StoreError`], because the driver's own message text is
-//! not something this store can reproduce. The two messages the pin produces
-//! deterministically are reproduced exactly: the preference read and the
-//! app-data miss, which are the only two `result` out-parameters below.
+//! `profiles.row-bytes`); the pin reads every row a query returns.
+//!
+//! Four of the pin's reads put their whole body inside a `try` whose catch only
+//! logs: `GetPickInfo` 370-374, `GetClassifiedInfo` 281-285, `GetAvatarNotes`
+//! 499-503 and `GetUserImageAssets` 963-967. This store does the same for a
+//! value it cannot cast or convert — the fill stops, the caller's value stands,
+//! and the method answers what the pin answers, which is what [`ends_the_fill`]
+//! decides. `GetAvatarProperties` 551-659 is the one read whose only `try` wraps
+//! `ExecuteReader` at 567, so its field reads and its insert propagate there and
+//! propagate here.
+//!
+//! A query that never ran is not a value the plugin could not read, and is
+//! reported as a [`StoreError`] rather than logged: a pool that timed out or a
+//! table that is missing is a failure the caller has to see, and the pin's log
+//! line is not something this store can reproduce. The two messages the pin
+//! produces deterministically are reproduced exactly: the preference read and
+//! the app-data miss, which are the only two `result` out-parameters below.
 
 use ferroan_db::Pool;
 use futures_util::TryStreamExt;
-use sqlx::sqlite::{SqlitePool, SqliteRow};
 use sqlx::Row;
+use sqlx::sqlite::{SqlitePool, SqliteRow};
 use uuid::Uuid;
 
 use super::convert::{
-    APP_DATA_INSERT_FAILURE, PREFERENCE_READ_FAILURE, Cell, Convert, dotnet_bool_try_parse,
+    APP_DATA_INSERT_FAILURE, Cell, Convert, PREFERENCE_READ_FAILURE, dotnet_bool_try_parse,
     dotnet_int_try_parse, dotnet_new_uuid, dotnet_uuid_try_parse,
 };
 use super::model::{
-    ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserProfileNotes,
-    UserProfilePick, UserProfileProperties, UserPreferences,
+    ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserPreferences,
+    UserProfileNotes, UserProfilePick, UserProfileProperties,
 };
 
 /// Rows one list read keeps. `docs/LIMITS.md` id `profiles.rows`.
@@ -144,9 +156,7 @@ impl ProfilesStore {
     }
 
     fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
-        self.pool
-            .sqlite()
-            .ok_or_else(|| StoreError::Backend)
+        self.pool.sqlite().ok_or_else(|| StoreError::Backend)
     }
 
     // ---------------------------------------------------------------- reads
@@ -162,9 +172,7 @@ impl ProfilesStore {
         let pool = self.sqlite()?;
         let sql = list_sql(CLASSIFIEDS, "classifieduuid", "name", "creatoruuid");
         let mut guard = ListGuard::<ClassifiedRecord>::new();
-        let mut stream = sqlx::query(&sql)
-            .bind(creator_id.to_string())
-            .fetch(pool);
+        let mut stream = sqlx::query(&sql).bind(creator_id.to_string()).fetch(pool);
         while let Some(row) = stream.try_next().await? {
             guard.row()?;
             guard.oversize(&row)?;
@@ -175,7 +183,13 @@ impl ProfilesStore {
             let name = any_cell(&row, "name")?.convert_to_string();
             let classified_uuid = dotnet_uuid_try_parse(&uuid).unwrap_or_default();
             let bytes = uuid.len() + name.len();
-            guard.keep(bytes, ClassifiedRecord { classified_uuid, name })?;
+            guard.keep(
+                bytes,
+                ClassifiedRecord {
+                    classified_uuid,
+                    name,
+                },
+            )?;
         }
         Ok(guard.into_items())
     }
@@ -188,14 +202,14 @@ impl ProfilesStore {
         let pool = self.sqlite()?;
         let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
         let mut guard = ListGuard::<PickRecord>::new();
-        let mut stream = sqlx::query(&sql)
-            .bind(avatar_id.to_string())
-            .fetch(pool);
+        let mut stream = sqlx::query(&sql).bind(avatar_id.to_string()).fetch(pool);
         while let Some(row) = stream.try_next().await? {
             guard.row()?;
             guard.oversize(&row)?;
             let (Ok(pick_uuid), Ok(name)) = (
-                text_cell(&row, "pickuuid")?.cast_string().map(str::to_string),
+                text_cell(&row, "pickuuid")?
+                    .cast_string()
+                    .map(str::to_string),
                 text_cell(&row, "name")?.cast_string().map(str::to_string),
             ) else {
                 break;
@@ -246,14 +260,9 @@ impl ProfilesStore {
     /// `GetAvatarNotes` (472-505): always answers true, and on a miss leaves the
     /// caller's value where it is. 494 assigns `OSD.FromString((string)...)` to
     /// the model's string field, and the oracle's member form shows the text.
-    pub async fn get_avatar_notes(
-        &self,
-        notes: &mut UserProfileNotes,
-    ) -> Result<bool, StoreError> {
+    pub async fn get_avatar_notes(&self, notes: &mut UserProfileNotes) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let sql = format!(
-            "SELECT notes FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?"
-        );
+        let sql = format!("SELECT notes FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
         let Some(row) = sqlx::query(&sql)
             .bind(notes.user_id.to_string())
             .bind(notes.target_id.to_string())
@@ -265,8 +274,11 @@ impl ProfilesStore {
         // 481-504: the read sits inside one `try` whose catch only logs and
         // answers true, so a notes value that is not text leaves the caller's —
         // null on a miss — standing.
-        let read = text_cell(&row, "notes")
-            .and_then(|cell| cell.cast_string().map_err(StoreError::from).map(str::to_string));
+        let read = text_cell(&row, "notes").and_then(|cell| {
+            cell.cast_string()
+                .map_err(StoreError::from)
+                .map(str::to_string)
+        });
         match read {
             Ok(text) => notes.notes = Some(text),
             Err(error) if ends_the_fill(&error) => {}
@@ -306,15 +318,25 @@ impl ProfilesStore {
 
         props.web_url = text_cell(&row, "profileURL")?.cast_string()?.to_string();
         props.image_id = uuid_cell(&row, "profileImage")?;
-        props.about_text = text_cell(&row, "profileAboutText")?.cast_string()?.to_string();
+        props.about_text = text_cell(&row, "profileAboutText")?
+            .cast_string()?
+            .to_string();
         props.first_life_image_id = uuid_cell(&row, "profileFirstImage")?;
-        props.first_life_text = text_cell(&row, "profileFirstText")?.cast_string()?.to_string();
+        props.first_life_text = text_cell(&row, "profileFirstText")?
+            .cast_string()?
+            .to_string();
         props.partner_id = uuid_cell(&row, "profilePartner")?;
         props.want_to_mask = int_cell(&row, "profileWantToMask")?.cast_int()?;
-        props.want_to_text = text_cell(&row, "profileWantToText")?.cast_string()?.to_string();
+        props.want_to_text = text_cell(&row, "profileWantToText")?
+            .cast_string()?
+            .to_string();
         props.skills_mask = int_cell(&row, "profileSkillsMask")?.cast_int()?;
-        props.skills_text = text_cell(&row, "profileSkillsText")?.cast_string()?.to_string();
-        props.language = text_cell(&row, "profileLanguages")?.cast_string()?.to_string();
+        props.skills_text = text_cell(&row, "profileSkillsText")?
+            .cast_string()?
+            .to_string();
+        props.language = text_cell(&row, "profileLanguages")?
+            .cast_string()?
+            .to_string();
         Ok(true)
     }
 
@@ -367,9 +389,7 @@ impl ProfilesStore {
         result: &mut String,
     ) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let sql = format!(
-            "SELECT DataKey, DataVal FROM {USERDATA} WHERE UserId = ? AND TagId = ?"
-        );
+        let sql = format!("SELECT DataKey, DataVal FROM {USERDATA} WHERE UserId = ? AND TagId = ?");
         let Some(row) = sqlx::query(&sql)
             .bind(&props.user_id)
             .bind(&props.tag_id)
@@ -441,8 +461,8 @@ impl ProfilesStore {
             ad.description = "No Description".to_string();
         }
 
-        let Some(epoch) = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
-            .and_then(|date| date.and_hms_opt(0, 0, 0))
+        let Some(epoch) =
+            chrono::NaiveDate::from_ymd_opt(1970, 1, 1).and_then(|date| date.and_hms_opt(0, 0, 0))
         else {
             // 1970-01-01 midnight always exists; this keeps the subtraction
             // total rather than panicking on a broken calendar.
@@ -554,8 +574,7 @@ impl ProfilesStore {
     pub async fn update_avatar_notes(&self, note: &UserProfileNotes) -> Result<bool, StoreError> {
         let empty = note.notes.as_deref().unwrap_or("").is_empty();
         let outcome = if empty {
-            let sql =
-                format!("DELETE FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
+            let sql = format!("DELETE FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
             run_bound(
                 self.sqlite()?,
                 &sql,
@@ -636,7 +655,10 @@ impl ProfilesStore {
     /// backend that would create one. The stored email keeps its case, which is
     /// what separates SQLite from the MySQL and PostgreSQL plugins. The pin
     /// writes its failure message into `result` at 763.
-    pub async fn update_user_preferences(&self, pref: &UserPreferences) -> Result<bool, StoreError> {
+    pub async fn update_user_preferences(
+        &self,
+        pref: &UserPreferences,
+    ) -> Result<bool, StoreError> {
         let sql = format!(
             "UPDATE {USERSETTINGS} SET imviaemail = ?, visible = ?, email = ? WHERE useruuid = ?"
         );
@@ -858,14 +880,14 @@ fn fill_pick(row: &SqliteRow, pick: &mut UserProfilePick) -> Result<(), StoreErr
         description
     };
     // 353-357: `UUID.TryParse` leaves the zero UUID on text that is not one.
-    pick.pick_id = dotnet_uuid_try_parse(text_cell(row, "pickuuid")?.cast_string()?)
-        .unwrap_or_default();
-    pick.creator_id = dotnet_uuid_try_parse(text_cell(row, "creatoruuid")?.cast_string()?)
-        .unwrap_or_default();
-    pick.parcel_id = dotnet_uuid_try_parse(text_cell(row, "parceluuid")?.cast_string()?)
-        .unwrap_or_default();
-    pick.snapshot_id = dotnet_uuid_try_parse(text_cell(row, "snapshotuuid")?.cast_string()?)
-        .unwrap_or_default();
+    pick.pick_id =
+        dotnet_uuid_try_parse(text_cell(row, "pickuuid")?.cast_string()?).unwrap_or_default();
+    pick.creator_id =
+        dotnet_uuid_try_parse(text_cell(row, "creatoruuid")?.cast_string()?).unwrap_or_default();
+    pick.parcel_id =
+        dotnet_uuid_try_parse(text_cell(row, "parceluuid")?.cast_string()?).unwrap_or_default();
+    pick.snapshot_id =
+        dotnet_uuid_try_parse(text_cell(row, "snapshotuuid")?.cast_string()?).unwrap_or_default();
     pick.global_pos = text_cell(row, "posglobal")?.cast_string()?.to_string();
     pick.top_pick = bool_cell(row, "toppick")?;
     pick.enabled = bool_cell(row, "enabled")?;
@@ -942,11 +964,7 @@ async fn collect_image_assets(
               THEN '1' ELSE '0' END AS __oversize \
          FROM {USERPICKS} WHERE creatoruuid = ? LIMIT 1"
     );
-    if let Some(row) = sqlx::query(&picks)
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-    {
+    if let Some(row) = sqlx::query(&picks).bind(id).fetch_optional(pool).await? {
         guard.row()?;
         guard.oversize(&row)?;
         let snapshot = any_cell(&row, "snapshotuuid")?.to_string();
@@ -962,11 +980,7 @@ async fn collect_image_assets(
               THEN '1' ELSE '0' END AS __oversize \
          FROM {USERPROFILE} WHERE useruuid = ? LIMIT 1"
     );
-    if let Some(row) = sqlx::query(&profile)
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-    {
+    if let Some(row) = sqlx::query(&profile).bind(id).fetch_optional(pool).await? {
         guard.row()?;
         guard.oversize(&row)?;
         let image = any_cell(&row, "profileImage")?.to_string();

@@ -63,10 +63,17 @@ class leaves null, `UserProfileNotes.Notes`, is left out of `fields` as well.
 
 `store` takes `classified`, `classified_two`, `pick`, `pick_two`, `note`,
 `note_two`, `properties`, `interests`, `preferences`, `set_app_data`,
-`delete_classified` and `delete_pick`, and runs them in that order. The `_two`
-keys exist so one run carries a classified whose price overflows `Convert.ToInt16`
-beside one that does not, a pick that survives beside the one it deletes, and a
-note that is written beside the one whose empty text takes the delete path.
+`delete_classified` and `delete_pick`, and runs them in that order. The reply
+carries one bool per write — `classified_updated`, `classified_two_updated`,
+`pick_updated`, `pick_two_updated`, `note_updated`, `note_two_updated`,
+`properties_updated`, `interests_updated`, `preferences_updated`,
+`app_data_set`, `classified_deleted`, `pick_deleted` — and the cross-read
+compares all twelve with the answers the Rust store gives for the same script,
+because two databases holding the same wrong rows would otherwise pass. The
+`_two` keys exist so one run carries a classified whose price overflows
+`Convert.ToInt16` beside one that does not, a pick that survives beside the one
+it deletes, and a note that is written beside the one whose empty text takes the
+delete path.
 
 ```sh
 # Every cell of the six UserProfiles tables, with the storage class and the CLR
@@ -136,7 +143,12 @@ drops. Three points it settles that no reading of the source can:
 `cargo xtask profiles cross sqlite` builds this project through
 [`xtask/src/asset_oracle.rs`](../../xtask/src/asset_oracle.rs), sets
 `FERROAN_PROFILES_ORACLE` to the built DLL and `FERROAN_PROFILES_CROSS=1`, and
-runs `profiles_sqlite_cross_read` in `ferroan-services`. That test writes the
+runs `profiles_sqlite_cross_read` in `ferroan-services`. A second test,
+`the_profiles_list_bounds_refuse_instead_of_truncating`, needs no oracle: it drives
+both list bounds past their cap and asserts the refusal and the limit id
+`ferroan-diag` reports.
+
+That test writes the
 six tables through the pinned plugin and through
 `crates/ferroan-services/src/profiles`, dumps both databases with `dump`, and
 compares every cell; then it reads each database with the other side and

@@ -30,10 +30,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{
-    UserAppData, UserClassifiedAdd, UserProfileNotes, UserProfilePick, UserProfileProperties,
-    UserPreferences,
+    UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
+    UserProfileProperties,
 };
-use super::store::ProfilesStore;
+use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, ProfilesStore, StoreError};
 
 const CREATOR: &str = "11111111-1111-4111-8111-111111111111";
 const TARGET: &str = "22222222-2222-4222-8222-222222222222";
@@ -85,46 +85,49 @@ impl Script {
 
     /// The same script through the Rust store, in the order `Store.Write` runs
     /// its own statements.
-    async fn apply(store: &ProfilesStore) {
-        store
+    async fn apply(store: &ProfilesStore) -> Value {
+        let classified_updated = store
             .update_classified_record(&mut ad_one_model())
             .await
             .unwrap();
-        store
+        let classified_two_updated = store
             .update_classified_record(&mut ad_two_model())
             .await
             .unwrap();
-        store.update_picks_record(&pick_one()).await.unwrap();
-        store.update_picks_record(&pick_two()).await.unwrap();
-        store
+        let pick_updated = store.update_picks_record(&pick_one()).await.unwrap();
+        let pick_two_updated = store.update_picks_record(&pick_two()).await.unwrap();
+        let note_updated = store
             .update_avatar_notes(&note_model(TARGET, Some("remembered")))
             .await
             .unwrap();
-        store
+        let note_two_updated = store
             .update_avatar_notes(&note_model(TARGET_TWO, None))
             .await
             .unwrap();
-        store
-            .update_avatar_properties(&properties())
-            .await
-            .unwrap();
-        store.update_avatar_interests(&interests()).await.unwrap();
-        store
-            .update_user_preferences(&preferences())
-            .await
-            .unwrap();
-        store.set_user_app_data(&app_data()).await.unwrap();
+        let properties_updated = store.update_avatar_properties(&properties()).await.unwrap();
+        let interests_updated = store.update_avatar_interests(&interests()).await.unwrap();
+        let preferences_updated = store.update_user_preferences(&preferences()).await.unwrap();
+        let app_data_set = store.set_user_app_data(&app_data()).await.unwrap();
         // 223 against 230: the classified delete names `:ClasifiedId` in the
         // statement and binds `:ClassifiedId`, so the driver throws before it
         // runs anything, the pin catches it and answers false. The row stays.
-        assert!(
-            !store.delete_classified_record(uuid(AD_TWO)).await.unwrap(),
-            "the classified delete the pin cannot bind must answer false"
-        );
-        assert!(
-            store.delete_picks_record(uuid(PICK_TWO)).await.unwrap(),
-            "the pick delete the pin does bind must answer true"
-        );
+        let classified_deleted = store.delete_classified_record(uuid(AD_TWO)).await.unwrap();
+        // 447-470 is the one delete whose statement and bind agree.
+        let pick_deleted = store.delete_picks_record(uuid(PICK_TWO)).await.unwrap();
+        json!({
+            "classified_updated": classified_updated,
+            "classified_two_updated": classified_two_updated,
+            "pick_updated": pick_updated,
+            "pick_two_updated": pick_two_updated,
+            "note_updated": note_updated,
+            "note_two_updated": note_two_updated,
+            "properties_updated": properties_updated,
+            "interests_updated": interests_updated,
+            "preferences_updated": preferences_updated,
+            "app_data_set": app_data_set,
+            "classified_deleted": classified_deleted,
+            "pick_deleted": pick_deleted,
+        })
     }
 
     /// The `get` body both sides read with.
@@ -161,10 +164,11 @@ async fn profiles_sqlite_cross_read() {
     let w_rs = copy_fixture(dir.path(), "w-rs");
     let ado_cs = ado(&w_cs);
     let ado_rs = ado(&w_rs);
-    probe(&oracle, &ado_cs, "store", &Script::body());
+    let written_cs = probe(&oracle, &ado_cs, "store", &Script::body());
     let store = open(&w_rs).await;
-    Script::apply(&store).await;
+    let written_rs = Script::apply(&store).await;
     store.close().await;
+    assert_same_answers(&written_cs, &written_rs, "the write script");
     let dump_cs = probe(&oracle, &ado_cs, "dump", &Value::Null);
     let dump_rs = probe(&oracle, &ado_rs, "dump", &Value::Null);
     assert_same_dump(&dump_cs, &dump_rs, "the write script");
@@ -209,7 +213,7 @@ async fn profiles_sqlite_cross_read() {
     let r_rs = copy_fixture(dir.path(), "r-rs");
     let ado_r_rs = ado(&r_rs);
     let store = open(&r_rs).await;
-    Script::apply(&store).await;
+    let _written_rs = Script::apply(&store).await;
     let rust_miss = read_all(&store, &Script::read_body()).await;
     let rust_hit = read_all(&store, &Script::read_body()).await;
     store.close().await;
@@ -226,13 +230,185 @@ async fn profiles_sqlite_cross_read() {
     let plugin_hit = probe(&oracle, &ado_r_rs, "get", &Script::read_body());
     assert_same_view(&plugin_hit, &rust_hit, "the plugin reads what rust wrote");
 
+    // The one defect the write script above cannot show. `userdata` can never
+    // acquire a row through the plugin — the read's insert fallback throws and
+    // `SetUserAppData` is an UPDATE — so the update's `DataVal` bind is
+    // unreachable and the app-data hit path is never taken. A row put in by hand
+    // makes both observable, and it is the only place either is compared.
+    let u_cs = copy_fixture(dir.path(), "u-cs");
+    let u_rs = copy_fixture(dir.path(), "u-rs");
+    let ado_u_cs = ado(&u_cs);
+    let ado_u_rs = ado(&u_rs);
+    seed_app_data(&u_cs).await;
+    seed_app_data(&u_rs).await;
+    let written_u_cs = probe(
+        &oracle,
+        &ado_u_cs,
+        "store",
+        &json!({ "set_app_data": app_data_json() }),
+    );
+    let store = open(&u_rs).await;
+    let app_data_set = store.set_user_app_data(&app_data()).await.unwrap();
+    store.close().await;
+    assert_eq!(
+        written_u_cs["app_data_set"],
+        json!(app_data_set),
+        "the app-data update answered differently from the plugin"
+    );
+    let dump_u_cs = probe(&oracle, &ado_u_cs, "dump", &Value::Null);
+    let dump_u_rs = probe(&oracle, &ado_u_rs, "dump", &Value::Null);
+    assert_same_dump(&dump_u_cs, &dump_u_rs, "the app-data row both sides wrote");
+    let plugin_app = probe(&oracle, &ado_u_cs, "get", &APP_DATA_READ);
+    let store = open(&u_rs).await;
+    let rust_app = app_data_view(&store, CREATOR, "tag-one").await;
+    store.close().await;
+    // The body names `user` as well as `tag`, so `Store.Read` also answers
+    // `properties` and `preferences` for it; both are compared in the two
+    // directions above against a file the write script populated, and here
+    // only the app-data entry is, because this phase seeds nothing else.
+    assert_same_view(
+        &plugin_app["app_data"],
+        &rust_app["app_data"],
+        "the app-data row both sides read",
+    );
+
     dir.assert_removed();
+}
+
+/// The `get` body that reads the one app-data row the phase above seeds.
+static APP_DATA_READ: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| json!({ "user": CREATOR, "tag": "tag-one" }));
+
+/// Put one `userdata` row in by hand. Nothing in the pin's SQLite store can:
+/// `GetUserAppData`'s insert fallback never assigns a `CommandText` (TB270) and
+/// `SetUserAppData` is an UPDATE, so the table stays empty and `DataVal` is
+/// never written by anything the plugin does.
+async fn seed_app_data(path: &Path) {
+    let pool = Pool::open(
+        Backend::Sqlite,
+        &format!("Data Source={};Version=3;", path.display()),
+        &["UserProfiles"],
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO userdata (UserId, TagId, DataKey, DataVal) VALUES (?, ?, ?, ?)")
+        .bind(CREATOR)
+        .bind("tag-one")
+        .bind("seed-key")
+        .bind("seed-val")
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+/// `GetUserAppData` on a key the table holds, which the cross-read above only
+/// ever sees on a miss.
+async fn app_data_view(store: &ProfilesStore, user: &str, tag: &str) -> Value {
+    let mut app = UserAppData {
+        user_id: user.to_string(),
+        tag_id: tag.to_string(),
+        ..UserAppData::new()
+    };
+    let mut result = String::new();
+    let found = store
+        .get_user_app_data(&mut app, &mut result)
+        .await
+        .unwrap();
+    json!({
+        "app_data": {
+            "found": found,
+            "result": result,
+            "fields": app_data_fields(&app),
+        }
+    })
+}
+
+/// The two list bounds, each driven past its cap.
+///
+/// The pin has no `LIMIT`, no `OFFSET` and no `COUNT` anywhere in this layer, so
+/// both of these are Ferroan's bounds and both refuse rather than truncate: a
+/// short list would answer as though the creator had fewer ads. Each refusal
+/// reports its limit id through `ferroan-diag`, which is what `docs/LIMITS.md`
+/// promises and what the metrics render shows.
+#[tokio::test]
+async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-bounds");
+
+    let rows = dir.path().join("rows.db");
+    std::fs::copy(fixture_db(), &rows).unwrap();
+    seed_classifieds(&rows, MAX_LIST_ROWS + 1, "ad").await;
+    let store = open(&rows).await;
+    let error = store
+        .get_classified_records(uuid(CREATOR))
+        .await
+        .expect_err("one row past the bound must be refused");
+    assert!(matches!(error, StoreError::Rows), "{error:?}");
+    store.close().await;
+    assert!(
+        ferroan_diag::metrics().contains("limit=\"profiles.rows\",action=\"refuse\""),
+        "the row bound did not report through ferroan-diag"
+    );
+
+    let bytes = dir.path().join("bytes.db");
+    std::fs::copy(fixture_db(), &bytes).unwrap();
+    seed_classifieds(&bytes, 1, &"x".repeat(MAX_LIST_BYTES + 1)).await;
+    let store = open(&bytes).await;
+    let error = store
+        .get_classified_records(uuid(CREATOR))
+        .await
+        .expect_err("a row past the byte bound must be refused");
+    assert!(matches!(error, StoreError::RowBytes), "{error:?}");
+    store.close().await;
+    assert!(
+        ferroan_diag::metrics().contains("limit=\"profiles.row-bytes\",action=\"refuse\""),
+        "the byte bound did not report through ferroan-diag"
+    );
+
+    dir.assert_removed();
+}
+
+/// Seed `count` classifieds for one creator. The table has fifteen `NOT NULL`
+/// columns, so the rows are built as one statement: 4,097 of them one at a time
+/// would be slower than the read under test.
+async fn seed_classifieds(path: &Path, count: usize, name: &str) {
+    let pool = Pool::open(
+        Backend::Sqlite,
+        &format!("Data Source={};Version=3;", path.display()),
+        &["UserProfiles"],
+    )
+    .await
+    .unwrap();
+    let mut sql = String::from(
+        "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, \
+         expirationdate, category, name, description, parceluuid, parentestate, \
+         snapshotuuid, simname, posglobal, parcelname, classifiedflags, \
+         priceforlisting) VALUES ",
+    );
+    for index in 0..count {
+        if index > 0 {
+            sql.push(',');
+        }
+        sql.push_str(" (?, ?, 0, 0, '0', ?, '', ?, 0, ?, '', '<0,0,0>', '', 0, 0)");
+    }
+    let mut query = sqlx::query(&sql);
+    for index in 0..count {
+        query = query
+            .bind(format!("{index:08x}-0000-4000-8000-000000000000"))
+            .bind(CREATOR)
+            .bind(name)
+            .bind(PARCEL)
+            .bind(SNAPSHOT);
+    }
+    query.execute(pool.sqlite().unwrap()).await.unwrap();
+    pool.close().await;
 }
 
 // ------------------------------------------------------------------- plumbing
 
 fn uuid(text: &str) -> Uuid {
-    text.parse().unwrap_or_else(|error| panic!("{text}: {error}"))
+    text.parse()
+        .unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
 fn fixture_db() -> PathBuf {
@@ -481,7 +657,6 @@ fn pick_one() -> UserProfilePick {
         global_pos: "<1,2,3>".to_string(),
         gatekeeper: "gate".to_string(),
         sort_order: 3,
-        ..UserProfilePick::new()
     }
 }
 
@@ -533,7 +708,6 @@ fn preferences() -> UserPreferences {
         im_via_email: true,
         visible: false,
         email: "SomeOne@Example.COM".to_string(),
-        ..UserPreferences::new()
     }
 }
 
@@ -543,7 +717,6 @@ fn app_data() -> UserAppData {
         tag_id: "tag-one".to_string(),
         data_key: "key-one".to_string(),
         data_val: "value-one".to_string(),
-        ..UserAppData::new()
     }
 }
 
@@ -607,7 +780,10 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
     };
     // The pin writes its own message here and nothing else.
     let mut result = String::new();
-    let found = store.get_user_preferences(&mut prefs, &mut result).await.unwrap();
+    let found = store
+        .get_user_preferences(&mut prefs, &mut result)
+        .await
+        .unwrap();
     out.insert(
         "preferences".to_string(),
         json!({
@@ -632,20 +808,9 @@ async fn read_all(store: &ProfilesStore, body: &Value) -> Value {
         json!({ "found": true, "fields": pick_fields(&info) }),
     );
 
-    let mut app = UserAppData {
-        user_id: user.to_string(),
-        tag_id: tag.to_string(),
-        ..UserAppData::new()
-    };
-    let mut result = String::new();
-    let found = store.get_user_app_data(&mut app, &mut result).await.unwrap();
     out.insert(
         "app_data".to_string(),
-        json!({
-            "found": found,
-            "result": result,
-            "fields": app_data_fields(&app),
-        }),
+        app_data_view(store, &user.to_string(), tag).await["app_data"].clone(),
     );
 
     for key in ["classified_info", "classified_info_two"] {
@@ -683,6 +848,27 @@ fn strip_clock(dump: &Value) -> Value {
     copy
 }
 
+/// The answer each of the twelve writes gave. The plugin's `store` operation
+/// records one bool per write and this store's methods return the same twelve,
+/// so a write that answers true over a row that never landed — the shape TB267
+/// and TB270 have — cannot pass by matching the rows alone.
+fn assert_same_answers(plugin: &Value, rust: &Value, what: &str) {
+    let keys = rust
+        .as_object()
+        .unwrap_or_else(|| panic!("the rust write answers an object"));
+    assert_eq!(keys.len(), 12, "{what}: the script has twelve writes");
+    for (key, answer) in keys {
+        // `get`, not an index: a key the plugin never recorded is a mismatch
+        // like any other, and indexing it would panic with the driver's own
+        // "no entry found for key" instead of naming the write.
+        assert_eq!(
+            plugin.get(key),
+            Some(answer),
+            "{what}: {key} answered differently from the plugin"
+        );
+    }
+}
+
 fn assert_same_dump(expected: &Value, actual: &Value, what: &str) {
     assert_eq!(
         strip_clock(expected),
@@ -703,7 +889,14 @@ fn assert_same_view(expected: &Value, actual: &Value, what: &str) {
     // The three list reads answer an OSD array whose entries are themselves JSON
     // text, so each entry is parsed before it is compared.
     for key in ["classifieds", "picks", "image_assets"] {
-        let Some(rows) = object[key]["rows"].as_array() else {
+        // A reply carries only the reads its body asked for, so the app-data
+        // view has no `classifieds` key at all and this has to skip it rather
+        // than index it.
+        let Some(rows) = object
+            .get(key)
+            .and_then(|entry| entry.get("rows"))
+            .and_then(Value::as_array)
+        else {
             continue;
         };
         let parsed: Vec<Value> = rows

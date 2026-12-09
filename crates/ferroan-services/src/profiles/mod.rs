@@ -46,8 +46,8 @@ mod store;
 
 pub use convert::{Cast, Convert};
 pub use model::{
-    ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserProfileNotes,
-    UserProfilePick, UserProfileProperties, UserPreferences,
+    ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserPreferences,
+    UserProfileNotes, UserProfilePick, UserProfileProperties,
 };
 pub use store::{MAX_LIST_BYTES, MAX_LIST_ROWS, ProfilesStore, StoreError};
 

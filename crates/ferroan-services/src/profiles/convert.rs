@@ -25,6 +25,7 @@
 //!   digits; the constructor needs 32 or more and keeps the first 32. Neither
 //!   accepts the `urn:uuid:` or `{...}` forms that Rust's own parser does.
 
+use std::fmt;
 use uuid::Uuid;
 
 /// `GetUserPreferences` on SQLite answers this and nothing else. The statement
@@ -74,15 +75,6 @@ impl Cell {
         }
     }
 
-    /// `object.ToString()`, which is what `.ToString()` after a cast gives.
-    pub(super) fn to_string(&self) -> String {
-        match self {
-            Cell::Null => String::new(),
-            Cell::Int(value) => value.to_string(),
-            Cell::Text(text) => text.clone(),
-        }
-    }
-
     /// `Convert.ToString(object)`: a SQL NULL is the empty string and every
     /// other value is its `ToString`.
     pub(super) fn convert_to_string(&self) -> String {
@@ -125,6 +117,20 @@ impl Cell {
             Cell::Text(text) => dotnet_number(text)
                 .ok_or(Convert::Format)
                 .and_then(|value| u32::try_from(value).map_err(|_| Convert::Overflow)),
+        }
+    }
+}
+
+/// `object.ToString()`, which is what the pin's `.ToString()` calls give: a SQL
+/// NULL is the empty string, an integer is its decimal spelling and text is
+/// itself. `to_string` on a `Cell` is therefore that rendering and not Rust's,
+/// which is what every read that renders a value before a parse or a cast needs.
+impl fmt::Display for Cell {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cell::Null => Ok(()),
+            Cell::Int(value) => write!(formatter, "{value}"),
+            Cell::Text(text) => formatter.write_str(text),
         }
     }
 }
@@ -243,7 +249,7 @@ pub(super) fn dotnet_new_uuid(text: &str) -> Result<Uuid, Cast> {
     if hex.len() < 32 {
         return Err(Cast::InvalidCast);
     }
-    uuid_from_hex(&hex.get(..32).ok_or(Cast::InvalidCast)?).ok_or(Cast::InvalidCast)
+    uuid_from_hex(hex.get(..32).ok_or(Cast::InvalidCast)?).ok_or(Cast::InvalidCast)
 }
 
 /// Trim leading whitespace, drop every hyphen, and require the remainder to be
@@ -285,8 +291,14 @@ mod tests {
         let text = include_str!("../../../../fixtures/profiles/conv.json");
         let cases: serde_json::Value =
             serde_json::from_str(text).unwrap_or_else(|error| panic!("parse conv.json: {error}"));
-        let cases = cases.as_array().unwrap_or_else(|| panic!("conv.json is an array"));
-        assert!(cases.len() >= 60, "the fixture carries {} cases", cases.len());
+        let cases = cases
+            .as_array()
+            .unwrap_or_else(|| panic!("conv.json is an array"));
+        assert!(
+            cases.len() >= 60,
+            "the fixture carries {} cases",
+            cases.len()
+        );
 
         for case in cases {
             let input = case["input"].as_str().unwrap_or_else(|| panic!("input"));
@@ -321,7 +333,9 @@ mod tests {
             if expected_uuid {
                 let value = case["uuid_try_parse"]["value"].as_str().unwrap();
                 assert_eq!(
-                    dotnet_uuid_try_parse(input).map(|id| id.to_string()).as_deref(),
+                    dotnet_uuid_try_parse(input)
+                        .map(|id| id.to_string())
+                        .as_deref(),
                     Some(value),
                     "{input:?}"
                 );
@@ -336,7 +350,10 @@ mod tests {
             if expected_new {
                 let value = case["new_uuid"]["value"].as_str().unwrap();
                 assert_eq!(
-                    dotnet_new_uuid(input).map(|id| id.to_string()).ok().as_deref(),
+                    dotnet_new_uuid(input)
+                        .map(|id| id.to_string())
+                        .ok()
+                        .as_deref(),
                     Some(value),
                     "{input:?}"
                 );
@@ -346,19 +363,25 @@ mod tests {
                 "Convert.ToInt32",
                 input,
                 &case["convert_to_int32"],
-                Cell::Text(input.to_string()).convert_to_int32().map(i64::from),
+                Cell::Text(input.to_string())
+                    .convert_to_int32()
+                    .map(i64::from),
             );
             check_convert(
                 "Convert.ToInt16",
                 input,
                 &case["convert_to_int16"],
-                Cell::Text(input.to_string()).convert_to_int16().map(i64::from),
+                Cell::Text(input.to_string())
+                    .convert_to_int16()
+                    .map(i64::from),
             );
             check_convert(
                 "Convert.ToUInt32",
                 input,
                 &case["convert_to_uint32"],
-                Cell::Text(input.to_string()).convert_to_uint32().map(i64::from),
+                Cell::Text(input.to_string())
+                    .convert_to_uint32()
+                    .map(i64::from),
             );
         }
     }
@@ -371,9 +394,9 @@ mod tests {
         expected: &serde_json::Value,
         result: Result<i64, Convert>,
     ) {
-        let expected_ok = expected["ok"].as_bool().unwrap_or_else(|| {
-            panic!("{name}: the fixture has no ok for {input:?}")
-        });
+        let expected_ok = expected["ok"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{name}: the fixture has no ok for {input:?}"));
         match result {
             Ok(value) => {
                 assert!(
@@ -419,7 +442,10 @@ mod tests {
         assert_eq!(Cell::Null.convert_to_int32(), Ok(0));
         assert_eq!(Cell::Null.cast_int(), Err(Cast::InvalidCast));
         // An integer the driver would have handed over as an Int64.
-        assert_eq!(Cell::Int(i64::from(i32::MAX) + 1).cast_int(), Err(Cast::InvalidCast));
+        assert_eq!(
+            Cell::Int(i64::from(i32::MAX) + 1).cast_int(),
+            Err(Cast::InvalidCast)
+        );
     }
 
     /// NUL is trimmed by .NET's `bool.TryParse` and is not whitespace in Rust.

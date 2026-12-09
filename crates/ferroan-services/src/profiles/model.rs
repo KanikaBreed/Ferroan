@@ -254,7 +254,10 @@ mod tests {
     /// that text.
     #[test]
     fn the_zero_uuid_has_one_text_form() {
-        assert_eq!(Uuid::nil().to_string(), "00000000-0000-0000-0000-000000000000");
+        assert_eq!(
+            Uuid::nil().to_string(),
+            "00000000-0000-0000-0000-000000000000"
+        );
         let parsed: Uuid = "00000000-0000-0000-0000-000000000000".parse().unwrap();
         assert_eq!(parsed, Uuid::nil());
     }
