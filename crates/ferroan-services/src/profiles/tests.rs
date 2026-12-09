@@ -27,10 +27,11 @@ use std::path::{Path, PathBuf};
 
 use ferroan_db::{Backend, Pool};
 use serde_json::{Value, json};
+use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
 use super::model::{
-    UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
+    PickRecord, UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
     UserProfileProperties,
 };
 use super::store::{MAX_LIST_BYTES, MAX_LIST_ROWS, MAX_ROW_TEXT_BYTES, ProfilesStore, StoreError};
@@ -356,6 +357,9 @@ async fn app_data_view(store: &ProfilesStore, user: &str, tag: &str) -> Value {
 /// would still refuse.
 #[tokio::test]
 async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
+    // The whole body, so the two deltas below are this test's own: the
+    // single-row bounds test refuses the same `profiles.row-bytes` id.
+    let _bounds = bounds().await;
     assert_eq!(
         MAX_LIST_ROWS, DOCUMENTED_MAX_LIST_ROWS,
         "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_ROWS} rows for profiles.rows"
@@ -383,15 +387,19 @@ async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
     std::fs::copy(fixture_db(), &rows).unwrap();
     seed_classifieds(&rows, DOCUMENTED_MAX_LIST_ROWS + 1, "ad").await;
     let store = open(&rows).await;
+    let before = refuse_count("profiles.rows");
     let error = store
         .get_classified_records(uuid(CREATOR))
         .await
         .expect_err("one row past the bound must be refused");
     assert!(matches!(error, StoreError::Rows), "{error:?}");
     store.close().await;
-    assert!(
-        ferroan_diag::metrics().contains("limit=\"profiles.rows\",action=\"refuse\""),
-        "the row bound did not report through ferroan-diag"
+    // A delta over this test's own window, not a search of the whole metric text:
+    // the line is process-global and another test's refusals put it there too.
+    assert_eq!(
+        refuse_count("profiles.rows"),
+        before + 1,
+        "the row bound must report itself once through ferroan-diag"
     );
 
     // The byte bound, which is charged across every query of one read together
@@ -414,15 +422,17 @@ async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
     std::fs::copy(fixture_db(), &bytes).unwrap();
     seed_classifieds(&bytes, 1, &"x".repeat(at_bound + 1)).await;
     let store = open(&bytes).await;
+    let before = refuse_count("profiles.row-bytes");
     let error = store
         .get_classified_records(uuid(CREATOR))
         .await
         .expect_err("a row past the byte bound must be refused");
     assert!(matches!(error, StoreError::RowBytes), "{error:?}");
     store.close().await;
-    assert!(
-        ferroan_diag::metrics().contains("limit=\"profiles.row-bytes\",action=\"refuse\""),
-        "the byte bound did not report through ferroan-diag"
+    assert_eq!(
+        refuse_count("profiles.row-bytes"),
+        before + 1,
+        "the byte bound must report itself once through ferroan-diag"
     );
 
     dir.assert_removed();
@@ -499,6 +509,9 @@ const OVERSIZE_AD: &str = "00000000-0000-4000-8000-000000000000";
 /// kept so the bound is not off by one in the refusing direction.
 #[tokio::test]
 async fn the_profiles_single_row_bounds_refuse_before_decoding() {
+    // The whole body, so the delta below is this test's own: the list-bounds test
+    // refuses the same `profiles.row-bytes` id.
+    let _bounds = bounds().await;
     // The single-row text bound is the number LIMITS.md publishes for
     // profiles.row-bytes and the same one a list read is charged against. This
     // is written out and asserted equal rather than taken from the store, for
@@ -585,12 +598,13 @@ async fn the_profiles_single_row_bounds_refuse_before_decoding() {
 
     store.close().await;
 
-    // Every refusal reports profiles.row-bytes through ferroan-diag. The counter
-    // is process-global and the list-bounds test shares it, so this asserts it
-    // rose by at least the five this test caused; only other refusals add to it.
+    // Every refusal reports profiles.row-bytes through ferroan-diag, and the
+    // guard above makes this test's window its own, so the exact five are
+    // assertable rather than a floor another test's refusals could meet.
     let after = refuse_count("profiles.row-bytes");
-    assert!(
-        after >= before + 5,
+    assert_eq!(
+        after,
+        before + 5,
         "five single-row refusals must each report: {before} -> {after}"
     );
 
@@ -677,7 +691,8 @@ async fn seed_pick(path: &Path, creator: &str, pick: &str, parcel: &str, descrip
 
 /// The number of `refuse` hits `ferroan-diag` has counted for one limit id, or
 /// zero when it has not been hit. The counter is process-global, so a test that
-/// caused refusals asserts it rose rather than that it holds an exact value.
+/// caused refusals asserts a delta over a window it holds to itself — [`bounds`]
+/// — rather than a value another test can move.
 fn refuse_count(id: &str) -> u64 {
     let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
     ferroan_diag::metrics()
@@ -685,6 +700,30 @@ fn refuse_count(id: &str) -> u64 {
         .find_map(|line| line.strip_prefix(&prefix))
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0)
+}
+
+/// `ferroan-diag`'s refuse counters are process-global and cargo runs the tests
+/// of one binary in parallel threads, so a count measured without this guard can
+/// be added to by another test's refusals. The two bounds tests share
+/// `profiles.row-bytes`, and the list test used to assert that the whole metric
+/// text *contains* the limit's line — not a report of its own, but of whichever
+/// test happened to leave it there.
+///
+/// Measured with `ListGuard::oversize`'s `refuse` deleted, that assertion went
+/// red in three runs of three, because the single-row test's five refusals had
+/// not landed yet; it goes green in any run where they have. So it proved neither
+/// the reporting nor its absence, and the fix is not that it was reliably masked
+/// but that it could not attribute a report at all. Each bounds test now holds
+/// this guard for the whole of its body and asserts the exact delta its own read
+/// caused, which deleting either `refuse` call turns red.
+///
+/// The mutex is `tokio`'s and not `std`'s, because the guard is held across the
+/// reads it measures and clippy denies a `std` guard across an await point. Each
+/// `#[tokio::test]` runs on its own thread, so the holder always makes progress.
+static BOUNDS: Mutex<()> = Mutex::const_new(());
+
+async fn bounds() -> MutexGuard<'static, ()> {
+    BOUNDS.lock().await
 }
 
 // ------------------------------------------------------------------- plumbing
@@ -1373,4 +1412,219 @@ fn app_data_fields(app: &UserAppData) -> Value {
         "UserId": app.user_id,
         "DataVal": app.data_val,
     })
+}
+
+// ------------------------------------------------------------- blob columns
+
+/// The ids the blob test seeds. They are distinct from every other test's, so
+/// the reads under test do not meet.
+const BLOB_CREATOR: &str = "b1111111-1111-4111-8111-111111111111";
+const BLOB_PICK_ONE: &str = "b2222222-2222-4222-8222-222222222222";
+const BLOB_PICK_TWO: &str = "b3333333-3333-4333-8333-333333333333";
+const BLOB_PICK_THREE: &str = "b4444444-4444-4444-8444-444444444444";
+const BLOB_PARCEL: &str = "b5555555-5555-4555-8555-555555555555";
+const BLOB_NOTE_USER: &str = "b6666666-6666-4666-8666-666666666666";
+const BLOB_NOTE_TARGET: &str = "b7777777-7777-4777-8777-777777777777";
+const BLOB_AD: &str = "b8888888-8888-4888-8888-888888888888";
+const BLOB_ASSET_CREATOR: &str = "b9999999-9999-4999-8999-999999999999";
+const BLOB_ASSET_AD: &str = "baaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const BLOB_SNAPSHOT: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+/// Run one INSERT written as SQL rather than as bound text.
+///
+/// [`seed_row`] binds `&str`, and a text-affinity column stores what it is given
+/// except for numbers, which SQLite converts to text: a BLOB is never converted,
+/// so a blob literal in the statement is the only way to put the one storage
+/// class the reads below turn on into a `varchar`, `char` or `text` column.
+async fn seed_sql(path: &Path, sql: &str) {
+    let pool = Pool::open(
+        Backend::Sqlite,
+        &format!("Data Source={};Version=3;", path.display()),
+        &["UserProfiles"],
+    )
+    .await
+    .unwrap();
+    sqlx::query(sql)
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+/// One `userpicks` row whose `name` is the SQL expression `name`, for the three
+/// picks of [`the_profiles_reads_end_where_a_column_holds_a_blob`].
+fn pick_sql(pick: &str, creator: &str, name: &str) -> String {
+    format!(
+        "INSERT INTO userpicks (pickuuid, creatoruuid, toppick, parceluuid, name, \
+         description, snapshotuuid, user, originalname, simname, posglobal, sortorder, \
+         enabled) VALUES ('{pick}', '{creator}', 0, '{BLOB_PARCEL}', {name}, '', '', '', '', \
+         '', '<0,0,0>', 0, 0)"
+    )
+}
+
+/// One `classifieds` row whose `snapshotuuid` is the SQL expression `snapshot`.
+fn classified_sql(id: &str, creator: &str, snapshot: &str) -> String {
+    format!(
+        "INSERT INTO classifieds (classifieduuid, creatoruuid, creationdate, expirationdate, \
+         category, name, description, parceluuid, parentestate, snapshotuuid, simname, \
+         posglobal, parcelname, classifiedflags, priceforlisting) VALUES ('{id}', '{creator}', \
+         0, 0, '0', '', '', '{BLOB_PARCEL}', 0, {snapshot}, '', '<0,0,0>', '', 0, 0)"
+    )
+}
+
+/// One `userprofile` row whose `profileImage` is the SQL expression `image`.
+fn profile_image_sql(user: &str, image: &str) -> String {
+    format!(
+        "INSERT INTO userprofile (useruuid, profilePartner, profileAllowPublish, \
+         profileMaturePublish, profileURL, profileWantToMask, profileWantToText, \
+         profileSkillsMask, profileSkillsText, profileLanguages, profileImage, \
+         profileAboutText, profileFirstImage, profileFirstText) \
+         VALUES ('{user}', '', 0, 0, '', 0, '', 0, '', '', {image}, '', '', '')"
+    )
+}
+
+/// A row whose text column holds a BLOB ends the read, and the rows already read
+/// are the answer.
+///
+/// Nothing the pin writes can put one there — every value goes in through
+/// `AddWithValue(name, value.ToString())` or an `int`, and SQLite converts
+/// numeric data to text in a text-affinity column but never a blob — so this is
+/// outside input like any other row, from a database written by something else.
+///
+/// **This test records Ferroan's side of a divergence, not the pin's**, and the
+/// two were measured against each other at Pin10 `7dbaf74dd6` through
+/// `tools/profiles-oracle` rather than read out of either source. The pinned
+/// `System.Data.SQLite` picks the CLR type from the *declared* column type, so a
+/// blob in a `varchar` or `text` column is materialised as `System.String`: the
+/// dump reports `typeof() = blob` beside `$clr = System.String`, with `x'c3a9'`
+/// as `"é"`, `x'41c3a9'` as `"Aé"` and `x'ff'` as U+FFFD. `(string)reader[...]`
+/// therefore cannot throw at 311, the `catch` at 318 is never reached, and
+/// `GetAvatarPicks` answers **every** row — four of four measured, including both
+/// blob rows — while `GetUserImageAssets` answers all four of its strings and
+/// `GetAvatarNotes` assigns the blob's text.
+///
+/// Ferroan reads through sqlx, which checks the *stored* type: `String` is not
+/// compatible with `BLOB`, so `text_cell` and `any_cell` in `store.rs` both
+/// report `ColumnDecode` and `ends_the_fill` classifies that as the value the
+/// pin could not read. The read ends and the rows it had are the answer. That
+/// refusal is of the class and not of the bytes, which is why the row above holds
+/// `x'616263'`, valid UTF-8: a refusal of the encoding would have stopped at the
+/// next row instead. `docs/found/Q34a.md` divergence 5 carries the same record, and the
+/// faithful fix — reading the column's bytes and replacing what is not valid
+/// UTF-8, which is what .NET does — is left to the manager's decision, because
+/// mirroring `any_cell` needs each column's declared type and sqlx exposes only
+/// the stored one.
+///
+/// The test is worth having for that reason. The branch is the only thing that
+/// keeps a change to it deliberate, and a store that returned the error instead
+/// of breaking would otherwise pass the whole suite.
+#[tokio::test]
+async fn the_profiles_reads_end_where_a_column_holds_a_blob() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-blob");
+
+    // GetAvatarPicks: a row the read keeps, a blob `name`, then a row after it,
+    // so a read that stopped is told apart from one that simply ended.
+    // `x'616263'` is "abc", valid UTF-8, which is what separates a refusal of
+    // the stored class from a refusal of the bytes.
+    let picks = dir.path().join("picks.db");
+    std::fs::copy(fixture_db(), &picks).unwrap();
+    seed_sql(
+        &picks,
+        &pick_sql(BLOB_PICK_ONE, BLOB_CREATOR, "'pick-before'"),
+    )
+    .await;
+    seed_sql(&picks, &pick_sql(BLOB_PICK_TWO, BLOB_CREATOR, "x'616263'")).await;
+    seed_sql(
+        &picks,
+        &pick_sql(BLOB_PICK_THREE, BLOB_CREATOR, "'pick-after'"),
+    )
+    .await;
+    let store = open(&picks).await;
+    let records = store
+        .get_avatar_picks(uuid(BLOB_CREATOR))
+        .await
+        .expect("a blob ends the read rather than failing it");
+    assert_eq!(
+        records,
+        vec![PickRecord {
+            pick_uuid: BLOB_PICK_ONE.to_string(),
+            name: "pick-before".to_string(),
+        }],
+        "the rows read before the blob are the answer, and the read stops there"
+    );
+    store.close().await;
+
+    // GetAvatarNotes 472-505: the catch leaves the caller's value standing and
+    // still answers true. `x'ff'` is not valid UTF-8, so this is the case where
+    // the two sides' rendered text would differ even if the class were accepted.
+    let notes = dir.path().join("notes.db");
+    std::fs::copy(fixture_db(), &notes).unwrap();
+    seed_sql(
+        &notes,
+        &format!(
+            "INSERT INTO usernotes (useruuid, targetuuid, notes) VALUES ('{BLOB_NOTE_USER}', \
+             '{BLOB_NOTE_TARGET}', x'ff')"
+        ),
+    )
+    .await;
+    let store = open(&notes).await;
+    let mut note = UserProfileNotes::new(uuid(BLOB_NOTE_USER), uuid(BLOB_NOTE_TARGET));
+    assert!(
+        store
+            .get_avatar_notes(&mut note)
+            .await
+            .expect("a blob ends the read rather than failing it"),
+        "GetAvatarNotes answers true whatever the row holds"
+    );
+    assert!(
+        note.notes.is_none(),
+        "the blob is not decoded into the caller's value"
+    );
+    store.close().await;
+
+    // GetUserImageAssets 907-969: all three queries sit inside the pin's one
+    // `try`, so a failure in the first skips the other two. The profile row is
+    // seeded to prove the skip: a read that carried on would answer it.
+    let assets = dir.path().join("assets.db");
+    std::fs::copy(fixture_db(), &assets).unwrap();
+    seed_sql(&assets, &classified_sql(BLOB_AD, BLOB_CREATOR, "x'ff'")).await;
+    seed_sql(&assets, &profile_image_sql(BLOB_CREATOR, "'image'")).await;
+    let store = open(&assets).await;
+    let snapshots = store
+        .get_user_image_assets(uuid(BLOB_CREATOR))
+        .await
+        .expect("a blob ends the read rather than failing it");
+    assert!(
+        snapshots.is_empty(),
+        "the queries after the failed one are not reached: {snapshots:?}"
+    );
+    store.close().await;
+
+    // The same read with the blob in the *third* query: the snapshot the first
+    // kept is the answer, which is what separates ending the read from failing
+    // it, and the profile image behind the failure is not there.
+    let kept = dir.path().join("assets-kept.db");
+    std::fs::copy(fixture_db(), &kept).unwrap();
+    seed_sql(
+        &kept,
+        &classified_sql(
+            BLOB_ASSET_AD,
+            BLOB_ASSET_CREATOR,
+            &format!("'{BLOB_SNAPSHOT}'"),
+        ),
+    )
+    .await;
+    seed_sql(&kept, &profile_image_sql(BLOB_ASSET_CREATOR, "x'0304'")).await;
+    let store = open(&kept).await;
+    assert_eq!(
+        store
+            .get_user_image_assets(uuid(BLOB_ASSET_CREATOR))
+            .await
+            .expect("a blob ends the read rather than failing it"),
+        vec![BLOB_SNAPSHOT.to_string()],
+        "the items the queries before the blob kept are the answer"
+    );
+    store.close().await;
+
+    dir.assert_removed();
 }
