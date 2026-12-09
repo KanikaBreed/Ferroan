@@ -414,6 +414,8 @@ internal static class Program
         ("angle_quotient_above_one", "F(llAngleBetween(<0.78,0.24,-0.14,-0.07>,<1.482,0.456,-0.266,-0.133>))"),
         ("angle_nan", "F(llAngleBetween(<" + Nan + ",0.0,0.0,1.0>," + Ident + "))"),
         ("angle_inf", "F(llAngleBetween(<" + Inf + ",0.0,0.0,1.0>," + Ident + "))"),
+        ("angle_inf_zero", "F(llAngleBetween(<" + Inf + ",0.0,0.0,1.0>," + ZeroRot + "))"),
+        ("angle_zero_inf", "F(llAngleBetween(" + ZeroRot + ",<" + Inf + ",0.0,0.0,1.0>))"),
     };
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one

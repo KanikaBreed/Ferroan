@@ -135,7 +135,7 @@ Functions: `llRot2Axis`, `llRot2Angle`, `llAngleBetween`, `osSlerp` (quaternion)
 
 Source: `LSLSystemAPI.cs` 1480–1516 and 12443–12475.
 
-The comment at 1480 says these three match YEngine and no longer use OpenMetaverse's small-angle cutoff. `llRot2Axis` (1489–1494) returns the zero vector when the xyz length is under `1e-12`. The sign of W folds the axis to the turn of `π` or less. `llRot2Angle` (1498–1502) is `2 * atan2` of the xyz length and `|W|`. `llAngleBetween` (1506–1515) returns 0 when either quaternion has length 0 or the squared-cosine quotient is at least 1. Otherwise it is `acos(2 * quotient - 1)`.
+The comment at 1480 says these three match YEngine and no longer use OpenMetaverse's small-angle cutoff. `llRot2Axis` (1489–1494) returns the zero vector when the xyz length is under `1e-12`. The sign of W folds the axis to the turn of `π` or less. `llRot2Angle` (1498–1502) is `2 * atan2` of the xyz length and `|W|`. `llAngleBetween` (1506–1515) returns 0 when the product of the two squared lengths is 0 or the squared-cosine quotient is at least 1. The test is on the product, so a zero quaternion against one with an infinite component (`0 * inf`, NaN) is not caught. Otherwise it is `acos(2 * quotient - 1)`.
 
 `osSlerp` on quaternions (12443–12447) clamps the amount to `[0, 1]`, normalises both inputs, and calls `Quaternion.Slerp`. Ungated. `osSlerp` on vectors (12455–12475) clamps the amount and does not normalise. When the raw dot product is at least `0.999` it lerps. Otherwise it is the spherical blend written there. YEngine has `osSlerp` in `noCheckRuns`. The double-versus-float32 gap is the shared one.
 

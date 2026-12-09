@@ -75,5 +75,7 @@ default
         llSay(0, "angle_quotient_above_one " + F(llAngleBetween(<0.78,0.24,-0.14,-0.07>,<1.482,0.456,-0.266,-0.133>)));
         llSay(0, "angle_nan " + F(llAngleBetween(<llSqrt(-1.0),0.0,0.0,1.0>,<0.0,0.0,0.0,1.0>)));
         llSay(0, "angle_inf " + F(llAngleBetween(<llPow(0.0,-1.0),0.0,0.0,1.0>,<0.0,0.0,0.0,1.0>)));
+        llSay(0, "angle_inf_zero " + F(llAngleBetween(<llPow(0.0,-1.0),0.0,0.0,1.0>,<0.0,0.0,0.0,0.0>)));
+        llSay(0, "angle_zero_inf " + F(llAngleBetween(<0.0,0.0,0.0,0.0>,<llPow(0.0,-1.0),0.0,0.0,1.0>)));
     }
 }

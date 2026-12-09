@@ -606,9 +606,12 @@ double rot_dot4(const float *a, const float *b) {
 }
 
 int ll_anglebetween(lua_State *L) {
-    // Phlox (1506-1515): 0 when either length is 0 or the squared-cosine
-    // quotient is at least 1, otherwise `acos(2 * quotient - 1)`. A NaN
-    // quotient fails both tests and reaches `acos`. The components are
+    // Phlox (1506-1515): 0 when the product of the two squared lengths is 0
+    // or the squared-cosine quotient is at least 1, otherwise
+    // `acos(2 * quotient - 1)`. The pin tests the product, not each length:
+    // a zero quaternion against one with an infinite component makes the
+    // product `0 * inf`, NaN, which fails both tests and reaches `acos`
+    // (the `angle_inf_zero` and `angle_zero_inf` cases). The components are
     // copied out of the first argument before the second is checked.
     const float *first = luaSL_checkquaternion(L, 1);
     float a[4] = {first[0], first[1], first[2], first[3]};
