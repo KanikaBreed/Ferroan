@@ -5200,7 +5200,13 @@ mod tests {
         let root = receiver.recv().await.unwrap();
         root.mark_root();
         let agent = root.expect.agent_id;
-        let own = crate::simulation_client::wire_handle(1000, 1000);
+        // The own and claimed handles are the literals
+        // (1000 << 40) | (1000 << 8) and (1001 << 40) | (1000 << 8), not
+        // wire_handle calls: the production claim derives its handle through
+        // wire_handle (children.rs 1027), so a wrong shift or mask there
+        // moves a computed expectation with the output. The literals stand on
+        // their own, as the source-hop tests' handles do.
+        let own = (1000u64 << 40) | (1000u64 << 8);
         let neighbour = RegionEnd {
             server_uri: "http://neighbour/".to_string(),
             region_id: Uuid::from_u128(11),
@@ -5208,7 +5214,7 @@ mod tests {
             loc_x: 1001 * 256,
             loc_y: 1000 * 256,
         };
-        let claimed = crate::simulation_client::wire_handle(1001, 1000);
+        let claimed = (1001u64 << 40) | (1000u64 << 8);
 
         // No enable pass ran: the store holds nothing, so a hop sends nothing.
         assert!(state.seed_dictionary(agent, "circuit-path", own).is_empty());
