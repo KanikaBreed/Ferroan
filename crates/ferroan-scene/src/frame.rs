@@ -999,8 +999,12 @@ enum Inbound {
         local_ids: Vec<u32>,
     },
     /// `DeRezObject` Delete. Owner, root, and not an attachment.
+    /// `destination_id` is the packet's `DestinationID`, which a delete's
+    /// folder decision reads twice (`CreateItemForObject` 813–818 and
+    /// 869–871); a delete with no destination carries the zero uuid.
     DeRezDelete {
         agent: Uuid,
+        destination_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// `DeRezObject` Take or TakeCopy. `destination_id` is the packet's
@@ -1871,8 +1875,22 @@ impl TerrainFrame {
     /// `DeRezObject` Delete for roots this agent may delete. With trash the
     /// admitted groups join the copy queue and their store rows go with the
     /// copy; without it they are removed and their rows deleted at once.
-    pub fn derez_delete(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
-        self.push(Inbound::DeRezDelete { agent, local_ids })
+    /// `destination_id` is the packet's `DestinationID`. It rides into the
+    /// copy job because a delete reads it: the second Trash lookup at
+    /// `CreateItemForObject` 813–818 fires only when it is zero, and the
+    /// folder at 869–871 is it when the type lookup finds nothing. A caller
+    /// with no destination passes [`Uuid::nil`].
+    pub fn derez_delete(
+        &self,
+        agent: Uuid,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::DeRezDelete {
+            agent,
+            destination_id,
+            local_ids,
+        })
     }
 
     /// `DeRezObject` with destination Take or TakeCopy. One inbound slot, no
@@ -2678,10 +2696,14 @@ fn apply(post: Inbound, scene: &mut Scene) {
             request_flags,
         } => scene.enqueue_family(agent, object_id, request_flags),
         Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
-        Inbound::DeRezDelete { agent, local_ids } => scene.derez_objects(
+        Inbound::DeRezDelete {
+            agent,
+            destination_id,
+            local_ids,
+        } => scene.derez_objects(
             agent,
             crate::take::DerezAction::Delete,
-            Uuid::nil(),
+            destination_id,
             &local_ids,
         ),
         Inbound::DeRezTake {
@@ -8034,7 +8056,7 @@ mod tests {
             .unwrap();
         assert_eq!(next_camera_plane(&feed).map(f32::to_bits), hit);
         // Deleted: a camera the wall would still block is clear.
-        frame.derez_delete(agent, vec![wall]).unwrap();
+        frame.derez_delete(agent, Uuid::nil(), vec![wall]).unwrap();
         frame
             .agent_update(agent, camera_update(now + 150, 4, [124.0, 127.5, 26.0]))
             .unwrap();
@@ -11689,7 +11711,9 @@ mod tests {
         }
 
         let stranger_root = local(0x41);
-        frame.derez_delete(stranger, vec![stranger_root]).unwrap();
+        frame
+            .derez_delete(stranger, Uuid::nil(), vec![stranger_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], stranger_root), (0, 0));
         assert_eq!(kills(&feeds[1], stranger_root), (0, 0));
@@ -11702,21 +11726,27 @@ mod tests {
 
         let link_root = local(0x21);
         let link_child = local(0x22);
-        frame.derez_delete(owner, vec![link_child]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![link_child])
+            .unwrap();
         let _ = frames(&frame);
         assert!(frame.objects.describe(link_root).is_some());
         assert!(frame.objects.describe(link_child).is_some());
         assert_eq!(kills(&feeds[0], link_root), (0, 0));
         assert_eq!(kills(&feeds[1], link_root), (0, 0));
 
-        frame.derez_delete(owner, vec![link_root]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![link_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], link_root), (1, 1));
         assert_eq!(kills(&feeds[1], link_root), (1, 1));
         assert!(frame.objects.describe(link_root).is_none());
 
         let worn_root = local(0x31);
-        frame.derez_delete(owner, vec![worn_root]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![worn_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], worn_root), (1, 1));
         assert_eq!(kills(&feeds[1], worn_root), (1, 1));
@@ -11732,7 +11762,9 @@ mod tests {
                 },
             )
             .unwrap();
-        frame.derez_delete(god, vec![god_root]).unwrap();
+        frame
+            .derez_delete(god, Uuid::nil(), vec![god_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], god_root), (1, 1));
         assert_eq!(kills(&feeds[1], god_root), (1, 1));
@@ -11742,7 +11774,9 @@ mod tests {
         let mut friend_rights = DeleteRights::default();
         friend_rights.friend_roots.insert(Uuid::from_u128(0x61));
         frame.set_delete_rights(friend, friend_rights).unwrap();
-        frame.derez_delete(friend, vec![friend_root]).unwrap();
+        frame
+            .derez_delete(friend, Uuid::nil(), vec![friend_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], friend_root), (1, 1));
         assert_eq!(kills(&feeds[1], friend_root), (1, 1));
@@ -11752,7 +11786,9 @@ mod tests {
         let mut member_rights = DeleteRights::default();
         member_rights.groups.insert(group_id, OBJECT_MANIPULATE);
         frame.set_delete_rights(member, member_rights).unwrap();
-        frame.derez_delete(member, vec![deeded_root]).unwrap();
+        frame
+            .derez_delete(member, Uuid::nil(), vec![deeded_root])
+            .unwrap();
         let _ = frames(&frame);
         assert_eq!(kills(&feeds[0], deeded_root), (1, 1));
         assert_eq!(kills(&feeds[1], deeded_root), (1, 1));
@@ -11761,10 +11797,12 @@ mod tests {
 
     /// A Delete with trash (Q213): the admitted group joins the copy queue the
     /// way an admitted Take does (`takeDeleteGroups`, `Scene.Inventory.cs`
-    /// 2962–2966). The job carries the Delete action and no destination the
-    /// plan would read, the root leaves the scene, and both viewers hold the
-    /// immediate and the delayed kill. The adjust's full update is gone — the
-    /// immediate kill drops it, as `SendKillObject` drops the queued updates.
+    /// 2962–2966). The job carries the Delete action and the destination this
+    /// call passed (zero here; `a_delete_carries_the_packet_destination_into_
+    /// the_job` passes one), the root leaves the scene, and both viewers hold
+    /// the immediate and the delayed kill. The adjust's full update is gone —
+    /// the immediate kill drops it, as `SendKillObject` drops the queued
+    /// updates.
     #[test]
     fn a_trashed_delete_journals_the_action_and_kills_and_removes() {
         use crate::ObjectGroup;
@@ -11797,7 +11835,7 @@ mod tests {
             drain_feed(feed);
         }
         let root = take_local(&frame, 0x41);
-        frame.derez_delete(owner, vec![root]).unwrap();
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
         let _ = frames(&frame);
         assert_eq!(take_kills(&feeds[0], root), (1, 1));
         assert_eq!(take_kills(&feeds[1], root), (1, 1));
@@ -11808,6 +11846,52 @@ mod tests {
         assert_eq!(job.destination, Uuid::nil());
         assert_eq!(job.groups.len(), 1);
         assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A delete carries the packet's `DestinationID` into the copy job, the way
+    /// a take does. `CreateItemForObject` reads it for a delete twice — the
+    /// guard on the second Trash lookup at 813–818 and the folder itself at
+    /// 869–871 — so a frame that zeroed it would send every delete down the
+    /// zero-destination arm and put the copy where the viewer did not ask.
+    #[test]
+    fn a_delete_carries_the_packet_destination_into_the_job() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::PERM_ALL_AND_EXPORT;
+
+        let owner = Uuid::from_u128(1);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x51);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Trashed Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feed = attach(&frame, owner).1;
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let root = take_local(&frame, 0x51);
+        let destination = Uuid::from_u128(0x77);
+        frame.derez_delete(owner, destination, vec![root]).unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        assert_eq!(
+            job.destination, destination,
+            "the viewer's destination reaches the job instead of zero"
+        );
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x51));
         assert!(inbox.try_recv().is_err());
     }
 
@@ -11851,7 +11935,7 @@ mod tests {
             drain_feed(feed);
         }
         let root = take_local(&frame, 0x41);
-        frame.derez_delete(owner, vec![root]).unwrap();
+        frame.derez_delete(owner, Uuid::nil(), vec![root]).unwrap();
         let _ = frames(&frame);
         assert!(
             inbox.try_recv().is_err(),
@@ -11918,7 +12002,7 @@ mod tests {
             drain_feed(feed);
         }
         let root = take_local(&frame, 0x41);
-        frame.derez_delete(god, vec![root]).unwrap();
+        frame.derez_delete(god, Uuid::nil(), vec![root]).unwrap();
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.agent, god);
@@ -11963,7 +12047,9 @@ mod tests {
         let local_id = frame.objects.runtime_ids()[0];
         drain_feed(&feed);
 
-        frame.derez_delete(owner, vec![local_id]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local_id])
+            .unwrap();
         let _ = frames(&frame);
         let job = inbox.try_recv().unwrap();
         assert_eq!(job.action, crate::take::DerezAction::Delete);
@@ -12016,7 +12102,9 @@ mod tests {
             .expect("the runtime part resolves");
         drain_feed(&feed);
 
-        frame.derez_delete(owner, vec![local_id]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local_id])
+            .unwrap();
         let _ = frames(&frame);
         assert!(
             inbox.try_recv().is_err(),

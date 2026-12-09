@@ -26,8 +26,12 @@ namespace Ferroan.TakeOracle;
 /// keeps on the group, and the <c>UpdateCreateInventoryItem</c> replies. The
 /// delete cases pin the delete side of Q213: the item belongs to the object
 /// owner (or the last owner of a group-owned object), the folder is that
-/// owner's Trash or Lost and Found, the packet's destination is never read,
-/// and the reply reaches the deleter only when the deleter owns the item.
+/// owner's Trash or Lost and Found, the packet's destination does not pick the
+/// folder while every lookup answers, and the reply reaches the deleter only
+/// when the deleter owns the item. The folder fake always answers, so no case
+/// reaches the 813–818 Trash repeat or the 869–871 destination fallback;
+/// <c>docs/found/Q213.md</c> records that gap and the <c>take_drive.rs</c>
+/// tests that pin the tail instead.
 /// The services are fakes that record; the module, the scene and the
 /// serializers are the pinned ones, and the propagate decision is wired to
 /// the configured value the permissions module would hand the scene.
@@ -128,10 +132,13 @@ static class Program
         new("take-explicit-folder-add-fails") { Take = true, ExplicitFolder = true, AddItemFails = true },
         // The delete side (Q213, P2.8d2): a delete with trash copies through
         // the same path, but the item belongs to the object owner, the folder
-        // is that owner's Trash or Lost and Found, the packet's destination is
-        // never read, and a group-owned object goes to its last owner — which
-        // for these cases is the deleter, so the delete passes the client to
-        // AddPermissions and the propagate arm fires on the group id.
+        // is that owner's Trash or Lost and Found, and a group-owned object
+        // goes to its last owner — which for these cases is the deleter, so
+        // the delete passes the client to AddPermissions and the propagate arm
+        // fires on the group id. The packet's destination rides the call, but
+        // every folder fake answers here, so the 794–806 branch wins and
+        // "delete-explicit-folder-ignored" pins it against the 869–871
+        // fallback; the 813–818 repeat needs a lookup that finds nothing.
         new("delete-own-trash", Delete: true, TakerOwns: true),
         new("delete-other-lost-and-found", Delete: true),
         new("delete-explicit-folder-ignored", Delete: true, TakerOwns: true, ExplicitFolder: true),

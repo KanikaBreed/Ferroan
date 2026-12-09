@@ -1381,7 +1381,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             request_flags,
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
-        SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::DeRezDelete {
+            destination_id,
+            local_ids,
+        } => queued(frame.derez_delete(agent, destination_id, local_ids)),
         SceneCall::DeRezTake {
             take_copy,
             destination_id,

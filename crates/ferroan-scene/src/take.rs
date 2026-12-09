@@ -89,7 +89,8 @@ pub const FOLDER_TYPE_OBJECT: i32 = 6;
 pub const FOLDER_TYPE_LOST_AND_FOUND: i32 = 16;
 /// `FolderType.Trash` (libopenmetaverse `OpenMetaverse.Types/Enums.cs` 146,
 /// at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b): a delete of the deleter's
-/// own object (`CreateItemForObject` 800–812).
+/// own object (`CreateItemForObject` 794–806), and the folder the 813–818
+/// repeat asks for whatever the first lookup asked.
 pub const FOLDER_TYPE_TRASH: i32 = 14;
 
 /// The three `DeRezAction` values a viewer derez packet carries that Ferroan
@@ -126,12 +127,16 @@ pub struct ItemPerms {
     pub flags: u32,
 }
 
-/// Where `CreateItemForObject` (786–888) sends the item. `Objects`,
+/// Where `CreateItemForObject` (785–877) sends the item. `Objects`,
 /// `LostAndFound` and `Trash` are looked up by type on the inventory service;
 /// `Explicit` is the viewer's destination folder, used as the C# uses it:
-/// without a lookup and without a validity check. A delete never reaches
-/// `Explicit`: `CreateItemForObject` sets the folder before the packet's
-/// destination is read (800–812), so the destination is ignored for it.
+/// without a lookup and without a validity check. A delete's plan never
+/// reaches `Explicit`: the branch at 794–806 picks the type before the
+/// destination is read. The destination is not ignored for a delete, though.
+/// 813–818 repeats the Trash lookup while it is zero, and 869–871 makes it the
+/// folder when the lookup finds nothing; the region's `resolve_folder` carries
+/// that tail, and the viewer's trash delete sends the Trash category id, so a
+/// lookup that answers nothing still lands the copy where the viewer asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderSpec {
     Objects,
@@ -216,8 +221,9 @@ pub struct TakeJob {
     pub action: DerezAction,
     /// The packet's `DestinationID`. A take uses it as the item's folder when
     /// it is not zero; a take-copy always overrides it with the Objects folder;
-    /// a delete ignores it (`CreateItemForObject` 800–812 sets the folder
-    /// first).
+    /// a delete's first lookup ignores it (794–806 sets the folder first), but
+    /// a delete still reads it: 813–818 repeats the Trash lookup only while it
+    /// is zero, and 869–871 makes it the folder when the lookup finds nothing.
     pub destination: Uuid,
     /// The admitted group snapshots, in admitted order. Each root already
     /// carries the next-owner mask narrowing [`copy_next_owner_mask`] wrote
@@ -466,11 +472,15 @@ pub fn add_permissions(groups: &[&[ObjectPart]], root: &ObjectPart, propagate: b
 /// viewer's destination to the taker's Objects folder (837–838); a take of
 /// someone else's object goes to Objects (822–828); a take of the taker's own
 /// object goes to Lost and Found (829–833); an explicit destination is used
-/// as it is (869–877). A delete reads the destination never (800–812): the
-/// deleter's own object goes to the Trash folder, and someone else's — the
-/// god delete that joins `takeDeleteGroups` — to the item owner's Lost and
-/// Found. `owner_is_deleter` is `so.OwnerID.NotEqual(remoteClient.AgentId)`
-/// read backwards: the root's owner against the deleter.
+/// as it is (869–877). A delete's own lookup ignores the destination
+/// (794–806): the deleter's own object goes to the Trash folder, and someone
+/// else's — the god delete that joins `takeDeleteGroups` — to the item owner's
+/// Lost and Found. The destination is read for a delete after that lookup, and
+/// the plan does not carry it: 813–818 repeats Trash while the destination is
+/// zero, and 869–871 makes the destination the folder when the lookup finds
+/// nothing, which is the tail the region's `resolve_folder` runs on the job's
+/// `destination`. `owner_is_deleter` is `so.OwnerID.NotEqual(remoteClient.
+/// AgentId)` read backwards: the root's owner against the deleter.
 pub fn folder_for(action: DerezAction, destination: Uuid, owner_is_deleter: bool) -> FolderSpec {
     match action {
         DerezAction::TakeCopy => FolderSpec::Objects,
@@ -798,8 +808,10 @@ mod tests {
             folder_for(DerezAction::Take, Uuid::nil(), false),
             FolderSpec::Objects
         );
-        // A delete reads the destination never (800–812): the deleter's own
-        // object goes to Trash, someone else's to Lost and Found.
+        // A delete's own lookup ignores the destination (794–806): the
+        // deleter's own object goes to Trash, someone else's to Lost and
+        // Found. The destination still rides the job, for the 813–818 repeat
+        // and the 869–871 fallback the region's worker resolves.
         assert_eq!(
             folder_for(DerezAction::Delete, dest, true),
             FolderSpec::Trash
@@ -1560,11 +1572,15 @@ mod tests {
     /// the unconditional TakeCopy override (837–838) asks Object once more, an
     /// explicit folder asks nothing, a refused add repeats the type lookup
     /// through `Scene.AddInventoryItem`'s fallback (626–648), and the delete
-    /// branch (800–812) asks Trash for the deleter's own object and Lost and
-    /// Found for another's once per bundle, reading no destination. The
-    /// bundles are compared as a set, because the recording lists them in
-    /// admitted order and the plan's own order is what the item comparison
-    /// above pins.
+    /// branch (794–806) asks Trash for the deleter's own object and Lost and
+    /// Found for another's once per bundle. No recorded delete reaches the
+    /// destination tail: the oracle's folder fake answers every lookup, so
+    /// neither the 813–818 repeat nor the 869–871 fallback runs, and the
+    /// counts here are the successful-lookup counts. `docs/found/Q213.md`
+    /// records that gap and the three `take_drive.rs` tests that pin the tail
+    /// instead. The bundles are compared as a set, because the recording lists
+    /// them in admitted order and the plan's own order is what the item
+    /// comparison above pins.
     #[test]
     fn the_recorded_folder_lookups_name_the_types_ferroan_resolves() {
         let fixture: TakeFixture =
@@ -1594,11 +1610,12 @@ mod tests {
                     0
                 };
             let mut wanted = if case.input.delete {
-                // A Delete never reads the destination: the folder branch
-                // (800–812) runs before the zero-destination tail (813–834)
-                // can fire, so an explicit destination asks nothing and the
-                // plain case asks once — Trash for the deleter's own object,
-                // Lost and Found for another's.
+                // Every recorded delete's lookup answers, so the folder branch
+                // (794–806) sets the folder and neither tail runs: an explicit
+                // destination asks nothing — 813's `folderID.IsZero()` guard
+                // would skip the repeat anyway — and the plain case asks once,
+                // Trash for the deleter's own object, Lost and Found for
+                // another's.
                 let mut wanted = vec![FOLDER_TYPE_TRASH; taker_bundles];
                 wanted.resize(
                     wanted.len() + (bundles - taker_bundles),

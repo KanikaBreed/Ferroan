@@ -418,7 +418,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
-            | SceneCall::DeRezDelete(_)
+            | SceneCall::DeRezDelete { .. }
             | SceneCall::DeRezTake { .. }
             | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
@@ -4557,8 +4557,10 @@ fn derez(
     wire(&message, sequence, &[])
 }
 
-/// One posted DeRez call: the take-copy flag, the folder a take carries (none
-/// for a delete) and the collected local ids.
+/// One posted DeRez call: the take-copy flag, the folder the packet carried
+/// and the collected local ids. Every action carries the packet's
+/// `DestinationID`; a delete reads it too, at `CreateItemForObject` 813–818
+/// and 869–871.
 #[derive(Debug, PartialEq, Eq)]
 struct DerezCall {
     take_copy: bool,
@@ -4569,7 +4571,8 @@ struct DerezCall {
 /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276): the destination picks
 /// the action. TakeCopy (1) and Take (4) post one `DeRezTake` carrying that
 /// packet's `DestinationID` as the folder and every collected local id; Delete
-/// (6) posts `DeRezDelete` with no folder; SaveToExisting (0), GodTakeCopy (5)
+/// (6) posts `DeRezDelete` carrying its `DestinationID` the same way, because
+/// the delete's folder decision reads it; SaveToExisting (0), GodTakeCopy (5)
 /// and Return (9) have no Ferroan path and post nothing. A split take posts
 /// once, when its last packet arrives, with the completing packet's fields.
 #[tokio::test]
@@ -4593,9 +4596,12 @@ async fn the_derez_destination_selects_the_action_and_folder() {
                     folder: Some(destination_id),
                     ids: local_ids,
                 }),
-                SceneCall::DeRezDelete(local_ids) => calls.push(DerezCall {
+                SceneCall::DeRezDelete {
+                    destination_id,
+                    local_ids,
+                } => calls.push(DerezCall {
                     take_copy: false,
-                    folder: None,
+                    folder: Some(destination_id),
                     ids: local_ids,
                 }),
                 _ => {}
@@ -4636,7 +4642,8 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         ),
     )
     .await;
-    // Delete posts the delete call, with no folder.
+    // Delete posts the delete call with the packet's destination, which its
+    // folder decision reads.
     handle_packet(
         &mut state,
         &io,
@@ -4667,7 +4674,7 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             },
             DerezCall {
                 take_copy: false,
-                folder: None,
+                folder: Some(folder),
                 ids: vec![10],
             },
         ]

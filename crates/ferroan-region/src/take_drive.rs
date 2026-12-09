@@ -132,7 +132,7 @@ async fn copy_job(
     let bundles = ferroan_scene::plan_bundles(agent, action, destination, groups, propagate);
     let store_deletes = store_delete_ids(action, &bundles);
     for bundle in &bundles {
-        if !copy_bundle(bundle, agent, frame, destination, inventory, assets).await {
+        if !copy_bundle(bundle, agent, action, frame, destination, inventory, assets).await {
             tracing::error!(
                 "ferroan-region: a take bundle had no XML; the rest of the job and its store deletes were skipped"
             );
@@ -169,12 +169,13 @@ fn store_delete_ids(action: DerezAction, bundles: &[TakeBundle]) -> Vec<Uuid> {
 async fn copy_bundle(
     bundle: &TakeBundle,
     agent: Uuid,
+    action: DerezAction,
     frame: &Arc<TerrainFrame>,
     destination: Uuid,
     inventory: &InventoryClient,
     assets: &AssetClient,
 ) -> bool {
-    // `CreateItemForObject`'s zero-userID guard (766–770): an item whose
+    // `CreateItemForObject`'s zero-userID guard (764–767): an item whose
     // owner is zero — a group-owned delete whose last owner was never set —
     // is skipped whole: no folder lookup, no asset, no item, no reply. The
     // job's store rows still go, as the worker's `DeleteSceneObject` ignores
@@ -224,10 +225,17 @@ async fn copy_bundle(
             );
         }
     }
-    // The folder lookup rides the item owner's principal (786–812): the
+    // The folder lookup rides the item owner's principal (794–806): the
     // object owner's Trash or Lost and Found folder for a delete, the taker's
     // for a take — the same id the item carries as its owner.
-    let folder = resolve_folder(bundle.folder, bundle.item_owner, destination, inventory).await;
+    let folder = resolve_folder(
+        bundle.folder,
+        action,
+        bundle.item_owner,
+        destination,
+        inventory,
+    )
+    .await;
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs() as i32)
@@ -297,26 +305,42 @@ async fn copy_bundle(
     true
 }
 
-/// `CreateItemForObject`'s folder (786–888) with the null-folder tail
-/// (869–877): a lookup that finds nothing, or fails, leaves the packet's
-/// destination as the folder — usually zero, and `AddInventoryItem` falls back
-/// below. An explicit destination is used as it is, without a lookup.
+/// `CreateItemForObject`'s folder (785–877) with its null-folder tail. A type
+/// lookup that finds nothing, or fails, leaves the packet's destination as the
+/// folder — usually zero, and [`add_inventory_item`] falls back below. A
+/// non-zero destination is used as it is, without a lookup. A delete gets one
+/// more chance first: 813–818 asks for the Trash folder a second time, but
+/// only while the destination is zero, because the guard at 813 is
+/// `folderID.IsZero() && folder is null`.
 async fn resolve_folder(
     spec: FolderSpec,
+    action: DerezAction,
     agent: Uuid,
     destination: Uuid,
     inventory: &InventoryClient,
 ) -> Uuid {
-    match spec.explicit() {
-        Some(id) => id,
-        None => {
-            let type_code = spec
-                .folder_type()
-                .unwrap_or(ferroan_scene::FOLDER_TYPE_OBJECT);
-            match inventory.folder_for_type(agent, type_code).await {
-                Ok(Some(folder)) => folder.id,
-                Ok(None) | Err(_) => destination,
+    if let Some(id) = spec.explicit() {
+        return id;
+    }
+    let type_code = spec
+        .folder_type()
+        .unwrap_or(ferroan_scene::FOLDER_TYPE_OBJECT);
+    match inventory.folder_for_type(agent, type_code).await {
+        Ok(Some(folder)) => folder.id,
+        Ok(None) | Err(_) => {
+            // The retry asks Trash whatever the first lookup asked: 815 tests
+            // the action, not the folder it missed, so a delete of another's
+            // object that found no Lost and Found folder asks for Trash too.
+            // A non-zero destination skips it and reaches 869–871 as it is.
+            if action == DerezAction::Delete
+                && destination.is_nil()
+                && let Ok(Some(folder)) = inventory
+                    .folder_for_type(agent, ferroan_scene::FOLDER_TYPE_TRASH)
+                    .await
+            {
+                return folder.id;
             }
+            destination
         }
     }
 }
@@ -509,6 +533,11 @@ mod tests {
         Normal,
         /// The type lookup finds nothing.
         NoFolder,
+        /// The first type lookup finds nothing and every later one does. This
+        /// is what makes `CreateItemForObject`'s second Trash lookup
+        /// (813–818) observable: the retry succeeds where the first missed, so
+        /// a worker that skips it and one that repeats it cannot both pass.
+        FirstLookupFails,
         /// The first add is refused; the later ones succeed.
         AddFails,
         /// The type lookup finds nothing and the root folder does, and the
@@ -523,6 +552,7 @@ mod tests {
         folder: Uuid,
         root: Uuid,
         adds: AtomicUsize,
+        type_lookups: AtomicUsize,
         recorded: Mutex<Vec<(String, Vec<u8>)>>,
     }
 
@@ -542,6 +572,26 @@ mod tests {
                 .filter(|(path, _)| path == "/xinventory")
                 .map(|(_, body)| String::from_utf8_lossy(body).into_owned())
                 .filter(|body| body.contains(&format!("METHOD={method}")))
+                .collect()
+        }
+
+        /// The `TYPE` codes of the folder lookups, in the order the worker
+        /// made them, and the principal each rode.
+        fn lookup_types(&self) -> Vec<i32> {
+            self.bodies("GETFOLDERFORTYPE")
+                .iter()
+                .map(|body| {
+                    form_field(body, "TYPE")
+                        .parse()
+                        .unwrap_or_else(|_| panic!("the lookup body carries no TYPE: {body}"))
+                })
+                .collect()
+        }
+
+        fn lookup_principals(&self) -> Vec<Uuid> {
+            self.bodies("GETFOLDERFORTYPE")
+                .iter()
+                .map(|body| principal_of(body))
                 .collect()
         }
 
@@ -575,10 +625,13 @@ mod tests {
         )
     }
 
+    /// One form field's value. Every pair is searched, not only the first:
+    /// the requests lead with `METHOD`, so a first-pair-only read returns the
+    /// empty string for `TYPE` and `PRINCIPAL`.
     fn form_field(body: &str, text: &str) -> String {
         body.split('&')
-            .find_map(|pair| pair.split_once('='))
-            .filter(|(key, _)| *key == text)
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| *key == text)
             .map(|(_, value)| value.to_owned())
             .unwrap_or_default()
     }
@@ -617,6 +670,7 @@ mod tests {
             folder,
             root,
             adds: AtomicUsize::new(0),
+            type_lookups: AtomicUsize::new(0),
             recorded: Mutex::new(Vec::new()),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -647,10 +701,13 @@ mod tests {
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     services.record("/xinventory", bytes.to_vec());
                     let reply = if body.contains("METHOD=GETFOLDERFORTYPE") {
-                        if matches!(
+                        let seen = services.type_lookups.fetch_add(1, Ordering::SeqCst);
+                        let misses = matches!(
                             services.mode,
                             MockMode::NoFolder | MockMode::NoFolders | MockMode::RootFolder
-                        ) {
+                        ) || (services.mode == MockMode::FirstLookupFails
+                            && seen == 0);
+                        if misses {
                             result_reply(false)
                         } else {
                             let type_code = form_field(&body, "TYPE").parse().unwrap_or(0);
@@ -715,7 +772,18 @@ mod tests {
         // an object the part creator does not own.
         bundle.asset_creator = Uuid::from_u128(9);
         let frame = test_frame();
-        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         assert_eq!(
             services.paths(),
@@ -796,7 +864,18 @@ mod tests {
         let bundle = bundle(1);
         let destination = Uuid::from_u128(0x30);
         let frame = test_frame();
-        assert!(copy_bundle(&bundle, agent, &frame, destination, &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                destination,
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         let lookups = services.bodies("GETFOLDERFORTYPE");
         assert_eq!(lookups.len(), 1);
@@ -806,6 +885,162 @@ mod tests {
         assert_eq!(
             item_fields(&adds[0]).get("Folder").map(String::as_str),
             Some(destination.to_string().as_str())
+        );
+    }
+
+    /// A delete whose packet carries no destination repeats the Trash lookup
+    /// when the first finds nothing (`CreateItemForObject` 813–818): the guard
+    /// is `folderID.IsZero() && folder is null`, so the repeat runs before the
+    /// 869–871 tail and the copy takes the folder the repeat found. The mock
+    /// answers every type with one folder id, so what tells the two apart is
+    /// the lookup sequence: a worker that skips the repeat asks Objects (6)
+    /// from `AddInventoryItem`'s fallback instead, and asks it once, not twice.
+    #[tokio::test]
+    async fn a_delete_with_no_destination_repeats_the_trash_lookup() {
+        let (base, services) = mock_services(
+            MockMode::FirstLookupFails,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        bundle.folder = FolderSpec::Trash;
+        bundle.item_owner = owner;
+        bundle.asset_creator = owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::Delete,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![
+                ferroan_scene::FOLDER_TYPE_TRASH,
+                ferroan_scene::FOLDER_TYPE_TRASH
+            ],
+            "the Trash lookup and its 813–818 repeat, not a second folder type"
+        );
+        assert_eq!(
+            services.lookup_principals(),
+            vec![owner, owner],
+            "both lookups ride the item owner"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str()),
+            "the folder the repeat found"
+        );
+    }
+
+    /// A delete whose packet carries a destination does not repeat the lookup:
+    /// the guard at 813 is `folderID.IsZero() && folder is null`, so a
+    /// non-zero destination skips 815–818 and 869–871 takes the destination as
+    /// the folder. The viewer's trash delete sends the Trash category id here,
+    /// so a lookup that finds nothing still puts the copy where the viewer
+    /// asked. This is the arm Ferroan lost while the destination stayed zero
+    /// on every delete.
+    #[tokio::test]
+    async fn a_delete_with_a_destination_does_not_repeat_the_trash_lookup() {
+        let (base, services) = mock_services(
+            MockMode::FirstLookupFails,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let owner = Uuid::from_u128(9);
+        let destination = Uuid::from_u128(0x30);
+        let mut bundle = bundle(1);
+        bundle.folder = FolderSpec::Trash;
+        bundle.item_owner = owner;
+        bundle.asset_creator = owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::Delete,
+                &frame,
+                destination,
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![ferroan_scene::FOLDER_TYPE_TRASH],
+            "the 813 guard skips the repeat for a non-zero destination"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(destination.to_string().as_str()),
+            "869–871 uses the packet's destination"
+        );
+    }
+
+    /// The repeat asks Trash whatever the first lookup asked: 815 tests the
+    /// action, not the folder it missed. A delete of another's object resolves
+    /// Lost and Found (16) at 800, and when that finds nothing the 818 repeat
+    /// asks Trash (14), not Lost and Found again.
+    #[tokio::test]
+    async fn a_delete_of_another_s_object_repeats_with_trash_not_lost_and_found() {
+        let (base, services) = mock_services(
+            MockMode::FirstLookupFails,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let owner = Uuid::from_u128(9);
+        let mut bundle = bundle(1);
+        bundle.folder = FolderSpec::LostAndFound;
+        bundle.item_owner = owner;
+        bundle.asset_creator = owner;
+        let frame = test_frame();
+        assert!(
+            copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                DerezAction::Delete,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+
+        assert_eq!(
+            services.lookup_types(),
+            vec![
+                ferroan_scene::FOLDER_TYPE_LOST_AND_FOUND,
+                ferroan_scene::FOLDER_TYPE_TRASH
+            ],
+            "Lost and Found first, then the 818 Trash repeat"
+        );
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x10).to_string().as_str()),
+            "the Trash folder the repeat found"
         );
     }
 
@@ -826,7 +1061,18 @@ mod tests {
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
         let frame = test_frame();
-        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         let adds = services.bodies("ADDITEM");
         assert_eq!(adds.len(), 2);
@@ -859,7 +1105,18 @@ mod tests {
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
         let frame = test_frame();
-        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
         let roots = services.bodies("GETROOTFOLDER");
@@ -898,7 +1155,18 @@ mod tests {
         let explicit = Uuid::from_u128(0x30);
         bundle.folder = FolderSpec::Explicit(explicit);
         let frame = test_frame();
-        assert!(copy_bundle(&bundle, agent, &frame, Uuid::nil(), &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                agent,
+                DerezAction::Take,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
         let roots = services.bodies("GETROOTFOLDER");
@@ -1046,6 +1314,7 @@ mod tests {
             !copy_bundle(
                 &bundle,
                 Uuid::from_u128(1),
+                DerezAction::Take,
                 &frame,
                 Uuid::nil(),
                 &inventory,
@@ -1058,7 +1327,7 @@ mod tests {
 
     /// A trashed delete's copy (Q213): the item owner is the object owner,
     /// not the deleter; the folder lookup rides that owner's principal
-    /// (`CreateItemForObject` 786–812: the deleter's own object goes to
+    /// (`CreateItemForObject` 794–806: the deleter's own object goes to
     /// Trash under the owner's id); the item carries the object owner; and
     /// the job queues the group's store rows like a take's.
     #[tokio::test]
@@ -1077,7 +1346,18 @@ mod tests {
         bundle.folder = FolderSpec::Trash;
         bundle.item_owner = object_owner;
         bundle.asset_creator = object_owner;
-        assert!(copy_bundle(&bundle, deleter, &frame, Uuid::nil(), &inventory, &assets).await);
+        assert!(
+            copy_bundle(
+                &bundle,
+                deleter,
+                DerezAction::Delete,
+                &frame,
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
 
         // The Trash lookup rides the object owner's principal and type 14.
         let lookups = services.bodies("GETFOLDERFORTYPE");
@@ -1105,7 +1385,7 @@ mod tests {
         assert_eq!(uuids, vec![Uuid::from_u128(100)]);
     }
 
-    /// `CreateItemForObject`'s zero-userID guard (766–770): a delete whose
+    /// `CreateItemForObject`'s zero-userID guard (764–767): a delete whose
     /// item owner is zero — a group-owned object whose last owner was never
     /// set — copies nothing: no lookup, no asset, no item. The job's store
     /// rows still go, as the worker's `DeleteSceneObject` ignores the copy
@@ -1127,6 +1407,7 @@ mod tests {
             copy_bundle(
                 &bundle,
                 Uuid::from_u128(1),
+                DerezAction::Delete,
                 &frame,
                 Uuid::nil(),
                 &inventory,
@@ -1304,7 +1585,9 @@ mod tests {
         frame
             .derez_take(owner, false, Uuid::nil(), vec![local(taken)])
             .unwrap();
-        frame.derez_delete(owner, vec![local(trashed)]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local(trashed)])
+            .unwrap();
         frame.frames().unwrap().wait().await.unwrap();
         frame
             .set_use_trash_on_delete(false)
@@ -1312,7 +1595,9 @@ mod tests {
             .wait()
             .await
             .unwrap();
-        frame.derez_delete(owner, vec![local(plain)]).unwrap();
+        frame
+            .derez_delete(owner, Uuid::nil(), vec![local(plain)])
+            .unwrap();
         frame.frames().unwrap().wait().await.unwrap();
         // The admitted copies answered, and nothing else did: the plain
         // delete queued no job, so it copied nothing and answered nobody.
