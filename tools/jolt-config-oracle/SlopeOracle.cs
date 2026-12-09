@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Padded slope and hill, the hilltest rays, one non-planar cell, and a box
 // on the slope. terrainslope and terrainhill are JoltTestCommands.cs 161-220.

@@ -34,7 +34,7 @@
 // MySQL write errors follow Source/OpenSim.Data.MySQL/MySQLFramework.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `IAvatarData` for SQLite, MySQL and PostgreSQL.
 //!
@@ -91,6 +91,10 @@ impl AvatarStore {
 
     pub async fn close(self) {
         self.pool.close().await;
+    }
+
+    pub(super) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
     }
 
     /// Every row for this principal, in whatever order the engine returns.

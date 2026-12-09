@@ -28,7 +28,7 @@
 // Ported from src/runtime/src/libraries/System.Private.CoreLib/src/System/Collections/Generic/ArraySortHelper.cs
 //   dotnet/dotnet @ 0427b9abbead3fa64c6655eb4290c537397131fa (.NET 10.0.14).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `Span<T>.Sort(Comparison<T>)`: .NET's comparison introsort. It is not
 //! stable. `RayCastBounded` sorts the kept hits by fraction with it

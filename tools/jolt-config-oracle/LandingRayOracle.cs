@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The arrival landing ray (P3.16) against static, phantom, dynamic and
 // stacked boxes, on the stock rate-0 harness. Each case casts the way

@@ -10,6 +10,7 @@ terrain-refusal
 mesh
 rest
 slope
+terrain-swap
 body-flags
 scene-rays
 scene-settings
@@ -19,6 +20,7 @@ hover-ground-east
 toggle
 resize
 pose
+keyframed
 camera-cast
 camera-shapes
 camera-fall
@@ -26,4 +28,12 @@ camera-linkset
 camera-bounce
 camera-tip
 camera-unlink
+hull-cells
+scene-contacts
+linkset
+linkset-cyl
+prim-cells
+cut-ray
+convex
+materials
 landing-ray

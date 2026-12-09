@@ -31,7 +31,7 @@
 // Spool repair follows D76, compared with FSAssetService.cs at
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b (TB91).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `FSAssetService` on the asset HTTP routes.
 //!
@@ -134,6 +134,13 @@ impl FsAssetService {
             let _ = fallback.pool_occupancy();
         }
         self.store.pool_occupancy()
+    }
+
+    /// Closers for the store's pool and, when configured, the fallback's.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        let mut closers = vec![self.store.closer()];
+        closers.extend(self.fallback.as_ref().map(AssetStore::closer));
+        closers
     }
 
     pub fn start_writer(&mut self) {
@@ -814,8 +821,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_repeat_store_repairs_a_damaged_rewritten_object_in_the_spool() {
-        let dir = std::env::temp_dir().join(format!("ferroan-qr14-object-{}", Uuid::new_v4()));
-        let files = FsFiles::new(dir.join("base"), dir.join("spool"), false);
+        let dir = ferroan_testkit::TempDir::new("ferroan-qr14-object");
+        let files = FsFiles::new(dir.path().join("base"), dir.path().join("spool"), false);
         let original = b"zz xmlns:xmlns:os=\"u\"".to_vec();
         let hash = sha256_hex(&original);
         let spool = files.spool().join(format!("{hash}.asset"));
@@ -829,20 +836,18 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(result, SpoolHandoff::Stored { data, .. } if data == original));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn file_reads_and_spool_writes_run_off_the_async_task() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-fsassets-block-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("base")).expect("base");
-        std::fs::create_dir_all(dir.join("spool")).expect("spool");
-        let files = super::super::fsfiles::FsFiles::new(dir.join("base"), dir.join("spool"), false);
+        let dir = ferroan_testkit::TempDir::new("ferroan-fsassets-block");
+        std::fs::create_dir_all(dir.path().join("base")).expect("base");
+        std::fs::create_dir_all(dir.path().join("spool")).expect("spool");
+        let files = super::super::fsfiles::FsFiles::new(
+            dir.path().join("base"),
+            dir.path().join("spool"),
+            false,
+        );
         let bytes = b"blocking-bytes".to_vec();
         let hash = super::sha256_hex(&bytes);
         let here = std::thread::current().id();
@@ -891,7 +896,6 @@ mod tests {
                 .value
                 .is_none()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -979,15 +983,17 @@ mod tests {
 
     async fn check_service(url: &str, label: &str, backend: ferroan_db::Backend, provider: &str) {
         let ado = ado_from_sqlx_url(url).expect("ado");
-        let dir =
-            std::env::temp_dir().join(format!("ferroan-q23c-{}-{}", label, std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("base")).unwrap();
-        std::fs::create_dir_all(dir.join("spool")).unwrap();
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-q23c-{label}"));
+        std::fs::create_dir_all(dir.path().join("base")).unwrap();
+        std::fs::create_dir_all(dir.path().join("spool")).unwrap();
         let look = open_fs(backend, &ado, 0).await;
         look.wipe().await.expect("wipe");
         let stock = open_stock(backend, &ado).await;
-        let files = super::super::fsfiles::FsFiles::new(dir.join("base"), dir.join("spool"), false);
+        let files = super::super::fsfiles::FsFiles::new(
+            dir.path().join("base"),
+            dir.path().join("spool"),
+            false,
+        );
         let fallback = open_stock(backend, &ado).await;
         let service = FsAssetService::new(
             open_fs(backend, &ado, 0).await,
@@ -1016,13 +1022,12 @@ mod tests {
         serve_names_and_edges(&app, &look, &files, mysql).await;
         serve_fallback(&app, &look, &stock).await;
         serve_delete(&app, &look, &files).await;
-        serve_access_interval(backend, &ado, &dir).await;
-        serve_open(backend, &ado, provider, &look, &dir).await;
+        serve_access_interval(backend, &ado, dir.path()).await;
+        serve_open(backend, &ado, provider, &look, dir.path()).await;
         let _ = stock.delete(fid(5)).await;
         look.wipe().await.expect("wipe");
         look.close().await;
         stock.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn serve_texture(

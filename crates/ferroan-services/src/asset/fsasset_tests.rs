@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Plugin behaviour of `MySQLFSAssetData` and `PGSQLFSAssetData`.
 //!
@@ -285,13 +285,9 @@ async fn fs_console_commands_import_show_and_delete() {
 
 async fn command_round_trip(store: FsAssetStore, url: &str) {
     store.wipe().await.expect("wipe");
-    let root = std::env::temp_dir().join(format!(
-        "ferroan-fs-cmd-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let base = root.join("base");
-    let spool = root.join("spool");
+    let root = ferroan_testkit::TempDir::new("ferroan-fs-cmd");
+    let base = root.path().join("base");
+    let spool = root.path().join("spool");
     std::fs::create_dir_all(&base).expect("base");
     std::fs::create_dir_all(&spool).expect("spool");
     let files = FsFiles::new(&base, &spool, false);
@@ -415,7 +411,6 @@ async fn command_round_trip(store: FsAssetStore, url: &str) {
 
     drop_import(service_store(&service)).await;
     service_store(&service).wipe().await.expect("wipe");
-    let _ = std::fs::remove_dir_all(root);
 }
 
 fn service_store(service: &FsAssetService) -> &FsAssetStore {

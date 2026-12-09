@@ -39,7 +39,7 @@
 // The arrival cast's entry and count clamp transcribe `JoltScene.cs`'s
 // `CastAll` (2415-2448) and remain available under MPL-2.0; the landing
 // policy, the teleport flags and the filter's source lines remain available
-// under BSD-3-Clause. Both form part of Ferroan's GPL-3.0-or-later work.
+// under BSD-3-Clause. Both form part of Ferroan's MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
 

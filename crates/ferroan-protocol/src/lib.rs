@@ -35,7 +35,7 @@
 // Aurora Viewer code. Since Q409 nothing in the crate comes from the Second
 // Life viewer template.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! LLUDP messages generated from libopenmetaverse's template, plus the
 //! `EstateBlock` Tranquillity writes at the end of `ImprovedInstantMessage`.

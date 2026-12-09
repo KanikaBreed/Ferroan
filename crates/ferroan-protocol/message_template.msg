@@ -8,7 +8,7 @@
 //   @ 7dbaf74dd6 (Pin10). See docs/PROTOCOL.md.
 // This file takes nothing from the Second Life viewer template or Aurora Viewer
 // (rewritten for the MIT relicense, Q409).
-// Ferroan changes: Copyright (c) 2026 Ferroan contributors, GPL-3.0-or-later.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors, MIT.
 
 version 2.0
 

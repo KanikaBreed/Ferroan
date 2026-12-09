@@ -29,13 +29,23 @@
 
   <ItemGroup>
     <!-- The harness recorder is a second project in this directory. It must not enter the no-native build. -->
-    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs;LandingRayOracle.cs" />
+    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs;HullCellsOracle.cs" />
+    <Compile Remove="LandingRayOracle.cs" />
     <Compile Remove="RecordProgram.cs" />
     <Compile Remove="ToggleOracle.cs" />
     <Compile Remove="ResizeOracle.cs" />
     <Compile Remove="PoseOracle.cs" />
+    <Compile Remove="KeyframedOracle.cs" />
     <Compile Remove="CameraCastOracle.cs" />
     <Compile Remove="MeshCacheOracle.cs" />
+    <Compile Remove="TerrainSwapOracle.cs" />
+    <Compile Remove="ContactsOracle.cs" />
+    <Compile Remove="LinksetOracle.cs" />
+    <Compile Remove="LinksetCylOracle.cs" />
+    <Compile Remove="PrimCellsOracle.cs" />
+    <Compile Remove="CutRayOracle.cs" />
+    <Compile Remove="ConvexOracle.cs" />
+    <Compile Remove="MaterialsOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

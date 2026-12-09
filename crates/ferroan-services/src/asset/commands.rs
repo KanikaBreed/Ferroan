@@ -355,14 +355,9 @@ mod tests {
                 lines_of(item)
             );
         }
-        let directory = std::env::temp_dir().join(format!(
-            "ferroan-dump-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&directory).expect("temp");
+        let directory = ferroan_testkit::TempDir::new("ferroan-dump");
         for item in document["dump"].as_array().expect("dump") {
-            let case = directory.join(Uuid::new_v4().simple().to_string());
+            let case = directory.path().join(Uuid::new_v4().simple().to_string());
             std::fs::create_dir_all(&case).expect("case");
             let args = args_of(item);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -385,6 +380,5 @@ mod tests {
                 );
             }
         }
-        let _ = std::fs::remove_dir_all(directory);
     }
 }
