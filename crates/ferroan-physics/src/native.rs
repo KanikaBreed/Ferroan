@@ -8,7 +8,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate
-//    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
+//    1628-1635, CreateHeightFieldShape, SetTerrain, ReleaseShape 1997-2014,
+//    SetWaterHeight 4604-4609, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
@@ -27,7 +28,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
-//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445)
+//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445,
+//    SetTerrain 3552-3615 and SetWaterLevel 3691-3695)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -41,7 +43,8 @@
 //! here is the same single-precision native: the `double-precision` feature is
 //! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
 //! [`RegionScene`] is the harness drop and the harness rays: the region layer
-//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`,
+//! matrix, one padded heightfield that a live `SetTerrain` swap replaces, the
+//! water height, the analytic prims, `Update2`, `RayCast`,
 //! `RayCastAll` and `RayCastLimited`. [`FlagWorld`] is the same ten-layer matrix, used by the
 //! create-time body step. [`shapes`] is the backend's shape table and its
 //! five cook methods (P3.3e).
@@ -1176,6 +1179,21 @@ pub(crate) struct RegionScene {
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
+    /// The scene's `_terrainField` (`JoltScene.cs` 193): the padded `(N+1)`-square
+    /// samples `SetTerrain` cooked, retained after the swap so `TerrainHeightAt`
+    /// reads the exact field the collision surface was built from. Empty until
+    /// a field is stored.
+    terrain_field: Vec<f32>,
+    /// The scene's `_terrainFieldM` (`JoltScene.cs` 194): the retained field's
+    /// edge in samples.
+    terrain_field_m: usize,
+    /// The backend's `_waterHeight`: the region water plane in metres, stored by
+    /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
+    water_height: f32,
+    /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
+    /// `CountRejectedNonFinite` 2044-2045): the non-finite water heights
+    /// `SetWaterHeight` refused. The stored water stays; the counter still moves.
+    rejected_non_finite: u64,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
@@ -1219,6 +1237,10 @@ impl RegionScene {
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
             terrain_body: INVALID_BODY,
+            terrain_field: Vec::new(),
+            terrain_field_m: 0,
+            water_height: 0.0,
+            rejected_non_finite: 0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
@@ -1250,11 +1272,20 @@ impl RegionScene {
         }
     }
 
-    /// `SetTerrain` for a 256 m map. The pad is the one `pad_heightfield` stores.
+    /// `SetTerrain` for a 256 m map: pad, cook and swap the terrain body in.
+    /// Pin9 `JoltScene.SetTerrain` (`JoltScene.cs` 3552-3615) with the backend's
+    /// `SetTerrain` (`JoltPhysicsBackend.cs` 4542-4602): the backend removes the
+    /// held terrain body before it creates the next one, and the scene releases
+    /// the previous shape handle once the new body holds the new shape
+    /// (`ReleaseShape` 1997-2014). A cook that fails leaves the held terrain in
+    /// place, as the C# cook throws before the body swap. A body the engine
+    /// refuses leaves no terrain and is reported, the previous shape pair is
+    /// released either way, as Pin9 releases `_terrainShape` after the swap
+    /// attempt, and the padded field is retained either way, as Pin9 stores
+    /// `_terrainField` after the swap attempt; the refusal of a swap that
+    /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
+    /// `pad_heightfield` stores.
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
-        if self.terrain_body != INVALID_BODY {
-            return Err(NativeError::Bounds);
-        }
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
         let n = REGION_METRES + 1;
@@ -1262,15 +1293,37 @@ impl RegionScene {
             return Err(NativeError::Bounds);
         }
         let _guard = system_lock();
-        // SAFETY: `field` is the padded square `SetTerrain` cooks. `n` is 257,
-        // which is >= 3 and matches the buffer length. The copies below stay
-        // inside that buffer. The physics thread holds `system_lock`. The
-        // cooked pointers are stored on this scene and destroyed in `Drop`.
+        // SAFETY:
+        // Ownership: `field` is the padded square `SetTerrain` cooks, and
+        // `cook_heightfield` returns its wrapper and inner shapes with one owner
+        // ref each. A held terrain body and its two shapes are removed and
+        // destroyed here once the new body is created; the new shapes are stored
+        // on this scene until the next swap or `Drop`. On a failed cook nothing
+        // is touched; on a refused body both new shapes are destroyed here, and
+        // the previous pair is released as well because its body is already
+        // removed, as the C# scene releases the previous shape after the swap
+        // attempt either way.
+        // Lifetime: the old body is removed before its shapes are destroyed, so
+        // no step or query reaches either afterwards.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`,
+        // create or destroy runs during the call, as the backend's lock does.
+        // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
+        // copies stay inside that buffer. The calls take those pointers and one
+        // body id from this system. They do not index a layer.
         unsafe {
             let (wrapper, inner) = cook_heightfield(&field, n)?;
-            self.terrain_shape = wrapper;
-            self.terrain_inner = inner;
-            self.terrain_body = add_static_body(
+            let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
+            let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
+            let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
+            // The backend's `SetTerrain`: remove the held terrain body, then
+            // create the new one with DontActivate. The released handle's slot
+            // goes to the new body at the next generation, as the handle table
+            // reuses it.
+            if old_body != INVALID_BODY {
+                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
+                self.release_handle(old_body);
+            }
+            match add_static_body(
                 self.bodies,
                 wrapper,
                 JPH_Vec3 {
@@ -1281,9 +1334,58 @@ impl RegionScene {
                 TERRAIN_FRICTION,
                 TERRAIN_RESTITUTION,
                 LAYER_TERRAIN,
-            )?;
+            ) {
+                Ok(id) => {
+                    // The old handle is released after the body swap, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` once
+                    // `backend.SetTerrain` replaced its body.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
+                    self.terrain_body = id;
+                    self.terrain_shape = wrapper;
+                    self.terrain_inner = inner;
+                    self.register_handle(id);
+                    // Retain the cooked samples for `TerrainHeightAt`, as
+                    // `JoltScene.SetTerrain` retains `_terrainField` after the
+                    // swap (`JoltScene.cs` 3592-3595): the exact field the
+                    // collision surface was built from, so heights agree with
+                    // contacts.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
+                }
+                Err(error) => {
+                    // The refused attempt still retained the padded field, as
+                    // `JoltScene.SetTerrain` stores `_terrainField` and
+                    // `_terrainFieldM` after the body attempt and before it
+                    // releases the previous shape (`JoltScene.cs` 3587-3595):
+                    // the backend's refusal flags `TerrainBodyMissing` and
+                    // returns without throwing (`JoltPhysicsBackend.cs`
+                    // 4573-4582), so `TerrainHeightAt` reads the refused map.
+                    // C# holds the new shape until the next swap; that is not
+                    // observable, and destroying it here is fine.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
+                    JPH_Shape_Destroy(wrapper);
+                    JPH_Shape_Destroy(inner);
+                    // The refused attempt still released the previous pair, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` after the
+                    // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
+                    // the old body is removed above, so the old wrapper and inner
+                    // shape have no holder left and `Drop` cannot reach them.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
+                    return Err(error);
+                }
+            }
         }
-        self.register_handle(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -1297,6 +1399,77 @@ impl RegionScene {
             turn.w.to_bits()
         ));
         Ok(())
+    }
+
+    /// The backend's `SetWaterHeight` (`JoltPhysicsBackend.cs` 4604-4609): the
+    /// region water plane in metres, stored for buoyancy and queries. A non-finite
+    /// height is refused and the stored value stays, as C# counts the refusal and
+    /// returns. The scene-level `SetWaterLevel` (`JoltScene.cs` 3691-3695) stores
+    /// `WaterLevel` before the backend call; that copy is the frame's water height.
+    pub(crate) fn set_water_height(&mut self, height: f32) -> Result<(), NativeError> {
+        if !height.is_finite() {
+            // C# counts the refusal before it returns and keeps the stored
+            // height (`JoltPhysicsBackend.cs` 4604-4609, `CountRejectedNonFinite`
+            // 2044-2045). The counter is the recording's `RejectedNonFinite`.
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        self.water_height = height;
+        Ok(())
+    }
+
+    /// The stored `_waterHeight`: the water plane in metres.
+    pub(crate) fn water_height(&self) -> f32 {
+        self.water_height
+    }
+
+    /// The backend's `_rejectedNonFinite`: the non-finite water heights this
+    /// scene refused and counted. The swap replay reads it on the running
+    /// scene beside the retained water.
+    #[cfg(test)]
+    pub(crate) fn rejected_non_finite(&self) -> u64 {
+        self.rejected_non_finite
+    }
+
+    /// The retained padded field: the samples `SetTerrain` cooked into the
+    /// collision surface, the scene's `_terrainField` (`JoltScene.cs` 193).
+    /// Empty until a field is stored. The swap replay reads it back from the
+    /// scene instead of rebuilding it from the input.
+    #[cfg(test)]
+    pub(crate) fn terrain_field(&self) -> &[f32] {
+        &self.terrain_field
+    }
+
+    /// `TerrainHeightAt` (`JoltScene.cs` 195-210): the bilinear terrain height
+    /// at region XY from the retained padded field — the same samples the
+    /// collision heightfield was cooked from (1 m spacing, origin at the region
+    /// corner). Clamps outside the field; a scene with no field reads 0, and so
+    /// does a non-finite coordinate.
+    pub(crate) fn terrain_height_at(&self, x: f32, y: f32) -> f32 {
+        let m = self.terrain_field_m;
+        if self.terrain_field.is_empty() || m < 2 {
+            return 0.0;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return 0.0;
+        }
+        // C# clamps to `m - 1.001f`, so the truncated coordinate keeps both
+        // neighbour samples of the bilinear inside the edge.
+        let limit = m as f32 - 1.001;
+        let x = x.clamp(0.0, limit);
+        let y = y.clamp(0.0, limit);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let h00 = self.terrain_field[y0 * m + x0];
+        let h10 = self.terrain_field[y0 * m + x0 + 1];
+        let h01 = self.terrain_field[(y0 + 1) * m + x0];
+        let h11 = self.terrain_field[(y0 + 1) * m + x0 + 1];
+        h00 * (1.0 - fx) * (1.0 - fy)
+            + h10 * fx * (1.0 - fy)
+            + h01 * (1.0 - fx) * fy
+            + h11 * fx * fy
     }
 
     pub(crate) fn advance(
@@ -5929,6 +6102,655 @@ mod tests {
         }
     }
 
+    /// P3.2e (Q114): the live field swap while the resting box exists, the water
+    /// value as its own input, and the new field active after the old handle is
+    /// released (`terrain-swap.txt`, Pin9). The box is the rest-ground box,
+    /// asleep on the flat 25 m field. At the recorded beat `SetTerrain`
+    /// (`JoltScene.cs` 3552-3615, backend 4542-4602) cooks the flat 22 m field,
+    /// removes the held terrain body, creates the new body at the released
+    /// handle's slot one generation up and destroys the old shapes, all before
+    /// the next step touches the box. The box stays asleep above the new
+    /// surface, the ray hits the new height at the new handle, the field the
+    /// scene retains reads back as the padded new one and `TerrainHeightAt`
+    /// over that field reads the old height before the swap and the new height
+    /// after it, and the water reads back at 21.5 m; a non-finite water is
+    /// refused, the stored level stays and the scene counts the refusal as the
+    /// backend does.
+    #[test]
+    fn the_field_swap_replaces_the_terrain_under_a_resting_box() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-swap.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let words3 = |text: &str, key: &str| -> [u32; 3] {
+            let mut words = fixture_word(text, key).split_whitespace();
+            std::array::from_fn(|_| hex(words.next().expect("word")))
+        };
+        let swap_beat: usize = fixture_word(recording, "swap_beat")
+            .parse()
+            .expect("swap beat");
+        let sleep_index: usize = fixture_word(recording, "sleep_index")
+            .parse()
+            .expect("sleep");
+        assert!(
+            fixture_word(recording, "margin_beats")
+                .parse::<usize>()
+                .expect("margin")
+                >= 11,
+            "the box slept less than a second before the swap"
+        );
+        assert_eq!(fixture_word(recording, "sleeps_at_swap"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        let new_ground = hex_f32(fixture_word(recording, "new_ground"));
+        let water = hex_f32(fixture_word(recording, "water_value"));
+        let old_ground = hex_f32(fixture_word(recording, "height_before"));
+        let rest_pos = words3(recording, "rest_pos");
+        let rest_vel = words3(recording, "rest_vel");
+        let mut rest_quat_words = fixture_word(recording, "rest_quat").split_whitespace();
+        let rest_quat: [u32; 4] =
+            std::array::from_fn(|_| hex(rest_quat_words.next().expect("word")));
+        let rest_awake: usize = fixture_word(recording, "rest_awake")
+            .parse()
+            .expect("rest awake");
+        let body_before = hex(fixture_word(recording, "terrain_body_before"));
+        let body_after = hex(fixture_word(recording, "terrain_body_after"));
+        let height_before = hex(fixture_word(recording, "height_before"));
+        let height_after = hex(fixture_word(recording, "height_after"));
+        let field_edge: usize = fixture_word(recording, "field_edge").parse().expect("edge");
+        let field_sha = fixture_word(recording, "field_sha").to_owned();
+        let water_backend = hex(fixture_word(recording, "water_backend"));
+        let water_nan_backend = hex(fixture_word(recording, "water_nan_backend"));
+        let rejected_before: u64 = fixture_word(recording, "rejected_before")
+            .parse()
+            .expect("rejected before");
+        let rejected_after: u64 = fixture_word(recording, "rejected_after")
+            .parse()
+            .expect("rejected after");
+        assert_eq!(fixture_word(recording, "field_exact"), "1");
+        assert_eq!(fixture_word(recording, "missing_before"), "false");
+        assert_eq!(fixture_word(recording, "missing_after"), "false");
+        assert_eq!(fixture_word(recording, "body_slot_reused"), "1");
+        assert_eq!(field_edge, REGION_METRES + 1);
+        assert_eq!(
+            fixture_word(recording, "field_samples")
+                .parse::<usize>()
+                .expect("samples"),
+            field_edge * field_edge
+        );
+        // The new terrain body takes the slot the released handle freed, one
+        // generation up, as the handle table reuses it.
+        assert_eq!(
+            body_after,
+            (body_before & 0x00FF_FFFF) | (((body_before >> 24) + 1) << 24)
+        );
+        let ray = |key: &str| -> (u32, u64, [u32; 3], [u32; 3], u32) {
+            let mut words = fixture_word(recording, key).split_whitespace();
+            assert_eq!(words.next(), Some("hit"));
+            let body = hex(words.next().expect("body"));
+            let user: u64 = words.next().expect("user").parse().expect("user");
+            let mut point = [0; 3];
+            let mut normal = [0; 3];
+            for slot in &mut point {
+                *slot = hex(words.next().expect("point"));
+            }
+            for slot in &mut normal {
+                *slot = hex(words.next().expect("normal"));
+            }
+            let distance = hex(words.next().expect("distance"));
+            assert!(words.next().is_none());
+            (body, user, point, normal, distance)
+        };
+        let ray_before = ray("ray_before");
+        let ray_after = ray("ray_after");
+        // One line per post-swap heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+        type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+        let beats: Vec<Beat> = recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("beat "))
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(words.len(), 16, "{line}");
+                assert_eq!(words[1], "pos");
+                assert_eq!(words[5], "vel");
+                assert_eq!(words[9], "quat");
+                assert_eq!(words[14], "awake");
+                let group = |from: usize, count: usize| -> Vec<u32> {
+                    words[from..from + count]
+                        .iter()
+                        .map(|word| hex(word))
+                        .collect()
+                };
+                let pos = group(2, 3);
+                let vel = group(6, 3);
+                let quat = group(10, 4);
+                (
+                    words[0].parse().expect("beat index"),
+                    [pos[0], pos[1], pos[2]],
+                    [vel[0], vel[1], vel[2]],
+                    [quat[0], quat[1], quat[2], quat[3]],
+                    words[15].parse().expect("awake"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            beats.len(),
+            fixture_word(recording, "beats")
+                .parse::<usize>()
+                .expect("beats")
+        );
+        assert_eq!(beats.first().expect("first beat").0, swap_beat);
+        assert!(beats.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+        let beat_count = beats.len();
+
+        let (
+            rest,
+            rest_active,
+            sleep_sample,
+            ray_run_before,
+            ray_run_after,
+            height_run_before,
+            height_run_after,
+            field_run,
+            water_stored,
+            rejected_run_before,
+            rejected_run_after,
+            post,
+        ) = run_scene(move |scene| {
+            scene.set_height_map(&level_map(old_ground))?;
+            scene.update(heartbeat, 6)?;
+            // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
+            // the 0.5 m wood box 1 m above the ground at (128, 128).
+            scene.add_wood_box(
+                [0.25, 0.25, 0.25],
+                [128.0, 128.0, old_ground + 1.25],
+                true,
+                1.0,
+            )?;
+            // The harness sleep watch: the first heartbeat at which the body
+            // is asleep after it has been awake.
+            let mut was_awake = false;
+            let mut sleep_sample = None;
+            let mut rest = None;
+            for index in 0..swap_beat {
+                scene.activate_more();
+                scene.update(heartbeat, 6)?;
+                let (state, active) = scene.read_more()?[0];
+                if active {
+                    was_awake = true;
+                }
+                if !active && was_awake && sleep_sample.is_none() {
+                    sleep_sample = Some(index);
+                }
+                if index + 1 == swap_beat {
+                    rest = Some((state, active));
+                }
+            }
+            let (rest, rest_active) = rest.expect("the box existed");
+            // The old surface at the old handle, before the swap, and the
+            // height the scene reads from the field it holds.
+            let ray_run_before = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            let height_run_before = scene.terrain_height_at(128.0, 128.0);
+            // The swap: the new field under the resting box, and the water
+            // value as its own input.
+            scene.set_height_map(&level_map(new_ground))?;
+            scene.set_water_height(water)?;
+            // The scene-owned field the swap retained and the height read
+            // from it: neither is rebuilt from the input map, so a swap
+            // that kept a stale field fails here.
+            let field_run = scene.terrain_field().to_vec();
+            let height_run_after = scene.terrain_height_at(128.0, 128.0);
+            let ray_run_after = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            // A non-finite water is refused and the stored level stays, and
+            // the running scene counts the refusal as the backend counts it.
+            let rejected_run_before = scene.rejected_non_finite();
+            assert!(scene.set_water_height(f32::NAN).is_err());
+            let rejected_run_after = scene.rejected_non_finite();
+            let water_stored = scene.water_height();
+            let mut post = Vec::with_capacity(beat_count);
+            for _ in 0..beat_count {
+                scene.activate_more();
+                scene.update(heartbeat, 6)?;
+                post.push(scene.read_more()?[0]);
+            }
+            Ok((
+                rest,
+                rest_active,
+                sleep_sample,
+                ray_run_before,
+                ray_run_after,
+                height_run_before,
+                height_run_after,
+                field_run,
+                water_stored,
+                rejected_run_before,
+                rejected_run_after,
+                post,
+            ))
+        });
+
+        // The sleep and the rest pose: the box slept before the swap heartbeat,
+        // as the recording watched it. The exact sleep tick is matched-build
+        // evidence (D150): it rides the platform's contact law, so an
+        // implementation that sleeps a heartbeat either side still matches
+        // every ray and post-swap sample. Off the matched recording the plan's
+        // deadline is the claim (PHASE3-PHYSICS.md, the rest channel): sleep is
+        // required before the reference scenario's lift deadline — a full
+        // second of margin before the swap — not at the same tick.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(sleep_sample, Some(sleep_index - 1));
+        }
+        let slept = sleep_sample.expect("the box slept before the swap");
+        assert!(swap_beat - slept >= 11);
+        assert_eq!(
+            [
+                rest.position[0].to_bits(),
+                rest.position[1].to_bits(),
+                rest.position[2].to_bits()
+            ],
+            rest_pos,
+            "rest position"
+        );
+        assert_eq!(
+            [
+                rest.velocity[0].to_bits(),
+                rest.velocity[1].to_bits(),
+                rest.velocity[2].to_bits()
+            ],
+            rest_vel,
+            "rest velocity"
+        );
+        // The rest rotation carries the landing's contact-law residual, whose
+        // platform logarithm D150 pins on linux-x64 only (`assert_poses`). The
+        // sleep pose's position and velocity are exact on every host, as
+        // `compare_sleep` compares them.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                [
+                    rest.rotation[0].to_bits(),
+                    rest.rotation[1].to_bits(),
+                    rest.rotation[2].to_bits(),
+                    rest.rotation[3].to_bits()
+                ],
+                rest_quat,
+                "rest rotation"
+            );
+        }
+        assert_eq!(rest_active as usize, rest_awake, "rest awake count");
+        // The rays: the old surface at the old handle, then the new surface at
+        // the new handle. The new field is active after the old handle released.
+        for (run, want, label) in [
+            (&ray_run_before, ray_before, "before"),
+            (&ray_run_after, ray_after, "after"),
+        ] {
+            assert_eq!(run.body, want.0, "{label} ray body handle");
+            assert_eq!(run.user_data, want.1, "{label} ray user data");
+            assert_eq!(
+                [
+                    run.point[0].to_bits(),
+                    run.point[1].to_bits(),
+                    run.point[2].to_bits()
+                ],
+                want.2,
+                "{label} ray point"
+            );
+            assert_eq!(
+                [
+                    run.normal[0].to_bits(),
+                    run.normal[1].to_bits(),
+                    run.normal[2].to_bits()
+                ],
+                want.3,
+                "{label} ray normal"
+            );
+            assert_eq!(run.distance.to_bits(), want.4, "{label} ray distance");
+        }
+        assert_eq!(
+            ray_run_before.body, body_before,
+            "the old handle is the old body"
+        );
+        assert_eq!(
+            ray_run_after.body, body_after,
+            "the new handle is the new body"
+        );
+        // The stored field is read back from the scene, not rebuilt from the
+        // input: the swap retains the padded new map it cooked
+        // (`JoltScene.cs` 3592-3595), and `TerrainHeightAt` over the
+        // scene-owned field reads the old height before and the new after. A
+        // swap that kept a stale field fails the digest or the height here.
+        assert_eq!(
+            field_run.len(),
+            field_edge * field_edge,
+            "the retained field is the padded square"
+        );
+        let mut hasher = sha2::Sha256::new();
+        for sample in &field_run {
+            hasher.update(sample.to_le_bytes());
+        }
+        use sha2::Digest;
+        let sha: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(sha, field_sha, "the stored field is the padded new map");
+        assert_eq!(
+            height_run_before.to_bits(),
+            height_before,
+            "TerrainHeightAt before the swap"
+        );
+        assert_eq!(
+            height_run_after.to_bits(),
+            height_after,
+            "TerrainHeightAt after the swap"
+        );
+        // The water: the stored level reads back at the value set, and the
+        // refused non-finite value left it there.
+        assert_eq!(water_stored.to_bits(), water.to_bits(), "the stored water");
+        assert_eq!(
+            water_stored.to_bits(),
+            water_backend,
+            "the recorded backend level"
+        );
+        assert_eq!(
+            water_nan_backend, water_backend,
+            "the refused value kept the level"
+        );
+        // The refusal counter on the running scene: the recording reads
+        // `RejectedNonFinite` before and after the non-finite water, and the
+        // oracle checks the backend counted it exactly once. The scene counts
+        // the same refusal while keeping the stored height.
+        assert_eq!(
+            rejected_run_before, rejected_before,
+            "the refused count before the swap"
+        );
+        assert_eq!(
+            rejected_run_after,
+            rejected_before + 1,
+            "the non-finite water was counted once"
+        );
+        assert_eq!(
+            rejected_run_after, rejected_after,
+            "the refused count after the swap"
+        );
+        // The post-swap heartbeats. A box the swap never woke is not integrated,
+        // so its frozen sleep pose reads the same on every host; the rotation
+        // residual rides the platform logarithm and stays a linux-x64 claim. A
+        // box that woke goes through the contact solver, which D150 pins on
+        // linux-x64 only, and the other hosts take the drop's envelope.
+        let woke = fixture_word(recording, "woke_after");
+        let exact_rotation = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (index, want) in beats.iter().enumerate() {
+            let (state, active) = &post[index];
+            let beat = swap_beat + index;
+            assert_eq!(beat, want.0, "beat index");
+            if woke == "none" || exact_rotation {
+                assert_eq!(
+                    [
+                        state.position[0].to_bits(),
+                        state.position[1].to_bits(),
+                        state.position[2].to_bits()
+                    ],
+                    want.1,
+                    "beat {beat} position"
+                );
+                assert_eq!(
+                    [
+                        state.velocity[0].to_bits(),
+                        state.velocity[1].to_bits(),
+                        state.velocity[2].to_bits()
+                    ],
+                    want.2,
+                    "beat {beat} velocity"
+                );
+                if exact_rotation {
+                    assert_eq!(
+                        [
+                            state.rotation[0].to_bits(),
+                            state.rotation[1].to_bits(),
+                            state.rotation[2].to_bits(),
+                            state.rotation[3].to_bits()
+                        ],
+                        want.3,
+                        "beat {beat} rotation"
+                    );
+                }
+                assert_eq!(*active as usize, want.4, "beat {beat} awake count");
+            } else {
+                for axis in 0..3 {
+                    assert!(
+                        (state.position[axis] - f32::from_bits(want.1[axis])).abs() <= 0.001,
+                        "beat {beat} position {axis} was {}",
+                        state.position[axis]
+                    );
+                    assert!(
+                        (state.velocity[axis] - f32::from_bits(want.2[axis])).abs() <= 0.01,
+                        "beat {beat} velocity {axis} was {}",
+                        state.velocity[axis]
+                    );
+                }
+            }
+        }
+        if woke == "none" {
+            assert!(post.iter().all(|(_, active)| !*active));
+        } else if exact_rotation {
+            let index: usize = woke.parse().expect("wake index");
+            let first = post
+                .iter()
+                .position(|(_, active)| *active)
+                .expect("the box woke");
+            // C# watches the wake on the input after the step, so the
+            // recorded heartbeat is the first awake beat plus one.
+            assert_eq!(
+                index,
+                swap_beat + first + 1,
+                "the box woke on the recorded heartbeat"
+            );
+        }
+    }
+
+    /// P3.2e (Q114): the refusal of `set_height_map`'s `add_static_body`,
+    /// driven on a real scene. The Pin9 recording
+    /// `fixtures/jolt-record/terrain-refusal.txt` (`case filled`) pins the
+    /// engine policy the branch follows: a table already at `MaxBodies`
+    /// refuses the terrain body — `failures_first` 1, `missing_first` true,
+    /// the live count unchanged at `filled` — and the next `SetTerrain` is
+    /// refused the same way (`failures_swap` 2), because a refused attempt
+    /// leaves no terrain body behind. The oracle fills the backend's table
+    /// with `CreateBody` boxes past any terrain slot (`RecordOracle.cs`
+    /// `AppendTerrainCase`); this test fills the scene's table the same way,
+    /// because the scene's own box admission reserves the terrain slot
+    /// (`physics.scene-bodies`) and can never fill it.
+    ///
+    /// The branch's guarantees here: both attempts report the engine's
+    /// refusal, the scene is left with `terrain_body == INVALID_BODY`, no
+    /// shape pair and no handle for the refused body — C# records nothing
+    /// against the invalid id either (`JoltPhysicsBackend.cs` 4573-4582) —
+    /// the retained water is untouched, and the refusals retain the refused
+    /// map's padded field: Pin9's `SetTerrain` stores `_terrainField` and
+    /// `_terrainFieldM` after the body attempt and before it releases the
+    /// previous shape, whichever way the attempt went (`JoltScene.cs`
+    /// 3585-3595), so `TerrainHeightAt` reads the refused map — the padded
+    /// square, and the second refusal's 22.0 — where a dropped field would
+    /// read 0. A refusal with a
+    /// previous pair cannot be driven: a held terrain body's slot is freed
+    /// before the new body is created and the new body always takes it — the
+    /// swap recording's `body_slot_reused 1` pins that reuse — so the
+    /// previous-pair release the branch carries (`JoltScene.cs` 3596-3600)
+    /// is the C# order's defense, reached only when the engine refuses a
+    /// create the freed slot should have covered. In the reachable state the
+    /// previous pair is null and the refused attempt's pair is destroyed
+    /// inside the branch; a pure leak is not observable in a process, and a
+    /// double destroy aborts under glibc's double-free detection (the
+    /// vendored Jolt builds without asserts), so the refusals running to
+    /// completion and the scene recovering afterwards are the observable
+    /// checks.
+    #[test]
+    fn a_refused_terrain_body_leaves_no_terrain_and_touches_nothing_else() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-refusal.txt");
+        let max_bodies: u32 = fixture_word(recording, "max_bodies")
+            .parse()
+            .expect("max bodies");
+        let filled: usize = fixture_word(recording, "filled").parse().expect("filled");
+        // The recording's shape: both attempts refuse, the terrain stays
+        // missing, and the fill bodies stay live through both.
+        assert_eq!(fixture_word(recording, "missing_first"), "true");
+        assert_eq!(fixture_word(recording, "missing_swap"), "true");
+        assert_eq!(
+            fixture_word(recording, "filled"),
+            fixture_word(recording, "live_swap")
+        );
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        let (first, second, state, recovery) = physics
+            .on_thread(move || -> Result<_, NativeError> {
+                let mut scene =
+                    RegionScene::new(SceneSettings::new(GRAVITY_Z, max_bodies as i32)?)?;
+                // The water the scene keeps, the swap recording's
+                // `water_value`: the refusals must not touch it.
+                scene.set_water_height(21.5)?;
+                // Fill the table the way the oracle fills the backend's:
+                // static boxes past the terrain slot, so the first
+                // `set_height_map` meets the full table.
+                let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(filled);
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each box shape is cooked here with one owner
+                    // ref and each body is created here with
+                    // `CreateAndAddBody`; the body holds its own ref to its
+                    // shape. This test removes each body and destroys each
+                    // shape exactly once below, before the scene drops.
+                    // Lifetime: the pointers live until that cleanup; the
+                    // lock is held across the fill.
+                    // Threading: the physics thread holds `system_lock`, so
+                    // no step, create or destroy runs during the fill.
+                    // Bounds: `filled` is the recording's count and the
+                    // table's capacity; every position is a finite offset.
+                    unsafe {
+                        for index in 0..filled {
+                            let (shape, _rotation) = cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                            let id = add_static_body(
+                                scene.bodies,
+                                shape,
+                                JPH_Vec3 {
+                                    x: 10.0 + 2.0 * index as f32,
+                                    y: 10.0,
+                                    z: 10.0,
+                                },
+                                BOX_FRICTION,
+                                BOX_RESTITUTION,
+                                LAYER_STATIC,
+                            )?;
+                            fill.push((id, shape));
+                        }
+                    }
+                }
+                // The first create and the next attempt: both refused, as the
+                // recording counts `failures_first` and `failures_swap`.
+                let first = scene.set_height_map(&level_map(25.0));
+                let second = scene.set_height_map(&level_map(22.0));
+                // The scene the refusals left: no terrain body, no shape
+                // pair, no handle, the retained water as the refusals found
+                // it, and the refused map's padded field the second refusal
+                // retained.
+                let state = (
+                    scene.terrain_body == INVALID_BODY,
+                    scene.terrain_shape.is_null() && scene.terrain_inner.is_null(),
+                    scene.handles.is_empty(),
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                // Recovery: the fill leaves the table, and the swap the two
+                // refusals could not place lands — the refused attempt's
+                // destroyed pair left the scene and the allocator intact.
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each id and shape came from the fill above
+                    // and has not been removed; this is the one destroy of
+                    // each. The body is removed before its shape, as `Drop`
+                    // orders them.
+                    // Lifetime: the pointers live until this block; the lock
+                    // is held across it.
+                    // Threading: the physics thread holds `system_lock`.
+                    // Bounds: every id is one this system issued during the
+                    // fill.
+                    unsafe {
+                        for (id, shape) in fill.drain(..) {
+                            JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
+                            JPH_Shape_Destroy(shape);
+                        }
+                    }
+                }
+                scene.set_height_map(&level_map(22.0))?;
+                let recovery = (
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                Ok((first, second, state, recovery))
+            })
+            .expect("physics thread")
+            .expect("scene");
+        // Both attempts report the engine's refusal, one per attempt, as the
+        // recording's `failures_first` and `failures_swap` count.
+        assert_eq!(first, Err(NativeError::Body));
+        assert_eq!(second, Err(NativeError::Body));
+        // The refused scene: no terrain body, no shapes, no handle, and the
+        // water untouched — while the refusals retained the refused map's
+        // padded field, as Pin9 stores `_terrainField` after the swap attempt
+        // either way (`JoltScene.cs` 3585-3595).
+        let (body_invalid, shapes_null, handles_empty, water, field_len, height) = state;
+        assert!(body_invalid, "the refused scene holds no terrain body");
+        assert!(shapes_null, "the refused scene holds no shape pair");
+        assert!(handles_empty, "a refused body records no handle");
+        assert_eq!(water.to_bits(), 21.5f32.to_bits(), "the water stayed");
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the refusals retained the refused map's padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the retained field reads the refused map, not zero"
+        );
+        // The recovered scene: the swap the refusals could not place lands.
+        let (water, field_len, height) = recovery;
+        assert_eq!(
+            water.to_bits(),
+            21.5f32.to_bits(),
+            "the recovery kept the water"
+        );
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the recovered field is the padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the recovered height reads the new field"
+        );
+    }
+
     /// The hilltest rays (`JoltTestCommands.cs` 161-220) on the region scene.
     /// Each cooked `RayCast` with `QueryFilter.Terrain` hits at the recorded
     /// Z, including the cells where the closed form and the hit differ, and
@@ -6026,6 +6848,71 @@ mod tests {
             (10.0 + x * 0.1_f32).to_bits(),
             hex(fixture_word(box_block, "formula")),
             "slope formula under the box"
+        );
+    }
+
+    /// P3.2e (Q114): the retained field's `TerrainHeightAt` port
+    /// (`JoltScene.cs` 195-210) reads the pinned C# bits over a non-flat
+    /// field, not a rebuild: the hill at the recording's off-grid point gives
+    /// the recorded bilinear `425B5799` and not the cooked ray `425B5780`
+    /// (`slope.txt`'s `offgrid` line — the same recorded read
+    /// `slope_and_hill_pad_as_recorded` compares for `GroundSpan`), the
+    /// far-corner query clamps to `m - 1.001` and reads the recorded far
+    /// sample `41C0A1BF` — the padded edge duplicates the last sample, so the
+    /// cell's four neighbours are that sample — the corner query clamps to
+    /// zero and reads the recorded `41BE5E7C`, and a non-finite coordinate
+    /// reads zero: Ferroan's guard where the C# clamp lets NaN through into
+    /// `(int)NaN` and an out-of-field index (the divergence noted in
+    /// docs/found/Q114.md). A wrong neighbour index, a swapped axis, a missing
+    /// clamp or a missing guard fails one of these.
+    #[test]
+    fn terrain_height_at_reads_the_recorded_hill_field() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let offgrid: Vec<u32> = fixture_word(recording, "offgrid")
+            .split_whitespace()
+            .take(4)
+            .map(|word| u32::from_str_radix(word, 16).expect("offgrid"))
+            .collect();
+        let hill_block = recording.split("\nhill\n").nth(1).expect("hill block");
+        let sample = |prefix: &str| -> u32 {
+            let row = hill_block
+                .lines()
+                .find(|row| row.starts_with(&format!("sample {prefix} ")))
+                .unwrap_or_else(|| panic!("missing sample {prefix}"));
+            u32::from_str_radix(row.split_whitespace().next_back().expect("bits"), 16)
+                .expect("bits")
+        };
+        let corner = sample("0 0");
+        let far = sample("255 255");
+        let (x, y) = (f32::from_bits(offgrid[0]), f32::from_bits(offgrid[1]));
+        let (height, clamped_high, clamped_low, nan, infinite) = run_scene(move |scene| {
+            scene.set_height_map(&crate::terrain::tests_maps::hill())?;
+            Ok((
+                scene.terrain_height_at(x, y),
+                scene.terrain_height_at(256.0, 256.0),
+                scene.terrain_height_at(-1.0, -1.0),
+                scene.terrain_height_at(f32::NAN, 128.0),
+                scene.terrain_height_at(128.0, f32::INFINITY),
+            ))
+        });
+        // The recorded off-grid read: the bilinear over the retained field,
+        // which is not the cooked ray.
+        assert_eq!(height.to_bits(), offgrid[2], "TerrainHeightAt on the hill");
+        assert_ne!(height.to_bits(), offgrid[3], "the kept height is the ray");
+        // The far corner clamps to `m - 1.001`: the cell's four samples are
+        // the recorded far sample, the padded edge duplicating the last one.
+        assert_eq!(clamped_high.to_bits(), far, "the far-corner query");
+        // The corner clamps to zero: the first sample, at fx = fy = 0.
+        assert_eq!(clamped_low.to_bits(), corner, "the corner query");
+        // A non-finite coordinate reads zero; the guard keeps it out of the
+        // field, where a clamp alone would not (an infinity clamps to the
+        // far corner and reads that sample).
+        assert_eq!(nan.to_bits(), 0.0f32.to_bits(), "a NaN coordinate");
+        assert_eq!(
+            infinite.to_bits(),
+            0.0f32.to_bits(),
+            "an infinite coordinate"
         );
     }
 
