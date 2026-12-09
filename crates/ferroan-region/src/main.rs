@@ -1768,6 +1768,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             session_id: expect.session_id,
             secure_session_id: agent.secure_session_id,
             circuit_code: expect.circuit_code,
+            caps_path: agent.caps_path.clone(),
             first_name: agent.first_name.clone(),
             last_name: agent.last_name.clone(),
             viewer: agent.viewer.clone(),
