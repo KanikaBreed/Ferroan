@@ -351,6 +351,10 @@ The oracle has to run Tranquillity, so it is the kind of tool [D13](../DECISIONS
 
 The first useful compare is P4.1d. The script is `Constants.DefaultScriptText`. The packet is `ChatFromSimulator` for `llSay(0, "Script running")`.
 
+### Adding a recording row (Q432)
+
+A recording row adds its own file and edits no shared listing. Each run is one recording set: a `RecordingSet` subclass in its own file under `tools/script-oracle/Sets/`, which `RecordingSet.Discover` finds by reflection and the tool runs in ordinal order of its name, each on its own harness. A set named `<set>` writes `<set>.txt` (its recording), the input files its run used and `<set>.sha256`, the SHA-256 of `<set>.txt` alone, so two rows that add sets never edit the same digest line; the joined `digest.txt` every earlier row extended is gone, and `crates/ferroan-scripting/tests/script_oracle_digests.rs` walks the fixtures directory, so a new set is covered without an edit. The row's recipe is the three steps in [tools/script-oracle/README.md](../../tools/script-oracle/README.md): add `Sets/<Name>.cs` with the recording's format in its header comment, run `cargo xtask script-oracle generate` and confirm only the new set's files appear in `git status`, and add the Rust replay test against `<set>.txt` and `<set>.sha256`. `verify` fails on any file no set writes, so a stale fixture cannot ride along.
+
 ### What compares exactly
 
 Integers, strings, keys, list element types, and the order of events for one script. Listen handles, as numbers a script stores in a global. Permission-denial text, once that row exists.
