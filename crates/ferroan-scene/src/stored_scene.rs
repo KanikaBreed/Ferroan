@@ -3740,6 +3740,36 @@ mod backup_tests {
         assert!(again.batch.save.is_empty());
     }
 
+    /// A removed root stays out of the backup even with a dirty mark on it.
+    /// The state is constructed, not one the derez path leaves behind:
+    /// `remove_group` clears the mark itself (2189–2190), so the region's
+    /// shutdown-backup test never reaches this skip. What the skip guarantees
+    /// is that a root the scene has unlinked is not saved whatever its marks
+    /// say, and that skipping it also clears the mark.
+    #[test]
+    fn a_removed_root_is_not_saved_while_it_still_carries_a_dirty_mark() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(31);
+        root.name = "gone".to_owned();
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.remove_group(id));
+        scene.runtime().dirty.insert(id);
+
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(
+            prepared.batch.save.is_empty(),
+            "the removed root is not saved, dirty or not"
+        );
+        assert!(prepared.roots.is_empty());
+        assert!(
+            !scene.runtime().dirty.contains(&id),
+            "the skip drops the mark, as `drop_dirty` does"
+        );
+        let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(again.batch.save.is_empty());
+    }
+
     #[test]
     fn a_backup_copy_reads_the_clock_once_per_part_and_leaves_the_live_revision() {
         let mut root = crate::xml::blank_part();
