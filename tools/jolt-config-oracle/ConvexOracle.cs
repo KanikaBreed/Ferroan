@@ -78,7 +78,7 @@ static partial class RecordOracle
         var scenario = new Scenario
         {
             Name = "convex",
-            Description = "A physical 2 x 3 x 4 m cut-box part of shape type CONVEX is one hull of the mesher's points, weighs its hull volume, falls 1 m onto the flat 25 m ground and sleeps a second before the run ends.",
+            Description = "A physical 2 x 3 x 4 m cut-box part of shape type CONVEX is one hull of the mesher's points, weighs its hull volume, falls 1 m onto the flat 25 m ground and sleeps at 42/11 s, inside the run's 9 s deadline.",
             DefaultDuration = _ => ConvexDuration,
             World = _ => (Enumerable.Repeat(ConvexGround, 256 * 256).ToArray(), 20f),
             Setup = run =>
