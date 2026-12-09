@@ -4644,3 +4644,85 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             .is_empty()
     );
 }
+
+/// The `AgentSetAppearance` datagrams the viewer-bakes oracle recorded from
+/// the pinned C# (`tools/viewer-bakes-oracle`, Pin10): a baked texture entry
+/// on faces 8..=11 with a repeat on face 8, and the same packet with an
+/// empty texture entry — a size and slider change with no bake. Fed through
+/// `State`, each reaches the frame as one `SceneCall::SetAppearance`
+/// carrying the packet's size triple, its visual-parameter bytes and its
+/// texture-entry bytes, which is what `HandlerAgentSetAppearance`
+/// (`LLClientView.cs` 9332) reads: `AgentData.Size`, the `VisualParam` list
+/// and the `ObjectData.TextureEntry` payload. `SerialNum` is not read and
+/// `WearableData` is not ported (docs/found/Q52.md).
+#[tokio::test(start_paused = true)]
+async fn an_agent_set_appearance_packet_is_forwarded_to_the_frame() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/viewer-bakes/cases.json"
+    ))
+    .unwrap();
+    let section = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["set_appearance"];
+    let unhex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect()
+    };
+    let pinned = unhex(section["packet_hex"].as_str().unwrap());
+    let bare = unhex(section["packet_bare_hex"].as_str().unwrap());
+
+    let sink: Arc<Mutex<Vec<ferroan_scene::set_appearance::SetAppearanceInput>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let sink = Arc::clone(&sink);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            if let SceneCall::SetAppearance(input) = call {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(input);
+            }
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    let expect = identity(Uuid::from_u128(1));
+    handle_packet(&mut state, &io, &expect, &pinned).await;
+    handle_packet(&mut state, &io, &expect, &bare).await;
+
+    let got = sink.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(got.len(), 2, "one post per packet");
+    let size: [f32; 3] = section["size"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|axis| axis.as_f64().unwrap() as f32)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let params: Vec<u8> = section["visual_params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| param.as_u64().unwrap() as u8)
+        .collect();
+    for (index, input) in got.iter().enumerate() {
+        assert_eq!(input.size, size, "case {index}: the size triple");
+        assert_eq!(
+            input.visual_params, params,
+            "case {index}: the visual parameters"
+        );
+    }
+    assert_eq!(
+        got[0].texture_entry,
+        unhex(section["incoming_hex"].as_str().unwrap()),
+        "case 0: the baked entry reaches the frame as sent"
+    );
+    assert!(
+        got[1].texture_entry.is_empty(),
+        "case 1: a packet with no texture entry forwards none"
+    );
+}
