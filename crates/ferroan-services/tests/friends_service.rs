@@ -343,7 +343,7 @@ async fn table_rows(pool: &Pool, backend: &str) -> Value {
 /// (4,096 in `crates/ferroan-services/src/friends/store.rs`) and the handler
 /// answers Failure. The mute-list bound's SQLite case rebuilds the table in
 /// the shape the other two backends have, because the committed `MuteList`
-/// keys on `AgentID` alone (TB258) and one agent holds one row there.
+/// keys on `AgentID` alone (TB262) and one agent holds one row there.
 #[tokio::test]
 async fn a_friends_read_past_the_row_bound_is_refused() {
     let dir = ferroan_testkit::TempDir::new("ferroan-friends-limit");

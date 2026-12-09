@@ -38,7 +38,7 @@
 // (AllocateLocalId and avatar creation) at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: async lifecycle, generation-safe cleanup and process orchestration.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Register a single region with C# Robust and accept its local login messages.
 
@@ -221,11 +221,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let scheme = config.prioritization_scheme.as_deref().unwrap_or("").trim();
         tracing::warn!(
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
-        );
-    }
-    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
-        tracing::warn!(
-            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
         );
     }
     let terrain = load_terrain(&config).await?;

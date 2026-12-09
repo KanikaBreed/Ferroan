@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
@@ -24,10 +24,14 @@ pub mod asset;
 pub mod auth;
 pub mod avatar;
 pub mod bakes;
+mod connector;
+pub mod estate;
+pub mod experience;
 pub mod friends;
 pub mod griduser;
 pub mod mutelist;
 pub mod presence;
+mod request_query;
 
 mod dotnet;
 
@@ -40,6 +44,8 @@ pub use alias::AliasHttp;
 pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
 pub use avatar::AvatarHttp;
+pub use estate::EstateHttp;
+pub use experience::ExperienceHttp;
 pub use friends::FriendsHttp;
 pub use griduser::GridUserHttp;
 pub use mutelist::MuteListHttp;

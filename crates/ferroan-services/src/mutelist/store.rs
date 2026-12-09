@@ -50,7 +50,7 @@
 //! * MySQL's row converter sets a uuid field from `DBGuid.FromDB`, which is null
 //!   for a column that does not parse, so one bad `MuteID` makes the whole `get`
 //!   for that agent answer Failure. SQLite and PostgreSQL seed `UUID.Zero` and
-//!   answer the zero uuid. See [`UuidField`] and TB259.
+//!   answer the zero uuid. See [`UuidField`] and TB263.
 //!
 //! SQLite and MySQL `Store` bind every column as the text `ToString` gives and
 //! are a `REPLACE`. PostgreSQL binds the two ids and the name as text and the

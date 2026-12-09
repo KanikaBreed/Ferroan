@@ -445,7 +445,7 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
 
 /// `mutelist.rows`: one row past the bound, which needs a table that can hold
 /// more than one row per agent. The pin's SQLite `MuteList` keys on `AgentID`
-/// alone (TB258), so one agent holds one row there and a replay of the fixture
+/// alone (TB262), so one agent holds one row there and a replay of the fixture
 /// cannot reach the bound; MySQL and PostgreSQL key on (`AgentID`, `MuteID`,
 /// `MuteName`) and do. This builds the SQLite table in the shape the other two
 /// have — the pin's own columns, without that key — so the read loop is driven
@@ -514,7 +514,7 @@ async fn a_mute_list_read_past_the_row_bound_is_refused() {
 
 /// `mutelist.row-bytes`: rows wide enough to stay under the row bound and past
 /// the byte bound, in the rebuilt table the row-bound test above uses, because
-/// the committed SQLite store keys on `AgentID` alone (TB258) and one agent
+/// the committed SQLite store keys on `AgentID` alone (TB262) and one agent
 /// holds one row there. The read counts every character of every column of
 /// every row it keeps, and the service turns all of it into reply text before
 /// the base64; Ferroan stops at `MAX_ROW_BYTES` (1 MiB in

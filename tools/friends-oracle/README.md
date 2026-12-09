@@ -62,14 +62,14 @@ The fixture keeps them apart rather than picking one:
   storing over a seeded `Offered` resets it on two backends and keeps it on the third.
 - MySQL's `Friends` primary key covers the first 36 characters of each column, and a Hypergrid
   principal shares those with the bare uuid it prefixes, so storing a Hypergrid friend of an
-  agent who already has that friend as a bare uuid replaces that row (TB260). The other two key
+  agent who already has that friend as a bare uuid replaces that row (TB264). The other two key
   on the whole value and keep both.
 - `Delete(string, string)` on PostgreSQL refuses a principal that is not a uuid and answers
   Failure; the other two run the statement and answer Success.
 - The SQLite `MuteList` key is `AgentID` alone, so a second mute of one agent replaces the
   first; MySQL and PostgreSQL keep both.
 - A mute row whose `MuteID` is not a uuid reads as the zero uuid on SQLite and PostgreSQL and
-  makes the whole `get` for that agent answer Failure on MySQL (TB259). The fixture seeds one
+  makes the whole `get` for that agent answer Failure on MySQL (TB263). The fixture seeds one
   with a statement, because the handler refuses to store it.
 - `MuteName` is `varchar(64)`, so a 65-character name is stored on SQLite and refused by MySQL
   and PostgreSQL.

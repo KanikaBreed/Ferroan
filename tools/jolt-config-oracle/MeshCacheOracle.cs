@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The shared mesh-asset cache at the pin: two prims share one asset request
 // (JoltScene.cs 2107-2136), a prim removed or changed before the answer is

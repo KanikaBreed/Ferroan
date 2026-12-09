@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust status forms and the Prometheus listener.
 //!
@@ -25,8 +25,8 @@ use axum::routing::get;
 use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
-    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, FriendsHttp,
-    GridUserHttp, MuteListHttp, PresenceHttp,
+    AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
+    ExperienceHttp, FriendsHttp, GridUserHttp, MuteListHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -80,6 +80,8 @@ pub struct Pools {
     agentprefs: Option<AgentPreferencesHttp>,
     friends: Option<FriendsHttp>,
     mutelist: Option<MuteListHttp>,
+    estate: Option<EstateHttp>,
+    experience: Option<ExperienceHttp>,
 }
 
 impl Pools {
@@ -130,6 +132,16 @@ impl Pools {
 
     pub fn mutelist(mut self, http: MuteListHttp) -> Self {
         self.mutelist = Some(http);
+        self
+    }
+
+    pub fn estate(mut self, http: EstateHttp) -> Self {
+        self.estate = Some(http);
+        self
+    }
+
+    pub fn experience(mut self, http: ExperienceHttp) -> Self {
+        self.experience = Some(http);
         self
     }
 }
@@ -204,6 +216,17 @@ impl RobustMeters {
                     .mutelist
                     .as_ref()
                     .map(MuteListHttp::pool_occupancy),
+            ),
+            (
+                "estate",
+                self.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+            ),
+            (
+                "experience",
+                self.pools
+                    .experience
+                    .as_ref()
+                    .map(ExperienceHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -579,6 +602,18 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .mutelist
                 .as_ref()
                 .map(MuteListHttp::pool_occupancy),
+        ),
+        (
+            "estate",
+            meters.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
+        ),
+        (
+            "experience",
+            meters
+                .pools
+                .experience
+                .as_ref()
+                .map(ExperienceHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {

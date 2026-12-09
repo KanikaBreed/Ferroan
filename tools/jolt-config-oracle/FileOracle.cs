@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned JoltScene.NoteDilationSample (JoltScene.cs 2928-2942) and records
 // the private dilation window. The same capture compiles JoltCharacter's capsule,

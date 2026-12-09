@@ -58,7 +58,7 @@
 //   OpenMetaverse.Types/UtilsConversions.cs (StringToBytes, osUTF8GetBytesCount)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The arrival notification for a root login. The region supplies the position
 //! `MakeRootAgent` would use: the login start, lifted to terrain height when a
