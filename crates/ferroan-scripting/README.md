@@ -30,6 +30,12 @@ A kill hands the pin's notes to the `RegionSink` in the pin's order: the script'
 
 `fixtures/script-oracle/int.txt` and `int-kill.txt` (Q336, `tools/script-oracle`) are the pass rule: `tests/int_conv.rs` replays every value case byte for byte, takes recorded cases through the scheduled and region-start entries, and runs the kill script through `region_start` against the recorded shout bytes, note order and termination reason.
 
+### Vector length, normalization and distance
+
+P4.F1.3 (Q337), the `ll` half: the same environments install `ll.VecMag`, `ll.VecNorm` and `ll.VecDist` into both builtin tables beside the F1.2 family; the engine has no builtin of its own for any of the three. The pin's bodies are one-line calls into OpenMetaverse's `Vector3` (`LSLSystemAPI.cs:1385-1387`; libopenmetaverse `a3596616c1`, `Vector3.cs:194-204`, `717-730`, `816-846`), and on x64 `Length` and `Normalize` take their SSE4.1 paths, which the shim reproduces bit for bit: the `DPPS` dot product `(x*x + y*y) + z*z` rounded in float at every step, `MathF.Sqrt` of it for the length, and for the normal each lane **divided** by that root when the dot product is above `1e-6f`, otherwise the zero vector. A NaN component therefore normalizes to `<0, 0, 0>`, an infinite one gives NaN in its own lane, and a dot product that overflows gives zeros. `llVecDist` is the double square root of the plain float `DistanceSquared`, rounded to float. `build.rs` compiles the shim with `-ffp-contract=off`, so no product is fused into an FMA on a host that has one. The three `os*` names of the row (`osVecDistSquare`, `osVecMagSquare`, `osAngleBetween`) cannot compile on the pinned engine yet and wait for the `os*` routing row (`docs/found/Q337.md`).
+
+`fixtures/script-oracle/vec.txt` (Q337, `tools/script-oracle`) is the pass rule: the script says each answer in an exact text (sign, 24-bit significand, power of two), so an answer one ulp off does not match, and `tests/vec_len.rs` replays every case byte for byte and takes recorded cases through the scheduled and region-start entries.
+
 ### Memory
 
 The script thread runs the memory account. Ordinary evaluation and `run_script` install those functions, and `ll.GetMemoryLimit` is 131072, an LSL integer in an LSL script. The mailbox holds one command and the source is copied only after that slot is free. An uncaught allocation stops the script. Separate calls read the account on that thread: the default limit is 128 KiB, only that `ll.SetMemoryLimit` succeeds, and two scripts from one image account memory apart.

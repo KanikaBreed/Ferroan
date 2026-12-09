@@ -229,11 +229,12 @@ fn the_int_cases_match_the_phlox_recording() {
     let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
     let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+    let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}{vec}"
             )
             .as_bytes(),
         ),
