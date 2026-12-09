@@ -165,6 +165,11 @@ async fn copy_bundle(
             None => return false,
         }
     };
+    // `CreateAsset` stores the text `Utils.StringToBytes` produced (605–609,
+    // 1411–1420), and that conversion terminates the text with a NUL byte;
+    // the stored asset carries it, so the comparison at the other end sees it.
+    let mut data = xml.as_bytes().to_vec();
+    data.push(0);
     let asset = Asset {
         id: Uuid::new_v4(),
         name: bundle.root.name.clone(),
@@ -176,7 +181,7 @@ async fn copy_bundle(
         // creator is the bundle owner's id, not the taker's (1411–1420).
         creator_id: bundle.asset_creator.to_string(),
         flags: 0,
-        data: xml.as_bytes().to_vec(),
+        data,
         upload_attempts: 0,
     };
     // C# ignores the store result and keeps the item (605–615): a refusal or
