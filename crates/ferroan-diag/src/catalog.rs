@@ -119,6 +119,7 @@ pub const GROUPS_COLUMN_BYTES: &str = "groups.column-bytes";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -256,6 +257,9 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
+pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
+pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
+pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 /// The memory limit one restored payload may carry: the engine default,

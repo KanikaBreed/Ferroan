@@ -37,6 +37,9 @@ extern "C" {
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
 
+/* Keep this equal to SNAPSHOT_BYTES in src/snapshot.rs. */
+#define FERROAN_EXECUTOR_SNAPSHOT_BYTES 8388608
+
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
  * object carries at (MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY
@@ -320,6 +323,31 @@ int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_
                                 int max_resumes, int *first_status, int *yield_due, int *handler_active,
                                 int *preemptions, int *resumes, float *sleep_after, uint8_t *printed,
                                 size_t printed_cap, size_t *printed_len, char *err, size_t err_cap);
+
+/*
+ * Runs one LSL source with snapshot globals. The staged main initializes the
+ * globals, then each entry of the blob is written into the global it names
+ * (the Rust side names them `_g<name>`, the slua compiler's convention), then
+ * state_entry runs and the say is recorded as ferroan_executor_run_script
+ * records it. sim_fps and time_dilation are what GetRegionFPS and
+ * GetRegionTimeDilation return inside the run. The blob is the
+ * little-endian encoding documented in src/snapshot.rs; every length is
+ * bounded while it is parsed and a blob longer than
+ * FERROAN_EXECUTOR_SNAPSHOT_BYTES is not read. The source is not read when
+ * len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * Returns 0 on success, 1 on a refusal (the message in err), 2 when the say
+ * record exceeds the buffer, 3 when the parse element budget refused the
+ * blob, and 4 when the parse depth bound refused it. parse_observed then
+ * receives the quantity the bound was crossed at — the charge the parse
+ * would have taken for 3, the depth the blob nested to for 4 — and the Rust
+ * side reports it as script.snapshot-parse-bytes or script.snapshot-depth.
+ */
+int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
+                                         float time_dilation, const uint8_t *blob, size_t blob_len,
+                                         int32_t *channel, uint8_t *message, size_t message_cap,
+                                         size_t *message_len, size_t *parse_observed, char *err,
+                                         size_t err_cap);
 
 typedef struct FerroanQuanta FerroanQuanta;
 
