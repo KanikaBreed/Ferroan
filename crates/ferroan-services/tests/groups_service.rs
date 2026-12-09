@@ -270,7 +270,20 @@ async fn sqlite_groups_http_matches_pin10() {
     sealed.dir.assert_removed();
 }
 
-/// The body bound answers 413 before the body is copied, and reports it.
+/// Whether the process reported a refusal of `id`. Every bound in this file
+/// promises a readout through `docs/LIMITS.md`, and a refusal that reports
+/// nothing is the same defect as no refusal at all once a grid is running: the
+/// status and the reply alone stay green when the `refuse` call is dropped.
+fn refused(id: &str) -> bool {
+    ferroan_diag::metrics().contains(&format!(
+        "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
+    ))
+}
+
+/// The body bound answers 413 before the body is copied, and reports it. The
+/// two assertions cover two defects: with no cap the body is read and the
+/// parser answers the failure document with a 200, and with the cap and no
+/// refusal the status is 413 while no limit id reports.
 #[tokio::test]
 async fn groups_refuses_a_body_past_the_request_limit() {
     let sealed = sealed("ferroan-groups-limit");
@@ -290,12 +303,17 @@ async fn groups_refuses_a_body_past_the_request_limit() {
         .await
         .expect("a response");
     assert_eq!(response.status(), 413);
+    assert!(
+        refused(ferroan_diag::GROUPS_REQUEST_BYTES),
+        "groups.request-bytes reported the refusal"
+    );
     http.close().await;
     sealed.dir.assert_removed();
 }
 
 /// The `FINDGROUPS` `Query` bound refuses past its cap and answers the failure
-/// document, because the pin never sees the text to throw on.
+/// document, because the pin never sees the text to throw on. The readout is
+/// the second half of that promise, as in the body bound above.
 #[tokio::test]
 async fn groups_refuses_a_query_past_the_search_limit() {
     let sealed = sealed("ferroan-groups-query");
@@ -324,6 +342,84 @@ async fn groups_refuses_a_query_past_the_search_limit() {
     assert!(
         text.contains("<REASON>Unknown method</REASON>"),
         "the refusal answers the failure document, got {text}"
+    );
+    assert!(
+        refused(ferroan_diag::GROUPS_QUERY_BYTES),
+        "groups.query-bytes reported the refusal"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// `groups.reply-rows`: one row past the bound on the lightest of the seven
+/// numbered reads. The store keeps no cap, so that it stays equal to the
+/// plugin Q33a's cross-read compares against, and the rows are written
+/// straight into `os_groups_bans` in one transaction: the two the seed already
+/// holds plus 4,097 make `GETBANS` refuse rather than answer a 4,099-row list.
+/// Raising or removing the cap turns this red on the reply, dropping the
+/// `refuse` call turns it red on the readout, and a read wired to a handler
+/// that never checks it turns it red on both.
+#[tokio::test]
+async fn groups_refuses_a_reply_past_the_row_bound() {
+    let sealed = sealed("ferroan-groups-rows");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let group = "00000000-0000-4000-8000-00000000000a";
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a groups pool");
+    {
+        let mut tx = pool
+            .sqlite()
+            .expect("a SQLite pool")
+            .begin()
+            .await
+            .expect("a transaction");
+        for index in 0..4097u32 {
+            sqlx::query(
+                "insert into os_groups_bans (GroupID, PrincipalID, BanTime) \
+                 values (?, ?, '0')",
+            )
+            .bind(group)
+            .bind(format!("00000000-0000-4000-8000-f0000000{index:04x}"))
+            .execute(&mut *tx)
+            .await
+            .expect("insert a ban");
+        }
+        tx.commit().await.expect("the commit");
+    }
+    pool.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let response = http
+        .clone()
+        .into_router()
+        .oneshot(
+            Request::post("/groups")
+                .body(Body::from(format!(
+                    "METHOD=GETBANS&RequestingAgentID=00000000-0000-4000-8000-000000000002&GroupID={group}"
+                )))
+                .expect("a body"),
+        )
+        .await
+        .expect("a response");
+    assert_eq!(response.status(), 200);
+    let bytes = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("a body");
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    assert!(
+        text.contains("<REASON>Unknown method</REASON>"),
+        "the refusal answers the failure document, got {text}"
+    );
+    assert!(
+        !text.contains("<BANS"),
+        "the refusal must not carry a list, got {text}"
+    );
+    assert!(
+        refused(ferroan_diag::GROUPS_REPLY_ROWS),
+        "groups.reply-rows reported the refusal"
     );
     http.close().await;
     sealed.dir.assert_removed();
