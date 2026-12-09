@@ -861,8 +861,8 @@ impl Physics {
     /// What one placed part's body reports now, or `None` when the part is
     /// not in the scene: its handle, layer, motion, sensor bit, pose and the
     /// cook facts its entry stores.
-    pub fn scene_prim_state(&self, local: u32) -> Result<Option<crate::PrimState>, NativeError> {
-        self.with_scene(move |scene| Ok(scene.prim_state(local)))
+    pub fn scene_prim_body_state(&self, local: u32) -> Result<Option<crate::PrimBodyState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_body_state(local)))
     }
 
     /// The mass one placed part's built body holds, read back from the

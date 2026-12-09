@@ -998,7 +998,7 @@ pub enum PrimCookKind {
 /// What one placed part's body reports: its handle, layer, motion, sensor bit
 /// and pose, beside the cook facts its entry stores.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PrimState {
+pub struct PrimBodyState {
     /// The scene handle of the body (`BodyHandle`), 0 when none.
     pub handle: u32,
     /// The object layer, one of the crate's `LAYER_*` values.
@@ -1058,7 +1058,7 @@ pub struct PrimToggle {
     /// The recreate ran and the part's new body is in the scene.
     pub applied: bool,
     /// The new body's state, or `None` when the toggle was not applied.
-    pub state: Option<PrimState>,
+    pub state: Option<PrimBodyState>,
     /// What the recreate carried from the old body, or `None` when the toggle
     /// was not applied.
     pub carried: Option<CarriedPose>,
@@ -2768,7 +2768,7 @@ impl RegionScene {
                     JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
                     JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
                     JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
-                    let state = PrimState {
+                    let state = PrimBodyState {
                         handle: self.handle_of(id),
                         layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, id),
                         motion: JPH_BodyInterface_GetMotionType(self.bodies, id) as u32,
@@ -2835,7 +2835,7 @@ impl RegionScene {
     /// that is not placed. The read is the recording's `TryGetBodyState`
     /// beside the actor's `_shapeKind`, `HullCount`, `_massVolume` and
     /// `_massFactor` (`JoltPrim.cs` 409–424).
-    pub(crate) fn prim_state(&self, local: u32) -> Option<PrimState> {
+    pub(crate) fn prim_body_state(&self, local: u32) -> Option<PrimBodyState> {
         let held = self.prims.get(&local)?;
         let _guard = system_lock();
         // SAFETY:
@@ -2854,7 +2854,7 @@ impl RegionScene {
             JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
             JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
-            Some(PrimState {
+            Some(PrimBodyState {
                 handle: self.handle_of(held.id),
                 layer: oxijolt_sys::JPH_BodyInterface_GetObjectLayer(self.bodies, held.id),
                 motion: JPH_BodyInterface_GetMotionType(self.bodies, held.id) as u32,
@@ -12051,7 +12051,7 @@ mod tests {
         // the cook facts. A phase that fell compares its position inside the
         // free-fall envelope; every other value is bit-exact, as the
         // non-fall state is.
-        let check = |state: &PrimState, local: u32, phase: &str, fallen: bool| {
+        let check = |state: &PrimBodyState, local: u32, phase: &str, fallen: bool| {
             let line = phase_map
                 .get(&format!("{phase}-{local}"))
                 .unwrap_or_else(|| panic!("{phase}-{local}"));
@@ -12149,7 +12149,7 @@ mod tests {
         let mut static_handles: Vec<u32> = Vec::new();
         for local in &locals {
             let state = physics
-                .scene_prim_state(*local)
+                .scene_prim_body_state(*local)
                 .expect("read")
                 .expect("placed");
             static_handles.push(state.handle);
@@ -12168,7 +12168,7 @@ mod tests {
             "an id that is not placed does not recreate"
         );
         assert!(
-            physics.scene_prim_state(u32::MAX).expect("read").is_none(),
+            physics.scene_prim_body_state(u32::MAX).expect("read").is_none(),
             "an unplaced id reads nothing"
         );
 
@@ -12365,9 +12365,9 @@ mod tests {
         );
         // The child left the table for the root's compound, so its id places
         // nothing and recreates nothing.
-        assert!(physics.scene_prim_state(8102).expect("state").is_none());
+        assert!(physics.scene_prim_body_state(8102).expect("state").is_none());
         let root = physics
-            .scene_prim_state(8101)
+            .scene_prim_body_state(8101)
             .expect("state")
             .expect("the root is placed");
         assert_eq!(root.motion, 2, "the welded root is a dynamic body");
@@ -12378,7 +12378,7 @@ mod tests {
         assert!(refused.state.is_none(), "nothing reports");
         assert!(refused.carried.is_none(), "nothing carries");
         let kept = physics
-            .scene_prim_state(8101)
+            .scene_prim_body_state(8101)
             .expect("state")
             .expect("the root stays placed");
         assert_eq!(kept.handle, root.handle, "the compound body stays");
@@ -12409,7 +12409,7 @@ mod tests {
             1
         );
         let static_state = physics
-            .scene_prim_state(8103)
+            .scene_prim_body_state(8103)
             .expect("state")
             .expect("the analytic part is placed");
         assert_eq!(static_state.motion, 0, "static");

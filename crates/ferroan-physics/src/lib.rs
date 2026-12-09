@@ -187,7 +187,7 @@ pub use mesh_cache::{
 };
 pub use native::{
     AnalyticKind, CarriedPose, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT,
-    JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimCookKind, PrimDynamics, PrimState,
+    JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind, PrimDynamics,
     PrimToggle, ProfilePrim, SceneBodyState, SceneContactPhase, SceneContactReport, SceneCounts,
     ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit, ShapeId, ShapeStore,
 };
