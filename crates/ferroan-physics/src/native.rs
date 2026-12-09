@@ -7763,6 +7763,103 @@ mod tests {
         assert!(states[1].position[2] < 30.0);
     }
 
+    /// The jump branch (4185-4187): a jump starts only from walkable ground
+    /// and takes the descriptor's jump speed, and the pin's `JumpRequested`
+    /// is a one-step latch (`SetCharacterMovement` 3962 writes it,
+    /// `StepCharacter` 4239 clears it). The pinned harness has no jump
+    /// scenario, so — as for the flying branch — this closes it
+    /// structurally: the asked velocity on the jump step is the jump speed
+    /// less half a step of gravity (the jump replaces the walk velocity
+    /// before the ground hold, and the hold stays off while the jump is
+    /// asked, 4198-4206), the avatar leaves support, the next step
+    /// decelerates instead of jumping again, and the arc lands back on the
+    /// field. Bit-for-bit closure against a pin-side jump recording belongs
+    /// to the row that records one.
+    #[test]
+    fn a_jump_lifts_the_avatar_and_clears_its_latch() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let jump_speed = 4.0;
+        let descriptor = crate::MarkerDesc {
+            position: [64.0, 64.0, 26.06],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let character = physics.add_scene_character(descriptor).expect("character");
+        // Settle on the level field: the spawn is a centimetre over the
+        // seat, and a few heartbeats stand it on the ground.
+        for _ in 0..3 {
+            physics.heartbeat(f64::from(dt)).expect("settle beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(states[0].supported, "it stands before the jump");
+        assert_eq!(states[0].ground_state, 0, "on the ground before the jump");
+        let grounded = states[0].position[2];
+
+        // The jump: no intent, the latch set, not flying.
+        physics
+            .set_scene_character_movement(character, [0.0, 0.0, 0.0], true, false)
+            .expect("jump movement");
+        physics.heartbeat(f64::from(dt)).expect("jump beat");
+        let states = physics.scene_character_states().expect("states");
+        // The asked velocity is the jump speed less half a step of gravity:
+        // the jump replaces the walk velocity before the ground hold, and
+        // the hold stays off while the jump is asked (4198-4206).
+        let gz = crate::jolt_config::load(&config, dt).config.gravity;
+        let asked = jump_speed + gz * dt * 0.5;
+        assert!(
+            (states[0].asked_velocity[2] - asked).abs() < 1e-4,
+            "the jump asks its speed less half a step of gravity: {:?}",
+            states[0].asked_velocity
+        );
+        assert!(states[0].position[2] > grounded + 0.1, "the jump lifts it");
+        assert!(!states[0].supported, "the jump leaves support");
+        let jumped = states[0].asked_velocity[2];
+
+        // The latch is a one-step latch: the next step decelerates under
+        // gravity instead of jumping again.
+        physics
+            .set_scene_character_movement(character, [0.0, 0.0, 0.0], false, false)
+            .expect("walk movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        assert!(
+            states[0].asked_velocity[2] > 0.0 && states[0].asked_velocity[2] < jumped,
+            "the next step decelerates, it does not jump again: {:?}",
+            states[0].asked_velocity
+        );
+
+        // The arc lands: ten heartbeats carry it up, over and back onto the
+        // field (the flight is 2 * 3.554 / 9.81 s, under nine steps).
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("arc beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert!(states[0].supported, "the arc lands");
+        assert!(
+            (states[0].position[2] - grounded).abs() < 0.05,
+            "it lands where it stood: {:?}",
+            states[0].position
+        );
+    }
+
     /// The removed-ground guard (4112-4114): the body an avatar stands on
     /// left the scene since its last step. C#'s `RemoveBody` notes the id
     /// (2244) and `StepCharacter` runs the ground search again, as after a
