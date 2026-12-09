@@ -127,18 +127,25 @@ pub(crate) fn sanitize_object_xml(xml: &str) -> String {
     xml_read::sanitize_xml(xml)
 }
 
-/// XML2: the form a crossing sends. No script state.
+/// XML2 of a group in no scene: `RegionHandle` is 0. No script state.
 pub fn to_xml2(group: &ObjectGroup) -> String {
-    write_group(group, false)
+    write_group(group, false, 0)
+}
+
+/// XML2 the form a crossing sends: each part carries the `RegionHandle` of
+/// the scene it is in (`SceneObjectPart.RegionHandle`, set as the group is
+/// attached). No script state.
+pub fn to_xml2_in_region(group: &ObjectGroup, region_handle: u64) -> String {
+    write_group(group, false, region_handle)
 }
 
 /// Original XML: the form inventory stores. A loaded group has no script state,
 /// so none is written.
 pub fn to_original_xml(group: &ObjectGroup) -> String {
-    write_group(group, true)
+    write_group(group, true, 0)
 }
 
-fn write_group(group: &ObjectGroup, original: bool) -> String {
+fn write_group(group: &ObjectGroup, original: bool, region_handle: u64) -> String {
     let mut out = Out::default();
     let Some(root) = group.parts.first() else {
         return String::new();
@@ -146,10 +153,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.start("SceneObjectGroup");
     if original {
         out.start("RootPart");
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
         out.end("RootPart");
     } else {
-        write_part(&mut out, root, root);
+        write_part(&mut out, root, root, region_handle);
     }
     out.start("OtherParts");
     for part in group.parts.iter().skip(1) {
@@ -158,10 +165,10 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
         }
         if original {
             out.start("Part");
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
             out.end("Part");
         } else {
-            write_part(&mut out, part, root);
+            write_part(&mut out, part, root, region_handle);
         }
     }
     out.end("OtherParts");
@@ -175,7 +182,7 @@ fn write_group(group: &ObjectGroup, original: bool) -> String {
     out.s
 }
 
-fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
+fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart, region_handle: u64) {
     let is_root = part.uuid == root.uuid;
     out.start_part();
     out.bool("AllowedDrop", part.allowed_drop);
@@ -201,7 +208,7 @@ fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
     out.display("Material", part.material);
     out.bool("PassTouches", part.pass_touches);
     out.bool("PassCollisions", part.pass_collisions);
-    out.elem("RegionHandle", "0");
+    out.display("RegionHandle", region_handle);
     out.display("ScriptAccessPin", part.script_access_pin);
     out.vec3(
         "GroupPosition",
