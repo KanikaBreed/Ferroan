@@ -759,17 +759,22 @@ int ll_osoldlist2liststrided(lua_State *L) {
     int len = lua_objlen(L, 1);
     int start = static_cast<int>(luaL_checkinteger(L, 2));
     int end = static_cast<int>(luaL_checkinteger(L, 3));
-    // The stride is kept wide: the pin negates a negative stride in int
-    // arithmetic, where -INT_MIN wraps to INT_MIN and the remainder test
-    // `i % stride == 0` then answers 0 only at i == 0 for every reachable
-    // i. The wide negation answers 2^31 and the same test answers the same
-    // indexes, because no list reaches 2^31 elements under the memory
-    // limit; the control flow is the pin's and the arithmetic is defined.
-    int64_t stride = static_cast<int64_t>(luaL_checkinteger(L, 4));
+    // The stride is read as an int, the way the engine's own builtins read
+    // every integer argument (lll.cpp's _checkobjectindex) and the way the
+    // pin's parameter is: LSL integers are 32-bit end to end in the engine —
+    // literals saturate as S32 (lslmini.l 38-43), storage truncates like
+    // setintvalue (lobject.h 252-253) and the pushes truncate with it
+    // (llsl.h 112-113) — so the read cannot see a wider value. The
+    // negation below is the pin's unchecked int negation with defined
+    // arithmetic: -INT_MIN stays INT_MIN, and the remainder test
+    // `i % stride == 0` then answers 0 only at i == 0, the same indexes
+    // the pin selects.
+    int stride = static_cast<int>(luaL_checkinteger(L, 4));
     // Phlox (11992-12025): the pre-2010 wrap. A negative index has the
     // length added once; a start or end past the length clamps to it; a
-    // stride of 0 becomes 1 and a negative stride its absolute value. A
-    // start past the end is two passes, the first [0, end) and the second
+    // stride of 0 becomes 1 and a negative stride its absolute value
+    // (-INT_MIN stays: the pin's unchecked negation wraps to the same
+    // value). A start past the end is two passes, the first [0, end) and the second
     // [start, len); equal start and end select every multiple of the
     // stride in the whole list. The stride is counted from index 0 of the
     // whole list, not from the start, and the pass bounds are exclusive
@@ -779,7 +784,7 @@ int ll_osoldlist2liststrided(lua_State *L) {
     if (start > len) start = len;
     if (end > len) end = len;
     if (stride == 0) stride = 1;
-    if (stride < 0) stride = -stride;
+    if (stride < 0 && stride != INT_MIN) stride = -stride;
     int pass1_from = 0;
     int pass1_to = 0;
     int pass2_from = 0;
