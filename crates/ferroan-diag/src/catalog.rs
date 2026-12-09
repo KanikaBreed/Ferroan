@@ -260,6 +260,11 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
+pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
+pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
+pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
+pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
@@ -305,3 +310,6 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Rows in one Robust Experience store read.
+pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
