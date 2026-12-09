@@ -830,6 +830,35 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_settings_member_past_its_cap_is_refused_before_the_body() {
+        // `oar.settings-bytes` is the bound `oar/settings.rs` cites for the
+        // spawn list, the sky and water frames and the embedded environment
+        // document. Each of those is parsed from a body this walk reads, so
+        // the refusal has to land before the read, not after it.
+        let mut bytes = tar_member("archive.xml", control_xml());
+        let declared = i32::try_from(tar::MAX_SETTINGS_BYTES).unwrap() + 1;
+        bytes.extend(header_only("settings/a.ini", declared));
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_SETTINGS_BYTES);
+        // `PanicAfter` ends the archive after the header, so a cap checked
+        // once the body is being read panics instead of refusing.
+        let report = load_bytes(PanicAfter::new(bytes), |_, _, _, relative, _| {
+            relative.starts_with("settings/")
+        });
+        let error = report.error.expect("settings class cap");
+        assert!(error.contains(ferroan_diag::OAR_SETTINGS_BYTES), "{error}");
+        assert!(!error.contains(ferroan_diag::OAR_MEMBER_BYTES), "{error}");
+        assert_eq!(limit_hits(ferroan_diag::OAR_SETTINGS_BYTES), before + 1);
+        assert!(
+            report
+                .entries
+                .iter()
+                .all(|entry| entry.path != "settings/a.ini"),
+            "the refused member was retained"
+        );
+    }
+
+    #[test]
     fn a_skipped_member_past_its_class_cap_is_not_a_class_hit() {
         let mut bytes = tar_member("archive.xml", control_xml());
         let declared = i32::try_from(tar::MAX_TERRAIN_BYTES).unwrap() + 1;
