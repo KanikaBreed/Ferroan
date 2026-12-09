@@ -56,8 +56,8 @@
 
 use std::sync::Arc;
 
-use ferroan_scene::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
 use ferroan_scene::TerrainFrame;
+use ferroan_scene::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
 use uuid::Uuid;
 
 use crate::inventory::{InvItem, InventoryClient};
@@ -81,7 +81,17 @@ pub fn spawn(
     region_name: String,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(frame, inbox, inventory, assets, library, propagate, bypass, region_name).await;
+        run(
+            frame,
+            inbox,
+            inventory,
+            assets,
+            library,
+            propagate,
+            bypass,
+            region_name,
+        )
+        .await;
     })
 }
 
@@ -203,9 +213,7 @@ async fn rez_job(
             }
         },
         Err(error) => {
-            tracing::warn!(
-                "ferroan-region: the rez of item {delete_id} was not queued: {error}"
-            );
+            tracing::warn!("ferroan-region: the rez of item {delete_id} was not queued: {error}");
             false
         }
     };
@@ -460,35 +468,37 @@ mod tests {
 
         let assets = {
             let services = Arc::clone(&services);
-            axum::routing::get(move |axum::extract::Path(path): axum::extract::Path<String>| {
-                let services = Arc::clone(&services);
-                async move {
-                    services.record(&format!("/assets/{path}"), "");
-                    if *services
-                        .asset_missing
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                    {
-                        return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+            axum::routing::get(
+                move |axum::extract::Path(path): axum::extract::Path<String>| {
+                    let services = Arc::clone(&services);
+                    async move {
+                        services.record(&format!("/assets/{path}"), "");
+                        if *services
+                            .asset_missing
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                        {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        }
+                        let asset = ferroan_services::Asset {
+                            id: ASSET_ID,
+                            name: "box".into(),
+                            description: String::new(),
+                            type_code: ASSET_TYPE_OBJECT as i8,
+                            local: false,
+                            temporary: false,
+                            creator_id: AGENT.to_string(),
+                            flags: 0,
+                            data: asset_data(),
+                            upload_attempts: 0,
+                        };
+                        (
+                            axum::http::StatusCode::OK,
+                            ferroan_services::encode_asset(&asset),
+                        )
                     }
-                    let asset = ferroan_services::Asset {
-                        id: ASSET_ID,
-                        name: "box".into(),
-                        description: String::new(),
-                        type_code: ASSET_TYPE_OBJECT as i8,
-                        local: false,
-                        temporary: false,
-                        creator_id: AGENT.to_string(),
-                        flags: 0,
-                        data: asset_data(),
-                        upload_attempts: 0,
-                    };
-                    (
-                        axum::http::StatusCode::OK,
-                        ferroan_services::encode_asset(&asset),
-                    )
-                }
-            })
+                },
+            )
         };
         let inventory = {
             let services = Arc::clone(&services);
@@ -499,14 +509,16 @@ mod tests {
                         .await
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
-                    let mode = *services.mode.lock().unwrap_or_else(|poison| poison.into_inner());
+                    let mode = *services
+                        .mode
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
                     services.record("/xinventory", &body);
                     let reply = if body.contains("METHOD=GETITEM") {
                         match mode {
-                            ItemMode::Fails => (
-                                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                String::new(),
-                            ),
+                            ItemMode::Fails => {
+                                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new())
+                            }
                             ItemMode::Missing => (axum::http::StatusCode::OK, missing_reply()),
                             _ => (axum::http::StatusCode::OK, item_reply(mode)),
                         }
@@ -608,25 +620,28 @@ mod tests {
     /// The parts of the full updates the feed carries, by part uuid: the
     /// follow-up pass repeats a part with the same state, and the first
     /// block is the rez's own.
-    fn rezzed_parts(
-        feed: &ViewerFeed,
-    ) -> Vec<(Uuid, String, [f32; 3], Uuid, Uuid, Uuid)> {
+    fn rezzed_parts(feed: &ViewerFeed) -> Vec<(Uuid, String, [f32; 3], Uuid, Uuid, Uuid)> {
         let mut found: Vec<(Uuid, String, [f32; 3], Uuid, Uuid, Uuid)> = Vec::new();
-        feed.drain_pass(false, &mut found, |_, _| true, |batch, update| {
-            if let ViewerUpdate::Full { part, .. } = update {
-                let row = (
-                    part.uuid,
-                    part.name.clone(),
-                    part.group_position,
-                    part.owner_id,
-                    part.group_id,
-                    part.from_user_inventory_item_id,
-                );
-                if !batch.iter().any(|seen| seen.0 == row.0) {
-                    batch.push(row);
+        feed.drain_pass(
+            false,
+            &mut found,
+            |_, _| true,
+            |batch, update| {
+                if let ViewerUpdate::Full { part, .. } = update {
+                    let row = (
+                        part.uuid,
+                        part.name.clone(),
+                        part.group_position,
+                        part.owner_id,
+                        part.group_id,
+                        part.from_user_inventory_item_id,
+                    );
+                    if !batch.iter().any(|seen| seen.0 == row.0) {
+                        batch.push(row);
+                    }
                 }
-            }
-        });
+            },
+        );
         found
     }
 
@@ -669,10 +684,10 @@ mod tests {
             fields.get("PRINCIPAL"),
             Some(&ferroan_http::Field::Str(AGENT.to_string()))
         );
-        assert_eq!(services.paths(), vec![
-            "/xinventory".to_owned(),
-            format!("/assets/{ASSET_ID}")
-        ]);
+        assert_eq!(
+            services.paths(),
+            vec!["/xinventory".to_owned(), format!("/assets/{ASSET_ID}")]
+        );
 
         let parts = rezzed_parts(&feed);
         assert_eq!(parts.len(), 1, "the prim reaches the viewer");
@@ -688,7 +703,10 @@ mod tests {
 
         // The no-copy item: consumed, deleted for the rezzer, and the prim
         // still lands.
-        *services.mode.lock().unwrap_or_else(|poison| poison.into_inner()) = ItemMode::NoCopy;
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::NoCopy;
         rez_job(
             request(),
             &frame,
@@ -730,7 +748,11 @@ mod tests {
             .find(|row| row.0 != parts[0].0)
             .expect("the new prim's row");
         assert_eq!(second.1, "Inv Box", "the second prim takes the item's name");
-        assert_eq!(second.2, [128.0, 128.0, 25.25], "the second prim lands on the ray");
+        assert_eq!(
+            second.2,
+            [128.0, 128.0, 25.25],
+            "the second prim lands on the ray"
+        );
         assert_eq!(second.3, AGENT, "the rezzer owns the second prim");
         assert!(second.4.is_nil(), "a no-group packet groups nothing");
         // The link back to the item is set only for a copyable single item
@@ -827,44 +849,112 @@ mod tests {
         let empty = Library::root_only("OpenSim Library");
 
         // A zero asset: no asset read, no prim, nothing said.
-        rez_job(request(), &frame, &inventory, &assets, &empty, true, false, "Fixture").await;
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &empty,
+            true,
+            false,
+            "Fixture",
+        )
+        .await;
         assert!(
-            services.paths().iter().all(|path| !path.starts_with("/assets/")),
+            services
+                .paths()
+                .iter()
+                .all(|path| !path.starts_with("/assets/")),
             "a zero asset is never fetched"
         );
         assert!(rezzed_parts(&feed).is_empty());
 
         // A sale type outside the byte range.
-        *services.mode.lock().unwrap_or_else(|poison| poison.into_inner()) = ItemMode::BadSale;
-        rez_job(request(), &frame, &inventory, &assets, &empty, true, false, "Fixture").await;
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::BadSale;
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &empty,
+            true,
+            false,
+            "Fixture",
+        )
+        .await;
         assert!(
-            services.paths().iter().all(|path| !path.starts_with("/assets/")),
+            services
+                .paths()
+                .iter()
+                .all(|path| !path.starts_with("/assets/")),
             "a refused item is never fetched"
         );
         assert!(rezzed_parts(&feed).is_empty());
 
         // Neither inventory nor library has the item.
-        *services.mode.lock().unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Missing;
-        rez_job(request(), &frame, &inventory, &assets, &empty, true, false, "Fixture").await;
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Missing;
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &empty,
+            true,
+            false,
+            "Fixture",
+        )
+        .await;
         assert!(rezzed_parts(&feed).is_empty());
         assert!(services.bodies("METHOD=DELETEITEMS").is_empty());
 
         // The service fails: the connector's caught exception is a null, the
         // empty library answers null, and nothing is rezzed.
-        *services.mode.lock().unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Fails;
-        rez_job(request(), &frame, &inventory, &assets, &empty, true, false, "Fixture").await;
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Fails;
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &empty,
+            true,
+            false,
+            "Fixture",
+        )
+        .await;
         assert!(rezzed_parts(&feed).is_empty());
         assert!(services.bodies("METHOD=DELETEITEMS").is_empty());
 
         // The asset the service lacks reaches the frame as missing: the plan
         // says the agent alert, and no prim lands. The frame test pins the
         // alert's text against the pin's.
-        *services.mode.lock().unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Copyable;
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Copyable;
         *services
             .asset_missing
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = true;
-        rez_job(request(), &frame, &inventory, &assets, &empty, true, false, "Fixture").await;
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &empty,
+            true,
+            false,
+            "Fixture",
+        )
+        .await;
         assert!(rezzed_parts(&feed).is_empty());
         let alerts: Vec<String> = feed
             .take_avatar_packets(usize::MAX)

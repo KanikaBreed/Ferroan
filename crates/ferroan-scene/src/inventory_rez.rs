@@ -251,8 +251,7 @@ pub fn objects_to_rez(data: &[u8]) -> ObjectsToRez {
             continue;
         };
         parts = parts.saturating_add(group.parts.len());
-        if check_prim_count(parts, crate::objects::MAX_REGION_OBJECTS).is_none()
-        {
+        if check_prim_count(parts, crate::objects::MAX_REGION_OBJECTS).is_none() {
             out.broken = true;
             return out;
         }
@@ -684,7 +683,9 @@ mod tests {
         }
 
         fn can_rez(&mut self, count: usize, position: [f32; 3]) -> bool {
-            let allowed = self.deny_at_or_above_x.is_none_or(|limit| position[0] < limit);
+            let allowed = self
+                .deny_at_or_above_x
+                .is_none_or(|limit| position[0] < limit);
             self.checks.push((count, position, allowed));
             allowed
         }
@@ -702,7 +703,10 @@ mod tests {
             // `RezObject` sets the owner to the rezzer before reading it.
             owner: Uuid::parse_str(REZZER).expect("rezzer"),
             name: value["name"].as_str().expect("name").to_owned(),
-            description: value["description"].as_str().expect("description").to_owned(),
+            description: value["description"]
+                .as_str()
+                .expect("description")
+                .to_owned(),
             current_permissions: u32_of(&value["currentPermissions"]),
             base_permissions: u32_of(&value["basePermissions"]),
             next_permissions: u32_of(&value["nextPermissions"]),
@@ -719,7 +723,11 @@ mod tests {
             return RezAsset::Missing;
         };
         let asset = &assets[key];
-        let mut data = asset["xml"].as_str().expect("asset xml").as_bytes().to_vec();
+        let mut data = asset["xml"]
+            .as_str()
+            .expect("asset xml")
+            .as_bytes()
+            .to_vec();
         if asset["nul"].as_bool().expect("nul flag") {
             data.push(0);
         }
@@ -728,36 +736,87 @@ mod tests {
 
     fn check_part(name: &str, part: &ObjectPart, want: &Value) {
         let text = |field: &str| want[field].as_str().expect("text").to_owned();
-        assert!(want["uuidReset"].as_bool().expect("flag"), "{name}: C# reset ids");
+        assert!(
+            want["uuidReset"].as_bool().expect("flag"),
+            "{name}: C# reset ids"
+        );
         assert_eq!(part.uuid.get_version_num(), 4, "{name}: a random uuid");
         assert_eq!(part.local_id, 0, "{name}: no local id before the scene");
-        assert_eq!(part.link_num, want["linkNum"].as_i64().expect("link") as i32, "{name}: link");
+        assert_eq!(
+            part.link_num,
+            want["linkNum"].as_i64().expect("link") as i32,
+            "{name}: link"
+        );
         assert_eq!(part.name, text("name"), "{name}: name");
         assert_eq!(part.description, text("description"), "{name}: description");
         assert_eq!(part.owner_id.to_string(), text("ownerId"), "{name}: owner");
-        assert_eq!(part.last_owner_id.to_string(), text("lastOwnerId"), "{name}: last owner");
-        assert_eq!(part.rezzer_id.to_string(), text("rezzerId"), "{name}: rezzer");
+        assert_eq!(
+            part.last_owner_id.to_string(),
+            text("lastOwnerId"),
+            "{name}: last owner"
+        );
+        assert_eq!(
+            part.rezzer_id.to_string(),
+            text("rezzerId"),
+            "{name}: rezzer"
+        );
         assert_eq!(part.group_id.to_string(), text("groupId"), "{name}: group");
         assert_eq!(part.base_mask, u32_of(&want["baseMask"]), "{name}: base");
-        assert_eq!(part.owner_mask, u32_of(&want["ownerMask"]), "{name}: owner mask");
-        assert_eq!(part.group_mask, u32_of(&want["groupMask"]), "{name}: group mask");
-        assert_eq!(part.everyone_mask, u32_of(&want["everyoneMask"]), "{name}: everyone");
-        assert_eq!(part.next_owner_mask, u32_of(&want["nextOwnerMask"]), "{name}: next owner");
-        assert_eq!(i64::from(part.sale_type), want["saleType"].as_i64().expect("sale"), "{name}: sale type");
-        assert_eq!(i64::from(part.sale_price), want["salePrice"].as_i64().expect("price"), "{name}: price");
+        assert_eq!(
+            part.owner_mask,
+            u32_of(&want["ownerMask"]),
+            "{name}: owner mask"
+        );
+        assert_eq!(
+            part.group_mask,
+            u32_of(&want["groupMask"]),
+            "{name}: group mask"
+        );
+        assert_eq!(
+            part.everyone_mask,
+            u32_of(&want["everyoneMask"]),
+            "{name}: everyone"
+        );
+        assert_eq!(
+            part.next_owner_mask,
+            u32_of(&want["nextOwnerMask"]),
+            "{name}: next owner"
+        );
+        assert_eq!(
+            i64::from(part.sale_type),
+            want["saleType"].as_i64().expect("sale"),
+            "{name}: sale type"
+        );
+        assert_eq!(
+            i64::from(part.sale_price),
+            want["salePrice"].as_i64().expect("price"),
+            "{name}: price"
+        );
         assert_eq!(
             part.from_user_inventory_item_id.to_string(),
             text("fromUserInventoryItemId"),
             "{name}: from user inventory item"
         );
-        assert_eq!(i64::from(part.shape.state), want["shapeState"].as_i64().expect("state"), "{name}: state");
+        assert_eq!(
+            i64::from(part.shape.state),
+            want["shapeState"].as_i64().expect("state"),
+            "{name}: state"
+        );
         assert_eq!(
             i64::from(part.shape.last_attach_point),
             want["lastAttachPoint"].as_i64().expect("point"),
             "{name}: last attach point"
         );
-        assert_eq!(part.attached_pos, vector(&want["attachedPos"]), "{name}: attached pos");
-        assert_eq!(part.offset, vector(&want["offsetPosition"]), "{name}: offset");
+        assert_eq!(
+            part.attached_pos,
+            vector(&want["attachedPos"]),
+            "{name}: attached pos"
+        );
+        assert_eq!(
+            part.offset,
+            vector(&want["offsetPosition"]),
+            "{name}: offset"
+        );
         assert_eq!(part.shape.scale, vector(&want["scale"]), "{name}: scale");
         let rotation = want["rotation"].as_array().expect("rotation");
         let rotation = [0, 1, 2, 3].map(|index| rotation[index].as_f64().expect("float") as f32);
@@ -765,19 +824,54 @@ mod tests {
         let items = want["items"].as_array().expect("items");
         assert_eq!(part.items.len(), items.len(), "{name}: task item count");
         for (item, want) in part.items.iter().zip(items) {
-            assert!(want["idReset"].as_bool().expect("flag"), "{name}: C# reset item ids");
+            assert!(
+                want["idReset"].as_bool().expect("flag"),
+                "{name}: C# reset item ids"
+            );
             assert_eq!(item.item_id.get_version_num(), 4, "{name}: item id random");
             assert!(want["parentIsPart"].as_bool().expect("flag"));
             assert_eq!(item.parent_id, part.uuid, "{name}: item parent");
             assert_eq!(item.parent_part_id, part.uuid, "{name}: item parent part");
-            assert_eq!(item.owner_id.to_string(), want["ownerId"].as_str().expect("owner"), "{name}: item owner");
-            assert_eq!(item.last_owner_id.to_string(), want["lastOwnerId"].as_str().expect("last"), "{name}: item last owner");
-            assert_eq!(item.group_id.to_string(), want["groupId"].as_str().expect("group"), "{name}: item group");
-            assert_eq!(item.current_permissions, u32_of(&want["currentPermissions"]), "{name}: item current");
-            assert_eq!(item.base_permissions, u32_of(&want["basePermissions"]), "{name}: item base");
-            assert_eq!(item.everyone_permissions, u32_of(&want["everyonePermissions"]), "{name}: item everyone");
-            assert_eq!(item.next_permissions, u32_of(&want["nextPermissions"]), "{name}: item next");
-            assert_eq!(item.group_permissions, u32_of(&want["groupPermissions"]), "{name}: item group perms");
+            assert_eq!(
+                item.owner_id.to_string(),
+                want["ownerId"].as_str().expect("owner"),
+                "{name}: item owner"
+            );
+            assert_eq!(
+                item.last_owner_id.to_string(),
+                want["lastOwnerId"].as_str().expect("last"),
+                "{name}: item last owner"
+            );
+            assert_eq!(
+                item.group_id.to_string(),
+                want["groupId"].as_str().expect("group"),
+                "{name}: item group"
+            );
+            assert_eq!(
+                item.current_permissions,
+                u32_of(&want["currentPermissions"]),
+                "{name}: item current"
+            );
+            assert_eq!(
+                item.base_permissions,
+                u32_of(&want["basePermissions"]),
+                "{name}: item base"
+            );
+            assert_eq!(
+                item.everyone_permissions,
+                u32_of(&want["everyonePermissions"]),
+                "{name}: item everyone"
+            );
+            assert_eq!(
+                item.next_permissions,
+                u32_of(&want["nextPermissions"]),
+                "{name}: item next"
+            );
+            assert_eq!(
+                item.group_permissions,
+                u32_of(&want["groupPermissions"]),
+                "{name}: item group perms"
+            );
         }
     }
 
@@ -794,8 +888,15 @@ mod tests {
             // A missing item stops the worker before the frame: C# asks the
             // user inventory, then the library, and rezzes nothing.
             if want["item"].is_null() {
-                assert_eq!(want["calls"], serde_json::json!(["getItem", "libraryItem"]), "{name}");
-                assert!(want["groups"].as_array().expect("groups").is_empty(), "{name}");
+                assert_eq!(
+                    want["calls"],
+                    serde_json::json!(["getItem", "libraryItem"]),
+                    "{name}"
+                );
+                assert!(
+                    want["groups"].as_array().expect("groups").is_empty(),
+                    "{name}"
+                );
                 continue;
             }
             let ray = &input["rez"];
@@ -843,8 +944,13 @@ mod tests {
                 })
                 .collect();
             assert_eq!(scene.checks, checks, "{name}: CanRezObject calls");
-            let alerts: Vec<String> = serde_json::from_value(want["alerts"].clone()).expect("alerts");
-            assert_eq!(plan.alert.into_iter().collect::<Vec<_>>(), alerts, "{name}: alerts");
+            let alerts: Vec<String> =
+                serde_json::from_value(want["alerts"].clone()).expect("alerts");
+            assert_eq!(
+                plan.alert.into_iter().collect::<Vec<_>>(),
+                alerts,
+                "{name}: alerts"
+            );
             let agent_alerts: Vec<String> =
                 serde_json::from_value(want["agentAlerts"].clone()).expect("agent alerts");
             assert_eq!(
@@ -852,14 +958,16 @@ mod tests {
                 agent_alerts,
                 "{name}: agent alerts"
             );
-            let bulk: Vec<String> = serde_json::from_value(want["bulkUpdates"].clone()).expect("bulk");
+            let bulk: Vec<String> =
+                serde_json::from_value(want["bulkUpdates"].clone()).expect("bulk");
             let ours: Vec<String> = plan
                 .bulk_update
                 .then(|| rez.item.id.to_string())
                 .into_iter()
                 .collect();
             assert_eq!(ours, bulk, "{name}: bulk inventory update");
-            let deleted: Vec<String> = serde_json::from_value(want["deleted"].clone()).expect("deleted");
+            let deleted: Vec<String> =
+                serde_json::from_value(want["deleted"].clone()).expect("deleted");
             let ours: Vec<String> = plan
                 .consume
                 .then(|| format!("{REZZER}:{}", rez.item.id))
@@ -870,16 +978,30 @@ mod tests {
             let groups = want["groups"].as_array().expect("groups");
             assert_eq!(plan.groups.len(), groups.len(), "{name}: group count");
             for (rezzed, want) in plan.groups.iter().zip(groups) {
-                assert_eq!(rezzed.selected, want["isSelected"].as_bool().expect("flag"), "{name}: selected");
+                assert_eq!(
+                    rezzed.selected,
+                    want["isSelected"].as_bool().expect("flag"),
+                    "{name}: selected"
+                );
                 assert_eq!(
                     rezzed.from_folder.to_string(),
                     want["fromFolderId"].as_str().expect("folder"),
                     "{name}: from folder"
                 );
-                assert!(!want["isAttachment"].as_bool().expect("flag"), "{name}: not an attachment");
+                assert!(
+                    !want["isAttachment"].as_bool().expect("flag"),
+                    "{name}: not an attachment"
+                );
                 let root = rezzed.group.parts.first().expect("a root");
-                assert_eq!(root.group_position, vector(&want["absolutePosition"]), "{name}: position");
-                assert!(rezzed.group.rez_parameter.is_none(), "{name}: rez parameter cleared");
+                assert_eq!(
+                    root.group_position,
+                    vector(&want["absolutePosition"]),
+                    "{name}: position"
+                );
+                assert!(
+                    rezzed.group.rez_parameter.is_none(),
+                    "{name}: rez parameter cleared"
+                );
                 let parts = want["parts"].as_array().expect("parts");
                 assert_eq!(rezzed.group.parts.len(), parts.len(), "{name}: part count");
                 for (part, want) in rezzed.group.parts.iter().zip(parts) {
@@ -921,14 +1043,19 @@ mod tests {
                 crate::to_original_xml(&group)
             } else {
                 // The empty and the truncated assets the refusal cases read.
-                assert!(xml.is_empty() || xml.ends_with("<RootPart>"), "{key}: only the refusal assets fail to read");
+                assert!(
+                    xml.is_empty() || xml.ends_with("<RootPart>"),
+                    "{key}: only the refusal assets fail to read"
+                );
                 continue;
             };
-            assert!(asset["nul"].as_bool().expect("nul") || xml.starts_with("<CoalescedObject"), "{key}: C# stores the NUL");
+            assert!(
+                asset["nul"].as_bool().expect("nul") || xml.starts_with("<CoalescedObject"),
+                "{key}: C# stores the NUL"
+            );
             assert_eq!(ours, xml, "{key}: Ferroan writes the asset C# rezzed");
             written += 1;
         }
         assert_eq!(written, 10);
     }
-
 }

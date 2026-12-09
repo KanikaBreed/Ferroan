@@ -408,6 +408,8 @@ impl ParcelMap {
 /// input: the live parcel map comes from the parcel store at startup.
 #[doc(hidden)]
 pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
     let mut map = ParcelMap::empty([256, 256]).expect("region");
     let mut parcel = Parcel::estate_land(owner, 1);
     parcel.flags = flags;

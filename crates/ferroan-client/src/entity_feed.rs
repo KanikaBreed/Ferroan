@@ -59,8 +59,9 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
-    ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
+    AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint,
+    CoarseLocationUpdate, ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation,
+    kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;

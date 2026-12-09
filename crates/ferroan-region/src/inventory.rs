@@ -296,7 +296,11 @@ impl InventoryClient {
     /// a list, which `ServerUtils.BuildQueryString` encodes as repeated
     /// `ITEMS[]=` pairs. The answer is the service's `RESULT`; the pin's rez
     /// ignores it, and its only caller here logs a refusal.
-    pub async fn delete_items(&self, principal: Uuid, ids: &[Uuid]) -> Result<bool, InventoryError> {
+    pub async fn delete_items(
+        &self,
+        principal: Uuid,
+        ids: &[Uuid],
+    ) -> Result<bool, InventoryError> {
         let mut fields = FieldMap::new();
         fields.insert("METHOD".to_owned(), Field::Str("DELETEITEMS".to_owned()));
         fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));

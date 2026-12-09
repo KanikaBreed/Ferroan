@@ -72,8 +72,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    REGION_INVENTORY_REZ_JOBS, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_INVENTORY_REZ_JOBS,
+    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -94,13 +95,13 @@ use crate::culling::CullSettings;
 use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
+use crate::inventory_rez;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
-use crate::inventory_rez;
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
@@ -1307,8 +1308,7 @@ pub struct TerrainFrame {
     /// `RezObject` requests for the region's rez worker, bounded by
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
-    inventory_rez_rx:
-        Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -1459,8 +1459,7 @@ impl TerrainFrame {
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
-        let (inventory_rez_tx, inventory_rez_rx) =
-            tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let scene = Scene {
             presences: HashMap::new(),
@@ -5374,7 +5373,11 @@ impl Scene {
                 rez.item.id
             );
         }
-        if let Some(linked) = plan.groups.iter().find(|rezzed| rezzed.group.parts.len() != 1) {
+        if let Some(linked) = plan
+            .groups
+            .iter()
+            .find(|rezzed| rezzed.group.parts.len() != 1)
+        {
             log::warn!(
                 "ferroan-scene: item {} holds a linked object of {} parts; the scene cannot add a linkset after startup yet, so nothing was rezzed",
                 rez.item.id,
@@ -12805,7 +12808,10 @@ mod tests {
         // the item all land on the runtime part, and the viewer's first block
         // carries the selection.
         let consumed = frame
-            .rez_from_inventory(owner, rez(RezAsset::Data(asset.clone()), PERM_ALL_AND_EXPORT))
+            .rez_from_inventory(
+                owner,
+                rez(RezAsset::Data(asset.clone()), PERM_ALL_AND_EXPORT),
+            )
             .unwrap()
             .blocking_wait()
             .unwrap();
