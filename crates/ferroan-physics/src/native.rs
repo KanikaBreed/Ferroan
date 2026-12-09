@@ -3595,18 +3595,14 @@ impl RegionScene {
     /// `prims` whose `link_root` is this root (linked but not yet welded);
     /// together they are `_linkChildren`, which C# counts whether or not the
     /// drain has welded each one. `None` for a root the scene does not hold.
-    fn object_complexity(&self, root: u32) -> Option<i64> {
-        self.total_complexity(root, None)
-    }
-
-    /// The same total from buckets the caller built: `members` maps a root to
-    /// the complexity of every held part whose `link_root` is that root and
-    /// whose own local differs from it — exactly the set the walk below
-    /// finds — so a batch that checks many roots walks `prims` once instead
-    /// of once per root. `None` walks `prims`, as `object_complexity` does.
-    /// The buckets are built at the moment of the check from the same
-    /// `link_root` the walk reads, so the two totals are identical.
-    fn total_complexity(
+    ///
+    /// `members` maps a root to the complexity of every held part whose
+    /// `link_root` is that root and whose own local differs from it — exactly
+    /// the set the walk finds — so a batch that checks many roots walks
+    /// `prims` once instead of once per root; `None` walks. The buckets are
+    /// built at the moment of the check from the same `link_root` the walk
+    /// reads, so the two totals are identical.
+    fn object_complexity(
         &self,
         root: u32,
         members: Option<&std::collections::BTreeMap<u32, Vec<u32>>>,
@@ -3667,7 +3663,7 @@ impl RegionScene {
         if held.weld.is_none() {
             return false;
         }
-        let Some(total) = self.total_complexity(root, members) else {
+        let Some(total) = self.object_complexity(root, members) else {
             return false;
         };
         if total <= i64::from(limit) {
@@ -12711,7 +12707,7 @@ mod tests {
             }
             let placed = scene.sync_prims(&[], &parts);
             assert_eq!(placed, 6);
-            assert_eq!(scene.object_complexity(1310), Some(6));
+            assert_eq!(scene.object_complexity(1310, None), Some(6));
             assert!(scene.drain_complexity_refusals().is_empty());
             Ok(())
         });
@@ -13562,7 +13558,7 @@ mod tests {
                         *local
                     };
                     assert_eq!(
-                        scene.object_complexity(root),
+                        scene.object_complexity(root, None),
                         Some(*want),
                         "case {}: object {local}",
                         case.name
@@ -13639,7 +13635,7 @@ mod tests {
                     );
                     assert_eq!(
                         Some(total),
-                        scene.object_complexity(root),
+                        scene.object_complexity(root, None),
                         "case {}: the object total",
                         case.name
                     );
