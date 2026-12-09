@@ -50,6 +50,9 @@
 // It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
 // JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
 // (CutRayOracle.cs).
+// It also writes convex.txt: one explicit convex hull of a physical cut-box
+// part of shape type CONVEX, its non-zero mass and its rest through sleep
+// (ConvexOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -203,6 +206,7 @@ static partial class RecordOracle
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
         manifest.Append("cut-ray").Append('\n');
+        manifest.Append("convex").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -292,6 +296,9 @@ static partial class RecordOracle
         string cutRay = CutRayText();
         RejectMachinePaths(cutRay, reference);
         File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
+        string convex = ConvexText();
+        RejectMachinePaths(convex, reference);
+        File.WriteAllText(Path.Combine(directory, "convex.txt"), convex);
     }
 
 

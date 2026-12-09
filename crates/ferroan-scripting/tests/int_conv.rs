@@ -230,11 +230,14 @@ fn the_int_cases_match_the_phlox_recording() {
     let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+    let json = include_str!("../../../fixtures/script-oracle/json.txt");
+    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
             format!(
-                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}{vec}"
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}"
             )
             .as_bytes(),
         ),
