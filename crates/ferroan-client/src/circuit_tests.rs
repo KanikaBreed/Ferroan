@@ -4726,3 +4726,177 @@ async fn an_agent_set_appearance_packet_is_forwarded_to_the_frame() {
         "case 1: a packet with no texture entry forwards none"
     );
 }
+
+/// A full `region.scene-inbound` must not lose the bake. C#'s
+/// `HandlerAgentSetAppearance` (`LLClientView.cs` 9332) invokes
+/// `OnSetAppearance` from the packet handler and has no refusal path, and a
+/// viewer sends `AgentSetAppearance` once per bake and does not resend it — so
+/// a dropped post leaves the avatar grey or as Ruth until the next outfit
+/// change. The circuit therefore keeps the latest post, as it keeps
+/// `always_run` and `pending_update` (D39), and `maintain` sends it again. The
+/// datagram is the viewer-bakes fixture's recorded packet, so what survives the
+/// refusal is the entry C# puts on the wire.
+#[tokio::test(start_paused = true)]
+async fn a_refused_set_appearance_is_kept_and_posted_by_maintenance() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/viewer-bakes/cases.json"
+    ))
+    .unwrap();
+    let section = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["set_appearance"];
+    let unhex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect()
+    };
+    let pinned = unhex(section["packet_hex"].as_str().unwrap());
+    let entry = unhex(section["incoming_hex"].as_str().unwrap());
+    assert!(!entry.is_empty(), "the recorded entry is the one under test");
+
+    let posted: Arc<Mutex<Vec<ferroan_scene::set_appearance::SetAppearanceInput>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recorder = {
+        let posted = Arc::clone(&posted);
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            if let SceneCall::SetAppearance(input) = call {
+                posted
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(input);
+            }
+            // The first post meets the full inbound queue and is refused; the
+            // retry from `maintain` is taken.
+            if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                Err(crate::circuit::SceneRefused).into()
+            } else {
+                Ok(SceneReply::Applied).into()
+            }
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    let expect = identity(Uuid::from_u128(1));
+    handle_packet(&mut state, &io, &expect, &pinned).await;
+
+    let held = state
+        .pending_set_appearance
+        .as_ref()
+        .expect("the refused post is kept, not dropped");
+    assert_eq!(held.0, expect.agent_id, "the post is this circuit's agent");
+    assert_eq!(
+        held.1.texture_entry, entry,
+        "the kept post carries the recorded baked entry"
+    );
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "the refused post was attempted once"
+    );
+
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.pending_set_appearance.is_none(),
+        "the frame took the retry, so nothing is held"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2, "one refusal and one retry");
+    let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(got.len(), 2, "the refusal and the retry both reached the frame");
+    for (index, input) in got.iter().enumerate() {
+        assert_eq!(
+            input.texture_entry, entry,
+            "post {index}: the same recorded entry both times"
+        );
+    }
+}
+
+/// D39 keeps "the latest only", so a second `AgentSetAppearance` while the
+/// first is still refused replaces it: the circuit holds one post per agent,
+/// not a queue that grows with every outfit change. The fixture's two recorded
+/// datagrams differ in their texture entry — the baked one and the bare one a
+/// size-and-slider change sends — so the replacement is observable.
+#[tokio::test(start_paused = true)]
+async fn a_second_refused_set_appearance_replaces_the_first() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/viewer-bakes/cases.json"
+    ))
+    .unwrap();
+    let section = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["set_appearance"];
+    let unhex = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect()
+    };
+    let baked = unhex(section["packet_hex"].as_str().unwrap());
+    let bare = unhex(section["packet_bare_hex"].as_str().unwrap());
+    let entry = unhex(section["incoming_hex"].as_str().unwrap());
+    assert_ne!(
+        section["packet_hex"].as_str(),
+        section["packet_bare_hex"].as_str(),
+        "the two recorded datagrams are different packets"
+    );
+
+    let posted: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let recorder = {
+        let posted = Arc::clone(&posted);
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent: Uuid, call: SceneCall| {
+            if let SceneCall::SetAppearance(input) = call {
+                posted
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(input.texture_entry);
+            }
+            // The queue stays full for both packets, so neither post lands and
+            // both have to be held; the retry from `maintain` is taken.
+            if calls.fetch_add(1, Ordering::Relaxed) < 2 {
+                Err(crate::circuit::SceneRefused).into()
+            } else {
+                Ok(SceneReply::Applied).into()
+            }
+        }) as LoginScene
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state.login_scene = Some(recorder);
+    let io = FakeIo::default();
+    let expect = identity(Uuid::from_u128(1));
+    handle_packet(&mut state, &io, &expect, &baked).await;
+    assert_eq!(
+        state.pending_set_appearance.as_ref().unwrap().1.texture_entry,
+        entry,
+        "the baked post is held first"
+    );
+    handle_packet(&mut state, &io, &expect, &bare).await;
+    let held = state
+        .pending_set_appearance
+        .clone()
+        .expect("the second post is held");
+    assert_eq!(
+        held.1.texture_entry,
+        Vec::<u8>::new(),
+        "the latest post replaced the baked one: one slot, not a queue"
+    );
+
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.pending_set_appearance.is_none(),
+        "the retry landed, so nothing is held"
+    );
+    // Three posts reached the frame: the refused baked one, the refused bare
+    // one, and the retry — which carries the bare entry, the latest. The
+    // baked entry is never retried, so a queue of both would post it too.
+    let expected = vec![entry, Vec::new(), Vec::new()];
+    let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        &*got, &expected,
+        "only the latest post is ever retried"
+    );
+}

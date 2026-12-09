@@ -880,6 +880,11 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
+    /// sends it once per bake and does not resend, so a refused post would
+    /// lose the look until the next outfit change; only the newest is worth
+    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
+    pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -1004,6 +1009,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -1405,13 +1411,23 @@ impl State {
     /// `WearableData` is not read here (it feeds `UpdateBakedTextureCache`,
     /// which is not ported; see `docs/found/Q52.md`). The packet is bounded by
     /// the datagram and zero-expansion limits, and the texture entry again by
-    /// `texture.bytes` when the frame applies it. A full inbound queue drops the
-    /// post, as it drops an `ObjectAdd`.
+    /// `texture.bytes` when the frame applies it.
+    ///
+    /// A full inbound queue keeps the latest post instead of dropping it, as it
+    /// keeps [`Self::always_run`] and [`Self::pending_update`] (D39: a refused
+    /// no-answer post waits on its circuit, the latest only). C# never drops it:
+    /// `HandlerAgentSetAppearance` invokes `OnSetAppearance` from the packet
+    /// handler, and a viewer sends `AgentSetAppearance` once per bake and does
+    /// not resend, so a drop would leave the grey or Ruth avatar this row exists
+    /// to fix until the next outfit change.
     fn forward_set_appearance(&mut self, expect: &CircuitExpect, appearance: &AgentSetAppearance) {
+        if self.login_scene.is_none() {
+            return;
+        }
         let size = appearance.agent_data.size;
-        self.post_scene(
+        self.pending_set_appearance = Some((
             expect.agent_id,
-            SceneCall::SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput {
+            ferroan_scene::set_appearance::SetAppearanceInput {
                 size: [size.x, size.y, size.z],
                 visual_params: appearance
                     .visual_param
@@ -1419,8 +1435,9 @@ impl State {
                     .map(|param| param.param_value)
                     .collect(),
                 texture_entry: appearance.object_data.texture_entry.clone(),
-            }),
-        );
+            },
+        ));
+        self.flush_motion();
     }
 
     /// `Client_OnRequestWearables` starts one delayed reply. Past eight waiting
@@ -2419,10 +2436,12 @@ impl State {
     }
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
-    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
-    /// `AgentUpdate`. The update stays while the always-run is still refused,
-    /// so it never applies with the old speed. An animation post does not
-    /// wait behind that always-run: a stop has to land.
+    /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
+    /// `SetAlwaysRun`, and the waiting `AgentUpdate`. The update stays while
+    /// the always-run is still refused, so it never applies with the old speed.
+    /// An animation post does not wait behind that always-run: a stop has to
+    /// land. Neither does the appearance: it goes before the always-run, whose
+    /// refusal returns early here, and it has no ordering relation to it.
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -2432,6 +2451,15 @@ impl State {
             && !scene(agent, SceneCall::HandshakeReply(flags)).refused()
         {
             self.handshake_reply = None;
+        }
+        // `SetAppearanceInput` is not `Copy`, unlike the two posts above, and a
+        // refused post has to keep the latest, so the attempt posts a clone and
+        // the field is cleared only once the frame took it. The clone is bounded
+        // by the datagram the packet arrived in.
+        if let Some((agent, input)) = self.pending_set_appearance.clone()
+            && !scene(agent, SceneCall::SetAppearance(input)).refused()
+        {
+            self.pending_set_appearance = None;
         }
         if let Some((agent, always_run)) = self.always_run {
             if scene(agent, SceneCall::AlwaysRun(always_run)).refused() {
