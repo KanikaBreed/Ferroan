@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.2 integer conversion and modular power cases (Q336) against
 //! the Phlox recordings. The recordings are `fixtures/script-oracle/int.txt`
@@ -220,17 +220,22 @@ fn kill_recording() -> KillRecording {
 fn the_int_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
     let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
     let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{reset}{permissions}{text}{int_kill}{min_delay}{timers}")
-                .as_bytes()
+            format!(
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{parse}{min_delay}{timers}"
+            )
+            .as_bytes(),
         ),
         digest.trim(),
         "the digest does not cover the recordings"

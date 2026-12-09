@@ -97,7 +97,7 @@
 // path the engine's `LSLSystemAPI` names, and `ChatModule`'s check of each
 // present avatar when a say is made. The C# sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The fresh region start: every loaded prim's LSL item.
 //!
@@ -528,8 +528,12 @@ fn deliver_start_says(
     };
     let mut built = 0;
     for say in says {
-        // The engine's strings are UTF-8 after the asset conversion; the
-        // lossy read only bounds a say the engine never produced.
+        // The outbox carries strict UTF-8: the shim's start say record runs
+        // the same conversion the single-say and print records do, so a
+        // lone surrogate arrives as the one U+FFFD the pin's encoder
+        // writes, not the three-byte form the lossy read would expand
+        // into three. The lossy read only bounds a say the engine never
+        // produced.
         let message = String::from_utf8_lossy(&say.message);
         match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,

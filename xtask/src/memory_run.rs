@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `cargo xtask live memory [--bulk]` (P0.10n11): the C# and Ferroan region
 //! processes side by side, on the same scenes, with bots logged in.

@@ -25,7 +25,7 @@
 //   (CountContact 113-120)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -233,7 +233,10 @@ enum PrimShape {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShapeCost {
     pub count: u32,
-    pub mass_volume: Option<f32>,
+    /// `_massVolume` (`JoltPrim.cs` 369): the real volume at this size, a
+    /// `double` the actor keeps; every use casts it to `float` where Pin9
+    /// casts (`OwnVolume` 1320, `ShapeMassFactorOf` 1339-1343).
+    pub mass_volume: Option<f64>,
 }
 
 impl ShapeCost {
@@ -270,6 +273,10 @@ impl PrimShape {
 #[derive(Clone, Copy, Debug)]
 struct Live {
     support: Option<SupportMove>,
+    /// `JoltPrim._moveLastClock`: the simulated time of this prim's last set,
+    /// and `NEG_INFINITY` before one. A series of plain sets is judged in whole
+    /// heartbeats against it (`JoltPrim.Kinematic.cs` 230–258).
+    move_clock: f64,
     flags: FlagBody,
     half: [f32; 3],
     /// The prim orientation visible through the actor's getter.
@@ -289,6 +296,15 @@ struct Live {
     position: [f32; 3],
     velocity: [f32; 3],
     angular: [f32; 3],
+    /// `JoltPrim._velocity`: the velocity the actor carries. The drain writes it
+    /// for a body that moves, and `CreateBodyInternal` 573–574 hands it to the
+    /// body it makes next. A support the series moves keeps the value it had
+    /// before the series, because `ApplyStepState` 682–683 returns at once for a
+    /// kinematic body: `velocity` above is the native one, the move that put the
+    /// body there.
+    actor_velocity: [f32; 3],
+    /// `JoltPrim._rotationalVelocity`, for the same reason.
+    actor_angular: [f32; 3],
     awake: bool,
     pending: bool,
     score: f32,
@@ -334,7 +350,20 @@ impl Live {
     fn view(self) -> StepView {
         StepView {
             id: self.id,
-            actor_position: self.support.map_or(self.position, |s| s.target),
+            // `JoltPrim.Position`'s getter is `_position`: the pose the object was
+            // given while the body is kinematic (`NoteKinematicPose` keeps it as
+            // `_kinTarget`, `JoltPrim.Kinematic.cs` 172–189), and the body's own
+            // place for every other body, which `ApplyStepState` (678–727) drains
+            // into `_position` and skips only for a kinematic one. A physical
+            // toggle keeps the series while the body is dynamic (137–139, 558), so
+            // the two come apart there and the body's place is what the actor
+            // reports.
+            actor_position: if self.flags.kinematic {
+                self.support
+                    .map_or(self.position, |move_state| move_state.target)
+            } else {
+                self.position
+            },
             actor_rotation: self.actor_rotation,
             position: self.position,
             velocity: self.velocity,
@@ -383,6 +412,16 @@ pub struct StepOwner {
     gravity: [f32; 3],
     damping: f32,
     heartbeat: f32,
+    /// `JoltScene._kinematicClock`: the simulated seconds this region has stepped.
+    /// A set of a pose is stamped with it, so a series of sets is judged in
+    /// simulated time (`JoltScene.cs` 240–247).
+    kinematic_clock: f64,
+    /// `JoltScene._kinematicHeartbeat`: the time the last heartbeat covered.
+    kinematic_heartbeat: f32,
+    /// `JoltScene._stepCount` counts the heartbeats that took a step, and
+    /// `IsRegionLoading` is `_stepCount == 0` (`JoltScene.cs` 221): a region that
+    /// has not stepped yet takes no set of a pose to be a motion.
+    stepped: bool,
     collision_steps: u32,
     max_bodies: u32,
     /// Overlap with a volume detector sets [`StepView::score`]. Off, the score stays 0.
@@ -397,9 +436,10 @@ pub struct StepOwner {
 
 impl StepOwner {
     /// Gravity is metres per second squared. `heartbeat` is one rate-0 simulate.
-    /// `collision_steps` slices that simulate inside the backend: the loader
-    /// clamps the configured value to 1..=64 (jolt_config.rs `CollisionSteps`)
-    /// and production builds this owner only from such a value. Jolt's Update
+    /// `collision_steps` slices that simulate inside the backend: the value
+    /// `JoltConfig.CollisionStepsAt` gives the effective rate, which the loader
+    /// clamps to 1..=64 and production builds this owner only from, as one
+    /// backend step gives every body the same count. Jolt's Update
     /// segfaults on a huge sub-step count (fuzz finding F111), so
     /// [`StepOwner::simulate`] traps an out-of-range value in debug builds.
     /// `max_bodies` is the configured table size.
@@ -418,6 +458,10 @@ impl StepOwner {
             gravity,
             damping,
             heartbeat,
+            kinematic_clock: 0.0,
+            // JoltScene.cs 245 starts the heartbeat at the default rate's length.
+            kinematic_heartbeat: 1.0 / 11.0,
+            stepped: false,
             collision_steps,
             max_bodies: max_bodies.max(1),
             sensor_detection: true,
@@ -475,6 +519,7 @@ impl StepOwner {
         }
         let body = Live {
             support: None,
+            move_clock: f64::NEG_INFINITY,
             flags: placed.flags,
             half: placed.half,
             shape: PrimShape::Box,
@@ -487,6 +532,8 @@ impl StepOwner {
             position: placed.position,
             velocity: [0.0; 3],
             angular: [0.0; 3],
+            actor_velocity: [0.0; 3],
+            actor_angular: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             actor_rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
@@ -589,6 +636,12 @@ impl StepOwner {
         self.simulate(1, self.heartbeat);
     }
 
+    /// One heartbeat that took a step, on the path that steps the scene through
+    /// [`StepOwner::drive_scene`] rather than [`StepOwner::simulate`].
+    pub(crate) fn mark_stepped(&mut self) {
+        self.stepped = true;
+    }
+
     /// Drain pending activation, then call the backend `steps` times.
     ///
     /// Zero steps leave every position where it was. Each step uses
@@ -598,6 +651,7 @@ impl StepOwner {
         if steps <= 0 || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return;
         }
+        self.stepped = true;
         self.step_supports(step_seconds * steps as f32);
         // The configured collision-step count is clamped to 1..=64 in
         // jolt_config.rs, and Jolt's Update segfaults on a huge sub-step
@@ -680,8 +734,14 @@ impl StepOwner {
             Some(world) => world.set_linear_velocity(id, velocity),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.velocity = velocity;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.Velocity` 1571–1592 caches the value on the actor whatever
+            // the body's kind and pushes it to a physical one, and
+            // `CreateBodyInternal` 573 hands that cache to the next body it makes.
+            body.actor_velocity = velocity;
+            if wrote {
+                body.velocity = velocity;
+            }
         }
         wrote
     }
@@ -695,8 +755,13 @@ impl StepOwner {
             Some(world) => world.set_angular_velocity(id, angular),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.angular = angular;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.RotationalVelocity` 1594–1604, cached as `CreateBodyInternal`
+            // 574 hands it on.
+            body.actor_angular = angular;
+            if wrote {
+                body.angular = angular;
+            }
         }
         wrote
     }
@@ -780,19 +845,81 @@ impl StepOwner {
         self.bodies.get(index).map(|body| body.flags)
     }
 
-    /// `IsPhysical`. A change removes the body and creates another at the same
-    /// pose, carrying linear velocity, angular velocity and orientation
-    /// (`JoltPrim.cs` 569–575 and 1209–1218). The same value keeps the id.
-    pub fn set_physical(&mut self, index: usize, physical: bool) -> bool {
+    /// `IsPhysical`. A change removes the body and creates another where the
+    /// object is, carrying linear velocity, angular velocity and orientation
+    /// (`JoltPrim.cs` 569–575, 1196–1221). The same value keeps the id.
+    ///
+    /// A series of plain sets survives the toggle. `RecreateBody` reaches
+    /// `CreateBodyInternal`, which recomputes `_kinematicBody` from
+    /// `KinematicWanted` (`JoltPrim.cs` 558, `JoltPrim.Kinematic.cs` 137–139) and
+    /// resets only the waiting pose, the glide and the moved flag (560–567):
+    /// `_moveKinematic`, its gap and its speed window are left alone, and their
+    /// writers are the hint setter, `NoteMoveSet` and `EndMove`
+    /// (`JoltPrim.Kinematic.cs` 112, 250, 254, 354). A prim toggled physical
+    /// mid-series is therefore a dynamic body with the series kept, and toggled
+    /// back it is a kinematic one again on the strength of that series, which the
+    /// next heartbeat ends through `EndMove` once the quiet time is over. The
+    /// body is never left kinematic with no move to follow.
+    pub fn set_physical(&mut self, index: usize, physical: bool) -> ResizeReply {
         let Some(current) = self.bodies.get(index).copied() else {
-            return false;
+            return self.missing_resize();
         };
         if current.flags.physical == physical {
-            return current.id != crate::native::INVALID_BODY;
+            return self
+                .reply_at(index, current.id != crate::native::INVALID_BODY)
+                .unwrap_or_else(|| self.missing_resize());
         }
+        let series = current.support.is_some_and(|move_state| move_state.series);
         let mut flags = current.flags;
         flags.physical = physical;
-        self.recreate(index, current, flags)
+        flags.kinematic = self.kinematic_wanted(&flags, series);
+        // `CreateBodyInternal` 571–574 puts the new body where the object is, with
+        // the velocity the actor carries, and 604–612 makes a kinematic one at
+        // rest because only `StepKinematic` moves it. The actor's place is what
+        // `Live::view` reports: the pose a series last set while the body is
+        // kinematic, and the body's own place otherwise.
+        let actor = current.view();
+        let at_rest = flags.kinematic;
+        let placed = Live {
+            position: actor.actor_position,
+            velocity: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_velocity
+            },
+            angular: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_angular
+            },
+            ..current
+        };
+        // 564–565 re-points the waiting pose at the object; the series, its gap
+        // and its speed window survive.
+        let turned =
+            crate::native::unit_body_rotation(actor.actor_rotation).unwrap_or(current.rotation);
+        let kept = current
+            .support
+            .map(|move_state| move_state.recreated(placed.position, turned));
+        let changed = self.recreate(index, placed, flags);
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.support = kept;
+        }
+        self.reply_at(index, changed)
+            .unwrap_or_else(|| self.missing_resize())
+    }
+
+    /// `KinematicWanted` (`JoltPrim.Kinematic.cs` 137–139), which
+    /// `CreateBodyInternal` 558 reads on every create rather than keeping the
+    /// flag it had. Ferroan has no producer of the keyframed hint, so the series
+    /// is the only term that can be true here, and the `_linkRoot == null` term
+    /// has no counterpart: a welded child is not a body of this owner's to make.
+    fn kinematic_wanted(&self, flags: &FlagBody, series: bool) -> bool {
+        series
+            && !flags.physical
+            && !flags.phantom
+            && !flags.volume_detect
+            && self.jolt.moved_prims_carry_riders
     }
 
     fn recreate(&mut self, index: usize, current: Live, flags: FlagBody) -> bool {
@@ -1049,6 +1176,12 @@ impl StepOwner {
             BodyMotion::Dynamic
         };
         body.velocity = [0.0; 3];
+        // `HoldSelected` 1968–1977 stops the body and zeroes the velocity the actor
+        // carries, which `CreateBodyInternal` 573–574 hands to the next body it
+        // makes. `HoldStill` 1898–1907 saved it first, and `ReleaseHold` 1949–1964
+        // puts the saved pair back.
+        body.actor_velocity = [0.0; 3];
+        body.actor_angular = [0.0; 3];
         body.awake = !held;
         body.pending = false;
         if let Some(mass) = mass {
@@ -1259,10 +1392,23 @@ impl StepOwner {
             body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
-            // and `JoltPrim.RotationalVelocity`).
-            if body.created.motion == BodyMotion::Dynamic {
+            // and `JoltPrim.RotationalVelocity`). A kinematic body does have
+            // them: Jolt keeps the velocity of the move that put it there, and
+            // `fixtures/jolt-record/keyframed.txt` records that velocity on
+            // every beat of a series of plain sets.
+            if body.created.motion == BodyMotion::Dynamic || body.flags.kinematic {
                 body.velocity = pose.velocity;
                 body.angular = pose.angular;
+            }
+            if after_step && body.created.motion == BodyMotion::Dynamic {
+                // The drain writes the actor's cached velocity for a body that
+                // moves, and `CreateBodyInternal` 573–574 hands it to the next
+                // body it makes. The block above also stores the native velocity
+                // of a kinematic support, which the drain never does: 682–683
+                // returns at once for a kinematic body, so a prim a series has
+                // been moving carries the velocity it had before the series.
+                body.actor_velocity = pose.velocity;
+                body.actor_angular = pose.angular;
             }
             body.awake = pose.active;
         }
@@ -1791,24 +1937,64 @@ mod tests {
         assert!(owner.set_size(0, [257., 1., 1.]).held);
         assert!(!owner.set_size(0, [1.; 3]).held);
         check(&owner, "fitting");
-        assert!(owner.set_physical(0, false));
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, false).applied);
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "recreated");
         owner.set_held(0, true);
         owner.set_held(0, false);
         check(&owner, "released");
 
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         owner.set_held(0, false);
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "releasedWhileStatic");
+    }
+
+    /// `JoltPrim.Velocity` (1571–1592) caches the value on the actor whatever the
+    /// body's kind, and `CreateBodyInternal` (573) hands that cache to the next
+    /// body it makes, so a prim carrying a velocity when it is made physical gives
+    /// the dynamic body that velocity. Nothing recorded shows it: every beat of the
+    /// keyframed physical window has `vx`/`vy` `00000000`, and the spin the
+    /// `body-flags.txt` phases carry is what `live_flags.rs` compares.
+    #[test]
+    fn a_toggle_gives_the_next_body_the_velocity_the_actor_carries() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new([0., 0., -9.8], 0.0, 1. / 11., 6, 32);
+        owner
+            .insert(PlacedBody {
+                position: [128., 128., 25.],
+                half: [1.; 3],
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    selected: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        // A static body, so the cache is the only thing the value lands in.
+        owner.set_linear_velocity(0, [1.5, 0., -0.25]);
+        assert!(owner.set_physical(0, true).applied);
+        let view = owner.views()[0];
+        assert_eq!(view.motion, BodyMotion::Dynamic);
+        assert_eq!(
+            view.velocity,
+            [1.5, 0., -0.25],
+            "the body came without the velocity the actor carries"
+        );
     }
 
     #[test]
     fn resized_geometry_survives_recreation_and_children_retire_with_their_root() {
         let _owner = crate::thread::OwnerGuard::enter();
+        // The link cap at the end of this test reports `region.linkset-prims`,
+        // an id the shape store's bound test counts with equality assertions
+        // under the crate-wide lock; every test that counts a shared id runs
+        // under it.
+        let _guard = crate::terrain::test_refusal_lock();
         let mut owner = StepOwner::new([0., 0., -9.8], 0.02, 1. / 11., 6, 32);
         let body = PlacedBody {
             position: [0., 0., 100.],
@@ -1825,7 +2011,7 @@ mod tests {
         owner.insert(body).unwrap();
         owner.set_sphere(0);
         owner.set_size(0, [2., 1., 1.]);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         let shape = |owner: &StepOwner| {
             owner
                 .world
@@ -1840,7 +2026,7 @@ mod tests {
                 .any(|l| l == format!("shape staticEllipsoid {}", shape(&owner)))
         );
         owner.set_size(0, [2.; 3]);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         assert_eq!(
             owner.reply_at(0, true).unwrap().mass.to_bits(),
             u32::from_str_radix(
@@ -1852,7 +2038,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         assert!(
             fixture
                 .lines()

@@ -27,7 +27,7 @@
 //   Source/OpenSim.Server.Handlers/AgentPreferences/AgentPreferencesServerPostHandler.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `POST /agentprefs`. Gets use `BuildXmlResponse`. Sets use `DocToBytes`.
 //! A shard header is 403 `text/plain` with an empty body unless the section
@@ -69,6 +69,12 @@ impl AgentPreferencesHttp {
 
     pub fn pool_occupancy(&self) -> (u32, u32) {
         self.service.pool_occupancy()
+    }
+
+    /// A handle that closes the service's pool after the service has moved
+    /// into its router.
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.service.closer()
     }
 
     pub fn into_router(self) -> Router {

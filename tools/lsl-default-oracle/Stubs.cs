@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The pin files name these types. The oracle compiles those files and does not
 // copy them. These stubs exist so that compile does not pull the rest of the tree.

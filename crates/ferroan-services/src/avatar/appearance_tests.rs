@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::{AppearanceItem, AvatarAppearance, AvatarData, StoreError, WearableLayers};
 use serde_json::{Value, json};
@@ -135,7 +135,8 @@ async fn constructed_appearances_write_the_pin8_rows() {
         );
     }
     drop(service);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
+    copy.assert_removed();
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract the riderless linkset edits from the two region proxies and UDP
 //! captures. Raw grid traffic stays in scratch; only this object's data leaves it.

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.19h permission-grant recording and the match against it.
 //!
@@ -75,20 +75,28 @@ mod tests {
     fn the_permission_recording_matches_the_p4_19h_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
+        // The digest covers the whole recording set — default, flood,
+        // strings, overflow, reset, permissions, int, int-kill,
+        // parsestring2list, mindelay and timers, joined in that order — and the run
+        // is of this script.
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{reset}{text}{int}{int_kill}{min_delay}{timers}")
-                    .as_bytes(),
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );

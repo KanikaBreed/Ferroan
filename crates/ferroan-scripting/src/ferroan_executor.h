@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 Ferroan contributors
- * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-License-Identifier: MIT
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
@@ -33,6 +33,9 @@ extern "C" {
  * to the run queue. Keep this equal to REGION_START_SLICES in
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
+
+/* Keep this equal to SNAPSHOT_BYTES in src/snapshot.rs. */
+#define FERROAN_EXECUTOR_SNAPSHOT_BYTES 8388608
 
 typedef struct FerroanExecutor FerroanExecutor;
 
@@ -123,6 +126,24 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
 void ferroan_executor_region_close(FerroanRegion *region);
 
 /*
+ * Like ferroan_executor_run_script, but records every say in order, up to
+ * the two caps passed here. Each say is written into out as a
+ * little-endian int32 channel, a little-endian uint32 byte length, then the
+ * message bytes. *says is the count and *out_len the bytes written. The
+ * recorded says are written even when the script faulted or a cap stopped
+ * it. Returns 0 finished, 1 the script or a say failed (text in err),
+ * 2 the buffer is too small (*out_len is the size it needs), 3 a say
+ * passed the line cap, 4 a say passed the byte cap. Under 3 and 4 *say_over
+ * is the value that crossed: the line count including the say past the line
+ * cap, or the message-byte total including the say past the byte cap. The
+ * source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ */
+int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
+                                     float sim_fps, float time_dilation, size_t say_count_cap, size_t say_bytes_cap,
+                                     uint8_t *out, size_t out_cap, size_t *out_len, size_t *says, uint64_t *say_over,
+                                     char *err, size_t err_cap);
+
+/*
  * Runs one Luau source to completion. The clock does not advance.
  * Writes grew, kept, used and the VM limit. Does not call lua_gc or
  * luaSL_may_interrupt. The source is not read when len is above
@@ -174,6 +195,31 @@ int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_
                                 int *preemptions, int *resumes, float *sleep_after, uint8_t *printed,
                                 size_t printed_cap, size_t *printed_len, char *err, size_t err_cap);
 
+/*
+ * Runs one LSL source with snapshot globals. The staged main initializes the
+ * globals, then each entry of the blob is written into the global it names
+ * (the Rust side names them `_g<name>`, the slua compiler's convention), then
+ * state_entry runs and the say is recorded as ferroan_executor_run_script
+ * records it. sim_fps and time_dilation are what GetRegionFPS and
+ * GetRegionTimeDilation return inside the run. The blob is the
+ * little-endian encoding documented in src/snapshot.rs; every length is
+ * bounded while it is parsed and a blob longer than
+ * FERROAN_EXECUTOR_SNAPSHOT_BYTES is not read. The source is not read when
+ * len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * Returns 0 on success, 1 on a refusal (the message in err), 2 when the say
+ * record exceeds the buffer, 3 when the parse element budget refused the
+ * blob, and 4 when the parse depth bound refused it. parse_observed then
+ * receives the quantity the bound was crossed at — the charge the parse
+ * would have taken for 3, the depth the blob nested to for 4 — and the Rust
+ * side reports it as script.snapshot-parse-bytes or script.snapshot-depth.
+ */
+int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
+                                         float time_dilation, const uint8_t *blob, size_t blob_len,
+                                         int32_t *channel, uint8_t *message, size_t message_cap,
+                                         size_t *message_len, size_t *parse_observed, char *err,
+                                         size_t err_cap);
+
 typedef struct FerroanQuanta FerroanQuanta;
 
 /*
@@ -197,6 +243,31 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
+
+/*
+ * Runs one conformance script (P4.28a1) on the Executor host: the source is
+ * compiled with luau_compile_asset, the image is built, the script is
+ * instantiated and its staged main runs under the Resident policy. The
+ * test-only part of the shim registers integer, collectgarbage, give_uuid and
+ * give_quaternion, and the environment carries the constant globals and the
+ * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
+ * The script's last return value is recorded when it is a string or a
+ * number, as the pinned suite checks the last value on the stack. Its bytes
+ * are written into result only when they fit result_cap; *result_len is the
+ * full length, and the return is 2 when the value does not fit, in which
+ * case nothing was written into result. Returns 0 when the script completed,
+ * and 1 when it faulted, did not finish, or the source or environment was
+ * refused, with the text in err when err is non-null and err_cap is at least
+ * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * This entry exists only under the crate's `conformance` feature (the build
+ * defines FERROAN_CONFORMANCE for it); the default library has neither this
+ * declaration nor the implementation.
+ */
+#ifdef FERROAN_CONFORMANCE
+int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+                                 size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+#endif
 
 #ifdef __cplusplus
 }
