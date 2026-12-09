@@ -460,13 +460,16 @@ fn a_scheduled_script_sees_the_json_getters() {
 fn a_region_start_sees_the_json_getters() {
     let mut worker = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x36001);
+    // The asset id Q336's `region_start` takes: the engine does not read it,
+    // and only a killed script speaks it in the pin's shout. This one finishes.
+    let asset = Uuid::from_u128(0x936001);
     let (tx, _rx) = mpsc::channel::<RegionNote>();
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
     let source = br#"default { state_entry() { llSay(0, "g " + llJsonGetValue("{\"greeting\": \"hello\"}", ["greeting"]) + " t " + llJsonValueType("{\"a\": 1}", []) + " j " + llList2String(llJson2List("[1, 2.5]"), 1)); } }"#;
     let start = worker
-        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .region_start(item, asset, source, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");

@@ -77,6 +77,8 @@ mod tests {
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let json = include_str!("../../../fixtures/script-oracle/json.txt");
         let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
         let json_list =
@@ -86,7 +88,10 @@ mod tests {
 
         // The digest covers the whole recording set, and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{text}{json}{json_get}{json_list}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{reset}{text}{int}{int_kill}{json}{json_get}{json_list}")
+                    .as_bytes(),
+            ),
             digest.trim()
         );
 

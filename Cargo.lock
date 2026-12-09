@@ -483,6 +483,7 @@ dependencies = [
  "indexmap",
  "serde_json",
  "thiserror",
+ "unicode-general-category",
  "uuid",
 ]
 
@@ -619,12 +620,14 @@ dependencies = [
 name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
+ "ferroan-config",
  "ferroan-diag",
  "ferroan-physics",
  "ferroan-protocol",
  "md-5",
  "serde_json",
  "sha2",
+ "tracing",
  "uuid",
 ]
 
@@ -662,6 +665,7 @@ dependencies = [
  "ferroan-diag",
  "glam",
  "serde_json",
+ "sha2",
  "thiserror",
  "uuid",
 ]
