@@ -1044,7 +1044,8 @@ impl StoredScene {
     /// region resolves the config key, the bypass flag and the missing
     /// permissions module, and calls this once at startup (Q71).
     pub(crate) fn set_propagate_permissions(&self, propagate: bool) {
-        self.propagate_permissions.store(propagate, Ordering::Relaxed);
+        self.propagate_permissions
+            .store(propagate, Ordering::Relaxed);
     }
 
     /// The resolved `PropagatePermissions()` a duplicate plan reads.
@@ -1611,7 +1612,11 @@ impl StoredScene {
     /// through the dissolve: the delink re-link commits a remainder whose old
     /// root is not in the list, and whatever the list does not take stays
     /// behind consistently (Q71).
-    pub(crate) fn commit_link(&self, members: Vec<LinkMember>, meta: (Uuid, Option<String>)) -> bool {
+    pub(crate) fn commit_link(
+        &self,
+        members: Vec<LinkMember>,
+        meta: (Uuid, Option<String>),
+    ) -> bool {
         let _recount = PhysicalRecount(&self.physical_parts);
         if members.len() < 2 {
             return false;
@@ -1620,7 +1625,11 @@ impl StoredScene {
         if root == 0 || members.iter().any(|member| member.part.local_id == 0) {
             return false;
         }
-        if self.hidden(root) || members.iter().any(|member| self.hidden(member.part.local_id)) {
+        if self.hidden(root)
+            || members
+                .iter()
+                .any(|member| self.hidden(member.part.local_id))
+        {
             return false;
         }
         let ids: Vec<u32> = members.iter().map(|member| member.part.local_id).collect();
@@ -4585,7 +4594,10 @@ mod link_runtime_tests {
         let facts = scene.describe(child_id).expect("child facts");
         assert!(facts.is_root);
         assert_eq!(facts.root_local_id, child_id);
-        assert_eq!(scene.group_local_ids(child_id).expect("ids"), vec![child_id]);
+        assert_eq!(
+            scene.group_local_ids(child_id).expect("ids"),
+            vec![child_id]
+        );
         assert_eq!(scene.group_meta(child_id), (Uuid::nil(), None));
 
         // The old linkset keeps only its root, and the counts stay at three.
@@ -4651,10 +4663,7 @@ mod link_runtime_tests {
         let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
 
         // A single member is not a linkset.
-        assert!(!scene.commit_link(
-            vec![member(&scene, root_id)],
-            (Uuid::nil(), None)
-        ));
+        assert!(!scene.commit_link(vec![member(&scene, root_id)], (Uuid::nil(), None)));
         // A hidden member refuses the whole commit: the removed solo is hidden.
         let blocked = vec![member(&scene, root_id), member(&scene, solo_id)];
         assert!(scene.remove_group(solo_id));

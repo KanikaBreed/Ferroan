@@ -2370,17 +2370,24 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     let mut solo = ferroan_protocol::msgs::ObjectLink::default();
     solo.agent_data.agent_id = expect.agent_id;
     solo.agent_data.session_id = expect.session_id;
-    solo
-        .object_data
-        .push(ferroan_protocol::msgs::object_link::ObjectData {
-            object_local_id: 5,
-        });
+    solo.object_data
+        .push(ferroan_protocol::msgs::object_link::ObjectData { object_local_id: 5 });
     let bytes = wire(&solo, 2, &[]);
     state
-        .handle(&io, peer(), &expect, &parse_packet(&bytes).unwrap(), bytes.len())
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
         .await
         .unwrap();
-    assert!(seen.lock().unwrap_or_else(|poison| poison.into_inner()).is_empty());
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
 
     // The link: the parent first, the children after.
     let mut link = ferroan_protocol::msgs::ObjectLink::default();
@@ -2394,7 +2401,13 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     }
     let bytes = wire(&link, 3, &[]);
     state
-        .handle(&io, peer(), &expect, &parse_packet(&bytes).unwrap(), bytes.len())
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
         .await
         .unwrap();
 
@@ -2404,7 +2417,13 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     empty.agent_data.session_id = expect.session_id;
     let bytes = wire(&empty, 4, &[]);
     state
-        .handle(&io, peer(), &expect, &parse_packet(&bytes).unwrap(), bytes.len())
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
         .await
         .unwrap();
 
@@ -2413,14 +2432,21 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     delink.agent_data.agent_id = expect.agent_id;
     delink.agent_data.session_id = expect.session_id;
     for id in [8u32, 9] {
-        delink.object_data
+        delink
+            .object_data
             .push(ferroan_protocol::msgs::object_delink::ObjectData {
                 object_local_id: id,
             });
     }
     let bytes = wire(&delink, 5, &[]);
     state
-        .handle(&io, peer(), &expect, &parse_packet(&bytes).unwrap(), bytes.len())
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
         .await
         .unwrap();
 
@@ -2440,7 +2466,13 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     }
     let bytes = wire(&duplicate, 6, &[]);
     state
-        .handle(&io, peer(), &expect, &parse_packet(&bytes).unwrap(), bytes.len())
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
         .await
         .unwrap();
 

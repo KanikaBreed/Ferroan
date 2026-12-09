@@ -1223,7 +1223,14 @@ mod tests {
             placed(alice, Uuid::nil(), [1.0, 1.0, 0.0], 0, 0, 0),
             placed(alice, Uuid::nil(), [-1.0, 1.0, 0.0], 5, 0, 0),
         ];
-        let counts = prim_counts(&map, &groups, &HashSet::new(), &[], &HashMap::new(), &HashSet::new());
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+        );
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
         assert_eq!(
@@ -1286,7 +1293,14 @@ mod tests {
                 selected: true,
             },
         ];
-        let counts = prim_counts(&map, &groups, &selected, &live, &HashMap::new(), &HashSet::new());
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &selected,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+        );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
             counts[&id],

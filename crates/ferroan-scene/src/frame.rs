@@ -5624,9 +5624,7 @@ impl Scene {
             let Some(child_root) = self.objects.root_local(child) else {
                 continue;
             };
-            if !groups
-                .iter()
-                .any(|group| group[0].local_id == child_root)
+            if !groups.iter().any(|group| group[0].local_id == child_root)
                 && let Some(parts) = self.live_group_parts(child_root)
             {
                 groups.push(parts);
@@ -14413,9 +14411,7 @@ mod tests {
         let _ = wire_fulls_and_kills(&owner_feed);
         let _ = wire_fulls_and_kills(&observer_feed);
 
-        frame
-            .object_link(owner, parent_id, vec![child_id])
-            .unwrap();
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
         wait_frames(&frame, 2);
         wait_until(&frame, |frame| {
             frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
@@ -14466,10 +14462,7 @@ mod tests {
             .expect("the root's update");
         assert_eq!(parent_flags & crate::ANIMATIONS, 0);
         let observer_offers = wait_fulls(&observer_feed, 2);
-        assert_eq!(
-            sorted_full_ids(&observer_offers),
-            vec![parent_id, child_id]
-        );
+        assert_eq!(sorted_full_ids(&observer_offers), vec![parent_id, child_id]);
         // No kill leaves the group for either viewer.
         let (_, owner_kills) = wire_fulls_and_kills(&owner_feed);
         let (_, observer_kills) = wire_fulls_and_kills(&observer_feed);
@@ -14513,9 +14506,7 @@ mod tests {
         let child_id = frame.stored_groups()[1].parts[0].local_id;
         let _ = wire_fulls_and_kills(&owner_feed);
 
-        frame
-            .object_link(owner, deeded_id, vec![child_id])
-            .unwrap();
+        frame.object_link(owner, deeded_id, vec![child_id]).unwrap();
         wait_frames(&frame, 2);
 
         // The refusal commits the parent as it came in and leaves the child
@@ -14525,7 +14516,10 @@ mod tests {
         assert_eq!(facts.root_local_id, child_id);
         assert!(facts.is_root);
         let (fulls, kills) = wire_fulls_and_kills(&owner_feed);
-        assert!(fulls.is_empty(), "the deeded refusal scheduled nothing: {fulls:?}");
+        assert!(
+            fulls.is_empty(),
+            "the deeded refusal scheduled nothing: {fulls:?}"
+        );
         assert!(kills.is_empty());
         assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
     }
@@ -14584,7 +14578,10 @@ mod tests {
         assert!(frame.objects.view(first_id).is_some());
         assert!(frame.objects.view(second_id).is_some());
         let (fulls, kills) = wire_fulls_and_kills(&admin_feed);
-        assert!(fulls.is_empty(), "the owner refusal scheduled nothing: {fulls:?}");
+        assert!(
+            fulls.is_empty(),
+            "the owner refusal scheduled nothing: {fulls:?}"
+        );
         assert!(kills.is_empty());
         assert_eq!(admin_feed.drain_properties(1_000).objects.len(), 0);
     }
@@ -14628,9 +14625,7 @@ mod tests {
         let _ = wire_fulls_and_kills(&owner_feed);
 
         // Link the two, then delink the child back out.
-        frame
-            .object_link(owner, root_id, vec![child_id])
-            .unwrap();
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
         wait_frames(&frame, 2);
         wait_until(&frame, |frame| {
             frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
@@ -14858,7 +14853,10 @@ mod tests {
         assert_eq!(copy.owner_id, stranger);
         assert_eq!(copy.last_owner_id, owner);
         assert_eq!(copy.group_id, Uuid::nil());
-        assert_eq!(copy.owner_mask, ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER);
+        assert_eq!(
+            copy.owner_mask,
+            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER
+        );
         assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
         // The sealed source stays admitted and untouched.
         assert!(frame.objects.view(sealed_id).is_some());
@@ -14903,9 +14901,7 @@ mod tests {
         let _ = wire_fulls_and_kills(&owner_feed);
 
         // Link the pair, then duplicate the linked set.
-        frame
-            .object_link(owner, first_id, vec![second_id])
-            .unwrap();
+        frame.object_link(owner, first_id, vec![second_id]).unwrap();
         wait_frames(&frame, 2);
         let source_root = frame.objects.view(first_id).expect("root").part;
         let source_child = frame.objects.view(second_id).expect("child").part;
@@ -14946,7 +14942,10 @@ mod tests {
         assert_eq!(live.children[0].group_position, [120.0, 128.0, 30.0]);
 
         // The source linkset is untouched, part for part.
-        assert_eq!(*frame.objects.view(first_id).expect("root").part, *source_root);
+        assert_eq!(
+            *frame.objects.view(first_id).expect("root").part,
+            *source_root
+        );
         assert_eq!(
             *frame.objects.view(second_id).expect("child").part,
             *source_child
@@ -14990,8 +14989,7 @@ mod tests {
             recorded,
             "the link fixture digest changed: regenerate with cargo xtask link generate"
         );
-        let cases: serde_json::Value =
-            serde_json::from_str(text).expect("the link fixture parses");
+        let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
         assert_eq!(cases.len(), 32, "the link fixture case count");
         for case in cases {
@@ -15050,7 +15048,8 @@ mod tests {
             let root_position = link_fixture_vec(&parts[0]["position"]);
             let mut built = Vec::new();
             for (index, part) in parts.iter().enumerate() {
-                let part = link_fixture_part(part, root_position, &agents, world, index, parts.len());
+                let part =
+                    link_fixture_part(part, root_position, &agents, world, index, parts.len());
                 part_names.push((part.name.clone(), part.uuid));
                 built.push(part);
             }
@@ -15073,10 +15072,9 @@ mod tests {
         login(&frame, owner, pose_at([132.0, 64.0, 25.0]));
         login(&frame, stranger, pose_at([136.0, 64.0, 25.0]));
         let mut rights = DeleteRights::default();
-        rights.groups.insert(
-            agents["group_g"],
-            crate::client_flags::OBJECT_MANIPULATE,
-        );
+        rights
+            .groups
+            .insert(agents["group_g"], crate::client_flags::OBJECT_MANIPULATE);
         frame.set_delete_rights(owner, rights).unwrap();
 
         // `SendInitialData` never runs here; clear whatever the logins left so
@@ -15110,7 +15108,11 @@ mod tests {
         // The operation, resolved through the fixture's part names.
         let input = &case["input"];
         let agent = *agents
-            .get(input["agent"].as_str().unwrap_or_else(|| panic!("{name}: agent")))
+            .get(
+                input["agent"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: agent")),
+            )
             .unwrap_or_else(|| panic!("{name}: an unknown agent"));
         let resolve = |value: &serde_json::Value| -> u32 {
             match value.as_str() {
@@ -15133,11 +15135,20 @@ mod tests {
         };
         match input["op"].as_str().unwrap_or_else(|| panic!("{name}: op")) {
             "link" => frame
-                .object_link(agent, resolve(&input["parent"]), resolve_list(&input["children"]))
+                .object_link(
+                    agent,
+                    resolve(&input["parent"]),
+                    resolve_list(&input["children"]),
+                )
                 .unwrap(),
-            "delink" => frame.object_delink(agent, resolve_list(&input["locals"])).unwrap(),
+            "delink" => frame
+                .object_delink(agent, resolve_list(&input["locals"]))
+                .unwrap(),
             "duplicate" => {
-                let group = match input["group"].as_str().unwrap_or_else(|| panic!("{name}: group")) {
+                let group = match input["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: group"))
+                {
                     "zero" => Uuid::nil(),
                     other => panic!("{name}: group {other}"),
                 };
@@ -15193,9 +15204,7 @@ mod tests {
             .iter()
             .map(|group| group["members"].as_array().expect("members").len() as u64)
             .sum();
-        wait_until(&frame, |frame| {
-            frame.objects.live_prim_count() == live
-        });
+        wait_until(&frame, |frame| frame.objects.live_prim_count() == live);
 
         let mut ferroan_local_of: HashMap<u32, u32> = HashMap::new();
         compare_link_scene(
@@ -15210,16 +15219,10 @@ mod tests {
         // The pin's throw aborted the properties reply to the operating agent;
         // ferroan's dedupe completes the operation, so that one client holds
         // the reply the pin left out (docs/found/Q71.md).
-        let threw_reply_client = case["threw"].as_str().map(|_| {
-            if agent == owner {
-                "owner"
-            } else {
-                "stranger"
-            }
-        });
-        let wire_clients = case["wire"]["clients"]
-            .as_array()
-            .expect("wire clients");
+        let threw_reply_client = case["threw"]
+            .as_str()
+            .map(|_| if agent == owner { "owner" } else { "stranger" });
+        let wire_clients = case["wire"]["clients"].as_array().expect("wire clients");
         compare_link_wire(
             &name,
             wire_clients,
@@ -15261,7 +15264,10 @@ mod tests {
             }
             ferroan_groups.push((
                 root,
-                frame.objects.group_local_ids(root).unwrap_or_else(|| vec![root]),
+                frame
+                    .objects
+                    .group_local_ids(root)
+                    .unwrap_or_else(|| vec![root]),
             ));
         }
 
@@ -15272,7 +15278,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name}: members"));
             assert_eq!(
                 members.len(),
-                group["prims"].as_u64().unwrap_or_else(|| panic!("{name}: prims")) as usize,
+                group["prims"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: prims")) as usize,
                 "{name}: a group whose prim count disagrees with its members"
             );
             let root_uuid = members[0]["uuid"]
@@ -15329,12 +15337,16 @@ mod tests {
             let root_view = frame.objects.view(ferroan_root).expect("the group root");
             assert_eq!(
                 root_view.part.owner_id.to_string(),
-                group["owner"].as_str().unwrap_or_else(|| panic!("{name}: a group owner")),
+                group["owner"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: a group owner")),
                 "{name}: a group owner"
             );
             assert_eq!(
                 root_view.part.group_id.to_string(),
-                group["group"].as_str().unwrap_or_else(|| panic!("{name}: a group id")),
+                group["group"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: a group id")),
                 "{name}: a group id"
             );
             assert!(
@@ -15353,12 +15365,19 @@ mod tests {
             );
             assert_eq!(
                 frame.objects.group_selected_for_test(ferroan_root),
-                group["selected"].as_bool().unwrap_or_else(|| panic!("{name}: selected")),
+                group["selected"]
+                    .as_bool()
+                    .unwrap_or_else(|| panic!("{name}: selected")),
                 "{name}: a group selection"
             );
             for (index, member) in members.iter().enumerate() {
-                let fixture_local = member["local"].as_u64().unwrap_or_else(|| panic!("{name}: local")) as u32;
-                let member_uuid = member["uuid"].as_str().unwrap_or_else(|| panic!("{name}: uuid"));
+                let fixture_local = member["local"]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: local"))
+                    as u32;
+                let member_uuid = member["uuid"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: uuid"));
                 let ferroan_local = if member_uuid.starts_with("gen:") {
                     // The copy keeps the source's link order, root first.
                     ferroan_members[index]
@@ -15417,14 +15436,18 @@ mod tests {
             .view(local)
             .unwrap_or_else(|| panic!("{name}: no part at {local}"));
         let part = &view.part;
-        let member_uuid = member["uuid"].as_str().unwrap_or_else(|| panic!("{name}: uuid"));
+        let member_uuid = member["uuid"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: uuid"));
         if !member_uuid.starts_with("gen:") {
             assert_eq!(part.uuid.to_string(), member_uuid, "{name}: a part uuid");
         }
         if let Some(part_name) = member["name"].as_str() {
             assert_eq!(part.name, part_name, "{name}: a part name");
         }
-        let fixture_parent = member["parent"].as_u64().unwrap_or_else(|| panic!("{name}: parent")) as u32;
+        let fixture_parent = member["parent"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: parent")) as u32;
         let expected_parent = if fixture_parent == 0 {
             0
         } else {
@@ -15435,7 +15458,9 @@ mod tests {
         assert_eq!(part.parent_id, expected_parent, "{name}: a parent");
         assert_eq!(
             part.link_num as i64,
-            member["link_num"].as_i64().unwrap_or_else(|| panic!("{name}: link num")),
+            member["link_num"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: link num")),
             "{name}: a link number"
         );
         for (field, actual) in [
@@ -15446,7 +15471,9 @@ mod tests {
         ] {
             assert_eq!(
                 actual,
-                member[field].as_str().unwrap_or_else(|| panic!("{name}: {field}")),
+                member[field]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{name}: {field}")),
                 "{name}: a {field}"
             );
         }
@@ -15459,18 +15486,24 @@ mod tests {
         ] {
             assert_eq!(
                 actual,
-                member[field].as_u64().unwrap_or_else(|| panic!("{name}: {field}")) as u32,
+                member[field]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("{name}: {field}")) as u32,
                 "{name}: a {field}"
             );
         }
         assert_eq!(
             part.sale_type as u64,
-            member["sale_type"].as_u64().unwrap_or_else(|| panic!("{name}: sale type")),
+            member["sale_type"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: sale type")),
             "{name}: a sale type"
         );
         assert_eq!(
             part.sale_price as i64,
-            member["sale_price"].as_i64().unwrap_or_else(|| panic!("{name}: sale price")),
+            member["sale_price"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: sale price")),
             "{name}: a sale price"
         );
         // The pin's aborted second merge zeroes one part's offset; that part
@@ -15533,17 +15566,24 @@ mod tests {
             link_fixture_quat_mul(root_rotation, part.rotation)
         };
         assert!(
-            link_fixture_near4(absolute_rotation, link_fixture_quat(&member["absolute_rotation"])),
+            link_fixture_near4(
+                absolute_rotation,
+                link_fixture_quat(&member["absolute_rotation"])
+            ),
             "{name}: an absolute rotation"
         );
         assert_eq!(
             part.flags,
-            member["flags"].as_u64().unwrap_or_else(|| panic!("{name}: flags")) as u32,
+            member["flags"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{name}: flags")) as u32,
             "{name}: flags"
         );
         assert_eq!(
             part.creation_date as i64,
-            member["creation_date"].as_i64().unwrap_or_else(|| panic!("{name}: creation date")),
+            member["creation_date"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{name}: creation date")),
             "{name}: a creation date"
         );
         match &member["linkset_data"] {
@@ -15561,7 +15601,9 @@ mod tests {
                     .unwrap_or_else(|| panic!("{name}: linkset data missing"));
                 assert_eq!(
                     ferroan.bytes_used as i64,
-                    data["bytes_used"].as_i64().unwrap_or_else(|| panic!("{name}: bytes")),
+                    data["bytes_used"]
+                        .as_i64()
+                        .unwrap_or_else(|| panic!("{name}: bytes")),
                     "{name}: linkset bytes"
                 );
                 let ferroan_entries: &[crate::payloads::LinksetEntry] =
@@ -15574,7 +15616,9 @@ mod tests {
                 for (entry, recorded) in ferroan_entries.iter().zip(entries) {
                     assert_eq!(
                         entry.key,
-                        recorded["key"].as_str().unwrap_or_else(|| panic!("{name}: key")),
+                        recorded["key"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("{name}: key")),
                         "{name}: a linkset key"
                     );
                     assert_eq!(
@@ -15584,7 +15628,9 @@ mod tests {
                     );
                     assert_eq!(
                         entry.password.as_ref().is_some_and(|pass| !pass.is_empty()),
-                        recorded["protected"].as_bool().unwrap_or_else(|| panic!("{name}: protected")),
+                        recorded["protected"]
+                            .as_bool()
+                            .unwrap_or_else(|| panic!("{name}: protected")),
                         "{name}: a linkset password"
                     );
                 }
@@ -15621,10 +15667,14 @@ mod tests {
                 .iter()
                 .map(|update| {
                     let fixture_local = update["local"].as_u64().expect("local") as u32;
-                    let ferroan_local = *ferroan_local_of
-                        .get(&fixture_local)
-                        .unwrap_or_else(|| panic!("{name}: an update for unmapped {fixture_local}"));
-                    (ferroan_local, update["flags"].as_u64().expect("flags") as u32)
+                    let ferroan_local =
+                        *ferroan_local_of.get(&fixture_local).unwrap_or_else(|| {
+                            panic!("{name}: an update for unmapped {fixture_local}")
+                        });
+                    (
+                        ferroan_local,
+                        update["flags"].as_u64().expect("flags") as u32,
+                    )
                 })
                 .collect();
             let mut got = wait_fulls(feed, want.len());
@@ -15666,8 +15716,8 @@ mod tests {
         count: usize,
     ) -> crate::ObjectPart {
         let mut part = crate::xml::blank_part();
-        part.uuid = Uuid::parse_str(spec["uuid"].as_str().expect("a uuid"))
-            .expect("a fixture uuid");
+        part.uuid =
+            Uuid::parse_str(spec["uuid"].as_str().expect("a uuid")).expect("a fixture uuid");
         part.name = spec["name"].as_str().expect("a name").to_owned();
         part.owner_id = *agents
             .get(spec["owner"].as_str().expect("an owner"))
@@ -15684,10 +15734,10 @@ mod tests {
         ] {
             *mask = spec[field].as_u64().expect("a mask") as u32;
         }
-        part.last_owner_id = Uuid::parse_str(world["last_owner"].as_str().expect("a uuid"))
-            .expect("a fixture uuid");
-        part.rezzer_id = Uuid::parse_str(world["rezzer"].as_str().expect("a uuid"))
-            .expect("a fixture uuid");
+        part.last_owner_id =
+            Uuid::parse_str(world["last_owner"].as_str().expect("a uuid")).expect("a fixture uuid");
+        part.rezzer_id =
+            Uuid::parse_str(world["rezzer"].as_str().expect("a uuid")).expect("a fixture uuid");
         part.creation_date = world["creation_date"].as_i64().expect("a date") as i32;
         part.sale_type = spec["sale_type"].as_u64().expect("a sale type") as u8;
         part.sale_price = spec["sale_price"].as_i64().expect("a sale price") as i32;
@@ -15734,11 +15784,7 @@ mod tests {
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
         part.link_num = if index == 0 {
-            if count > 1 {
-                1
-            } else {
-                0
-            }
+            if count > 1 { 1 } else { 0 }
         } else {
             index as i32 + 1
         };
@@ -15754,13 +15800,21 @@ mod tests {
             z * v[0] - x * v[2],
             x * v[1] - y * v[0],
         ];
-        let middle = [w * v[0] + first[0], w * v[1] + first[1], w * v[2] + first[2]];
+        let middle = [
+            w * v[0] + first[0],
+            w * v[1] + first[1],
+            w * v[2] + first[2],
+        ];
         let second = [
             y * middle[2] - z * middle[1],
             z * middle[0] - x * middle[2],
             x * middle[1] - y * middle[0],
         ];
-        [v[0] + 2.0 * second[0], v[1] + 2.0 * second[1], v[2] + 2.0 * second[2]]
+        [
+            v[0] + 2.0 * second[0],
+            v[1] + 2.0 * second[1],
+            v[2] + 2.0 * second[2],
+        ]
     }
 
     /// The Hamilton product, xyzw.

@@ -80,9 +80,11 @@ use std::collections::HashMap;
 use ferroan_diag::{Kind, REGION_LINKSET_PRIMS, refuse};
 use uuid::Uuid;
 
-use crate::objects::{MAX_LINKSET_PRIMS, ObjectPart};
 use crate::obb::{quat_mul, rotate_vec};
-use crate::prim_flags::{PrimFlagEdit, apply_group, apply_next_owner, update_prim_flags, volume_on};
+use crate::objects::{MAX_LINKSET_PRIMS, ObjectPart};
+use crate::prim_flags::{
+    PrimFlagEdit, apply_group, apply_next_owner, update_prim_flags, volume_on,
+};
 
 /// `PrimFlags.Physics`.
 const PHYSICS: u32 = 1;
@@ -461,7 +463,10 @@ fn merge_one(merged: &mut Vec<ObjectPart>, mut child: Vec<ObjectPart>, sched: &m
         }
         // `LinkNonRootPart`: the part takes the old group's frame, then the
         // new root's, keeping its world pose and taking its link number.
-        let new_pos = add(old_group_position, rotate_vec(part.offset, old_root_rotation));
+        let new_pos = add(
+            old_group_position,
+            rotate_vec(part.offset, old_root_rotation),
+        );
         part.group_position = new_pos;
         part.offset = [0.0; 3];
         let world_rot = quat_mul(old_root_rotation, part.rotation);
@@ -685,16 +690,9 @@ pub fn plan_delink(inputs: &[DelinkInput], capacity: u32, clients: bool) -> Vec<
             for part in &states[1..] {
                 sched.clear_word(part.local_id);
             }
-            let children: Vec<Vec<ObjectPart>> = states[1..]
-                .iter()
-                .map(|part| vec![part.clone()])
-                .collect();
-            let merged = link_merge(
-                vec![new_root.clone()],
-                children,
-                capacity,
-                &mut sched,
-            );
+            let children: Vec<Vec<ObjectPart>> =
+                states[1..].iter().map(|part| vec![part.clone()]).collect();
+            let merged = link_merge(vec![new_root.clone()], children, capacity, &mut sched);
             if merged.deeded {
                 // The deeded refusal left before the collection: the new root
                 // and the rest survive as the solos the delink made, their
@@ -1109,11 +1107,7 @@ mod tests {
         assert_eq!(absorbed.sale_type, 0);
         assert_eq!(absorbed.sale_price, SALE_RESET_PRICE);
         // The finally schedules ran on both parts.
-        assert!(plan
-            .group
-            .schedules
-            .iter()
-            .all(|scheduled| scheduled.sent));
+        assert!(plan.group.schedules.iter().all(|scheduled| scheduled.sent));
     }
 
     #[test]
@@ -1180,11 +1174,12 @@ mod tests {
         assert_eq!(plan.refused.len(), 0);
         assert_eq!(plan.group.parts.len(), 1);
         assert_eq!(plan.group.parts[0].local_id, 1);
-        assert!(plan
-            .group
-            .schedules
-            .iter()
-            .all(|scheduled| scheduled.steps == 0 && !scheduled.sent));
+        assert!(
+            plan.group
+                .schedules
+                .iter()
+                .all(|scheduled| scheduled.steps == 0 && !scheduled.sent)
+        );
     }
 
     #[test]
@@ -1247,16 +1242,18 @@ mod tests {
         let plan = plan_link(parent, vec![child], 0, false);
         // The part-level schedules still step; only the words wait for a
         // client.
-        assert!(plan
-            .group
-            .schedules
-            .iter()
-            .any(|scheduled| scheduled.steps > 0));
-        assert!(plan
-            .group
-            .schedules
-            .iter()
-            .all(|scheduled| !scheduled.sent && !scheduled.anim));
+        assert!(
+            plan.group
+                .schedules
+                .iter()
+                .any(|scheduled| scheduled.steps > 0)
+        );
+        assert!(
+            plan.group
+                .schedules
+                .iter()
+                .all(|scheduled| !scheduled.sent && !scheduled.anim)
+        );
     }
 
     #[test]
@@ -1316,7 +1313,10 @@ mod tests {
             .find(|plan| plan.parts.len() == 1 && !plan.carries_meta)
             .expect("solo");
         assert_eq!(solo.parts[0].link_num, 0);
-        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        let remainder = plans
+            .iter()
+            .find(|plan| plan.carries_meta)
+            .expect("remainder");
         let nums: Vec<i32> = remainder.parts.iter().map(|part| part.link_num).collect();
         // Part 4 drops from 4 to 3; the root keeps its number.
         assert_eq!(nums, vec![1, 2, 3]);
@@ -1358,7 +1358,10 @@ mod tests {
         // The two children are solos; the root stays in the affected group,
         // scheduled by the affected loop.
         assert_eq!(plans.len(), 3);
-        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        let remainder = plans
+            .iter()
+            .find(|plan| plan.carries_meta)
+            .expect("remainder");
         assert_eq!(remainder.parts.len(), 1);
         assert_eq!(remainder.parts[0].local_id, 1);
         assert!(remainder.schedules.iter().all(|plan| plan.steps > 0));
@@ -1387,7 +1390,10 @@ mod tests {
         // The re-linked parts take their words from the re-link finally.
         assert!(merged.schedules.iter().all(|plan| plan.sent));
         // The root's group survives as the affected remainder, solo.
-        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        let remainder = plans
+            .iter()
+            .find(|plan| plan.carries_meta)
+            .expect("remainder");
         assert_eq!(remainder.parts.len(), 1);
         assert_eq!(remainder.parts[0].local_id, 1);
     }
@@ -1471,7 +1477,11 @@ mod tests {
         assert_eq!(child.link_num, source[1].link_num);
         // The owner is the agent: no SetOwner, so both schedules are the two
         // group updates.
-        assert!(plan.schedules.iter().all(|plan| plan.steps == 2 && plan.sent));
+        assert!(
+            plan.schedules
+                .iter()
+                .all(|plan| plan.steps == 2 && plan.sent)
+        );
     }
 
     #[test]

@@ -663,9 +663,11 @@ pub(crate) fn merge_linkset_data(
             // "Shouldn't happen but we wont add invalid kvps."
             continue;
         }
-        if target.entries.as_ref().is_some_and(|kept| {
-            kept.iter().any(|existing| existing.key == entry.key)
-        }) {
+        if target
+            .entries
+            .as_ref()
+            .is_some_and(|kept| kept.iter().any(|existing| existing.key == entry.key))
+        {
             // The parent's key wins.
             continue;
         }
