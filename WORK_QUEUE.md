@@ -311,9 +311,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q28 | P1.5: inventory and the library | SPLIT into Q28a to Q28g (issue #68) |
 | Q28a | P1.5a: inventory stores on SQLite, `tools/inventory-oracle` and the cross-read | READY after Q24 |
 | Q28b | P1.5b: MySQL inventory store with a two-way C# cross-read | READY after Q28a |
-| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (TB257) | READY after Q28a |
+| Q28c | P1.5c: PostgreSQL inventory store with a two-way C# cross-read (unquoted mixed-case columns bug) | READY after Q28a |
 | Q28d | P1.5d: inventory service reads and their `POST /xinventory` forms | READY after Q28a |
-| Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (TB258) | READY after Q28d |
+| Q28e | P1.5e: inventory service writes and their `POST /xinventory` forms (Lost And Found parent-walk bug) | READY after Q28d |
 | Q28f | P1.5f: the library from `ferroan-robust` | READY after Q24 |
 | Q28g | P1.5g: `live compare inventory`, `--rust inventory` and the 10,000-item fetch | READY after Q28b, Q28c and Q28e |
 | Q29 | P1.6: grid service | SPLIT into Q29a to Q29f (issue #69) |
@@ -1283,7 +1283,7 @@ Q217 stays `READY after Q216` until the manager retargets it to the last part. P
 
 The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29. One order link is left outside this split: Q36 (P1.13) still reads after Q35, while P1.13 depends on P1.2 to P1.6 (Q25 to Q29, so the Q28 and Q29 parts), not on P1.12. Its line is the manager's to retarget. Q37 after Q36 is a real dependency (P1.14 depends on P1.13).
 
-Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; whether the Phase 5 plan rows P5.23c, P5.23g and P5.23h, which own region-side group chat (`GroupsMessagingModule.cs`) and which P1.10 now points at, get TASKS.md rows and queue ids (P1.10 and #73 close only after they do); what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's TB257 reads are matched or fixed (Q28c).
+Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; whether the Phase 5 plan rows P5.23c, P5.23g and P5.23h, which own region-side group chat (`GroupsMessagingModule.cs`) and which P1.10 now points at, get TASKS.md rows and queue ids (P1.10 and #73 close only after they do); what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's unquoted mixed-case column reads are matched or fixed (Q28c).
 
 ## Found while working
 
