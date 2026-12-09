@@ -111,15 +111,27 @@ mod tests {
     fn the_sensor_recording_matches_the_p4_19d_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let text = include_str!("../../../fixtures/script-oracle/sensors.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/sensors.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
+        // The digest covers the whole recording set — default, flood, strings,
+        // overflow, reset, permissions, int, int-kill, parsestring2list and
+        // sensors, joined in that order — and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{permissions}{text}").as_bytes()),
+            sha256(
+                format!(
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{text}"
+                )
+                .as_bytes()
+            ),
             digest.trim()
         );
 

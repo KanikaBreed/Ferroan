@@ -106,10 +106,8 @@ async fn assert_row(http: &AgentPreferencesHttp, label: &str, row: &Value) {
 
 #[tokio::test]
 async fn sqlite_agentprefs_http_matches_pin9() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
@@ -122,6 +120,10 @@ async fn sqlite_agentprefs_http_matches_pin9() {
         include_str!("../../../fixtures/agentprefs/service.json"),
     )
     .await;
+    // The service opened the pool from configuration; close it before the
+    // guard removes the folder, and fail on a leftover (docs/TESTING.md).
+    http.closer().close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
@@ -182,21 +184,18 @@ async fn postgres_agentprefs_http_matches_pin9() {
 
 #[tokio::test]
 async fn a_script_header_is_served_when_the_section_allows_it() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-shard-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-shard");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
     let connection = format!("Data Source={};Version=3;", path.display());
     let mut cfg = config("OpenSim.Data.SQLite.dll", &connection);
     cfg.set("AgentPreferencesService", "AllowllHTTPRequestIn", "true");
-    let router = AgentPreferencesHttp::open(&cfg)
-        .await
-        .unwrap()
-        .into_router();
-    let response = router
+    let http = AgentPreferencesHttp::open(&cfg).await.unwrap();
+    let closer = http.closer();
+    let response = http
+        .into_router()
         .oneshot(
             Request::post("/agentprefs")
                 .header("X-SecondLife-Shard", "fixture")
@@ -214,36 +213,37 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
             .unwrap()
             .contains("<Language>en-us</Language>")
     );
+    closer.close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
 async fn agentprefs_rejects_a_body_past_the_query_limit() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-limit-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-limit");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
     let connection = format!("Data Source={};Version=3;", path.display());
-    let router = AgentPreferencesHttp::open(&config("OpenSim.Data.SQLite.dll", &connection))
+    let http = AgentPreferencesHttp::open(&config("OpenSim.Data.SQLite.dll", &connection))
         .await
-        .unwrap()
-        .into_router();
+        .unwrap();
+    let closer = http.closer();
     let body = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
-    let response = router
+    let response = http
+        .into_router()
         .oneshot(Request::post("/agentprefs").body(Body::from(body)).unwrap())
         .await
         .unwrap();
     assert_eq!(response.status(), 413);
+    closer.close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
 async fn configured_realm_is_the_table() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-realm-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-realm");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
@@ -303,4 +303,7 @@ async fn configured_realm_is_the_table() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    default_pool.close().await;
+    http.closer().close().await;
+    dir.assert_removed();
 }
