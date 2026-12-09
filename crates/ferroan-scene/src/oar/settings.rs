@@ -1890,12 +1890,17 @@ mod tests {
 
     #[test]
     fn bool_parse_accepts_only_the_two_words() {
-        for good in ["true", "TRUE", " true ", "False", "fAlSe"] {
-            assert_eq!(
-                parse_bool(good),
-                Some(good.trim().eq_ignore_ascii_case("true")),
-                "{good:?}"
-            );
+        // The C# `bool.Parse` answers, written out so the expectations do
+        // not recompute the predicate under test: the two words in any
+        // case with surrounding whitespace, nothing else.
+        for (input, expected) in [
+            ("true", Some(true)),
+            ("TRUE", Some(true)),
+            (" true ", Some(true)),
+            ("False", Some(false)),
+            ("fAlSe", Some(false)),
+        ] {
+            assert_eq!(parse_bool(input), expected, "{input:?}");
         }
         for bad in ["1", "0", "", "yes", "tru", "true false", "t\0rue"] {
             assert_eq!(parse_bool(bad), None, "{bad:?}");
