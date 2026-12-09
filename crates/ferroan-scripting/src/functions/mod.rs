@@ -102,10 +102,9 @@ mod omv;
 mod strings;
 
 pub(crate) use strings::{
-    PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-    delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-    replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-    sub_string_index_iw, to_lower, to_upper,
+    PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
+    get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
+    string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
 };
 
 use std::collections::HashSet;

@@ -91,10 +91,8 @@ mod tests {
         // script.
         assert_eq!(
             sha256(
-                format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}"
-                )
-                .as_bytes()
+                format!("{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}")
+                    .as_bytes()
             ),
             digest.trim()
         );
