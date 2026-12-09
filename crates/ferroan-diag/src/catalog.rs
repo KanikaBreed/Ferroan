@@ -286,3 +286,9 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Rows one profiles list read keeps.
+pub const PROFILES_ROWS: &str = "profiles.rows";
+
+/// Text bytes one profiles list read keeps.
+pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";

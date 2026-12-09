@@ -1,0 +1,1052 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data/IProfilesData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteUserProfilesData.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `IProfilesData` on the SQLite plugin.
+//!
+//! The eighteen operations of `IProfilesData.cs` 37-54, in the order the
+//! interface declares them, each following `SQLiteUserProfilesData.cs` at the
+//! line the comment names. The five defects the Q34 capture confirmed are
+//! reproduced rather than corrected, and each has a row in
+//! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
+//! written as 0 (415-418, TB266), the classified delete that never binds (223
+//! against 230, TB267), the preference read that always throws (774-776 against
+//! 785, TB268), and the two insert fallbacks that never assign `CommandText`
+//! (797-806 and 847-861, TB269 and TB270).
+//!
+//! The store has **no realm**. `UserProfilesServiceBase.cs` 77 reads `Realm`
+//! from the section and 80 passes only the connection string to
+//! `LoadPlugin<IProfilesData>`, and all three plugins take a one-argument
+//! constructor with the six table names fixed. A configured `Realm` is read and
+//! dropped, which differs from `GridUser` and `AgentPrefs`, where the realm
+//! names the table.
+//!
+//! Four things about the pinned driver and runtime decide how a column is read,
+//! and [`super::convert`] carries each of them, measured by running .NET at the
+//! pin rather than read out of a source that is not in it:
+//!
+//! * `System.Data.SQLite` picks the CLR type from the *declared* column type,
+//!   not from the stored value: `char`, `varchar` and `text` give a `String`,
+//!   `int` and its variants give an `Int32`, and `binary(1)` gives a `Byte[]`.
+//!   [`text_cell`] and [`int_cell`] ask for the declared type.
+//! * `(string)x.ToString()` at 358-359, 927, 941, 957-958 is a cast of the
+//!   *text*, because member access binds tighter than the cast, and so never
+//!   throws on an integer column. The bare `(string)x` casts at 348-357 and
+//!   360-365 do throw on a value that is not text.
+//! * `CommandBehavior.SingleRow` really does truncate: `GetUserImageAssets` 923
+//!   reads its `classifieds` query with `while`, and a creator with two ads
+//!   still answers one snapshot.
+//! * A SQL NULL is `DBNull`, so `(string)` on it throws and `Convert.ToString`
+//!   on it gives the empty string.
+//!
+//! Ferroan bounds what a list read keeps (`profiles.rows` and
+//! `profiles.row-bytes`); the pin reads every row a query returns. A database
+//! or cast failure the pin would have caught and answered `false` over is
+//! reported here as a [`StoreError`], because the driver's own message text is
+//! not something this store can reproduce. The two messages the pin produces
+//! deterministically are reproduced exactly: the preference read and the
+//! app-data miss, which are the only two `result` out-parameters below.
+
+use ferroan_db::Pool;
+use futures_util::TryStreamExt;
+use sqlx::sqlite::{SqlitePool, SqliteRow};
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::convert::{
+    APP_DATA_INSERT_FAILURE, PREFERENCE_READ_FAILURE, Cell, Convert, dotnet_bool_try_parse,
+    dotnet_int_try_parse, dotnet_new_uuid, dotnet_uuid_try_parse,
+};
+use super::model::{
+    ClassifiedRecord, PickRecord, UserAppData, UserClassifiedAdd, UserProfileNotes,
+    UserProfilePick, UserProfileProperties, UserPreferences,
+};
+
+/// Rows one list read keeps. `docs/LIMITS.md` id `profiles.rows`.
+pub const MAX_LIST_ROWS: usize = 4096;
+
+/// Text bytes one list read keeps. `docs/LIMITS.md` id `profiles.row-bytes`.
+pub const MAX_LIST_BYTES: usize = 1024 * 1024;
+
+/// The six tables the pin's SQLite migration creates. The store names them
+/// directly; there is no realm to interpolate.
+const CLASSIFIEDS: &str = "classifieds";
+const USERDATA: &str = "userdata";
+const USERNOTES: &str = "usernotes";
+const USERPICKS: &str = "userpicks";
+const USERPROFILE: &str = "userprofile";
+const USERSETTINGS: &str = "usersettings";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("profiles database: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("the profiles store is SQLite only; MySQL and PostgreSQL are P1.11b and P1.11c")]
+    Backend,
+    #[error("a profiles list read passed its row bound")]
+    Rows,
+    #[error("a profiles list read passed its text bound")]
+    RowBytes,
+    #[error("a profiles column is not the type the pinned cast names")]
+    Cast(#[from] super::convert::Cast),
+    #[error("a profiles column is not a number the pinned conversion accepts")]
+    Number(#[from] Convert),
+}
+
+/// The SQLite `IProfilesData`.
+pub struct ProfilesStore {
+    pool: Pool,
+}
+
+impl ProfilesStore {
+    /// Build the store over a pool opened for the `UserProfiles` migration
+    /// store. A pool that is not SQLite is refused: the table names, the
+    /// placeholder style and the column affinities below are the SQLite
+    /// plugin's, and P1.11b and P1.11c add the other two.
+    pub fn new(pool: Pool) -> Result<Self, StoreError> {
+        if pool.sqlite().is_none() {
+            return Err(StoreError::Backend);
+        }
+        Ok(Self { pool })
+    }
+
+    /// Close the pool. The store holds no other resource.
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+
+    fn sqlite(&self) -> Result<&SqlitePool, StoreError> {
+        self.pool
+            .sqlite()
+            .ok_or_else(|| StoreError::Backend)
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    /// `GetClassifiedRecords` (85-121): `classifieduuid` and `name` in scan
+    /// order. A stored text that is not a UUID reads as the zero UUID and a SQL
+    /// NULL reads as the empty string, because the pin uses `UUID.TryParse` and
+    /// `Convert.ToString` rather than a cast.
+    pub async fn get_classified_records(
+        &self,
+        creator_id: Uuid,
+    ) -> Result<Vec<ClassifiedRecord>, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = list_sql(CLASSIFIEDS, "classifieduuid", "name", "creatoruuid");
+        let mut guard = ListGuard::<ClassifiedRecord>::new();
+        let mut stream = sqlx::query(&sql)
+            .bind(creator_id.to_string())
+            .fetch(pool);
+        while let Some(row) = stream.try_next().await? {
+            guard.row()?;
+            guard.oversize(&row)?;
+            // 106-107: `Convert.ToString`, which renders any storage class and
+            // never throws, so the pin's inner catch at 108-112 is unreachable
+            // and every row is added.
+            let uuid = any_cell(&row, "classifieduuid")?.convert_to_string();
+            let name = any_cell(&row, "name")?.convert_to_string();
+            let classified_uuid = dotnet_uuid_try_parse(&uuid).unwrap_or_default();
+            let bytes = uuid.len() + name.len();
+            guard.keep(bytes, ClassifiedRecord { classified_uuid, name })?;
+        }
+        Ok(guard.into_items())
+    }
+
+    /// `GetAvatarPicks` (289-324): `pickuuid` and `name`, both through a hard
+    /// `(string)` cast. A row whose value is not text ends the read where it
+    /// stands and the rows already read are the answer, because the pin's
+    /// `catch` is outside its loop.
+    pub async fn get_avatar_picks(&self, avatar_id: Uuid) -> Result<Vec<PickRecord>, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
+        let mut guard = ListGuard::<PickRecord>::new();
+        let mut stream = sqlx::query(&sql)
+            .bind(avatar_id.to_string())
+            .fetch(pool);
+        while let Some(row) = stream.try_next().await? {
+            guard.row()?;
+            guard.oversize(&row)?;
+            let (Ok(pick_uuid), Ok(name)) = (
+                text_cell(&row, "pickuuid")?.cast_string().map(str::to_string),
+                text_cell(&row, "name")?.cast_string().map(str::to_string),
+            ) else {
+                break;
+            };
+            let bytes = pick_uuid.len() + name.len();
+            guard.keep(bytes, PickRecord { pick_uuid, name })?;
+        }
+        Ok(guard.into_items())
+    }
+
+    /// `GetPickInfo` (325-376): one row, filled field by field in the pin's
+    /// order. The first cast or conversion the pin would have refused ends the
+    /// fill and the partially filled pick is the answer, which is what the
+    /// capture shows for a price past `i16::MAX`. With no row the pin returns
+    /// the instance it built, carrying the field initializers and nothing read.
+    pub async fn get_pick_info(
+        &self,
+        avatar_id: Uuid,
+        pick_id: Uuid,
+    ) -> Result<UserProfilePick, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = format!(
+            "SELECT pickuuid, creatoruuid, parceluuid, snapshotuuid, posglobal, toppick, \
+             enabled, name, description, user, originalname, simname, sortorder \
+             FROM {USERPICKS} WHERE creatoruuid = ? AND pickuuid = ?"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(avatar_id.to_string())
+            .bind(pick_id.to_string())
+            .fetch_optional(pool)
+            .await?
+        else {
+            return Ok(UserProfilePick::new());
+        };
+
+        let mut pick = UserProfilePick::new();
+        // 336-375: the whole read sits inside one `try`, and the catch at
+        // 371-375 only logs, so the first value the pin cannot cast or convert
+        // ends the fill and the partially filled pick is the answer.
+        match fill_pick(&row, &mut pick) {
+            Ok(()) => {}
+            Err(error) if ends_the_fill(&error) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(pick)
+    }
+
+    /// `GetAvatarNotes` (472-505): always answers true, and on a miss leaves the
+    /// caller's value where it is. 494 assigns `OSD.FromString((string)...)` to
+    /// the model's string field, and the oracle's member form shows the text.
+    pub async fn get_avatar_notes(
+        &self,
+        notes: &mut UserProfileNotes,
+    ) -> Result<bool, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = format!(
+            "SELECT notes FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(notes.user_id.to_string())
+            .bind(notes.target_id.to_string())
+            .fetch_optional(pool)
+            .await?
+        else {
+            return Ok(true);
+        };
+        // 481-504: the read sits inside one `try` whose catch only logs and
+        // answers true, so a notes value that is not text leaves the caller's —
+        // null on a miss — standing.
+        let read = text_cell(&row, "notes")
+            .and_then(|cell| cell.cast_string().map_err(StoreError::from).map(str::to_string));
+        match read {
+            Ok(text) => notes.notes = Some(text),
+            Err(error) if ends_the_fill(&error) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(true)
+    }
+
+    /// `GetAvatarProperties` (551-659). On a hit it fills ten fields and leaves
+    /// `publish_profile` and `publish_mature` alone, which is why neither is
+    /// ever read back on any backend. On a miss it resets all thirteen, answers
+    /// true and inserts the row (590-656).
+    ///
+    /// The pin has no `try` around the field reads or the insert, so a value it
+    /// cannot cast propagates out of the method; Ferroan reports that as
+    /// [`StoreError::Cast`] and [`StoreError::Db`] instead. The pin's `result`
+    /// is written only on the `ExecuteReader` failure at 569-575, which is that
+    /// same case here.
+    pub async fn get_avatar_properties(
+        &self,
+        props: &mut UserProfileProperties,
+    ) -> Result<bool, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = format!(
+            "SELECT profileURL, profileImage, profileAboutText, profileFirstImage, \
+             profileFirstText, profilePartner, profileWantToMask, profileWantToText, \
+             profileSkillsMask, profileSkillsText, profileLanguages \
+             FROM {USERPROFILE} WHERE useruuid = ?"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(props.user_id.to_string())
+            .fetch_optional(pool)
+            .await?
+        else {
+            return self.insert_default_profile(props).await;
+        };
+
+        props.web_url = text_cell(&row, "profileURL")?.cast_string()?.to_string();
+        props.image_id = uuid_cell(&row, "profileImage")?;
+        props.about_text = text_cell(&row, "profileAboutText")?.cast_string()?.to_string();
+        props.first_life_image_id = uuid_cell(&row, "profileFirstImage")?;
+        props.first_life_text = text_cell(&row, "profileFirstText")?.cast_string()?.to_string();
+        props.partner_id = uuid_cell(&row, "profilePartner")?;
+        props.want_to_mask = int_cell(&row, "profileWantToMask")?.cast_int()?;
+        props.want_to_text = text_cell(&row, "profileWantToText")?.cast_string()?.to_string();
+        props.skills_mask = int_cell(&row, "profileSkillsMask")?.cast_int()?;
+        props.skills_text = text_cell(&row, "profileSkillsText")?.cast_string()?.to_string();
+        props.language = text_cell(&row, "profileLanguages")?.cast_string()?.to_string();
+        Ok(true)
+    }
+
+    /// `GetClassifiedInfo` (244-287): always answers true, never writes `result`
+    /// and does not reassign `ClassifiedId`, which stays the caller's. The fill
+    /// stops at the first conversion the pin would have refused; the capture's
+    /// classified with a price of 40000 stops at 271 and keeps its default
+    /// `GlobalPos`, its empty `Name` and everything after it.
+    pub async fn get_classified_info(
+        &self,
+        ad: &mut UserClassifiedAdd,
+    ) -> Result<bool, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = format!(
+            "SELECT creatoruuid, parceluuid, snapshotuuid, creationdate, expirationdate, \
+             parentestate, classifiedflags, category, priceforlisting, name, description, \
+             simname, posglobal, parcelname \
+             FROM {CLASSIFIEDS} WHERE classifieduuid = ?"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(ad.classified_id.to_string())
+            .fetch_optional(pool)
+            .await?
+        else {
+            return Ok(true);
+        };
+
+        // 251-286: the whole fill sits inside one `try`, and the catch at
+        // 281-285 only logs, so the first value the pin cannot convert ends the
+        // fill and the model keeps the caller's value for everything after it.
+        // The method still answers true, which is what the capture shows for the
+        // ad whose price is past `i16::MAX`.
+        match fill_classified(&row, ad) {
+            Ok(()) => {}
+            Err(error) if ends_the_fill(&error) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(true)
+    }
+
+    /// `GetUserAppData` (821-874). A key the table holds reads back through two
+    /// hard casts, and `DataKey` and `DataVal` are the only nullable columns in
+    /// the six tables, so a SQL NULL there is the one cast failure this read can
+    /// meet. A key it does not answer false with the pinned message, because the
+    /// fallback at 847-861 appends its INSERT to the SELECT text and never
+    /// assigns `CommandText`, so `ExecuteNonQuery` throws and nothing is written.
+    pub async fn get_user_app_data(
+        &self,
+        props: &mut UserAppData,
+        result: &mut String,
+    ) -> Result<bool, StoreError> {
+        let pool = self.sqlite()?;
+        let sql = format!(
+            "SELECT DataKey, DataVal FROM {USERDATA} WHERE UserId = ? AND TagId = ?"
+        );
+        let Some(row) = sqlx::query(&sql)
+            .bind(&props.user_id)
+            .bind(&props.tag_id)
+            .fetch_optional(pool)
+            .await?
+        else {
+            *result = APP_DATA_INSERT_FAILURE.to_string();
+            return Ok(false);
+        };
+        props.data_key = text_cell(&row, "DataKey")?.cast_string()?.to_string();
+        props.data_val = text_cell(&row, "DataVal")?.cast_string()?.to_string();
+        Ok(true)
+    }
+
+    /// `GetUserImageAssets` (907-969): one snapshot from `classifieds`, one from
+    /// `userpicks` and the two profile images, each an OSD string. All three
+    /// queries run inside the pin's single `try`, so a failure in the first
+    /// skips the other two; the row and byte bounds are charged across all of
+    /// them together.
+    pub async fn get_user_image_assets(&self, avatar_id: Uuid) -> Result<Vec<String>, StoreError> {
+        let pool = self.sqlite()?;
+        let id = avatar_id.to_string();
+        let mut guard = ListGuard::<String>::new();
+        // 916-968: all three queries sit inside one `try` whose catch only logs
+        // and returns what was collected, so a failure in the first skips the
+        // other two and a failure in the second keeps the first's snapshot.
+        match collect_image_assets(pool, &id, &mut guard).await {
+            Ok(()) => {}
+            Err(error) if ends_the_fill(&error) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(guard.into_items())
+    }
+
+    /// `GetUserPreferences` (769-819) answers this and nothing else. The
+    /// statement at 774-776 names `:Id` and 785 binds `"?Id"`, so the driver
+    /// reports the parameter it cannot supply before it reads a row, the catch
+    /// at 811-817 copies the message into `result`, and the insert fallback at
+    /// 797-806 never runs. No `usersettings` row is ever created by a read, and
+    /// `UpdateUserPreferences` is an UPDATE, so on SQLite the table stays empty
+    /// and its three columns are never stored (TB268 and TB269).
+    pub async fn get_user_preferences(
+        &self,
+        _pref: &mut UserPreferences,
+        result: &mut String,
+    ) -> Result<bool, StoreError> {
+        *result = PREFERENCE_READ_FAILURE.to_string();
+        Ok(false)
+    }
+
+    // --------------------------------------------------------------- writes
+
+    /// `UpdateClassifiedRecord` (122-217). The two text defaults, the seven-day
+    /// and 365-day expiries and the clock are the pin's: `CreationDate` and
+    /// `ExpirationDate` are overwritten before they are bound, so what the
+    /// caller passed is not what is stored.
+    ///
+    /// Every value is bound as text, as the pin's fifteen `.ToString()` calls
+    /// do, and SQLite's column affinity decides the storage class: `varchar`
+    /// keeps text and `int` converts a numeric string to an integer.
+    pub async fn update_classified_record(
+        &self,
+        ad: &mut UserClassifiedAdd,
+    ) -> Result<bool, StoreError> {
+        if ad.parcel_name.is_empty() {
+            ad.parcel_name = "Unknown".to_string();
+        }
+        if ad.description.is_empty() {
+            ad.description = "No Description".to_string();
+        }
+
+        let Some(epoch) = chrono::NaiveDate::from_ymd_opt(1970, 1, 1)
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+        else {
+            // 1970-01-01 midnight always exists; this keeps the subtraction
+            // total rather than panicking on a broken calendar.
+            return Err(StoreError::Backend);
+        };
+        let now = chrono::Local::now().naive_local();
+        // 171-182: seven days when the flags are exactly 2, otherwise 365.
+        let days = if ad.flags == 2 { 7 } else { 365 };
+        let expiration = now + chrono::Duration::days(i64::from(days));
+        ad.creation_date = epoch_seconds(now, epoch);
+        ad.expiration_date = epoch_seconds(expiration, epoch);
+
+        let sql = format!(
+            "INSERT OR REPLACE INTO {CLASSIFIEDS} (`classifieduuid`, `creatoruuid`, \
+             `creationdate`, `expirationdate`, `category`, `name`, `description`, `parceluuid`, \
+             `parentestate`, `snapshotuuid`, `simname`, `posglobal`, `parcelname`, \
+             `classifiedflags`, `priceforlisting`) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        let values = [
+            ad.classified_id.to_string(),
+            ad.creator_id.to_string(),
+            ad.creation_date.to_string(),
+            ad.expiration_date.to_string(),
+            ad.category.to_string(),
+            ad.name.clone(),
+            ad.description.clone(),
+            ad.parcel_id.to_string(),
+            ad.parent_estate.to_string(),
+            ad.snapshot_id.to_string(),
+            ad.sim_name.clone(),
+            ad.global_pos.clone(),
+            ad.parcel_name.clone(),
+            ad.flags.to_string(),
+            ad.price.to_string(),
+        ];
+        // 209-215: the pin logs, copies the driver's message into `result` and
+        // answers false. Ferroan reports the failure instead; the message is the
+        // driver's own text and is not reproducible.
+        run_bound(self.sqlite()?, &sql, &values).await?;
+        Ok(true)
+    }
+
+    /// `DeleteClassifiedRecord` (218-242) never deletes. The statement at
+    /// 222-223 spells the placeholder `:ClasifiedId` and 230 binds
+    /// `:ClassifiedId`, so the driver refuses the command, the catch at
+    /// 235-240 logs, and the method answers false with `result` untouched and
+    /// the row still there. Ferroan answers the same false and runs no
+    /// statement, because the statement the pin builds is not one it can
+    /// execute; the cross-read compares the row that survives (TB267).
+    pub async fn delete_classified_record(&self, _record_id: Uuid) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+
+    /// `UpdatePicksRecord` (378-445). `toppick` and `enabled` are written 0
+    /// whatever the caller asked for: 415-418 parse `bool.ToString()`, which is
+    /// `"True"` or `"False"`, with `int.TryParse`, and that always fails (TB266).
+    /// The `user` column carries `ParcelName`, as 428 maps it. There is no
+    /// description fallback here, and `gatekeeper` has no column on SQLite.
+    pub async fn update_picks_record(&self, pick: &UserProfilePick) -> Result<bool, StoreError> {
+        let sql = format!(
+            "INSERT OR REPLACE INTO {USERPICKS} (pickuuid, creatoruuid, toppick, parceluuid, \
+             name, description, snapshotuuid, user, originalname, simname, posglobal, \
+             sortorder, enabled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        let values = [
+            pick.pick_id.to_string(),
+            pick.creator_id.to_string(),
+            // 415-416: `int.TryParse("True")` fails, so this is always 0.
+            dotnet_int_try_parse(&pick.top_pick.to_string())
+                .unwrap_or(0)
+                .to_string(),
+            pick.parcel_id.to_string(),
+            pick.name.clone(),
+            pick.desc.clone(),
+            pick.snapshot_id.to_string(),
+            // 428: the `user` column is the parcel name.
+            pick.parcel_name.clone(),
+            pick.original_name.clone(),
+            pick.sim_name.clone(),
+            pick.global_pos.clone(),
+            pick.sort_order.to_string(),
+            // 417-418: always 0.
+            dotnet_int_try_parse(&pick.enabled.to_string())
+                .unwrap_or(0)
+                .to_string(),
+        ];
+        // 438-443: the pin logs, answers false and writes no `result`.
+        match run_bound(self.sqlite()?, &sql, &values).await {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// `DeletePicksRecord` (447-470): the one delete that works, because its
+    /// placeholder and its bind agree.
+    pub async fn delete_picks_record(&self, pick_id: Uuid) -> Result<bool, StoreError> {
+        let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
+        match run_bound(self.sqlite()?, &sql, &[pick_id.to_string()]).await {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// `UpdateAvatarNotes` (507-549): an empty or absent note deletes the row,
+    /// and a note replaces it. The insert names no columns, so the three values
+    /// go in the table's own order: `useruuid`, `targetuuid`, `notes`. The pin
+    /// writes no `result` on either path.
+    pub async fn update_avatar_notes(&self, note: &UserProfileNotes) -> Result<bool, StoreError> {
+        let empty = note.notes.as_deref().unwrap_or("").is_empty();
+        let outcome = if empty {
+            let sql =
+                format!("DELETE FROM {USERNOTES} WHERE useruuid = ? AND targetuuid = ?");
+            run_bound(
+                self.sqlite()?,
+                &sql,
+                &[note.user_id.to_string(), note.target_id.to_string()],
+            )
+            .await
+        } else {
+            let sql = format!("INSERT OR REPLACE INTO {USERNOTES} VALUES (?, ?, ?)");
+            run_bound(
+                self.sqlite()?,
+                &sql,
+                &[
+                    note.user_id.to_string(),
+                    note.target_id.to_string(),
+                    note.notes.clone().unwrap_or_default(),
+                ],
+            )
+            .await
+        };
+        match outcome {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// `UpdateAvatarProperties` (661-696): an UPDATE of the five profile fields.
+    /// It matches no row when the profile does not exist yet, and the pin
+    /// answers true over a write that never landed; `GetAvatarProperties`
+    /// creates the row only on a later miss. The pin writes no `result`.
+    pub async fn update_avatar_properties(
+        &self,
+        props: &UserProfileProperties,
+    ) -> Result<bool, StoreError> {
+        let sql = format!(
+            "UPDATE {USERPROFILE} SET profileURL = ?, profileImage = ?, profileAboutText = ?, \
+             profileFirstImage = ?, profileFirstText = ? WHERE useruuid = ?"
+        );
+        let values = [
+            props.web_url.clone(),
+            props.image_id.to_string(),
+            props.about_text.clone(),
+            props.first_life_image_id.to_string(),
+            props.first_life_text.clone(),
+            props.user_id.to_string(),
+        ];
+        match run_bound(self.sqlite()?, &sql, &values).await {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// `UpdateAvatarInterests` (698-733): an UPDATE of the five interest fields.
+    /// Unlike `UpdateAvatarProperties` this one writes its failure message into
+    /// `result` at 729, and that message is the driver's own text.
+    pub async fn update_avatar_interests(
+        &self,
+        up: &UserProfileProperties,
+    ) -> Result<bool, StoreError> {
+        let sql = format!(
+            "UPDATE {USERPROFILE} SET profileWantToMask = ?, profileWantToText = ?, \
+             profileSkillsMask = ?, profileSkillsText = ?, profileLanguages = ? \
+             WHERE useruuid = ?"
+        );
+        let values = [
+            up.want_to_mask.to_string(),
+            up.want_to_text.clone(),
+            up.skills_mask.to_string(),
+            up.skills_text.clone(),
+            up.language.clone(),
+            up.user_id.to_string(),
+        ];
+        run_bound(self.sqlite()?, &sql, &values).await?;
+        Ok(true)
+    }
+
+    /// `UpdateUserPreferences` (736-767): an UPDATE, so it stores nothing when
+    /// no `usersettings` row exists, and there is no insert anywhere on this
+    /// backend that would create one. The stored email keeps its case, which is
+    /// what separates SQLite from the MySQL and PostgreSQL plugins. The pin
+    /// writes its failure message into `result` at 763.
+    pub async fn update_user_preferences(&self, pref: &UserPreferences) -> Result<bool, StoreError> {
+        let sql = format!(
+            "UPDATE {USERSETTINGS} SET imviaemail = ?, visible = ?, email = ? WHERE useruuid = ?"
+        );
+        let values = [
+            flag(pref.im_via_email),
+            flag(pref.visible),
+            pref.email.clone(),
+            pref.user_id.to_string(),
+        ];
+        run_bound(self.sqlite()?, &sql, &values).await?;
+        Ok(true)
+    }
+
+    /// `SetUserAppData` (875-906): an UPDATE that can only ever match a row
+    /// nothing on this backend writes, and 894 binds `DataVal` from `DataKey`
+    /// (TB271). `UserProfilesService.cs` 251-254 stubs the method, so the defect
+    /// is dead today; the store reproduces it anyway, because the cross-read
+    /// covers all eighteen operations and P1.11b and P1.11c carry the same line.
+    pub async fn set_user_app_data(&self, props: &UserAppData) -> Result<bool, StoreError> {
+        let sql = format!(
+            "UPDATE {USERDATA} SET TagId = ?, DataKey = ?, DataVal = ? \
+             WHERE UserId = ? AND TagId = ?"
+        );
+        let values = [
+            props.tag_id.clone(),
+            props.data_key.clone(),
+            // 894: `props.DataKey`, not `props.DataVal`.
+            props.data_key.clone(),
+            props.user_id.clone(),
+            props.tag_id.clone(),
+        ];
+        match run_bound(self.sqlite()?, &sql, &values).await {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    // -------------------------------------------------------------- private
+
+    /// The miss path of `GetAvatarProperties` (590-656): reset every field, then
+    /// insert the row with the two publish flags as the pin binds them. The
+    /// driver stores a C# `bool` in a `binary(1)` column as the integer 0 or 1,
+    /// measured on the capture's database.
+    async fn insert_default_profile(
+        &self,
+        props: &mut UserProfileProperties,
+    ) -> Result<bool, StoreError> {
+        *props = UserProfileProperties {
+            user_id: props.user_id,
+            ..UserProfileProperties::new()
+        };
+
+        let sql = format!(
+            "INSERT INTO {USERPROFILE} (useruuid, profilePartner, profileAllowPublish, \
+             profileMaturePublish, profileURL, profileWantToMask, profileWantToText, \
+             profileSkillsMask, profileSkillsText, profileLanguages, profileImage, \
+             profileAboutText, profileFirstImage, profileFirstText) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        );
+        let values = [
+            props.user_id.to_string(),
+            props.partner_id.to_string(),
+            flag(props.publish_profile),
+            flag(props.publish_mature),
+            props.web_url.clone(),
+            props.want_to_mask.to_string(),
+            props.want_to_text.clone(),
+            props.skills_mask.to_string(),
+            props.skills_text.clone(),
+            props.language.clone(),
+            props.image_id.to_string(),
+            props.about_text.clone(),
+            props.first_life_image_id.to_string(),
+            props.first_life_text.clone(),
+        ];
+        run_bound(self.sqlite()?, &sql, &values).await?;
+        Ok(true)
+    }
+}
+
+/// One list read's SQL: the two columns, an oversize flag charged before the
+/// values are decoded, and a row limit one past the bound so the bound is
+/// detected rather than assumed.
+fn list_sql(table: &str, first: &str, second: &str, key: &str) -> String {
+    format!(
+        "SELECT {first}, {second}, \
+         CASE WHEN length(CAST({first} AS BLOB)) + length(CAST({second} AS BLOB)) \
+                   > {MAX_LIST_BYTES} THEN '1' ELSE '0' END AS __oversize \
+         FROM {table} WHERE {key} = ? LIMIT {}",
+        MAX_LIST_ROWS + 1
+    )
+}
+
+/// Run one statement with every value bound as text, which is what the pin's
+/// `AddWithValue(name, value.ToString())` calls do.
+async fn run_bound(pool: &SqlitePool, sql: &str, values: &[String]) -> Result<(), sqlx::Error> {
+    let mut query = sqlx::query(sql);
+    for value in values {
+        query = query.bind(value);
+    }
+    query.execute(pool).await.map(|_| ())
+}
+
+/// A C# `bool` bound into a column, as the driver stores it: the integer 0 or 1.
+fn flag(value: bool) -> String {
+    i64::from(value).to_string()
+}
+
+/// `(int)(DateTime.Now - new DateTime(1970, 1, 1)).TotalSeconds`: the local
+/// clock read as if it were UTC, truncated toward zero.
+fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
+    let seconds = (moment - epoch).num_seconds();
+    i32::try_from(seconds).unwrap_or(i32::MIN)
+}
+
+/// A column the pin reads as text: `char`, `varchar` and `text` all give the
+/// driver a `String`, and a SQL NULL is `DBNull`.
+fn text_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
+    Ok(match row.try_get::<Option<String>, _>(name)? {
+        Some(text) => Cell::Text(text),
+        None => Cell::Null,
+    })
+}
+
+/// A column the pin reads as a number: `int` and its variants give the driver an
+/// `Int32`, which this reads as an `i64` and range-checks where it is used.
+fn int_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
+    Ok(match row.try_get::<Option<i64>, _>(name)? {
+        Some(value) => Cell::Int(value),
+        None => Cell::Null,
+    })
+}
+
+/// `UUID.TryParse((string)reader[column], out id)` (579, 581, 583): a hard cast,
+/// so a SQL NULL throws, and a text that is not a UUID leaves the zero UUID.
+fn uuid_cell(row: &SqliteRow, name: &str) -> Result<Uuid, StoreError> {
+    let text = text_cell(row, name)?.cast_string()?.to_string();
+    Ok(dotnet_uuid_try_parse(&text).unwrap_or_default())
+}
+
+/// `new UUID(reader[column].ToString())` (263-265): the constructor, which
+/// throws on text the grammar does not accept.
+fn new_uuid_cell(row: &SqliteRow, name: &str) -> Result<Uuid, StoreError> {
+    let text = any_cell(row, name)?.to_string();
+    Ok(dotnet_new_uuid(&text)?)
+}
+
+/// `bool.TryParse((string)reader[column].ToString(), out value)` (358-359,
+/// 791-792): the cast is of the text, so an integer column reads fine and the
+/// parse decides.
+fn bool_cell(row: &SqliteRow, name: &str) -> Result<bool, StoreError> {
+    let text = any_cell(row, name)?.to_string();
+    Ok(dotnet_bool_try_parse(&text).unwrap_or(false))
+}
+
+/// `reader[column]` rendered the way .NET renders any object: the storage class
+/// decides what the driver materialises and `Cell::to_string` is that
+/// rendering. Only the reads that call `.ToString()` before a parse or a
+/// constructor need it. Every other read hard-casts, and [`text_cell`] and
+/// [`int_cell`] reproduce the cast by refusing a class it would have thrown on.
+///
+/// `userpicks.toppick` and `userpicks.enabled` are declared `int`, and
+/// `UpdatePicksRecord` 415-418 and 434 bind an `int`, so those two arrive as
+/// INTEGER and `.ToString()` gives `"0"`, which `bool.TryParse` refuses. A text
+/// column arrives as TEXT and gives its text. A class neither of those holds —
+/// a BLOB, which no column in the six tables that any read touches can hold —
+/// fails the text decode and reports the driver's own message.
+fn any_cell(row: &SqliteRow, name: &str) -> Result<Cell, StoreError> {
+    match row.try_get::<Option<i64>, _>(name) {
+        Ok(Some(value)) => Ok(Cell::Int(value)),
+        Ok(None) => Ok(Cell::Null),
+        Err(_) => Ok(match row.try_get::<Option<String>, _>(name)? {
+            Some(text) => Cell::Text(text),
+            None => Cell::Null,
+        }),
+    }
+}
+
+/// Whether an error means "the value the pin read threw" rather than "the
+/// database failed".
+///
+/// `GetPickInfo` 371-375, `GetClassifiedInfo` 281-285 and `GetAvatarNotes`
+/// 499-504 each put their whole read inside one `try` whose catch only logs, and
+/// `GetUserImageAssets` 963-968 does the same for its three queries. So a row
+/// whose value the plugin cannot cast or convert ends that read and the caller's
+/// value stands, and Ferroan answers what the pin answers.
+///
+/// A query that never ran is not that. Ferroan reports it as [`StoreError::Db`]
+/// rather than logging it and answering as though the row had simply not been
+/// there, because a pool that timed out or a table that is missing is a failure
+/// the caller has to see. `GetAvatarProperties` 645-659 is the one read the pin
+/// leaves uncaught around its field reads, and this store reports that one too.
+fn ends_the_fill(error: &StoreError) -> bool {
+    match error {
+        StoreError::Cast(_) | StoreError::Number(_) => true,
+        StoreError::Db(error) => matches!(
+            error,
+            sqlx::Error::Decode(_)
+                | sqlx::Error::ColumnDecode { .. }
+                | sqlx::Error::ColumnNotFound { .. }
+        ),
+        _ => false,
+    }
+}
+
+/// `GetPickInfo` 348-365, in the pin's order. Every read is a hard `(string)` or
+/// `(int)` cast except the two flags, which the pin takes through `.ToString()`
+/// and `bool.TryParse`, so 358-359 read an integer column fine and the parse
+/// decides; both are written 0 whatever the caller set (415-418, TB266), so both
+/// read false. 361 assigns the description after the name, so a row whose name
+/// is not text leaves `Desc` at its default rather than at the description.
+fn fill_pick(row: &SqliteRow, pick: &mut UserProfilePick) -> Result<(), StoreError> {
+    // 348-351: the description fallback the PostgreSQL plugin drops.
+    let cell = text_cell(row, "description")?;
+    let description = cell.cast_string()?;
+    let description = if description.is_empty() {
+        "No description given."
+    } else {
+        description
+    };
+    // 353-357: `UUID.TryParse` leaves the zero UUID on text that is not one.
+    pick.pick_id = dotnet_uuid_try_parse(text_cell(row, "pickuuid")?.cast_string()?)
+        .unwrap_or_default();
+    pick.creator_id = dotnet_uuid_try_parse(text_cell(row, "creatoruuid")?.cast_string()?)
+        .unwrap_or_default();
+    pick.parcel_id = dotnet_uuid_try_parse(text_cell(row, "parceluuid")?.cast_string()?)
+        .unwrap_or_default();
+    pick.snapshot_id = dotnet_uuid_try_parse(text_cell(row, "snapshotuuid")?.cast_string()?)
+        .unwrap_or_default();
+    pick.global_pos = text_cell(row, "posglobal")?.cast_string()?.to_string();
+    pick.top_pick = bool_cell(row, "toppick")?;
+    pick.enabled = bool_cell(row, "enabled")?;
+    pick.name = text_cell(row, "name")?.cast_string()?.to_string();
+    pick.desc = description.to_string();
+    // 362: the `user` column carries the parcel name, as 428 wrote it.
+    pick.parcel_name = text_cell(row, "user")?.cast_string()?.to_string();
+    pick.original_name = text_cell(row, "originalname")?.cast_string()?.to_string();
+    pick.sim_name = text_cell(row, "simname")?.cast_string()?.to_string();
+    pick.sort_order = int_cell(row, "sortorder")?.cast_int()?;
+    Ok(())
+}
+
+/// `GetClassifiedInfo` 263-276, in the pin's order. 263-265 are `new UUID(text)`,
+/// which throws on text the grammar does not accept. 269 is `Convert.ToUInt32`
+/// and then a `(byte)` cast, which truncates. 270 reads `category`, a `varchar`
+/// column the driver gives as text, so `Convert.ToInt32` parses it. 271 is
+/// `Convert.ToInt16`, which overflows past 32767 — the line the capture's
+/// 40000-price ad stops at, leaving `GlobalPos` at its `"<0,0,0>"` default and
+/// `Name`, `Description`, `SimName` and `ParcelName` empty. 272-276 are
+/// `.ToString()`, so any storage class reads and a SQL NULL is the empty string.
+fn fill_classified(row: &SqliteRow, ad: &mut UserClassifiedAdd) -> Result<(), StoreError> {
+    ad.creator_id = new_uuid_cell(row, "creatoruuid")?;
+    ad.parcel_id = new_uuid_cell(row, "parceluuid")?;
+    ad.snapshot_id = new_uuid_cell(row, "snapshotuuid")?;
+    ad.creation_date = any_cell(row, "creationdate")?.convert_to_int32()?;
+    ad.expiration_date = any_cell(row, "expirationdate")?.convert_to_int32()?;
+    ad.parent_estate = any_cell(row, "parentestate")?.convert_to_int32()?;
+    let flags = any_cell(row, "classifiedflags")?.convert_to_uint32()?;
+    ad.flags = (flags & 0xff) as u8;
+    ad.category = any_cell(row, "category")?.convert_to_int32()?;
+    ad.price = i32::from(any_cell(row, "priceforlisting")?.convert_to_int16()?);
+    ad.name = any_cell(row, "name")?.to_string();
+    ad.description = any_cell(row, "description")?.to_string();
+    ad.sim_name = any_cell(row, "simname")?.to_string();
+    ad.global_pos = any_cell(row, "posglobal")?.to_string();
+    ad.parcel_name = any_cell(row, "parcelname")?.to_string();
+    Ok(())
+}
+
+/// The three queries of `GetUserImageAssets` 918-961, in the pin's order, with
+/// the row and byte bounds charged across all of them together. Every value is
+/// read through `.ToString()`, as 925, 940, 957 and 958 do, so any storage class
+/// reads and a SQL NULL is the empty string.
+async fn collect_image_assets(
+    pool: &SqlitePool,
+    id: &str,
+    guard: &mut ListGuard<String>,
+) -> Result<(), StoreError> {
+    // 918-930: `CommandBehavior.SingleRow` truncates, so the pin's `while`
+    // reads one row. Measured: a creator with two ads answers one snapshot.
+    let classifieds = format!(
+        "SELECT snapshotuuid, \
+         CASE WHEN length(CAST(snapshotuuid AS BLOB)) > {MAX_LIST_BYTES} \
+              THEN '1' ELSE '0' END AS __oversize \
+         FROM {CLASSIFIEDS} WHERE creatoruuid = ? LIMIT 1"
+    );
+    if let Some(row) = sqlx::query(&classifieds)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+    {
+        guard.row()?;
+        guard.oversize(&row)?;
+        let snapshot = any_cell(&row, "snapshotuuid")?.to_string();
+        let bytes = snapshot.len();
+        guard.keep(bytes, snapshot)?;
+    }
+
+    // 932-944: `if`, so the first pick only.
+    let picks = format!(
+        "SELECT snapshotuuid, \
+         CASE WHEN length(CAST(snapshotuuid AS BLOB)) > {MAX_LIST_BYTES} \
+              THEN '1' ELSE '0' END AS __oversize \
+         FROM {USERPICKS} WHERE creatoruuid = ? LIMIT 1"
+    );
+    if let Some(row) = sqlx::query(&picks)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+    {
+        guard.row()?;
+        guard.oversize(&row)?;
+        let snapshot = any_cell(&row, "snapshotuuid")?.to_string();
+        let bytes = snapshot.len();
+        guard.keep(bytes, snapshot)?;
+    }
+
+    // 946-961: both profile images, when the row exists.
+    let profile = format!(
+        "SELECT profileImage, profileFirstImage, \
+         CASE WHEN length(CAST(profileImage AS BLOB)) \
+                   + length(CAST(profileFirstImage AS BLOB)) > {MAX_LIST_BYTES} \
+              THEN '1' ELSE '0' END AS __oversize \
+         FROM {USERPROFILE} WHERE useruuid = ? LIMIT 1"
+    );
+    if let Some(row) = sqlx::query(&profile)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+    {
+        guard.row()?;
+        guard.oversize(&row)?;
+        let image = any_cell(&row, "profileImage")?.to_string();
+        let first = any_cell(&row, "profileFirstImage")?.to_string();
+        let bytes = image.len() + first.len();
+        guard.keep(bytes, image)?;
+        guard.keep(0, first)?;
+    }
+
+    Ok(())
+}
+
+/// The bounds one list read keeps, charged across every query it runs.
+struct ListGuard<T> {
+    rows: usize,
+    bytes: usize,
+    items: Vec<T>,
+}
+
+impl<T> ListGuard<T> {
+    fn new() -> Self {
+        Self {
+            rows: 0,
+            bytes: 0,
+            items: Vec::new(),
+        }
+    }
+
+    /// Count a fetched row and refuse one past the bound.
+    fn row(&mut self) -> Result<(), StoreError> {
+        self.rows += 1;
+        if self.rows > MAX_LIST_ROWS {
+            ferroan_diag::refuse(
+                ferroan_diag::PROFILES_ROWS,
+                ferroan_diag::Kind::Hard,
+                MAX_LIST_ROWS as u64,
+                self.rows as u64,
+                "profiles",
+            );
+            return Err(StoreError::Rows);
+        }
+        Ok(())
+    }
+
+    /// Refuse a row whose declared text is already past the byte bound, before
+    /// its values are decoded.
+    fn oversize(&self, row: &SqliteRow) -> Result<(), StoreError> {
+        let oversize: String = row.try_get("__oversize")?;
+        if oversize == "1" {
+            ferroan_diag::refuse(
+                ferroan_diag::PROFILES_ROW_BYTES,
+                ferroan_diag::Kind::Hard,
+                MAX_LIST_BYTES as u64,
+                (MAX_LIST_BYTES + 1) as u64,
+                "profiles",
+            );
+            return Err(StoreError::RowBytes);
+        }
+        Ok(())
+    }
+
+    /// Charge bytes and keep an item, refusing the one that would pass the bound.
+    fn keep(&mut self, bytes: usize, item: T) -> Result<(), StoreError> {
+        let total = self.bytes.saturating_add(bytes);
+        if total > MAX_LIST_BYTES {
+            ferroan_diag::refuse(
+                ferroan_diag::PROFILES_ROW_BYTES,
+                ferroan_diag::Kind::Hard,
+                MAX_LIST_BYTES as u64,
+                total as u64,
+                "profiles",
+            );
+            return Err(StoreError::RowBytes);
+        }
+        self.bytes = total;
+        self.items.push(item);
+        Ok(())
+    }
+
+    fn into_items(self) -> Vec<T> {
+        self.items
+    }
+}
