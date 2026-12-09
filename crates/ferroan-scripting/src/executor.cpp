@@ -1087,9 +1087,15 @@ void normalise_lsl_range(int length, int *start, int *end) {
 // The selection llList2List states (LSLSystemAPI.cs 16097-16106), left on
 // top of the stack as a new list. `src` is the source list's stack index
 // and `len` its length; `keep` false states llDeleteSubList (16108-16117),
-// the complement. The indexes are collected first so the result is built
-// at its exact size, the way the engine's own list2list pre-sizes with
-// `lua_createtable`.
+// the complement. A count pass runs first so the result is built at its
+// exact size, the way the engine's own list2list pre-sizes with
+// `lua_createtable`, and a fill pass then copies from the source; the
+// predicate is pure integer arithmetic, so both passes select the same
+// indexes in the same order. No buffer this code owns is live across the
+// VM's calls: a refusal at the memory limit is the VM's longjmp (build.rs
+// keeps LUA_USE_LONGJMP), which skips every C++ destructor, so a collected
+// index buffer would be abandoned native memory the script's account never
+// sees — the rule the pure family's comments above state.
 void push_lsl_selection(lua_State *L, int src, int len, int start, int end, bool keep) {
     if (len == 0) {
         // Phlox: a null or empty source is an empty list.
@@ -1097,16 +1103,19 @@ void push_lsl_selection(lua_State *L, int src, int len, int start, int end, bool
         return;
     }
     normalise_lsl_range(len, &start, &end);
-    std::vector<int> picked;
+    int picked = 0;
     for (int i = 0; i < len; i++) {
         if (in_lsl_range(i, start, end) == keep) {
-            picked.push_back(i);
+            picked++;
         }
     }
-    lua_createtable(L, static_cast<int>(picked.size()), 0);
-    for (size_t k = 0; k < picked.size(); k++) {
-        lua_rawgeti(L, src, picked[k] + 1);
-        lua_rawseti(L, -2, static_cast<int>(k) + 1);
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int i = 0; i < len; i++) {
+        if (in_lsl_range(i, start, end) == keep) {
+            lua_rawgeti(L, src, i + 1);
+            lua_rawseti(L, -2, ++k);
+        }
     }
 }
 
@@ -1155,14 +1164,19 @@ int ll_list2liststrided(lua_State *L) {
     }
     int64_t first = ((int64_t)std::max(start, 0) + stride - 1) / stride * stride;
     int64_t last = std::min(end, len - 1);
-    std::vector<int> picked;
+    // The count pass, the table at its exact size and the fill walk the
+    // same indexes, and no buffer this code owns is live across the VM's
+    // calls (the rule push_lsl_selection's comment states). The walk's
+    // `i < len` bound keeps the cast to the source index inside the list.
+    int picked = 0;
     for (int64_t i = first; i <= last && i < len; i += stride) {
-        picked.push_back(static_cast<int>(i));
+        picked++;
     }
-    lua_createtable(L, static_cast<int>(picked.size()), 0);
-    for (size_t k = 0; k < picked.size(); k++) {
-        lua_rawgeti(L, 1, picked[k] + 1);
-        lua_rawseti(L, -2, static_cast<int>(k) + 1);
+    lua_createtable(L, picked, 0);
+    int k = 0;
+    for (int64_t i = first; i <= last && i < len; i += stride) {
+        lua_rawgeti(L, 1, static_cast<int>(i) + 1);
+        lua_rawseti(L, -2, ++k);
     }
     return 1;
 }
