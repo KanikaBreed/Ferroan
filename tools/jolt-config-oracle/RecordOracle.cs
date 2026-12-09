@@ -7,6 +7,9 @@
 // The same run writes analytic-envelope.txt: mass, one ray, and the dynamic
 // free-flight position and velocity after each of the first two heartbeats.
 // It also writes falling.txt: three boxes under the gravity law, before contact.
+// It also writes terrain-swap.txt: the rest-ground box asleep on the flat field when
+// SetTerrain swaps it under the box and SetWaterLevel takes the water as its own
+// input, with the handles, the rays and the counters around the released old handle.
 // It also writes terrain-refusal.txt: SetTerrain when the body table is full,
 // and the same call when the table still has room.
 // It also writes body-flags.txt: create-time layer, the inert wake, a selected
@@ -23,6 +26,12 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes hull-cells.txt: the hull and mesh cook volume bits of the
+// box, cut box and hollow box cells the cells fixture names, one unit-cube
+// mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// It also writes scene-contacts.txt: the backend contact reports PushContact
+// builds for a watched drop, a quiet drop and a tilted spin onto one static
+// platform, driven on the backend itself (ContactsOracle.cs).
 // It also writes avatar-stand.txt, avatar-walk.txt and
 // avatar-stand-up-inside.txt (Q394): the harness scenarios of those names at
 // physics rate 0, the character's per-heartbeat state, the query marker's
@@ -162,6 +171,7 @@ static partial class RecordOracle
         manifest.Append("terrain-refusal").Append('\n');
         manifest.Append("mesh").Append('\n');
         manifest.Append("rest\nslope\n");
+        manifest.Append("terrain-swap").Append('\n');
         manifest.Append("body-flags").Append('\n');
         manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
@@ -178,6 +188,8 @@ static partial class RecordOracle
         manifest.Append("camera-bounce").Append('\n');
         manifest.Append("camera-tip").Append('\n');
         manifest.Append("camera-unlink").Append('\n');
+        manifest.Append("hull-cells").Append('\n');
+        manifest.Append("scene-contacts").Append('\n');
         manifest.Append("avatar-stand").Append('\n');
         manifest.Append("avatar-walk").Append('\n');
         manifest.Append("avatar-stand-up-inside").Append('\n');
@@ -193,6 +205,9 @@ static partial class RecordOracle
         File.WriteAllText(Path.Combine(directory, "scene-rays.txt"), SceneRaysText());
         File.WriteAllText(Path.Combine(directory, "rest.txt"), RestText());
         File.WriteAllText(Path.Combine(directory, "slope.txt"), SlopeText());
+        string terrainSwap = TerrainSwapText();
+        RejectMachinePaths(terrainSwap, reference);
+        File.WriteAllText(Path.Combine(directory, "terrain-swap.txt"), terrainSwap);
         string falling = FallingText();
         RejectMachinePaths(falling, reference);
         File.WriteAllText(Path.Combine(directory, "falling.txt"), falling);
@@ -247,6 +262,12 @@ static partial class RecordOracle
         string cameraUnlink = CameraUnlinkText();
         RejectMachinePaths(cameraUnlink, reference);
         File.WriteAllText(Path.Combine(directory, "camera-unlink.txt"), cameraUnlink);
+        string hullCells = HullCellsText();
+        RejectMachinePaths(hullCells, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-cells.txt"), hullCells);
+        string sceneContacts = SceneContactsText();
+        RejectMachinePaths(sceneContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
         string avatarStand = AvatarStandText();
         RejectMachinePaths(avatarStand, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-stand.txt"), avatarStand);

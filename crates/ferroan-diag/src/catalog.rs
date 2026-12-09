@@ -48,6 +48,12 @@ pub const TIMER_SECONDS: &str = "timer.seconds";
 pub const LIBRARY_FILES: &str = "library.files";
 pub const LIBRARY_FILE_BYTES: &str = "library.file-bytes";
 pub const LIBRARY_TOTAL_BYTES: &str = "library.total-bytes";
+pub const LIBRARY_ENTITIES: &str = "library.entities";
+pub const LIBRARY_ENTITY_DEPTH: &str = "library.entity-depth";
+pub const LIBRARY_ENTITY_BYTES: &str = "library.entity-bytes";
+pub const LIBRARY_ELEMENT_DEPTH: &str = "library.element-depth";
+pub const LIBRARY_ELEMENT_ATTRS: &str = "library.element-attrs";
+pub const LIBRARY_NS_DECLS: &str = "library.ns-decls";
 pub const OAR_MEMBERS: &str = "oar.members";
 pub const OAR_MEMBER_BYTES: &str = "oar.member-bytes";
 pub const OAR_ASSET_BYTES: &str = "oar.asset-bytes";
@@ -153,6 +159,12 @@ pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
+pub const BOT_LOGIN_BODY: &str = "bot.login-body";
+pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
+pub const BOT_SEED_BODY: &str = "bot.seed-body";
+pub const BOT_EVENT_BODY: &str = "bot.event-body";
+pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
+pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
 pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
@@ -234,6 +246,9 @@ pub const SCRIPT_REZZED: &str = "script.rezzed";
 pub const SCRIPT_REGION_HELD: &str = "script.region-held";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
+pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
+pub const SCRIPT_SAY_LIST: &str = "script.say-list";
+pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
@@ -246,6 +261,8 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
+/// Handle slots in the shape table: the 24-bit handle format's slot space.
+pub const PHYSICS_SHAPE_SLOTS: &str = "physics.shape-slots";
 /// Distinct assets with prims waiting on their mesh (`JoltScene._meshAssetWaiting`).
 pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
 

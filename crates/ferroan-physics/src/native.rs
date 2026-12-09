@@ -8,7 +8,10 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate
-//    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
+//    1628-1635, the listening switch and the contact report 1637-1679, the
+//    contact record's create-time carry and removal 2157 and 2241,
+//    CreateHeightFieldShape, SetTerrain, ReleaseShape 1997-2014,
+//    SetWaterHeight 4604-4609, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
@@ -27,7 +30,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
-//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445)
+//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445,
+//    SetTerrain 3552-3615 and SetWaterLevel 3691-3695)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -41,9 +45,11 @@
 //! here is the same single-precision native: the `double-precision` feature is
 //! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
 //! [`RegionScene`] is the harness drop and the harness rays: the region layer
-//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`,
+//! matrix, one padded heightfield that a live `SetTerrain` swap replaces, the
+//! water height, the analytic prims, `Update2`, `RayCast`,
 //! `RayCastAll` and `RayCastLimited`. [`FlagWorld`] is the same ten-layer matrix, used by the
-//! create-time body step.
+//! create-time body step. [`shapes`] is the backend's shape table and its
+//! five cook methods (P3.3e).
 //!
 //! joltc keeps one contact-procs table for the whole process. This module
 //! installs it once, in [`new_contact_listener`], which is the only place a
@@ -57,6 +63,9 @@
 
 mod avatar;
 mod ellipsoid;
+mod shapes;
+
+pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
 pub use avatar::SceneCharacterState;
 
@@ -98,20 +107,22 @@ use oxijolt_sys::{
     JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
-    JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
+    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
+    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
     JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
     JPH_ContactSettings, JPH_CylinderShapeSettings_Create, JPH_CylinderShapeSettings_CreateShape,
-    JPH_HeightFieldShapeSettings_Create, JPH_HeightFieldShapeSettings_CreateShape, JPH_Init,
-    JPH_JobSystem, JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MassProperties,
-    JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete,
-    JPH_MotionType_Dynamic, JPH_MotionType_Kinematic, JPH_MotionType_Static,
-    JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3,
-    JPH_ObjectLayer, JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy,
-    JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_EstimateCollisionResponse, JPH_HeightFieldShapeSettings_Create,
+    JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
+    JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
+    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
+    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
+    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
+    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
+    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
@@ -186,10 +197,17 @@ pub enum NativeError {
     Refused(crate::thread::Refusal),
     /// A shape cook returned no native shape.
     Cook,
+    /// A shape create was refused before the native call: the points,
+    /// indices, children or handles are not what the backend accepts. C#
+    /// throws `ArgumentException` for the same refusals.
+    Invalid,
     /// `CreateAndAddBody` returned the invalid body id.
     Body,
     /// The heightfield or the box was refused before a native call.
     Bounds,
+    /// The shape table is at its slot cap: a 24-bit handle cannot name
+    /// another slot. Nothing was stored; every existing handle stays valid.
+    ShapeTable,
 }
 
 impl fmt::Display for NativeError {
@@ -201,8 +219,14 @@ impl fmt::Display for NativeError {
             Self::OffThread => f.write_str("Jolt was called off the physics thread"),
             Self::Refused(refusal) => write!(f, "physics system create was refused: {refusal}"),
             Self::Cook => f.write_str("Jolt shape cook returned no shape"),
+            Self::Invalid => {
+                f.write_str("shape create was refused: the input is not what the backend accepts")
+            }
             Self::Body => f.write_str("Jolt returned no body"),
             Self::Bounds => f.write_str("heightfield or box was outside the region bounds"),
+            Self::ShapeTable => {
+                f.write_str("the shape table is full: a 24-bit handle cannot name another slot")
+            }
         }
     }
 }
@@ -901,11 +925,15 @@ pub struct SceneBodyState {
     pub rotation: [f32; 4],
 }
 
-/// Frozen contact-law numbers the step listener reads.
+/// Frozen contact-law numbers the step listener reads, plus the scene's
+/// contact-report state.
 ///
 /// Each field is stored before the listener is published, except the step
 /// length, which the physics thread stores before `Update2` and the job
-/// threads load during that update.
+/// threads load during that update. The wants table and the report ring are
+/// the Q392 additions: the physics thread writes the wants table outside
+/// `Update2` and the job workers read it inside the callbacks; the workers
+/// push reports and the physics thread drains them between updates.
 struct ContactLaw {
     bodies_no_lock: AtomicPtr<JPH_BodyInterface>,
     gravity_z: AtomicU32,
@@ -915,6 +943,50 @@ struct ContactLaw {
     /// Welded linkset bodies by Jolt body id. Bounded by the scene's body
     /// cap: one entry per held compound body.
     parts: RwLock<std::collections::BTreeMap<JPH_BodyID, CompoundParts>>,
+    /// `JoltBodyRecord.WantsContactEvents` by Jolt body id (`PushContact`'s
+    /// Persist gate and estimator switch, `JoltPhysicsBackend.cs` 1633–1639,
+    /// Pin9). Bounded by the scene's body cap: one entry per held body,
+    /// carried at create (`AddBody`'s record, 2157) and cleared at every
+    /// destroy that retires the id (`RemoveBody`, 2241).
+    wants: RwLock<std::collections::BTreeMap<u32, bool>>,
+    /// The report ring the added and persisted callbacks push. At most
+    /// [`CONTACT_RING_CAP`] reports between drains; the rest are counted.
+    ring: Mutex<ReportRing>,
+}
+
+/// The scene's report ring: the held reports and the drops at the cap.
+struct ReportRing {
+    reports: Vec<StoredReport>,
+    dropped: u64,
+}
+
+impl ReportRing {
+    fn new() -> Self {
+        Self {
+            reports: Vec::new(),
+            dropped: 0,
+        }
+    }
+
+    /// `JoltContactListener.Push` (`JoltPhysicsBackend.cs` 5351, Pin9): a
+    /// report past the cap is counted and not held.
+    fn push(&mut self, report: StoredReport) {
+        if self.reports.len() >= CONTACT_RING_CAP {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
+        self.reports.push(report);
+    }
+
+    /// Take the ring's reports and drop count. The caller owns the buffer it
+    /// gets back; the ring starts empty again and regrows as the next
+    /// update's reports arrive, bounded by the cap.
+    fn drain(&mut self) -> (Vec<StoredReport>, u64) {
+        let reports = std::mem::take(&mut self.reports);
+        let dropped = self.dropped;
+        self.dropped = 0;
+        (reports, dropped)
+    }
 }
 
 impl ContactLaw {
@@ -926,7 +998,64 @@ impl ContactLaw {
             position_share: AtomicU32::new(share.to_bits()),
             step_seconds: AtomicU32::new(0),
             parts: RwLock::new(std::collections::BTreeMap::new()),
+            wants: RwLock::new(std::collections::BTreeMap::new()),
+            ring: Mutex::new(ReportRing::new()),
         }
+    }
+
+    /// `SetBodyWantsContactEvents` (`JoltPhysicsBackend.cs` 2963, Pin9) and
+    /// the create-time `desc.WantsContactEvents` the record copies at
+    /// `AddBody` (2157): the body's flag in the record `PushContact` reads.
+    /// The physics thread writes; a callback reads. The entry lives with the
+    /// body: every create path carries it and every destroy that retires a
+    /// body id clears it, as `RemoveBody` removes the record (2241). C#
+    /// fills the value from the prim's collision-subscription count
+    /// (`JoltPrim.cs` 576, 880 and 2289–2294); that mechanism is a later
+    /// row, so the production create paths carry `false`, as an
+    /// unsubscribed prim's record carries false in C#.
+    fn set_wants(&self, body: u32, wants: bool) {
+        self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(body, wants);
+    }
+
+    /// Whether one body wants contact events. An absent body does not.
+    fn wants(&self, body: u32) -> bool {
+        self.wants
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&body)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// `RemoveBody` removes the body's record (`JoltPhysicsBackend.cs` 2241,
+    /// Pin9): the entry dies with the body, so an id Jolt recycles never
+    /// inherits a stale flag. The physics thread calls this at every destroy
+    /// that retires an id; a callback reads.
+    fn clear_wants(&self, body: u32) {
+        self.wants
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&body);
+    }
+
+    /// Push one report from a callback. The ring mutex is the only shared
+    /// state the callbacks take; the physics thread drains between updates.
+    fn push_report(&self, report: StoredReport) {
+        self.ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(report);
+    }
+
+    /// Take the reports and the drop count of one drain.
+    fn drain_reports(&self) -> (Vec<StoredReport>, u64) {
+        self.ring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain()
     }
 
     /// Record a welded linkset body's children. The physics thread writes
@@ -1056,6 +1185,69 @@ const CONTACT_CAP: usize = 2048;
 const PHASE_BEGIN: u8 = 0;
 const PHASE_PERSIST: u8 = 1;
 const PHASE_END: u8 = 2;
+
+/// The phase of a backend contact report the region scene collects.
+///
+/// `Begin` is what `OnContactAdded` reported and `Persist` what
+/// `OnContactPersisted` reported (`JoltPhysicsBackend.cs` 1043–1044, Pin9).
+/// The `End` phase is not collected by this row; it belongs to the collision
+/// dispatch rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneContactPhase {
+    /// Newly added. Never gated.
+    Begin,
+    /// Still touching. Gated on a body that wants events.
+    Persist,
+}
+
+/// One backend contact report the region scene built during the update that
+/// just returned.
+///
+/// `a` and `b` are the scene's body handles for the pair the callback received
+/// as `body1` and `body2`; a body the scene no longer holds reads 0, which is
+/// `BodyId.Invalid`. `point` is the point on body `a` at manifold index 0,
+/// `normal` is the manifold's world-space normal (from `a` toward `b`),
+/// `relative_speed` is how fast the pair parts along that normal where they
+/// touch, from the point velocities the callback sees before the step's solve,
+/// and `impulse` is the sum of the estimator's per-point normal impulses,
+/// clamped at zero — or zero when neither body wants contact events, because
+/// then the estimator is skipped (`PushContact`, `JoltPhysicsBackend.cs`
+/// 1641–1679, Pin9).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneContactReport {
+    /// The scene handle of `body1`, or 0.
+    pub a: u32,
+    /// The scene handle of `body2`, or 0.
+    pub b: u32,
+    /// Which callback reported the pair.
+    pub phase: SceneContactPhase,
+    /// `GetWorldSpaceContactPointOn1(0)`, or zero on an empty manifold.
+    pub point: [f32; 3],
+    /// `WorldSpaceNormal`.
+    pub normal: [f32; 3],
+    /// `Dot(v2(point2) - v1(point), normal)`, or zero on an empty manifold.
+    pub relative_speed: f32,
+    /// The summed per-point normal impulses, at least zero.
+    pub impulse: f32,
+}
+
+/// The backend contact ring: `MaxContactConstraints * 2` reports
+/// (`JoltPhysicsBackend.cs` 1060, Pin9: the listener is created with
+/// `_settings.MaxContactConstraints * 2`). A report past the cap is dropped
+/// and counted, as the ring's `Push` does.
+const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usize * 2;
+
+/// One report held in the scene's ring. The bodies are Jolt ids; the drain
+/// resolves the scene handles.
+struct StoredReport {
+    a: u32,
+    b: u32,
+    phase: u8,
+    point: [f32; 3],
+    normal: [f32; 3],
+    relative_speed: f32,
+    impulse: f32,
+}
 
 struct StoredContact {
     a: u32,
@@ -1202,6 +1394,21 @@ pub(crate) struct RegionScene {
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
+    /// The scene's `_terrainField` (`JoltScene.cs` 193): the padded `(N+1)`-square
+    /// samples `SetTerrain` cooked, retained after the swap so `TerrainHeightAt`
+    /// reads the exact field the collision surface was built from. Empty until
+    /// a field is stored.
+    terrain_field: Vec<f32>,
+    /// The scene's `_terrainFieldM` (`JoltScene.cs` 194): the retained field's
+    /// edge in samples.
+    terrain_field_m: usize,
+    /// The backend's `_waterHeight`: the region water plane in metres, stored by
+    /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
+    water_height: f32,
+    /// The backend's `_rejectedNonFinite` (`JoltPhysicsBackend.cs` 496, moved by
+    /// `CountRejectedNonFinite` 2044-2045): the non-finite water heights
+    /// `SetWaterHeight` refused. The stored water stays; the counter still moves.
+    rejected_non_finite: u64,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
@@ -1254,6 +1461,10 @@ impl RegionScene {
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
             terrain_body: INVALID_BODY,
+            terrain_field: Vec::new(),
+            terrain_field_m: 0,
+            water_height: 0.0,
+            rejected_non_finite: 0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
@@ -1288,11 +1499,20 @@ impl RegionScene {
         }
     }
 
-    /// `SetTerrain` for a 256 m map. The pad is the one `pad_heightfield` stores.
+    /// `SetTerrain` for a 256 m map: pad, cook and swap the terrain body in.
+    /// Pin9 `JoltScene.SetTerrain` (`JoltScene.cs` 3552-3615) with the backend's
+    /// `SetTerrain` (`JoltPhysicsBackend.cs` 4542-4602): the backend removes the
+    /// held terrain body before it creates the next one, and the scene releases
+    /// the previous shape handle once the new body holds the new shape
+    /// (`ReleaseShape` 1997-2014). A cook that fails leaves the held terrain in
+    /// place, as the C# cook throws before the body swap. A body the engine
+    /// refuses leaves no terrain and is reported, the previous shape pair is
+    /// released either way, as Pin9 releases `_terrainShape` after the swap
+    /// attempt, and the padded field is retained either way, as Pin9 stores
+    /// `_terrainField` after the swap attempt; the refusal of a swap that
+    /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
+    /// `pad_heightfield` stores.
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
-        if self.terrain_body != INVALID_BODY {
-            return Err(NativeError::Bounds);
-        }
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
         let n = REGION_METRES + 1;
@@ -1300,15 +1520,37 @@ impl RegionScene {
             return Err(NativeError::Bounds);
         }
         let _guard = system_lock();
-        // SAFETY: `field` is the padded square `SetTerrain` cooks. `n` is 257,
-        // which is >= 3 and matches the buffer length. The copies below stay
-        // inside that buffer. The physics thread holds `system_lock`. The
-        // cooked pointers are stored on this scene and destroyed in `Drop`.
+        // SAFETY:
+        // Ownership: `field` is the padded square `SetTerrain` cooks, and
+        // `cook_heightfield` returns its wrapper and inner shapes with one owner
+        // ref each. A held terrain body and its two shapes are removed and
+        // destroyed here once the new body is created; the new shapes are stored
+        // on this scene until the next swap or `Drop`. On a failed cook nothing
+        // is touched; on a refused body both new shapes are destroyed here, and
+        // the previous pair is released as well because its body is already
+        // removed, as the C# scene releases the previous shape after the swap
+        // attempt either way.
+        // Lifetime: the old body is removed before its shapes are destroyed, so
+        // no step or query reaches either afterwards.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`,
+        // create or destroy runs during the call, as the backend's lock does.
+        // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
+        // copies stay inside that buffer. The calls take those pointers and one
+        // body id from this system. They do not index a layer.
         unsafe {
             let (wrapper, inner) = cook_heightfield(&field, n)?;
-            self.terrain_shape = wrapper;
-            self.terrain_inner = inner;
-            self.terrain_body = add_static_body(
+            let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
+            let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
+            let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
+            // The backend's `SetTerrain`: remove the held terrain body, then
+            // create the new one with DontActivate. The released handle's slot
+            // goes to the new body at the next generation, as the handle table
+            // reuses it.
+            if old_body != INVALID_BODY {
+                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
+                self.release_handle(old_body);
+            }
+            match add_static_body(
                 self.bodies,
                 wrapper,
                 JPH_Vec3 {
@@ -1319,9 +1561,59 @@ impl RegionScene {
                 TERRAIN_FRICTION,
                 TERRAIN_RESTITUTION,
                 LAYER_TERRAIN,
-            )?;
+            ) {
+                Ok(id) => {
+                    // The old handle is released after the body swap, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` once
+                    // `backend.SetTerrain` replaced its body.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
+                    self.terrain_body = id;
+                    self.terrain_shape = wrapper;
+                    self.terrain_inner = inner;
+                    self.register_handle(id);
+                    // Retain the cooked samples for `TerrainHeightAt`, as
+                    // `JoltScene.SetTerrain` retains `_terrainField` after the
+                    // swap (`JoltScene.cs` 3592-3595): the exact field the
+                    // collision surface was built from, so heights agree with
+                    // contacts.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
+                }
+                Err(error) => {
+                    // The refused attempt still retained the padded field, as
+                    // `JoltScene.SetTerrain` stores `_terrainField` and
+                    // `_terrainFieldM` after the body attempt and before it
+                    // releases the previous shape (`JoltScene.cs` 3587-3595):
+                    // the backend's refusal flags `TerrainBodyMissing` and
+                    // returns without throwing (`JoltPhysicsBackend.cs`
+                    // 4573-4582), so `TerrainHeightAt` reads the refused map.
+                    // C# holds the new shape until the next swap; that is not
+                    // observable, and destroying it here is fine.
+                    self.terrain_field = field;
+                    self.terrain_field_m = n;
+                    JPH_Shape_Destroy(wrapper);
+                    JPH_Shape_Destroy(inner);
+                    // The refused attempt still released the previous pair, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` after the
+                    // backend's swap attempt either way (`JoltScene.cs` 3596-3600):
+                    // the old body is removed above, so the old wrapper and inner
+                    // shape have no holder left and `Drop` cannot reach them.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
+                    return Err(error);
+                }
+            }
         }
-        self.register_handle(self.terrain_body);
+        self.carry_wants(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -1335,6 +1627,77 @@ impl RegionScene {
             turn.w.to_bits()
         ));
         Ok(())
+    }
+
+    /// The backend's `SetWaterHeight` (`JoltPhysicsBackend.cs` 4604-4609): the
+    /// region water plane in metres, stored for buoyancy and queries. A non-finite
+    /// height is refused and the stored value stays, as C# counts the refusal and
+    /// returns. The scene-level `SetWaterLevel` (`JoltScene.cs` 3691-3695) stores
+    /// `WaterLevel` before the backend call; that copy is the frame's water height.
+    pub(crate) fn set_water_height(&mut self, height: f32) -> Result<(), NativeError> {
+        if !height.is_finite() {
+            // C# counts the refusal before it returns and keeps the stored
+            // height (`JoltPhysicsBackend.cs` 4604-4609, `CountRejectedNonFinite`
+            // 2044-2045). The counter is the recording's `RejectedNonFinite`.
+            self.rejected_non_finite = self.rejected_non_finite.saturating_add(1);
+            return Err(NativeError::Bounds);
+        }
+        self.water_height = height;
+        Ok(())
+    }
+
+    /// The stored `_waterHeight`: the water plane in metres.
+    pub(crate) fn water_height(&self) -> f32 {
+        self.water_height
+    }
+
+    /// The backend's `_rejectedNonFinite`: the non-finite water heights this
+    /// scene refused and counted. The swap replay reads it on the running
+    /// scene beside the retained water.
+    #[cfg(test)]
+    pub(crate) fn rejected_non_finite(&self) -> u64 {
+        self.rejected_non_finite
+    }
+
+    /// The retained padded field: the samples `SetTerrain` cooked into the
+    /// collision surface, the scene's `_terrainField` (`JoltScene.cs` 193).
+    /// Empty until a field is stored. The swap replay reads it back from the
+    /// scene instead of rebuilding it from the input.
+    #[cfg(test)]
+    pub(crate) fn terrain_field(&self) -> &[f32] {
+        &self.terrain_field
+    }
+
+    /// `TerrainHeightAt` (`JoltScene.cs` 195-210): the bilinear terrain height
+    /// at region XY from the retained padded field — the same samples the
+    /// collision heightfield was cooked from (1 m spacing, origin at the region
+    /// corner). Clamps outside the field; a scene with no field reads 0, and so
+    /// does a non-finite coordinate.
+    pub(crate) fn terrain_height_at(&self, x: f32, y: f32) -> f32 {
+        let m = self.terrain_field_m;
+        if self.terrain_field.is_empty() || m < 2 {
+            return 0.0;
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return 0.0;
+        }
+        // C# clamps to `m - 1.001f`, so the truncated coordinate keeps both
+        // neighbour samples of the bilinear inside the edge.
+        let limit = m as f32 - 1.001;
+        let x = x.clamp(0.0, limit);
+        let y = y.clamp(0.0, limit);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let h00 = self.terrain_field[y0 * m + x0];
+        let h10 = self.terrain_field[y0 * m + x0 + 1];
+        let h01 = self.terrain_field[(y0 + 1) * m + x0];
+        let h11 = self.terrain_field[(y0 + 1) * m + x0 + 1];
+        h00 * (1.0 - fx) * (1.0 - fy)
+            + h10 * fx * (1.0 - fy)
+            + h01 * (1.0 - fx) * fy
+            + h11 * fx * fy
     }
 
     pub(crate) fn advance(
@@ -1558,6 +1921,7 @@ impl RegionScene {
             }
             self.note_removed_body(held.id);
             self.release_handle(held.id);
+            self.retire_wants(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
             children.push(WeldedChild {
@@ -1624,6 +1988,7 @@ impl RegionScene {
             if let Some(law) = self.sink.law() {
                 law.clear_parts(old_id);
             }
+            self.retire_wants(old_id);
             let added = match compound {
                 Some(compound) => {
                     // `desc.Mass = 0` for a compound, so `ComputeMass` takes
@@ -1704,6 +2069,7 @@ impl RegionScene {
             return;
         };
         self.register_handle(id);
+        self.carry_wants(id);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
         {
@@ -1919,6 +2285,7 @@ impl RegionScene {
             }
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
             prim.local,
@@ -2008,6 +2375,7 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
+        self.retire_wants(held.id);
         for child in &held.children {
             self.linked_to.remove(&child.local);
         }
@@ -2158,6 +2526,7 @@ impl RegionScene {
             result?
         };
         self.register_handle(id);
+        self.carry_wants(id);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -2226,6 +2595,156 @@ impl RegionScene {
             oxijolt_sys::JPH_BodyInterface_AddForce(self.bodies, id, &mut applied);
         }
         Ok(())
+    }
+
+    /// A box the `scene-contacts` recording builds: `CreateBody` with the
+    /// posed descriptor the contact scenario gives (`JoltPhysicsBackend.cs`
+    /// 2058–2160, Pin9), plus the create-time `desc.WantsContactEvents`.
+    ///
+    /// `rotation` is XYZW and reaches the body as the given bits once its
+    /// length is within the D156 tolerance, as [`unit_body_rotation`] keeps.
+    /// `linear` and `angular` are the creation velocities, which do not wake
+    /// the body. `wants` is the record's flag `PushContact` gates on, carried
+    /// at create the way the recording's descriptor carries it
+    /// (`JoltPhysicsBackend.cs` 2157, Pin9); the platform box is created
+    /// with false, as a non-physical prim is.
+    ///
+    /// Returns the held index the other `more` methods take.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_scenario_box(
+        &mut self,
+        half: [f32; 3],
+        position: [f32; 3],
+        rotation: [f32; 4],
+        dynamic: bool,
+        gravity_factor: f32,
+        linear: [f32; 3],
+        angular: [f32; 3],
+        wants: bool,
+    ) -> Result<usize, NativeError> {
+        self.admit_body()?;
+        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || !gravity_factor.is_finite()
+            || !linear.iter().chain(angular.iter()).all(|v| v.is_finite())
+        {
+            return Err(NativeError::Bounds);
+        }
+        let rotation = native_rotation(rotation).ok_or(NativeError::Bounds)?;
+        let half_v = JPH_Vec3 {
+            x: half[0],
+            y: half[1],
+            z: half[2],
+        };
+        let position_v = JPH_Vec3 {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+        let convex = convex_radius(half);
+        let _guard = system_lock();
+        // SAFETY: half extents are the caller's finite box, and the convex
+        // radius is the clamped `CreateBoxShape` value. At most the configured
+        // `MaxBodies` less the terrain slot are stored, the same table size
+        // the system was created with. The physics thread holds the lock.
+        // `Drop` removes the body and destroys the shape.
+        let id = unsafe {
+            let shape = JPH_BoxShape_Create(&half_v, convex);
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            let shape = shape.cast();
+            let result = if dynamic {
+                let volume = JPH_Shape_GetVolume(shape);
+                let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
+                add_dynamic_posed(
+                    self.bodies,
+                    shape,
+                    &PosedStatic {
+                        position: position_v,
+                        rotation,
+                        friction: BOX_FRICTION,
+                        restitution: BOX_RESTITUTION,
+                        layer: LAYER_DYNAMIC,
+                        user_data: 0,
+                        sensor: false,
+                        kinematic: false,
+                    },
+                    mass,
+                    gravity_factor,
+                    [linear, angular],
+                )
+            } else {
+                add_static_body(
+                    self.bodies,
+                    shape,
+                    position_v,
+                    BOX_FRICTION,
+                    BOX_RESTITUTION,
+                    LAYER_STATIC,
+                )
+            };
+            self.more_shapes.push(shape);
+            result?
+        };
+        if let Some(law) = self.sink.law() {
+            law.set_wants(id, wants);
+        }
+        self.register_handle(id);
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic,
+            activated: false,
+            #[cfg(test)]
+            mass: 0.0,
+        });
+        Ok(self.more_bodies.len() - 1)
+    }
+
+    /// The reports the updates since the last drain pushed, in push order,
+    /// with the scene's handles resolved. A body the scene no longer holds
+    /// reads handle 0, as `BodyId.Invalid` does. A drain past the ring cap
+    /// counts `physics.contacts`.
+    pub(crate) fn drain_contacts(&self) -> Vec<SceneContactReport> {
+        // The region scene's sink is always the law; a foreign sink reports
+        // no drain.
+        let Some(law) = self.sink.law() else {
+            return Vec::new();
+        };
+        let (reports, dropped) = law.drain_reports();
+        if dropped > 0 {
+            let observed = (CONTACT_RING_CAP as u64).saturating_add(dropped);
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_CONTACTS,
+                ferroan_diag::Kind::Hard,
+                CONTACT_RING_CAP as u64,
+                observed,
+                "physics.contacts",
+            );
+        }
+        reports
+            .into_iter()
+            .map(|report| SceneContactReport {
+                a: self.handle_of(report.a),
+                b: self.handle_of(report.b),
+                phase: if report.phase == PHASE_PERSIST {
+                    SceneContactPhase::Persist
+                } else {
+                    SceneContactPhase::Begin
+                },
+                point: report.point,
+                normal: report.normal,
+                relative_speed: report.relative_speed,
+                impulse: report.impulse,
+            })
+            .collect()
+    }
+
+    /// The scene handle of one Jolt body id, or 0 when the scene no longer
+    /// holds the body.
+    fn handle_of(&self, id: u32) -> u32 {
+        self.handles.get(&id).copied().unwrap_or(0)
     }
 
     fn activate_more(&mut self) {
@@ -2315,6 +2834,30 @@ impl RegionScene {
     fn release_handle(&mut self, id: u32) {
         if let Some(handle) = self.handles.remove(&id) {
             self.slots.remove(handle);
+        }
+    }
+
+    /// The create-time carry of the body's contact record: C#'s `AddBody`
+    /// writes the descriptor's `WantsContactEvents` into the record
+    /// (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), and `SetTerrain` creates
+    /// the terrain's record the same way with false (4591). The value comes
+    /// from the module's collision-subscription count (`JoltPrim.cs` 576),
+    /// a later row; every create here carries false, as an unsubscribed
+    /// prim's record carries false in C#.
+    fn carry_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.set_wants(body, false);
+        }
+    }
+
+    /// The destroy-time clear of the body's contact record: `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2241, Pin9), and so does every
+    /// destroy here that retires a body id — `remove_prim`, the weld sync
+    /// and the compound rebuild — so a recycled id never inherits a stale
+    /// flag.
+    fn retire_wants(&self, body: u32) {
+        if let Some(law) = self.sink.law() {
+            law.clear_wants(body);
         }
     }
 
@@ -3899,7 +4442,12 @@ unsafe fn on_contact(
             }
             // SAFETY: the tag says this listener belongs to a `RegionScene`.
             // The bodies, manifold and settings are joltc's for this call.
-            unsafe { combine_materials(law, body1, body2, manifold, settings) }
+            unsafe { combine_materials(law, body1, body2, manifold, settings) };
+            // SAFETY: as above. `HandleContactAdded` and `HandleContactPersisted`
+            // combine the materials first and then build the report from the
+            // combined settings (`JoltPhysicsBackend.cs` 1425–1439, Pin9), so
+            // the report reads what `combine_materials` just wrote.
+            unsafe { push_scene_report(law, body1, body2, manifold, settings, phase) }
         }
         ContactSink::Log(log) => {
             // SAFETY:
@@ -4110,6 +4658,165 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
         return 0.0;
     }
     JPH_MotionProperties_GetLinearDamping(motion)
+}
+
+/// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
+/// 1607–1683, Pin9): the Persist gate, the point on body 1 at manifold index
+/// 0, the manifold normal, the relative speed and the impulse estimate, then
+/// the ring.
+///
+/// The sensor-sweep note and the `BodyHadContact` stamps (1614–1626) are
+/// backend scene state this row does not port, and the struck-part children
+/// (1678–1682) belong to the linkset rows. The gate and the estimator switch
+/// read the same wants flags `SetBodyWantsContactEvents` and the create-time
+/// descriptor write.
+///
+/// # Safety
+/// The arguments are joltc's for one added or persisted call, all non-null
+/// and live, on a listener whose sink is `ContactSink::Law(law)`. `settings`
+/// carries the materials `combine_materials` just combined.
+unsafe fn push_scene_report(
+    law: &ContactLaw,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *const JPH_ContactSettings,
+    phase: u8,
+) {
+    // SAFETY:
+    // Ownership: the law is the scene's boxed sink; the bodies, manifold and
+    // settings are the ones Jolt passed, and are not taken.
+    // Lifetime: the callback runs only inside `Update2` on that scene, which
+    // destroys the listener before the box.
+    // Threading: the wants table is the `RwLock` the physics thread writes
+    // outside `Update2`, and the ring the `Mutex` the workers push and the
+    // physics thread drains between updates. A job worker may be the caller.
+    // Bounds: a point is read only when the manifold says its count is at
+    // least 1, and the index is 0.
+    let id1 = JPH_Body_GetID(body1);
+    let id2 = JPH_Body_GetID(body2);
+    let listening = law.wants(id1) || law.wants(id2);
+    // The Persist gate (1633–1635): a continuing pair neither side wants is
+    // not forwarded. Begin is never gated.
+    if phase == PHASE_PERSIST && !listening {
+        return;
+    }
+    let points = JPH_ContactManifold_GetPointCount(manifold);
+    let mut point = zero_vec();
+    let mut point2 = zero_vec();
+    if points > 0 {
+        JPH_ContactManifold_GetWorldSpaceContactPointOn1(manifold, 0, &mut point);
+        JPH_ContactManifold_GetWorldSpaceContactPointOn2(manifold, 0, &mut point2);
+    }
+    let mut normal = zero_vec();
+    JPH_ContactManifold_GetWorldSpaceNormal(manifold, &mut normal);
+    // How fast they part along the normal where they touch, from the
+    // velocities the callback sees: before this step's solve, so an impact
+    // reports the speed it struck at (1647–1651).
+    let mut relative_speed = 0.0;
+    if points > 0 {
+        let mut v1 = zero_vec();
+        let mut v2 = zero_vec();
+        JPH_Body_GetPointVelocity(body1.cast_mut(), &point, &mut v1);
+        JPH_Body_GetPointVelocity(body2.cast_mut(), &point2, &mut v2);
+        relative_speed = dot(
+            JPH_Vec3 {
+                x: v2.x - v1.x,
+                y: v2.y - v1.y,
+                z: v2.z - v1.z,
+            },
+            normal,
+        );
+    }
+    // The impulse estimate (1653–1673): Jolt's own in-callback estimator,
+    // skipped when neither side listens, because nobody reads it.
+    let impulse = if listening {
+        estimate_impulse(body1, body2, manifold, settings)
+    } else {
+        0.0
+    };
+    law.push_report(StoredReport {
+        a: id1,
+        b: id2,
+        phase,
+        point: [point.x, point.y, point.z],
+        normal: [normal.x, normal.y, normal.z],
+        relative_speed,
+        impulse,
+    });
+}
+
+/// `JoltPhysicsSharp.Jolt.EstimateCollisionResponse` plus the sum and the
+/// free (`JoltPhysicsBackend.cs` 1660–1673, Pin9): the per-point NORMAL
+/// impulses of the two bodies and the manifold, with the combined materials
+/// the listener wrote and the solver's velocity iterations, summed from zero
+/// in order. The clamp at zero is the `MathF.Max(0f, impulse)` the report
+/// constructor applies; a non-finite estimate cannot occur, because the
+/// bodies and the manifold come from the solver's finite state.
+///
+/// # Safety
+/// `body1`, `body2`, `manifold` and `settings` are joltc's for one callback,
+/// live and non-null. `settings` carries the combined friction and
+/// restitution.
+unsafe fn estimate_impulse(
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *const JPH_ContactSettings,
+) -> f32 {
+    // SAFETY:
+    // Ownership: joltc mallocs `result.contactImpulses` inside the call and
+    // this function gives that one allocation back with joltc's own free
+    // before returning; nothing else takes ownership.
+    // Lifetime: `result` is a stack local that lives past both calls.
+    // Threading: the estimator reads only the bodies and the manifold Jolt
+    // handed the callback, and allocates with the C runtime's heap; a job
+    // worker may be the caller, as the comment at 1653–1658 records for the
+    // same call from C#.
+    // Bounds: the slice is the `contactImpulseCount` floats joltc malloc'd
+    // for this result. A null pointer with a count reads as no impulses.
+    let mut result = JPH_CollisionEstimationResult {
+        linearVelocity1: zero_vec(),
+        angularVelocity1: zero_vec(),
+        linearVelocity2: zero_vec(),
+        angularVelocity2: zero_vec(),
+        frictionPoint: zero_vec(),
+        tangent1: zero_vec(),
+        tangent2: zero_vec(),
+        frictionImpulse1: 0.0,
+        frictionImpulse2: 0.0,
+        angularFrictionImpulse: 0.0,
+        contactImpulseCount: 0,
+        contactImpulses: std::ptr::null_mut(),
+    };
+    JPH_EstimateCollisionResponse(
+        body1,
+        body2,
+        manifold,
+        (*settings).combinedFriction,
+        (*settings).combinedRestitution,
+        MIN_VELOCITY_FOR_RESTITUTION,
+        VELOCITY_STEPS.max(1),
+        &mut result,
+    );
+    let mut impulse = 0.0;
+    if result.contactImpulseCount > 0 && !result.contactImpulses.is_null() {
+        // SAFETY: as above; the slice is the array joltc malloc'd for this
+        // result, and the loop only reads it.
+        let impulses = unsafe {
+            std::slice::from_raw_parts(
+                result.contactImpulses as *const f32,
+                result.contactImpulseCount as usize,
+            )
+        };
+        for &value in impulses {
+            impulse += value;
+        }
+    }
+    // SAFETY: frees the malloc'd array with joltc's own free when the count
+    // is not zero, as the binding's `CollisionEstimationResult.Free` does.
+    unsafe { JPH_CollisionEstimationResult_FreeMembers(&mut result) };
+    impulse.max(0.0)
 }
 
 /// The region's physics system for the create-time body step.
@@ -5990,6 +6697,655 @@ mod tests {
         }
     }
 
+    /// P3.2e (Q114): the live field swap while the resting box exists, the water
+    /// value as its own input, and the new field active after the old handle is
+    /// released (`terrain-swap.txt`, Pin9). The box is the rest-ground box,
+    /// asleep on the flat 25 m field. At the recorded beat `SetTerrain`
+    /// (`JoltScene.cs` 3552-3615, backend 4542-4602) cooks the flat 22 m field,
+    /// removes the held terrain body, creates the new body at the released
+    /// handle's slot one generation up and destroys the old shapes, all before
+    /// the next step touches the box. The box stays asleep above the new
+    /// surface, the ray hits the new height at the new handle, the field the
+    /// scene retains reads back as the padded new one and `TerrainHeightAt`
+    /// over that field reads the old height before the swap and the new height
+    /// after it, and the water reads back at 21.5 m; a non-finite water is
+    /// refused, the stored level stays and the scene counts the refusal as the
+    /// backend does.
+    #[test]
+    fn the_field_swap_replaces_the_terrain_under_a_resting_box() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-swap.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let words3 = |text: &str, key: &str| -> [u32; 3] {
+            let mut words = fixture_word(text, key).split_whitespace();
+            std::array::from_fn(|_| hex(words.next().expect("word")))
+        };
+        let swap_beat: usize = fixture_word(recording, "swap_beat")
+            .parse()
+            .expect("swap beat");
+        let sleep_index: usize = fixture_word(recording, "sleep_index")
+            .parse()
+            .expect("sleep");
+        assert!(
+            fixture_word(recording, "margin_beats")
+                .parse::<usize>()
+                .expect("margin")
+                >= 11,
+            "the box slept less than a second before the swap"
+        );
+        assert_eq!(fixture_word(recording, "sleeps_at_swap"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        let new_ground = hex_f32(fixture_word(recording, "new_ground"));
+        let water = hex_f32(fixture_word(recording, "water_value"));
+        let old_ground = hex_f32(fixture_word(recording, "height_before"));
+        let rest_pos = words3(recording, "rest_pos");
+        let rest_vel = words3(recording, "rest_vel");
+        let mut rest_quat_words = fixture_word(recording, "rest_quat").split_whitespace();
+        let rest_quat: [u32; 4] =
+            std::array::from_fn(|_| hex(rest_quat_words.next().expect("word")));
+        let rest_awake: usize = fixture_word(recording, "rest_awake")
+            .parse()
+            .expect("rest awake");
+        let body_before = hex(fixture_word(recording, "terrain_body_before"));
+        let body_after = hex(fixture_word(recording, "terrain_body_after"));
+        let height_before = hex(fixture_word(recording, "height_before"));
+        let height_after = hex(fixture_word(recording, "height_after"));
+        let field_edge: usize = fixture_word(recording, "field_edge").parse().expect("edge");
+        let field_sha = fixture_word(recording, "field_sha").to_owned();
+        let water_backend = hex(fixture_word(recording, "water_backend"));
+        let water_nan_backend = hex(fixture_word(recording, "water_nan_backend"));
+        let rejected_before: u64 = fixture_word(recording, "rejected_before")
+            .parse()
+            .expect("rejected before");
+        let rejected_after: u64 = fixture_word(recording, "rejected_after")
+            .parse()
+            .expect("rejected after");
+        assert_eq!(fixture_word(recording, "field_exact"), "1");
+        assert_eq!(fixture_word(recording, "missing_before"), "false");
+        assert_eq!(fixture_word(recording, "missing_after"), "false");
+        assert_eq!(fixture_word(recording, "body_slot_reused"), "1");
+        assert_eq!(field_edge, REGION_METRES + 1);
+        assert_eq!(
+            fixture_word(recording, "field_samples")
+                .parse::<usize>()
+                .expect("samples"),
+            field_edge * field_edge
+        );
+        // The new terrain body takes the slot the released handle freed, one
+        // generation up, as the handle table reuses it.
+        assert_eq!(
+            body_after,
+            (body_before & 0x00FF_FFFF) | (((body_before >> 24) + 1) << 24)
+        );
+        let ray = |key: &str| -> (u32, u64, [u32; 3], [u32; 3], u32) {
+            let mut words = fixture_word(recording, key).split_whitespace();
+            assert_eq!(words.next(), Some("hit"));
+            let body = hex(words.next().expect("body"));
+            let user: u64 = words.next().expect("user").parse().expect("user");
+            let mut point = [0; 3];
+            let mut normal = [0; 3];
+            for slot in &mut point {
+                *slot = hex(words.next().expect("point"));
+            }
+            for slot in &mut normal {
+                *slot = hex(words.next().expect("normal"));
+            }
+            let distance = hex(words.next().expect("distance"));
+            assert!(words.next().is_none());
+            (body, user, point, normal, distance)
+        };
+        let ray_before = ray("ray_before");
+        let ray_after = ray("ray_after");
+        // One line per post-swap heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+        type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+        let beats: Vec<Beat> = recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("beat "))
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(words.len(), 16, "{line}");
+                assert_eq!(words[1], "pos");
+                assert_eq!(words[5], "vel");
+                assert_eq!(words[9], "quat");
+                assert_eq!(words[14], "awake");
+                let group = |from: usize, count: usize| -> Vec<u32> {
+                    words[from..from + count]
+                        .iter()
+                        .map(|word| hex(word))
+                        .collect()
+                };
+                let pos = group(2, 3);
+                let vel = group(6, 3);
+                let quat = group(10, 4);
+                (
+                    words[0].parse().expect("beat index"),
+                    [pos[0], pos[1], pos[2]],
+                    [vel[0], vel[1], vel[2]],
+                    [quat[0], quat[1], quat[2], quat[3]],
+                    words[15].parse().expect("awake"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            beats.len(),
+            fixture_word(recording, "beats")
+                .parse::<usize>()
+                .expect("beats")
+        );
+        assert_eq!(beats.first().expect("first beat").0, swap_beat);
+        assert!(beats.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+        let beat_count = beats.len();
+
+        let (
+            rest,
+            rest_active,
+            sleep_sample,
+            ray_run_before,
+            ray_run_after,
+            height_run_before,
+            height_run_after,
+            field_run,
+            water_stored,
+            rejected_run_before,
+            rejected_run_after,
+            post,
+        ) = run_scene(move |scene| {
+            scene.set_height_map(&level_map(old_ground))?;
+            scene.update(heartbeat, 6)?;
+            // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
+            // the 0.5 m wood box 1 m above the ground at (128, 128).
+            scene.add_wood_box(
+                [0.25, 0.25, 0.25],
+                [128.0, 128.0, old_ground + 1.25],
+                true,
+                1.0,
+            )?;
+            // The harness sleep watch: the first heartbeat at which the body
+            // is asleep after it has been awake.
+            let mut was_awake = false;
+            let mut sleep_sample = None;
+            let mut rest = None;
+            for index in 0..swap_beat {
+                scene.activate_more();
+                scene.update(heartbeat, 6)?;
+                let (state, active) = scene.read_more()?[0];
+                if active {
+                    was_awake = true;
+                }
+                if !active && was_awake && sleep_sample.is_none() {
+                    sleep_sample = Some(index);
+                }
+                if index + 1 == swap_beat {
+                    rest = Some((state, active));
+                }
+            }
+            let (rest, rest_active) = rest.expect("the box existed");
+            // The old surface at the old handle, before the swap, and the
+            // height the scene reads from the field it holds.
+            let ray_run_before = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            let height_run_before = scene.terrain_height_at(128.0, 128.0);
+            // The swap: the new field under the resting box, and the water
+            // value as its own input.
+            scene.set_height_map(&level_map(new_ground))?;
+            scene.set_water_height(water)?;
+            // The scene-owned field the swap retained and the height read
+            // from it: neither is rebuilt from the input map, so a swap
+            // that kept a stale field fails here.
+            let field_run = scene.terrain_field().to_vec();
+            let height_run_after = scene.terrain_height_at(128.0, 128.0);
+            let ray_run_after = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            // A non-finite water is refused and the stored level stays, and
+            // the running scene counts the refusal as the backend counts it.
+            let rejected_run_before = scene.rejected_non_finite();
+            assert!(scene.set_water_height(f32::NAN).is_err());
+            let rejected_run_after = scene.rejected_non_finite();
+            let water_stored = scene.water_height();
+            let mut post = Vec::with_capacity(beat_count);
+            for _ in 0..beat_count {
+                scene.activate_more();
+                scene.update(heartbeat, 6)?;
+                post.push(scene.read_more()?[0]);
+            }
+            Ok((
+                rest,
+                rest_active,
+                sleep_sample,
+                ray_run_before,
+                ray_run_after,
+                height_run_before,
+                height_run_after,
+                field_run,
+                water_stored,
+                rejected_run_before,
+                rejected_run_after,
+                post,
+            ))
+        });
+
+        // The sleep and the rest pose: the box slept before the swap heartbeat,
+        // as the recording watched it. The exact sleep tick is matched-build
+        // evidence (D150): it rides the platform's contact law, so an
+        // implementation that sleeps a heartbeat either side still matches
+        // every ray and post-swap sample. Off the matched recording the plan's
+        // deadline is the claim (PHASE3-PHYSICS.md, the rest channel): sleep is
+        // required before the reference scenario's lift deadline — a full
+        // second of margin before the swap — not at the same tick.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(sleep_sample, Some(sleep_index - 1));
+        }
+        let slept = sleep_sample.expect("the box slept before the swap");
+        assert!(swap_beat - slept >= 11);
+        assert_eq!(
+            [
+                rest.position[0].to_bits(),
+                rest.position[1].to_bits(),
+                rest.position[2].to_bits()
+            ],
+            rest_pos,
+            "rest position"
+        );
+        assert_eq!(
+            [
+                rest.velocity[0].to_bits(),
+                rest.velocity[1].to_bits(),
+                rest.velocity[2].to_bits()
+            ],
+            rest_vel,
+            "rest velocity"
+        );
+        // The rest rotation carries the landing's contact-law residual, whose
+        // platform logarithm D150 pins on linux-x64 only (`assert_poses`). The
+        // sleep pose's position and velocity are exact on every host, as
+        // `compare_sleep` compares them.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                [
+                    rest.rotation[0].to_bits(),
+                    rest.rotation[1].to_bits(),
+                    rest.rotation[2].to_bits(),
+                    rest.rotation[3].to_bits()
+                ],
+                rest_quat,
+                "rest rotation"
+            );
+        }
+        assert_eq!(rest_active as usize, rest_awake, "rest awake count");
+        // The rays: the old surface at the old handle, then the new surface at
+        // the new handle. The new field is active after the old handle released.
+        for (run, want, label) in [
+            (&ray_run_before, ray_before, "before"),
+            (&ray_run_after, ray_after, "after"),
+        ] {
+            assert_eq!(run.body, want.0, "{label} ray body handle");
+            assert_eq!(run.user_data, want.1, "{label} ray user data");
+            assert_eq!(
+                [
+                    run.point[0].to_bits(),
+                    run.point[1].to_bits(),
+                    run.point[2].to_bits()
+                ],
+                want.2,
+                "{label} ray point"
+            );
+            assert_eq!(
+                [
+                    run.normal[0].to_bits(),
+                    run.normal[1].to_bits(),
+                    run.normal[2].to_bits()
+                ],
+                want.3,
+                "{label} ray normal"
+            );
+            assert_eq!(run.distance.to_bits(), want.4, "{label} ray distance");
+        }
+        assert_eq!(
+            ray_run_before.body, body_before,
+            "the old handle is the old body"
+        );
+        assert_eq!(
+            ray_run_after.body, body_after,
+            "the new handle is the new body"
+        );
+        // The stored field is read back from the scene, not rebuilt from the
+        // input: the swap retains the padded new map it cooked
+        // (`JoltScene.cs` 3592-3595), and `TerrainHeightAt` over the
+        // scene-owned field reads the old height before and the new after. A
+        // swap that kept a stale field fails the digest or the height here.
+        assert_eq!(
+            field_run.len(),
+            field_edge * field_edge,
+            "the retained field is the padded square"
+        );
+        let mut hasher = sha2::Sha256::new();
+        for sample in &field_run {
+            hasher.update(sample.to_le_bytes());
+        }
+        use sha2::Digest;
+        let sha: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(sha, field_sha, "the stored field is the padded new map");
+        assert_eq!(
+            height_run_before.to_bits(),
+            height_before,
+            "TerrainHeightAt before the swap"
+        );
+        assert_eq!(
+            height_run_after.to_bits(),
+            height_after,
+            "TerrainHeightAt after the swap"
+        );
+        // The water: the stored level reads back at the value set, and the
+        // refused non-finite value left it there.
+        assert_eq!(water_stored.to_bits(), water.to_bits(), "the stored water");
+        assert_eq!(
+            water_stored.to_bits(),
+            water_backend,
+            "the recorded backend level"
+        );
+        assert_eq!(
+            water_nan_backend, water_backend,
+            "the refused value kept the level"
+        );
+        // The refusal counter on the running scene: the recording reads
+        // `RejectedNonFinite` before and after the non-finite water, and the
+        // oracle checks the backend counted it exactly once. The scene counts
+        // the same refusal while keeping the stored height.
+        assert_eq!(
+            rejected_run_before, rejected_before,
+            "the refused count before the swap"
+        );
+        assert_eq!(
+            rejected_run_after,
+            rejected_before + 1,
+            "the non-finite water was counted once"
+        );
+        assert_eq!(
+            rejected_run_after, rejected_after,
+            "the refused count after the swap"
+        );
+        // The post-swap heartbeats. A box the swap never woke is not integrated,
+        // so its frozen sleep pose reads the same on every host; the rotation
+        // residual rides the platform logarithm and stays a linux-x64 claim. A
+        // box that woke goes through the contact solver, which D150 pins on
+        // linux-x64 only, and the other hosts take the drop's envelope.
+        let woke = fixture_word(recording, "woke_after");
+        let exact_rotation = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (index, want) in beats.iter().enumerate() {
+            let (state, active) = &post[index];
+            let beat = swap_beat + index;
+            assert_eq!(beat, want.0, "beat index");
+            if woke == "none" || exact_rotation {
+                assert_eq!(
+                    [
+                        state.position[0].to_bits(),
+                        state.position[1].to_bits(),
+                        state.position[2].to_bits()
+                    ],
+                    want.1,
+                    "beat {beat} position"
+                );
+                assert_eq!(
+                    [
+                        state.velocity[0].to_bits(),
+                        state.velocity[1].to_bits(),
+                        state.velocity[2].to_bits()
+                    ],
+                    want.2,
+                    "beat {beat} velocity"
+                );
+                if exact_rotation {
+                    assert_eq!(
+                        [
+                            state.rotation[0].to_bits(),
+                            state.rotation[1].to_bits(),
+                            state.rotation[2].to_bits(),
+                            state.rotation[3].to_bits()
+                        ],
+                        want.3,
+                        "beat {beat} rotation"
+                    );
+                }
+                assert_eq!(*active as usize, want.4, "beat {beat} awake count");
+            } else {
+                for axis in 0..3 {
+                    assert!(
+                        (state.position[axis] - f32::from_bits(want.1[axis])).abs() <= 0.001,
+                        "beat {beat} position {axis} was {}",
+                        state.position[axis]
+                    );
+                    assert!(
+                        (state.velocity[axis] - f32::from_bits(want.2[axis])).abs() <= 0.01,
+                        "beat {beat} velocity {axis} was {}",
+                        state.velocity[axis]
+                    );
+                }
+            }
+        }
+        if woke == "none" {
+            assert!(post.iter().all(|(_, active)| !*active));
+        } else if exact_rotation {
+            let index: usize = woke.parse().expect("wake index");
+            let first = post
+                .iter()
+                .position(|(_, active)| *active)
+                .expect("the box woke");
+            // C# watches the wake on the input after the step, so the
+            // recorded heartbeat is the first awake beat plus one.
+            assert_eq!(
+                index,
+                swap_beat + first + 1,
+                "the box woke on the recorded heartbeat"
+            );
+        }
+    }
+
+    /// P3.2e (Q114): the refusal of `set_height_map`'s `add_static_body`,
+    /// driven on a real scene. The Pin9 recording
+    /// `fixtures/jolt-record/terrain-refusal.txt` (`case filled`) pins the
+    /// engine policy the branch follows: a table already at `MaxBodies`
+    /// refuses the terrain body — `failures_first` 1, `missing_first` true,
+    /// the live count unchanged at `filled` — and the next `SetTerrain` is
+    /// refused the same way (`failures_swap` 2), because a refused attempt
+    /// leaves no terrain body behind. The oracle fills the backend's table
+    /// with `CreateBody` boxes past any terrain slot (`RecordOracle.cs`
+    /// `AppendTerrainCase`); this test fills the scene's table the same way,
+    /// because the scene's own box admission reserves the terrain slot
+    /// (`physics.scene-bodies`) and can never fill it.
+    ///
+    /// The branch's guarantees here: both attempts report the engine's
+    /// refusal, the scene is left with `terrain_body == INVALID_BODY`, no
+    /// shape pair and no handle for the refused body — C# records nothing
+    /// against the invalid id either (`JoltPhysicsBackend.cs` 4573-4582) —
+    /// the retained water is untouched, and the refusals retain the refused
+    /// map's padded field: Pin9's `SetTerrain` stores `_terrainField` and
+    /// `_terrainFieldM` after the body attempt and before it releases the
+    /// previous shape, whichever way the attempt went (`JoltScene.cs`
+    /// 3585-3595), so `TerrainHeightAt` reads the refused map — the padded
+    /// square, and the second refusal's 22.0 — where a dropped field would
+    /// read 0. A refusal with a
+    /// previous pair cannot be driven: a held terrain body's slot is freed
+    /// before the new body is created and the new body always takes it — the
+    /// swap recording's `body_slot_reused 1` pins that reuse — so the
+    /// previous-pair release the branch carries (`JoltScene.cs` 3596-3600)
+    /// is the C# order's defense, reached only when the engine refuses a
+    /// create the freed slot should have covered. In the reachable state the
+    /// previous pair is null and the refused attempt's pair is destroyed
+    /// inside the branch; a pure leak is not observable in a process, and a
+    /// double destroy aborts under glibc's double-free detection (the
+    /// vendored Jolt builds without asserts), so the refusals running to
+    /// completion and the scene recovering afterwards are the observable
+    /// checks.
+    #[test]
+    fn a_refused_terrain_body_leaves_no_terrain_and_touches_nothing_else() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-refusal.txt");
+        let max_bodies: u32 = fixture_word(recording, "max_bodies")
+            .parse()
+            .expect("max bodies");
+        let filled: usize = fixture_word(recording, "filled").parse().expect("filled");
+        // The recording's shape: both attempts refuse, the terrain stays
+        // missing, and the fill bodies stay live through both.
+        assert_eq!(fixture_word(recording, "missing_first"), "true");
+        assert_eq!(fixture_word(recording, "missing_swap"), "true");
+        assert_eq!(
+            fixture_word(recording, "filled"),
+            fixture_word(recording, "live_swap")
+        );
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        let (first, second, state, recovery) = physics
+            .on_thread(move || -> Result<_, NativeError> {
+                let mut scene =
+                    RegionScene::new(SceneSettings::new(GRAVITY_Z, max_bodies as i32)?)?;
+                // The water the scene keeps, the swap recording's
+                // `water_value`: the refusals must not touch it.
+                scene.set_water_height(21.5)?;
+                // Fill the table the way the oracle fills the backend's:
+                // static boxes past the terrain slot, so the first
+                // `set_height_map` meets the full table.
+                let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(filled);
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each box shape is cooked here with one owner
+                    // ref and each body is created here with
+                    // `CreateAndAddBody`; the body holds its own ref to its
+                    // shape. This test removes each body and destroys each
+                    // shape exactly once below, before the scene drops.
+                    // Lifetime: the pointers live until that cleanup; the
+                    // lock is held across the fill.
+                    // Threading: the physics thread holds `system_lock`, so
+                    // no step, create or destroy runs during the fill.
+                    // Bounds: `filled` is the recording's count and the
+                    // table's capacity; every position is a finite offset.
+                    unsafe {
+                        for index in 0..filled {
+                            let (shape, _rotation) = cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                            let id = add_static_body(
+                                scene.bodies,
+                                shape,
+                                JPH_Vec3 {
+                                    x: 10.0 + 2.0 * index as f32,
+                                    y: 10.0,
+                                    z: 10.0,
+                                },
+                                BOX_FRICTION,
+                                BOX_RESTITUTION,
+                                LAYER_STATIC,
+                            )?;
+                            fill.push((id, shape));
+                        }
+                    }
+                }
+                // The first create and the next attempt: both refused, as the
+                // recording counts `failures_first` and `failures_swap`.
+                let first = scene.set_height_map(&level_map(25.0));
+                let second = scene.set_height_map(&level_map(22.0));
+                // The scene the refusals left: no terrain body, no shape
+                // pair, no handle, the retained water as the refusals found
+                // it, and the refused map's padded field the second refusal
+                // retained.
+                let state = (
+                    scene.terrain_body == INVALID_BODY,
+                    scene.terrain_shape.is_null() && scene.terrain_inner.is_null(),
+                    scene.handles.is_empty(),
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                // Recovery: the fill leaves the table, and the swap the two
+                // refusals could not place lands — the refused attempt's
+                // destroyed pair left the scene and the allocator intact.
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each id and shape came from the fill above
+                    // and has not been removed; this is the one destroy of
+                    // each. The body is removed before its shape, as `Drop`
+                    // orders them.
+                    // Lifetime: the pointers live until this block; the lock
+                    // is held across it.
+                    // Threading: the physics thread holds `system_lock`.
+                    // Bounds: every id is one this system issued during the
+                    // fill.
+                    unsafe {
+                        for (id, shape) in fill.drain(..) {
+                            JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
+                            JPH_Shape_Destroy(shape);
+                        }
+                    }
+                }
+                scene.set_height_map(&level_map(22.0))?;
+                let recovery = (
+                    scene.water_height(),
+                    scene.terrain_field().len(),
+                    scene.terrain_height_at(128.0, 128.0),
+                );
+                Ok((first, second, state, recovery))
+            })
+            .expect("physics thread")
+            .expect("scene");
+        // Both attempts report the engine's refusal, one per attempt, as the
+        // recording's `failures_first` and `failures_swap` count.
+        assert_eq!(first, Err(NativeError::Body));
+        assert_eq!(second, Err(NativeError::Body));
+        // The refused scene: no terrain body, no shapes, no handle, and the
+        // water untouched — while the refusals retained the refused map's
+        // padded field, as Pin9 stores `_terrainField` after the swap attempt
+        // either way (`JoltScene.cs` 3585-3595).
+        let (body_invalid, shapes_null, handles_empty, water, field_len, height) = state;
+        assert!(body_invalid, "the refused scene holds no terrain body");
+        assert!(shapes_null, "the refused scene holds no shape pair");
+        assert!(handles_empty, "a refused body records no handle");
+        assert_eq!(water.to_bits(), 21.5f32.to_bits(), "the water stayed");
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the refusals retained the refused map's padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the retained field reads the refused map, not zero"
+        );
+        // The recovered scene: the swap the refusals could not place lands.
+        let (water, field_len, height) = recovery;
+        assert_eq!(
+            water.to_bits(),
+            21.5f32.to_bits(),
+            "the recovery kept the water"
+        );
+        assert_eq!(
+            field_len,
+            (REGION_METRES + 1) * (REGION_METRES + 1),
+            "the recovered field is the padded square"
+        );
+        assert_eq!(
+            height.to_bits(),
+            22.0f32.to_bits(),
+            "the recovered height reads the new field"
+        );
+    }
+
     /// The hilltest rays (`JoltTestCommands.cs` 161-220) on the region scene.
     /// Each cooked `RayCast` with `QueryFilter.Terrain` hits at the recorded
     /// Z, including the cells where the closed form and the hit differ, and
@@ -6087,6 +7443,71 @@ mod tests {
             (10.0 + x * 0.1_f32).to_bits(),
             hex(fixture_word(box_block, "formula")),
             "slope formula under the box"
+        );
+    }
+
+    /// P3.2e (Q114): the retained field's `TerrainHeightAt` port
+    /// (`JoltScene.cs` 195-210) reads the pinned C# bits over a non-flat
+    /// field, not a rebuild: the hill at the recording's off-grid point gives
+    /// the recorded bilinear `425B5799` and not the cooked ray `425B5780`
+    /// (`slope.txt`'s `offgrid` line — the same recorded read
+    /// `slope_and_hill_pad_as_recorded` compares for `GroundSpan`), the
+    /// far-corner query clamps to `m - 1.001` and reads the recorded far
+    /// sample `41C0A1BF` — the padded edge duplicates the last sample, so the
+    /// cell's four neighbours are that sample — the corner query clamps to
+    /// zero and reads the recorded `41BE5E7C`, and a non-finite coordinate
+    /// reads zero: Ferroan's guard where the C# clamp lets NaN through into
+    /// `(int)NaN` and an out-of-field index (the divergence noted in
+    /// docs/found/Q114.md). A wrong neighbour index, a swapped axis, a missing
+    /// clamp or a missing guard fails one of these.
+    #[test]
+    fn terrain_height_at_reads_the_recorded_hill_field() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let offgrid: Vec<u32> = fixture_word(recording, "offgrid")
+            .split_whitespace()
+            .take(4)
+            .map(|word| u32::from_str_radix(word, 16).expect("offgrid"))
+            .collect();
+        let hill_block = recording.split("\nhill\n").nth(1).expect("hill block");
+        let sample = |prefix: &str| -> u32 {
+            let row = hill_block
+                .lines()
+                .find(|row| row.starts_with(&format!("sample {prefix} ")))
+                .unwrap_or_else(|| panic!("missing sample {prefix}"));
+            u32::from_str_radix(row.split_whitespace().next_back().expect("bits"), 16)
+                .expect("bits")
+        };
+        let corner = sample("0 0");
+        let far = sample("255 255");
+        let (x, y) = (f32::from_bits(offgrid[0]), f32::from_bits(offgrid[1]));
+        let (height, clamped_high, clamped_low, nan, infinite) = run_scene(move |scene| {
+            scene.set_height_map(&crate::terrain::tests_maps::hill())?;
+            Ok((
+                scene.terrain_height_at(x, y),
+                scene.terrain_height_at(256.0, 256.0),
+                scene.terrain_height_at(-1.0, -1.0),
+                scene.terrain_height_at(f32::NAN, 128.0),
+                scene.terrain_height_at(128.0, f32::INFINITY),
+            ))
+        });
+        // The recorded off-grid read: the bilinear over the retained field,
+        // which is not the cooked ray.
+        assert_eq!(height.to_bits(), offgrid[2], "TerrainHeightAt on the hill");
+        assert_ne!(height.to_bits(), offgrid[3], "the kept height is the ray");
+        // The far corner clamps to `m - 1.001`: the cell's four samples are
+        // the recorded far sample, the padded edge duplicating the last one.
+        assert_eq!(clamped_high.to_bits(), far, "the far-corner query");
+        // The corner clamps to zero: the first sample, at fx = fy = 0.
+        assert_eq!(clamped_low.to_bits(), corner, "the corner query");
+        // A non-finite coordinate reads zero; the guard keeps it out of the
+        // field, where a clamp alone would not (an infinity clamps to the
+        // far corner and reads that sample).
+        assert_eq!(nan.to_bits(), 0.0f32.to_bits(), "a NaN coordinate");
+        assert_eq!(
+            infinite.to_bits(),
+            0.0f32.to_bits(),
+            "an infinite coordinate"
         );
     }
 
@@ -6204,6 +7625,672 @@ mod tests {
                 .iter()
                 .any(|c| matches!(*c, ReportedContact::Persist { a, b } if pair(a, b)))
         );
+    }
+
+    /// One report the `scene-contacts` recording holds.
+    #[derive(Debug)]
+    struct RecordedReport {
+        persist: bool,
+        a: u32,
+        b: u32,
+        point: [u32; 3],
+        normal: [u32; 3],
+        speed: u32,
+        impulse: u32,
+    }
+
+    /// The block of one `case`, cut at the next case so its keys stay its own.
+    fn case_block<'a>(recording: &'a str, case: &str) -> &'a str {
+        let rest = recording
+            .split(&format!("case {case}\n"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no case {case}"));
+        match rest.find("\ncase ") {
+            Some(at) => &rest[..at],
+            None => rest,
+        }
+    }
+
+    fn parse_report(case: &str, line: &str) -> RecordedReport {
+        let mut phase: Option<&str> = None;
+        let mut a: Option<u32> = None;
+        let mut b: Option<u32> = None;
+        let mut point = [None; 3];
+        let mut normal = [None; 3];
+        let mut speed: Option<u32> = None;
+        let mut impulse: Option<u32> = None;
+        for token in line.split_whitespace() {
+            let (name, value) = token
+                .split_once('=')
+                .unwrap_or_else(|| panic!("{case}: {token}"));
+            let bits =
+                || u32::from_str_radix(value, 16).unwrap_or_else(|_| panic!("{case}: {token}"));
+            match name {
+                "i" => {
+                    value
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("{case}: {token}"));
+                }
+                "phase" => phase = Some(value),
+                "a" => a = Some(bits()),
+                "b" => b = Some(bits()),
+                "px" => point[0] = Some(bits()),
+                "py" => point[1] = Some(bits()),
+                "pz" => point[2] = Some(bits()),
+                "nx" => normal[0] = Some(bits()),
+                "ny" => normal[1] = Some(bits()),
+                "nz" => normal[2] = Some(bits()),
+                "speed" => speed = Some(bits()),
+                "impulse" => impulse = Some(bits()),
+                other => panic!("{case}: unknown report field {other}"),
+            }
+        }
+        let phase = phase.unwrap_or_else(|| panic!("{case}: no phase"));
+        assert!(
+            phase == "begin" || phase == "persist",
+            "{case}: unknown phase {phase}"
+        );
+        RecordedReport {
+            persist: phase == "persist",
+            a: a.unwrap_or_else(|| panic!("{case}: no a")),
+            b: b.unwrap_or_else(|| panic!("{case}: no b")),
+            point: std::array::from_fn(|axis| {
+                point[axis].unwrap_or_else(|| panic!("{case}: no point"))
+            }),
+            normal: std::array::from_fn(|axis| {
+                normal[axis].unwrap_or_else(|| panic!("{case}: no normal"))
+            }),
+            speed: speed.unwrap_or_else(|| panic!("{case}: no speed")),
+            impulse: impulse.unwrap_or_else(|| panic!("{case}: no impulse")),
+        }
+    }
+
+    /// The recorded beats of one case: each beat's `(index, reports)`, in
+    /// beat order, with the header's own count checked against the report
+    /// lines that follow it.
+    fn parse_contact_beats(
+        block: &str,
+        case: &str,
+        beats: usize,
+    ) -> Vec<(usize, Vec<RecordedReport>)> {
+        let mut out: Vec<(usize, Vec<RecordedReport>)> = Vec::new();
+        let mut index: Option<usize> = None;
+        let mut count: Option<usize> = None;
+        let mut reports: Vec<RecordedReport> = Vec::new();
+        for line in block.lines() {
+            if let Some(rest) = line.strip_prefix("beat ") {
+                if let (Some(index), Some(count)) = (index, count) {
+                    assert_eq!(
+                        reports.len(),
+                        count,
+                        "{case} beat {index}: recorded {count} reports, held {}",
+                        reports.len()
+                    );
+                    out.push((index, std::mem::take(&mut reports)));
+                }
+                let mut parts = rest.split_whitespace();
+                let next: usize = parts
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: beat index"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{case}: beat index"));
+                assert_eq!(parts.next(), Some("n"), "{case}: beat header");
+                count = Some(
+                    parts
+                        .next()
+                        .unwrap_or_else(|| panic!("{case}: beat count"))
+                        .parse()
+                        .unwrap_or_else(|_| panic!("{case}: beat count")),
+                );
+                let expected = index.map_or(0, |previous| previous + 1);
+                assert_eq!(next, expected, "{case}: beat order");
+                index = Some(next);
+            } else if let Some(rest) = line.strip_prefix("report ") {
+                assert!(index.is_some(), "{case}: report before its beat");
+                reports.push(parse_report(case, rest));
+            }
+        }
+        if let (Some(index), Some(count)) = (index, count) {
+            assert_eq!(
+                reports.len(),
+                count,
+                "{case} beat {index}: recorded {count} reports, held {}",
+                reports.len()
+            );
+            out.push((index, reports));
+        }
+        assert_eq!(out.len(), beats, "{case}: beat count");
+        out
+    }
+
+    /// The backend contact reports `scene-contacts.txt` records (Q392): a
+    /// watched drop, a quiet drop and a tilted spin onto one static platform,
+    /// recorded on the pinned backend itself. The Rust scene builds the same
+    /// bodies, wakes the box as the pending-activation drain does, and steps
+    /// the same heartbeats. On linux-x64 every report field compares bit for
+    /// bit (D150); elsewhere the run still proves the path: the reports that
+    /// arrive are finite, and the first one is a Begin on the recorded pair,
+    /// closing along the normal.
+    #[test]
+    fn scene_contacts_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        assert_eq!(fixture_word(recording, "channel"), "backend");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(recording, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+        let collision_steps: i32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("collision steps");
+        // The slice count the recording's backend stepped with: the oracle
+        // drives the backend directly, one step per heartbeat, with the
+        // config's own count (`ContactsOracle.cs` sets `CollisionSteps = 6`,
+        // the shipped config's) — the scenario a `PhysicsStepRate = 0` region
+        // runs, whose worker passes `collision_steps_at` the rate-0 branch's
+        // configured count (`Engine::from_load`, thread.rs). The default
+        // region's rate-45 worker computes a different count and the
+        // recording does not reproduce it, so the tie is through the
+        // production computation at rate 0: a change to the config's count
+        // or to that branch fails here before any bit compares.
+        let loaded = crate::jolt_config::load(
+            &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                .expect("the startup config parses"),
+            heartbeat,
+        );
+        assert_eq!(
+            collision_steps,
+            collision_steps_at(
+                0.0,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps
+            ),
+            "the fixture's slice count is not the rate-0 region's worker count"
+        );
+        // The solver inputs the recording names are the scene's own constants,
+        // so a change on either side fails here before any bit compares.
+        assert_eq!(
+            fixture_word(recording, "gravity_z"),
+            format!("{:08X}", GRAVITY_Z.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "velocity_iterations"),
+            VELOCITY_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "position_iterations"),
+            POSITION_STEPS.to_string()
+        );
+        assert_eq!(
+            fixture_word(recording, "speculative_contact"),
+            format!("{:08X}", SPECULATIVE_CONTACT_M.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "sleep_velocity"),
+            format!("{:08X}", SLEEP_VELOCITY.to_bits())
+        );
+        assert_eq!(
+            fixture_word(recording, "min_velocity_for_restitution"),
+            format!("{:08X}", MIN_VELOCITY_FOR_RESTITUTION.to_bits())
+        );
+        let from_bits = |words: [u32; 3]| {
+            [
+                f32::from_bits(words[0]),
+                f32::from_bits(words[1]),
+                f32::from_bits(words[2]),
+            ]
+        };
+        let platform_half = from_bits(fixture_bits(recording, "platform_half"));
+        let platform_pos = from_bits(fixture_bits(recording, "platform_pos"));
+        for case in ["drop", "quiet", "tilted"] {
+            let block = case_block(recording, case);
+            let wants = fixture_word(block, "wants") == "1";
+            let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+            let box_half = from_bits(fixture_bits(block, "box_half"));
+            let box_pos = from_bits(fixture_bits(block, "box_pos"));
+            let rotation_words = block
+                .lines()
+                .find_map(|line| line.strip_prefix("box_rot "))
+                .unwrap_or_else(|| panic!("{case}: no box_rot"))
+                .split_whitespace()
+                .map(|word| {
+                    u32::from_str_radix(word, 16)
+                        .unwrap_or_else(|_| panic!("{case}: box_rot {word}"))
+                });
+            let rotation: Vec<u32> = rotation_words.collect();
+            assert_eq!(rotation.len(), 4, "{case}: box_rot words");
+            let box_rotation = [
+                f32::from_bits(rotation[0]),
+                f32::from_bits(rotation[1]),
+                f32::from_bits(rotation[2]),
+                f32::from_bits(rotation[3]),
+            ];
+            let box_linear = from_bits(fixture_bits(block, "box_lin"));
+            let box_angular = from_bits(fixture_bits(block, "box_ang"));
+            // The parser's own asserts (beat order, beat count, report
+            // counts against the headers) run on every host; only linux-x64
+            // binds the reports for the bit compare, so the binding is
+            // gated with the loop that reads it and the other hosts run the
+            // call unbound instead of carrying an unused variable.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let recorded = parse_contact_beats(block, case, beats);
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let _ = parse_contact_beats(block, case, beats);
+            let got = run_scene(move |scene| {
+                scene.add_scenario_box(
+                    platform_half,
+                    platform_pos,
+                    [0.0, 0.0, 0.0, 1.0],
+                    false,
+                    1.0,
+                    [0.0; 3],
+                    [0.0; 3],
+                    false,
+                )?;
+                scene.add_scenario_box(
+                    box_half,
+                    box_pos,
+                    box_rotation,
+                    true,
+                    1.0,
+                    box_linear,
+                    box_angular,
+                    wants,
+                )?;
+                // The pending-activation drain at the top of the first
+                // Simulate: the box wakes before the first step.
+                scene.activate_more();
+                let mut out = Vec::with_capacity(beats);
+                for _ in 0..beats {
+                    scene.update(heartbeat, collision_steps)?;
+                    out.push(scene.drain_contacts());
+                }
+                Ok(out)
+            });
+            assert_eq!(got.len(), beats, "{case}: heartbeat count");
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            for (beat, ((_index, want), got_reports)) in recorded.iter().zip(got.iter()).enumerate()
+            {
+                assert_eq!(
+                    got_reports.len(),
+                    want.len(),
+                    "{case} beat {beat}: report count\nexpected {want:?}\ngot {got_reports:?}"
+                );
+                for (index, (report, got_report)) in want.iter().zip(got_reports).enumerate() {
+                    assert_eq!(
+                        got_report.phase,
+                        if report.persist {
+                            SceneContactPhase::Persist
+                        } else {
+                            SceneContactPhase::Begin
+                        },
+                        "{case} beat {beat} report {index}: phase"
+                    );
+                    assert_eq!(
+                        got_report.a, report.a,
+                        "{case} beat {beat} report {index}: a"
+                    );
+                    assert_eq!(
+                        got_report.b, report.b,
+                        "{case} beat {beat} report {index}: b"
+                    );
+                    for axis in 0..3 {
+                        assert_eq!(
+                            got_report.point[axis].to_bits(),
+                            report.point[axis],
+                            "{case} beat {beat} report {index}: point {axis}"
+                        );
+                        assert_eq!(
+                            got_report.normal[axis].to_bits(),
+                            report.normal[axis],
+                            "{case} beat {beat} report {index}: normal {axis}"
+                        );
+                    }
+                    assert_eq!(
+                        got_report.relative_speed.to_bits(),
+                        report.speed,
+                        "{case} beat {beat} report {index}: relative speed"
+                    );
+                    assert_eq!(
+                        got_report.impulse.to_bits(),
+                        report.impulse,
+                        "{case} beat {beat} report {index}: impulse"
+                    );
+                }
+            }
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            {
+                // D150 pins the report bits to Linux x64; the solver's contact
+                // law carries the platform logarithm past the first touch. The
+                // path itself still has to hold everywhere.
+                let first = got
+                    .iter()
+                    .flatten()
+                    .next()
+                    .unwrap_or_else(|| panic!("{case}: no report arrived"));
+                assert_eq!(first.phase, SceneContactPhase::Begin, "{case}: first phase");
+                let pair = [first.a, first.b];
+                assert!(
+                    pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
+                    "{case}: first pair was {pair:?}"
+                );
+                for report in got.iter().flatten() {
+                    assert!(
+                        report
+                            .point
+                            .iter()
+                            .chain(&report.normal)
+                            .all(|v| v.is_finite())
+                            && report.relative_speed.is_finite()
+                            && report.impulse.is_finite(),
+                        "{case}: a report carried a non-finite field"
+                    );
+                }
+                assert!(
+                    first.relative_speed < 0.0,
+                    "{case}: the first contact did not close ({})",
+                    first.relative_speed
+                );
+            }
+        }
+    }
+
+    /// The quiet case proves the two gates on the same drop the watched case
+    /// steps: with no watcher every Begin carries no estimate and the Persist
+    /// gate forwards nothing, while the watched drop estimates and persists.
+    /// The two recordings share the geometry, so the simulation bits are the
+    /// same and only the reports differ.
+    #[test]
+    fn the_quiet_and_watched_drops_differ_only_in_the_gates() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-contacts.txt");
+        let drop = case_block(recording, "drop");
+        let quiet = case_block(recording, "quiet");
+        assert_eq!(fixture_word(drop, "wants"), "1");
+        assert_eq!(fixture_word(quiet, "wants"), "0");
+        for key in [
+            "box_half", "box_pos", "box_rot", "box_lin", "box_ang", "beats",
+        ] {
+            assert_eq!(fixture_word(drop, key), fixture_word(quiet, key), "{key}");
+        }
+        // Field-exact: every report line parses through the same reader the
+        // bit comparison uses, so no check here is a substring of a line.
+        let drop_reports: Vec<RecordedReport> = drop
+            .lines()
+            .filter_map(|line| line.strip_prefix("report "))
+            .map(|line| parse_report("drop", line))
+            .collect();
+        let quiet_reports: Vec<RecordedReport> = quiet
+            .lines()
+            .filter_map(|line| line.strip_prefix("report "))
+            .map(|line| parse_report("quiet", line))
+            .collect();
+        assert!(
+            !drop_reports.is_empty() && !quiet_reports.is_empty(),
+            "a case recorded no reports at all"
+        );
+        assert!(
+            drop_reports.iter().any(|report| report.persist),
+            "the watched drop recorded no Persist"
+        );
+        assert!(
+            !quiet_reports.iter().any(|report| report.persist),
+            "the quiet drop forwarded a Persist"
+        );
+        // Field-exact and in beat order: the two cases share every geometry
+        // key, so the simulation bits are the same and only the reports
+        // differ — every quiet Begin is the watched drop's Begin field for
+        // field, impulse aside. This is what proves the wants flag touches
+        // the report path only.
+        let drop_begins: Vec<&RecordedReport> = drop_reports
+            .iter()
+            .filter(|report| !report.persist)
+            .collect();
+        assert_eq!(
+            drop_begins.len(),
+            quiet_reports.len(),
+            "the Begin counts differ"
+        );
+        for (index, (want, got)) in drop_begins.iter().zip(&quiet_reports).enumerate() {
+            assert_eq!(got.a, want.a, "quiet Begin {index}: pair a");
+            assert_eq!(got.b, want.b, "quiet Begin {index}: pair b");
+            assert_eq!(got.point, want.point, "quiet Begin {index}: point");
+            assert_eq!(got.normal, want.normal, "quiet Begin {index}: normal");
+            assert_eq!(got.speed, want.speed, "quiet Begin {index}: relative speed");
+        }
+        let zero = 0.0f32.to_bits();
+        assert!(
+            quiet_reports.iter().all(|report| report.impulse == zero),
+            "the quiet drop estimated an impulse"
+        );
+        assert!(
+            drop_reports.iter().any(|report| report.impulse != zero),
+            "the watched drop estimated no impulse at the impact"
+        );
+    }
+
+    /// The frame path delivers reports: the worker's heartbeat steps the
+    /// region scene and `scene_contacts` drains what the callbacks built. A
+    /// wood box over the level map, created without a watcher: every report
+    /// is a Begin with no estimate, and the gate forwards no Persist.
+    #[test]
+    fn the_worker_path_delivers_contact_reports() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+            .unwrap();
+        let mut begins = 0usize;
+        let mut persists = 0usize;
+        let mut first: Option<SceneContactReport> = None;
+        for _ in 0..30 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            for report in physics.scene_contacts().unwrap() {
+                assert_eq!(
+                    report.impulse.to_bits(),
+                    0.0f32.to_bits(),
+                    "an unwatched box estimated an impulse"
+                );
+                match report.phase {
+                    SceneContactPhase::Begin => begins += 1,
+                    SceneContactPhase::Persist => persists += 1,
+                }
+                if first.is_none() {
+                    first = Some(report);
+                }
+            }
+        }
+        let first = first.expect("the drop reported no contact");
+        assert!(begins >= 1, "the drop reported no Begin");
+        assert_eq!(
+            persists, 0,
+            "the gate forwarded a Persist without a watcher"
+        );
+        let pair = [first.a, first.b];
+        assert!(
+            pair.contains(&0x0100_0000) && pair.contains(&0x0100_0001),
+            "the first pair was {pair:?}"
+        );
+        assert!(
+            first.relative_speed < 0.0,
+            "the first contact did not close"
+        );
+    }
+
+    /// The report ring counts what the cap drops, as the backend ring does:
+    /// the held reports stop at `MaxContactConstraints * 2` and every report
+    /// past the cap increments the drop count instead.
+    #[test]
+    fn the_report_ring_counts_what_the_cap_drops() {
+        let law = ContactLaw::new(std::ptr::null_mut(), GRAVITY_Z, 0.02, 0.36);
+        let report = |index: u32| StoredReport {
+            a: 1,
+            b: index,
+            phase: PHASE_BEGIN,
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            relative_speed: 0.0,
+            impulse: 0.0,
+        };
+        for index in 0..CONTACT_RING_CAP as u32 {
+            law.push_report(report(index));
+        }
+        law.push_report(report(u32::MAX - 1));
+        law.push_report(report(u32::MAX - 2));
+        let (reports, dropped) = law.drain_reports();
+        assert_eq!(reports.len(), CONTACT_RING_CAP);
+        assert_eq!(dropped, 2);
+        assert_eq!(reports[0].b, 0);
+        assert_eq!(reports[CONTACT_RING_CAP - 1].b, CONTACT_RING_CAP as u32 - 1);
+        let (again, dropped) = law.drain_reports();
+        assert!(again.is_empty());
+        assert_eq!(dropped, 0);
+    }
+
+    /// The drain is where the ring's cap becomes a `physics.contacts`
+    /// report: seed the scene's law past the cap through the same push the
+    /// callbacks make, drain through the production path, and the held
+    /// reports stop at the cap, the unheld bodies read handle 0, and the one
+    /// drop hit lands on the counter. The count is exact under the crate's
+    /// shared limit lock: the collision admission and FlagWorld tests report
+    /// the same id and hold the same lock, so none can race this delta.
+    #[test]
+    fn the_scene_drain_reports_what_the_ring_cap_drops() {
+        let _hold = hold_jolt();
+        let _limits = crate::terrain::test_refusal_lock();
+        let before = contact_drops();
+        let reports = run_scene(|scene| {
+            let law = scene
+                .sink
+                .law()
+                .expect("the region scene's sink is the law");
+            for index in 0..=CONTACT_RING_CAP as u32 + 1 {
+                law.push_report(StoredReport {
+                    a: 1,
+                    b: index,
+                    phase: PHASE_BEGIN,
+                    point: [0.0; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    relative_speed: 0.0,
+                    impulse: 0.0,
+                });
+            }
+            Ok(scene.drain_contacts())
+        });
+        assert_eq!(
+            reports.len(),
+            CONTACT_RING_CAP,
+            "the drain held reports past the cap"
+        );
+        assert!(
+            reports.iter().all(|report| report.a == 0 && report.b == 0),
+            "a body the scene does not hold did not read handle 0"
+        );
+        assert_eq!(
+            contact_drops(),
+            before + 1,
+            "the drain did not report the ring's drops exactly once"
+        );
+    }
+
+    /// The wants record's lifecycle on both ends C# keeps: `AddBody`
+    /// creates the record with the descriptor's flag and `RemoveBody`
+    /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
+    /// an id Jolt recycles never inherits a stale flag — the stale-identity
+    /// failure the cached-pose review taught. The weld sync and the
+    /// compound rebuild retire ids the same way, and the recreated root's
+    /// record is carried again, false until the subscription row flips it
+    /// through the setter (2963), as C#'s module recomputes it across a
+    /// recreate (`JoltPrim.cs` 576).
+    #[test]
+    fn the_wants_record_lives_and_dies_with_its_body() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let keys = |scene: &RegionScene| {
+                scene
+                    .sink
+                    .law()
+                    .expect("the scene has a law")
+                    .wants
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .copied()
+                    .collect::<Vec<u32>>()
+            };
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            // The terrain and the box creator carry their records too.
+            scene.set_height_map(&level_map(25.0))?;
+            let terrain = scene.terrain_body;
+            scene.add_wood_box([0.5; 3], [64.5, 64.5, 30.0], true, 1.0)?;
+            let wood = scene.more_bodies[0].id;
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "terrain and the wood box hold records");
+            // A placed prim carries its record, false: the subscription
+            // count that fills the value in C# is a later row.
+            assert_eq!(scene.sync_prims(&[], &[prim(7301, 7301)]), 1);
+            let root1 = scene.prims[&7301].id;
+            let mut held = vec![terrain, wood, root1];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the placed prim holds a record");
+            assert!(
+                !scene.sink.law().expect("law").wants(root1),
+                "an unsubscribed prim carries false"
+            );
+            // The setter flips it — what the subscription row calls (2963).
+            scene.sink.law().expect("law").set_wants(root1, true);
+            assert!(
+                scene.sink.law().expect("law").wants(root1),
+                "the setter flips the record"
+            );
+            // A physical child welds: the weld sync destroys its body and
+            // the rebuild replaces the root's. Both retired ids leave the
+            // table (2241); the new root's record is carried, false.
+            assert_eq!(scene.sync_prims(&[], &[prim(7302, 7301)]), 1);
+            let root2 = scene.prims[&7301].id;
+            assert_ne!(root2, root1, "the rebuild replaced the root's body");
+            let mut held = vec![terrain, wood, root2];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "both retired ids left the table");
+            assert!(
+                !scene.sink.law().expect("law").wants(root2),
+                "the recreation carries false"
+            );
+            // Removing the root kills its record with the body (2241).
+            scene.sync_prims(&[7301], &[]);
+            let mut held = vec![terrain, wood];
+            held.sort_unstable();
+            assert_eq!(keys(scene), held, "the record died with the body");
+            Ok(())
+        })
     }
 
     /// The enabled cells of Pin9 `JoltPhysicsBackend.ShouldCollide`
@@ -6562,6 +8649,10 @@ mod tests {
 
     #[test]
     fn contact_log_keeps_a_new_contact_and_drops_past_the_cap() {
+        // The crate's shared limit lock: this drain reports the same
+        // `physics.contacts` drop id the collision admission and the scene
+        // ring tests count.
+        let _limits = crate::terrain::test_refusal_lock();
         let log = ContactLog::new();
         log.watch(1, false);
         log.watch(2, false);
@@ -7491,7 +9582,7 @@ mod tests {
 
     /// The refusals and the lifecycle the thread API answers: a non-finite
     /// position, an unusable orientation, a non-finite capsule or tuning
-    /// field (the pin's gap, TB257) and a non-finite desired velocity leave
+    /// field (the pin's gap, TB258) and a non-finite desired velocity leave
     /// the scene unchanged; a removed handle leaves and is refused again;
     /// its slot is reissued with a new generation.
     #[test]
@@ -7539,7 +9630,7 @@ mod tests {
         // guards only the position and the orientation (3037), and
         // `JPH_CapsuleShape_Create` never returns null (joltc.cpp 2638-2644),
         // so a NaN size would reach the controller and the broadphase
-        // (TRANQUILLITY_BUGS.md TB257). Each of these leaves the scene
+        // (TRANQUILLITY_BUGS.md TB258). Each of these leaves the scene
         // unchanged.
         macro_rules! refuses {
             ($field:ident, $value:expr) => {

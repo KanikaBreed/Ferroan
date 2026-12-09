@@ -75,6 +75,8 @@ mod tests {
     fn the_permission_recording_matches_the_p4_19h_row() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -82,9 +84,14 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
-        // The digest covers the whole recording set, and the run is of this script.
+        // The digest covers the whole recording set — default, flood,
+        // strings, overflow, reset, permissions, int and int-kill, joined
+        // in that order — and the run is of this script.
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{text}{int}{int_kill}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
 

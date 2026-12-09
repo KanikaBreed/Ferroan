@@ -10,5 +10,8 @@ publish.workspace = true
 [dependencies]
 ferroan-diag = { path = "../ferroan-diag" }
 
+[dev-dependencies]
+ferroan-testkit = { path = "../ferroan-testkit" }
+
 [lints]
 workspace = true

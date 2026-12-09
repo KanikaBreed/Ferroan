@@ -216,7 +216,7 @@ impl RegionScene {
     /// broadphase. Ferroan refuses any non-finite field with `Bounds` before
     /// allocating anything, the way the pin's own mutator policy (2042-2044:
     /// a non-finite value is "never passed to Jolt") does for the setters;
-    /// the gap is recorded in TRANQUILLITY_BUGS.md as TB257. The capsule
+    /// the gap is recorded in TRANQUILLITY_BUGS.md as TB258. The capsule
     /// clamps like `BuildStandingCapsule` for the finite values.
     ///
     /// The controller is stepped outside the solve; the marker is a kinematic
@@ -247,7 +247,7 @@ impl RegionScene {
         }
         // The pin guards only the position and the orientation (3037) and
         // lets a non-finite tuning field through to the capsule and the
-        // controller (TB257); Ferroan refuses any non-finite field here,
+        // controller (TB258); Ferroan refuses any non-finite field here,
         // before any allocation.
         if !desc.position.iter().all(|v| v.is_finite())
             || !usable_orientation(desc.orientation)
@@ -946,7 +946,7 @@ pub(crate) fn character_settings(
 /// without freeing either — one leaked shape pair per avatar arrival, without
 /// bound over the region's uptime. The pin's binding leaks the same pair per
 /// managed settings object (JoltPhysicsSharp 2.22.0 decompiled: its constructor
-/// calls `Init` on a stack local); TRANQUILLITY_BUGS.md TB258 records that.
+/// calls `Init` on a stack local); TRANQUILLITY_BUGS.md TB259 records that.
 ///
 /// `the_direct_defaults_match_the_binding_init` compares every field below
 /// against a live `Init` on each test run, so the transcription cannot drift.

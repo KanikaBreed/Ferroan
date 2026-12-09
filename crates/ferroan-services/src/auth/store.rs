@@ -80,6 +80,10 @@ impl AuthStore {
         self.pool.occupancy()
     }
 
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub(crate) fn new(pool: Pool, realm: &str) -> Result<Self, StoreError> {
         if !is_identifier(realm) {
             return Err(StoreError::Realm);

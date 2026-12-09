@@ -941,19 +941,18 @@ mod tests {
     fn logdir_writes_a_dated_file_and_redacts_a_secret() {
         let _hold = redact::test_secret_lock();
         register_secret("session-secret-value");
-        let dir = std::env::temp_dir().join(format!("ferroan-log-{}", Uuid::new_v4()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-log");
         let mut settings = sample(false);
-        settings.log_dir = Some(dir.clone());
+        settings.log_dir = Some(dir.path().to_path_buf());
         let _ = capture(&settings, || {
             tracing::info!("saw session-secret-value");
         });
         let stamped = timefmt::stamp(std::time::SystemTime::now());
         let day = timefmt::stamp_str(&stamped.day);
-        let path = dir.join(format!("ferroan-region{day}.log"));
+        let path = dir.path().join(format!("ferroan-region{day}.log"));
         let text = std::fs::read_to_string(&path).expect("file");
         assert!(text.contains("[redacted]"));
         assert!(!text.contains("session-secret-value"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

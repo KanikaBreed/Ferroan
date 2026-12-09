@@ -93,6 +93,10 @@ impl AvatarStore {
         self.pool.close().await;
     }
 
+    pub(super) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     /// Every row for this principal, in whatever order the engine returns.
     ///
     /// An absent principal is an empty list. On PostgreSQL the id is bound

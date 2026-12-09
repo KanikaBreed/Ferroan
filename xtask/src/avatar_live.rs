@@ -833,18 +833,16 @@ mod tests {
         let mut text = "a".repeat(1999);
         text.push('é');
         text.push_str(&"b".repeat(1999));
-        let path = std::env::temp_dir().join(format!("ferroan-avatar-log-{}", std::process::id()));
+        let dir = ferroan_testkit::TempDir::new("ferroan-avatar-log");
+        let path = dir.path().join("avatar.log");
         std::fs::write(&path, text.as_bytes()).unwrap();
         let tailed = tail(&path);
-        let _ = std::fs::remove_file(&path);
         assert!(tailed.starts_with('é') || tailed.starts_with('b'));
         assert!(!tailed.contains('\u{FFFD}'));
 
-        let over =
-            std::env::temp_dir().join(format!("ferroan-avatar-log-cap-{}", std::process::id()));
+        let over = dir.path().join("avatar-cap.log");
         std::fs::write(&over, b"12345").unwrap();
         let error = read_log_limited(&over, 4).unwrap_err();
-        let _ = std::fs::remove_file(&over);
         assert!(error.contains(ferroan_diag::LIVE_LOG_BYTES));
     }
 }
