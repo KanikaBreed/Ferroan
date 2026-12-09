@@ -68,8 +68,8 @@ use uuid::Uuid;
 
 use ferroan_db::{Backend, Pool};
 
-use crate::groups::omv_uuid;
 use super::model::{FOLDER_COLUMNS, Folder, ITEM_COLUMNS, Item};
+use crate::groups::omv_uuid;
 
 /// Field-list entries per read or delete (`inventory.fields`).
 pub const MAX_FIELDS: usize = 256;
@@ -85,32 +85,46 @@ pub const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 
 /// The column every read carries for the row bound: the bytes of the row's own
 /// text, measured by SQLite, which `read_rows` checks before it decodes any of
-/// it. `crates/ferroan-services/src/avatar/store.rs` bounds its read the same
-/// way, with a `CASE WHEN` around each column.
+/// it. The measured columns are projected under a `CASE WHEN` that answers
+/// NULL once the row's own total passes `MAX_ROW_BYTES`, so a refused row's
+/// cells reach the driver as NULL and none of them is copied.
+/// `crates/ferroan-services/src/avatar/store.rs` bounds its read the same way,
+/// with a `CASE WHEN` around each column.
 const TEXT_BYTES: &str = "ferroan_text_bytes";
 
-/// The item text the row bound measures: the name, the description and
+/// The item columns the row bound measures: the name, the description and
 /// `creatorID`, plus the six uuid columns. The schema declares those
 /// `varchar(36)` and `char(36)`, which SQLite does not enforce, and the pin's
 /// own `MoveItem` binds the caller's text into `parentFolderID` without a cut
 /// (`SQLiteXInventoryData.cs` 182-203), so a uuid cell is text of unbounded
-/// length like any other.
-const ITEM_TEXT: &str = "coalesce(length(CAST(`inventoryName` AS BLOB)), 0) \
-     + coalesce(length(CAST(`inventoryDescription` AS BLOB)), 0) \
-     + coalesce(length(CAST(`creatorID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`assetID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`groupID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`inventoryID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`parentFolderID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`avatarID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`experienceID` AS BLOB)), 0)";
+/// length like any other. The list is the one enumeration the measurement and
+/// the projection share, so the two cannot drift.
+const ITEM_MEASURED: &[&str] = &[
+    "inventoryName",
+    "inventoryDescription",
+    "creatorID",
+    "assetID",
+    "groupID",
+    "inventoryID",
+    "parentFolderID",
+    "avatarID",
+    "experienceID",
+];
 
-/// The folder text the row bound measures: the name plus the three uuid
-/// columns, for the reason the item's six are in `ITEM_TEXT`.
-const FOLDER_TEXT: &str = "coalesce(length(CAST(`folderName` AS BLOB)), 0) \
-     + coalesce(length(CAST(`folderID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`agentID` AS BLOB)), 0) \
-     + coalesce(length(CAST(`parentFolderID` AS BLOB)), 0)";
+/// The folder columns the row bound measures: the name plus the three uuid
+/// columns, for the reason the item's six are in `ITEM_MEASURED`.
+const FOLDER_MEASURED: &[&str] = &["folderName", "folderID", "agentID", "parentFolderID"];
+
+/// The bytes of one row's measured text, as SQLite measures them: the sum of
+/// the byte lengths of the measured cells. `select` carries it as the bound's
+/// column and wraps every measured cell in a `CASE WHEN` on it.
+fn measured_bytes(measured: &[&str]) -> String {
+    measured
+        .iter()
+        .map(|column| format!("coalesce(length(CAST(`{column}` AS BLOB)), 0)"))
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
 
 /// `AssetType.Gesture`, the asset type `GetActiveGestures` binds.
 pub const GESTURE_ASSET_TYPE: i32 = 21;
@@ -201,7 +215,12 @@ impl InventoryStore {
             return Ok(Vec::new());
         };
         let pool = self.sqlite()?;
-        let sql = select(FOLDERS, FOLDER_TEXT, &where_sql(&columns));
+        let sql = select(
+            FOLDERS,
+            FOLDER_COLUMNS,
+            FOLDER_MEASURED,
+            &where_sql(&columns),
+        );
         read_rows(pool, &sql, vals, decode_folder).await
     }
 
@@ -211,7 +230,7 @@ impl InventoryStore {
             return Ok(Vec::new());
         };
         let pool = self.sqlite()?;
-        let sql = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
+        let sql = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &where_sql(&columns));
         read_rows(pool, &sql, vals, decode_item).await
     }
 
@@ -330,7 +349,7 @@ impl InventoryStore {
             return Ok(false);
         };
         let pool = self.sqlite()?;
-        let statement = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
+        let statement = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &where_sql(&columns));
         let found = read_rows(pool, &statement, vals, decode_item).await?;
         if found.is_empty() {
             return Ok(false);
@@ -362,7 +381,7 @@ impl InventoryStore {
     /// nothing.
     pub async fn move_item(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let statement = select(ITEMS, ITEM_TEXT, "`inventoryID` = ?");
+        let statement = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, "`inventoryID` = ?");
         let found = read_rows(pool, &statement, &[id], decode_item).await?;
         let Some(old) = found.first().map(|item| item.parent_folder_id.to_string()) else {
             return Ok(false);
@@ -376,7 +395,7 @@ impl InventoryStore {
     /// Adds one to the old and to the new parent, as `MoveItem` does.
     pub async fn move_folder(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let statement = select(FOLDERS, FOLDER_TEXT, "`folderID` = ?");
+        let statement = select(FOLDERS, FOLDER_COLUMNS, FOLDER_MEASURED, "`folderID` = ?");
         let found = read_rows(pool, &statement, &[id], decode_folder).await?;
         let Some(old) = found
             .first()
@@ -398,7 +417,8 @@ impl InventoryStore {
         let pool = self.sqlite()?;
         let sql = select(
             ITEMS,
-            ITEM_TEXT,
+            ITEM_COLUMNS,
+            ITEM_MEASURED,
             "`avatarID` = ? AND `assetType` = ? AND `flags` = ?",
         );
         let principal = principal_id.to_string();
@@ -539,12 +559,35 @@ fn plan(
     Ok(Some(resolved))
 }
 
-/// `select *` plus the one text total the row bound measures, so a row whose
-/// own text passes `MAX_ROW_BYTES` is refused before the driver materialises
-/// a single character of it. The extra column is read by name and ignored by
-/// the decoders, and the rows and the values are the ones the pin reads.
-fn select(table: &'static str, text: &'static str, terms: &str) -> String {
-    format!("SELECT *, {text} AS {TEXT_BYTES} FROM {table} WHERE {terms}")
+/// The read's projection: every column of the table in the table's order, the
+/// measured ones wrapped in a `CASE WHEN` that answers NULL once the row's own
+/// measured total passes `MAX_ROW_BYTES`, and the total itself as the one
+/// column `read_rows` checks before it decodes any of the row. A `select *`
+/// would make the driver duplicate every column value before that check runs,
+/// copying the oversized cell the bound exists to keep out; the wrapped
+/// projection answers NULL for it instead, as
+/// `crates/ferroan-services/src/avatar/store.rs` does. The total column is
+/// read by name and ignored by the decoders, and the rows and the values of a
+/// kept row are the ones the pin reads.
+fn select(
+    table: &'static str,
+    columns: &'static [&'static str],
+    measured: &[&str],
+    terms: &str,
+) -> String {
+    let total = measured_bytes(measured);
+    let projection = columns
+        .iter()
+        .map(|column| {
+            if measured.contains(column) {
+                format!("CASE WHEN ({total}) <= {MAX_ROW_BYTES} THEN `{column}` END AS `{column}`")
+            } else {
+                format!("`{column}`")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {projection}, ({total}) AS {TEXT_BYTES} FROM {table} WHERE {terms}")
 }
 
 fn where_sql(columns: &[&str]) -> String {
@@ -586,11 +629,12 @@ async fn read_rows<T>(
             );
             return Err(StoreError::Limit);
         }
-        // The row's own text, measured by SQLite, before the driver is asked
-        // for a single character of it: one cell past the bound is refused
-        // without being copied. The running total counts the same measurement
-        // across the rows of the read, so both bounds cover the same columns,
-        // the uuid cells of both tables included.
+        // The row's own text, measured by SQLite: the projection has already
+        // answered NULL for every measured cell of a row past the bound, so
+        // the driver copied none of it and refusing here loses nothing the
+        // read keeps. The running total counts the same measurement across
+        // the rows of the read, so both bounds cover the same columns, the
+        // uuid cells of both tables included.
         let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
         if declared > MAX_ROW_BYTES as i64 {
             ferroan_diag::refuse(
