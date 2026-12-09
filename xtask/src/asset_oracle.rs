@@ -71,6 +71,15 @@ const PRESENCE_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_PRESENCE_ADO",
 };
 
+const GRID_CROSS: PluginCross = PluginCross {
+    label: "grid",
+    artifacts: ".scratch/grid-oracle/artifacts",
+    project: "tools/grid-oracle/GridOracle.csproj",
+    dll: "bin/GridOracle/release/GridOracle.dll",
+    oracle_env: "FERROAN_REGIONS_ORACLE",
+    ado_prefix: "FERROAN_REGIONS_ADO",
+};
+
 const AGENTPREFS_CROSS: PluginCross = PluginCross {
     label: "agentprefs",
     artifacts: ".scratch/agentprefs-oracle/artifacts",
@@ -93,6 +102,61 @@ const EXPERIENCE_SERVICE: PluginCross = PluginCross {
     label: "experience",
     ..ESTATE_SERVICE
 };
+/// Rust writes `regions` rows and the pinned MySQL plugin reads them, then the
+/// reverse, in the default `regions` realm and in a configured one. The C#
+/// constructor runs the `GridStore` migration.
+///
+/// The two connection strings default to the containers
+/// `cargo xtask schema servers` uses. A value already in the environment wins,
+/// so a machine whose canonical MySQL port belongs to another run can point
+/// this one at its own container.
+pub fn grid_mysql_cross() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_REGIONS_CROSS", "1")
+        .env(GRID_CROSS.oracle_env, &dll);
+    for (name, default) in [
+        (
+            "FERROAN_MYSQL_URL",
+            "mysql://ferroan:ferroan@127.0.0.1:13306/ferroan?ssl-mode=disabled",
+        ),
+        (
+            &format!("{}_MYSQL", GRID_CROSS.ado_prefix),
+            "Server=127.0.0.1;Port=13306;Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false",
+        ),
+    ] {
+        if env::var_os(name).is_none() {
+            command.env(name, default);
+        }
+    }
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--lib",
+        "mysql_regions_plugins_cross_read",
+        "--",
+        "--nocapture",
+    ]);
+    println!("$ cargo test -p ferroan-services --lib mysql_regions_plugins_cross_read");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("grid: cross-read exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
