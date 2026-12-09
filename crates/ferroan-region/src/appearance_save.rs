@@ -138,9 +138,24 @@ fn record(reply: &FieldMap) -> Result<AvatarAppearance, SaveError> {
     let Some(Field::Map(data)) = reply.get("result") else {
         return Err(SaveError::Record);
     };
+    // The reply is outside input, and the pinned handler always carries the
+    // field: `AvatarServerPostHandler.GetAvatar` (114) puts
+    // `avatar.ToKeyValuePairs()` in the `result` element, and
+    // `ToKeyValuePairs` (`IAvatarService.cs` 182) writes `AvatarType`
+    // unconditionally — the capture's stored replies carry
+    // `<AvatarType>1</AvatarType>`. C#'s own reader is lenient (165–166:
+    // an absent field keeps the default, an unparseable value is zeroed by
+    // `Int32.TryParse`), but C# never writes a read-back `AvatarType` — its
+    // writer builds from the appearance and sets 1 (215) — so no pinned
+    // behaviour backs a default here, and writing one back would corrupt the
+    // stored row. A missing or unparseable `AvatarType` therefore fails the
+    // save (`SaveError::Record`, which `run` logs).
     let avatar_type = match data.get("AvatarType") {
-        Some(field) => field_text(field)?.trim().parse().unwrap_or(1),
-        None => 1,
+        Some(field) => field_text(field)?
+            .trim()
+            .parse()
+            .map_err(|_| SaveError::Record)?,
+        None => return Err(SaveError::Record),
     };
     let mut fields = Vec::with_capacity(data.len());
     for (name, field) in data {
@@ -207,14 +222,31 @@ mod tests {
         assert!(!appearance.visual_params.is_empty());
     }
 
-    /// A reply with no `result` map, or one the service cannot read, is a record
-    /// error the worker logs; it never panics on the reply.
+    /// A reply with no `result` map, one the service cannot read, or a row
+    /// whose `AvatarType` is unparseable or absent is a record error the
+    /// worker logs; it never panics on the reply, and it never writes a
+    /// default `AvatarType` back into the stored row.
     #[test]
     fn a_malformed_reply_is_a_record_error() {
         let empty: FieldMap = FieldMap::new();
         assert!(matches!(record(&empty), Err(SaveError::Record)));
         let null: FieldMap = FieldMap::from([("result".into(), Field::Null)]);
         assert!(matches!(record(&null), Err(SaveError::Record)));
+        let row = |avatar_type: Option<Field>| {
+            let mut data = FieldMap::from([
+                ("Serial".into(), Field::Str("0".into())),
+                ("AvatarHeight".into(), Field::Str("1.9".into())),
+            ]);
+            if let Some(field) = avatar_type {
+                data.insert("AvatarType".into(), field);
+            }
+            FieldMap::from([("result".into(), Field::Map(data))])
+        };
+        assert!(matches!(
+            record(&row(Some(Field::Str("one".into())))),
+            Err(SaveError::Record)
+        ));
+        assert!(matches!(record(&row(None)), Err(SaveError::Record)));
     }
 
     use std::sync::{Arc, Mutex};
@@ -232,12 +264,13 @@ mod tests {
         "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n</ServerResponse>";
 
     /// The agents the stub answers for: the write succeeds, the write is
-    /// refused, the write carries no `result` field, and the read carries no
-    /// record.
+    /// refused, the write carries no `result` field, the read carries no
+    /// record, and the read carries an unreadable `AvatarType`.
     const WRITTEN: u128 = 101;
     const REFUSED: u128 = 102;
     const RESULTLESS: u128 = 103;
     const UNREADABLE: u128 = 104;
+    const BAD_TYPE: u128 = 105;
 
     /// A constructed stored row the stub reads back for the failure-path
     /// tests, in the wire form the pinned C# writes:
@@ -586,6 +619,45 @@ mod tests {
             Err(SaveError::Refused)
         ));
         task.abort();
+    }
+
+    /// A `getavatar` reply whose `AvatarType` is unparseable or absent fails
+    /// the save before any write goes out: the reply is outside input, and
+    /// the pinned handler always carries the field (`ToKeyValuePairs`,
+    /// `IAvatarService.cs` 182 — the capture's stored replies carry
+    /// `<AvatarType>1</AvatarType>`), so a row without a readable one is
+    /// corrupt, and writing a default back would replace the stored value
+    /// with the worker's guess. The worker logs the error and the row is
+    /// left as it is.
+    #[tokio::test]
+    async fn an_unreadable_avatar_type_fails_the_save_and_posts_nothing() {
+        let unparseable =
+            STORED_XML.replace("<AvatarType>1</AvatarType>", "<AvatarType>one</AvatarType>");
+        let absent = STORED_XML.replace("<AvatarType>1</AvatarType>", "");
+        for (name, reply) in [("unparseable", unparseable), ("absent", absent)] {
+            let job = AppearanceSave {
+                agent: uuid::Uuid::from_u128(BAD_TYPE),
+                visual_params: vec![9, 8, 7],
+                height: 1.95,
+            };
+            let stub = Stub {
+                stored_reply: Some(reply),
+                ..Default::default()
+            };
+            let (uri, stub, task) = spawn_stub(stub).await;
+            let result = save(&uri, &job).await;
+            task.abort();
+            assert!(
+                matches!(result, Err(SaveError::Record)),
+                "{name}: {result:?}"
+            );
+            let state = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(state.reads.len(), 1, "{name}: the read arrives");
+            assert!(
+                state.posts.is_empty(),
+                "{name}: no setavatar form is posted"
+            );
+        }
     }
 
     /// The worker keeps draining after a failed read or write: a job whose
