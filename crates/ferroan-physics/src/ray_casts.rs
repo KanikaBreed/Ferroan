@@ -774,16 +774,15 @@ mod tests {
     }
 
     /// The cast before `which` in the same run: the counters a cast that reaches
-    /// no budget leaves are the ones the cast before it left.
+    /// no budget leaves are the ones the cast before it left. A run whose first
+    /// cast is `which` has no such cast, and the panic names the one asked for.
     fn before<'a>(runs: &'a [Run], which: &str) -> &'a Cast {
-        let run = runs
-            .iter()
+        runs.iter()
             .find_map(|run| {
                 let at = run.casts.iter().position(|cast| cast.name == which)?;
-                Some(&run.casts[at - 1])
+                Some(&run.casts[at.checked_sub(1)?])
             })
-            .unwrap_or_else(|| panic!("a cast before {which}"));
-        run
+            .unwrap_or_else(|| panic!("a cast before {which}"))
     }
 
     fn ids(cast: &Cast) -> Vec<u32> {
