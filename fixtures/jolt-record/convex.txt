@@ -1,0 +1,66 @@
+format 1
+channel harness
+scenario convex
+baseline det-886e0886-linux-x64
+source_dispatch JoltScene.cs 1145-1183 1282-1310 1546-1712
+source_convex JoltPrim.cs 247-262 2240-2255
+source_cook JoltPhysicsBackend.cs 1743-1756
+source_mass JoltPhysicsBackend.cs 2192-2199
+source_rest RestingContactAndBounceTests.cs 93-112
+source_rings Meshmerizer.cs 786-814
+rate_hz 11
+physics_rate_hz 0
+warmup 1
+heartbeat 3DBA2E8C
+gravity_z C11CE80A
+beats 110
+duration_s 41200000
+deadline_s 41100000
+margin_s 3F800000
+terrain 41C80000
+ground_z 41C80000
+case hull
+local 5201
+profile_curve 1
+profile_begin 9375
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+hollow 0
+path_scale_x 100
+path_scale_y 100
+path_shear_x 0
+path_shear_y 0
+path_twist 0
+path_twist_begin 0
+path_taper_x 0
+path_taper_y 0
+path_skew 0
+path_radius_offset 0
+path_revolutions 0
+lod 32
+size 40000000 40400000 40800000
+pos 43000000 43000000 41E00000
+rotation 00000000 00000000 00000000 3F800000
+kind hull(mesher)
+hulls 1
+points 12
+volume 41C00008
+density 447A0000
+gravity_modifier 3F800000
+buoyancy 00000000
+friction 3F19999A
+restitution 3F000000
+mass 4370000A
+mass_nonzero 1
+case rest
+rest_z 41D80000
+sleep_index 42
+sleep_sample 41
+sleep_t 400E8BA2E8BA2E8C
+asleep_before_deadline 1
+sleep_pos 42FFFFEE 43000000 41D80005
+sleep_vel 00000000 00000000 00000000
+sleep_ang 00000000 00000000 00000000
+end_pos 42FFFFEE 43000000 41D80005
