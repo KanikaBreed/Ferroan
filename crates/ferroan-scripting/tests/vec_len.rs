@@ -24,8 +24,18 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -351,6 +361,7 @@ fn a_region_start_sees_the_phlox_vec_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

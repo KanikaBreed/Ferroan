@@ -26,10 +26,18 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, ExecError, HostSay, RegionNote, RegionSink, ScheduleError,
-    ScriptThread,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
+    ScheduleError, ScriptThread, StartRouting,
 };
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recordings are of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -405,6 +413,7 @@ fn a_region_start_sees_the_phlox_int_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -455,7 +464,15 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let result = worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink);
+    let result = worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
             message, recording.terminated,
@@ -533,7 +550,15 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
     let sink: RegionSink = Box::new(move |note| {
         let _ = tx.send(note);
     });
-    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+    let start = match worker.region_start(
+        item,
+        asset,
+        source,
+        CHANGED_REGION_START,
+        true,
+        sink,
+        routing(),
+    ) {
         Ok(start) => start,
         Err(other) => panic!("the start that parks on its sleep refused: {other}"),
     };

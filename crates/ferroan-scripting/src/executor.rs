@@ -48,6 +48,12 @@ use ferroan_diag::{
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
 
+/// The shim's `err` buffer: the capacity every shim call writes its
+/// diagnostic into, the trailing NUL included.
+/// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
+/// refusal bound and the buffer it restates cannot drift.
+pub(crate) const ERR_BYTES: usize = 512;
+
 /// Bytes one snapshot parse may charge its element and entry counts against.
 ///
 /// The shim's parsed values cost far more than the blob bytes that name them,
@@ -247,6 +253,12 @@ pub struct HostSay {
 /// say it recorded. The script thread is the caller. This call does not keep
 /// the environment. `clock` is what `llGetRegionFPS` and
 /// `llGetRegionTimeDilation` return inside the run.
+///
+/// A source the compiler refuses comes back as [`ExecError::Compile`] with
+/// the compiler's diagnostic; a run that opened and failed comes back as
+/// [`ExecError::Engine`]. The script-start path turns a YEngine-routed
+/// compile refusal into the refusal ([`crate::routing`], D125); every other
+/// failure is an ordinary error.
 pub(crate) fn run_script(
     source: &[u8],
     lsl: bool,
@@ -284,7 +296,7 @@ pub(crate) fn run_script(
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
-    let mut err = [0u8; 512];
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
@@ -312,6 +324,12 @@ pub(crate) fn run_script(
             err.len(),
         )
     };
+    if code == 3 {
+        // The compile phase refused the source; the run phase is every other
+        // non-zero code. The script-start path turns a YEngine-routed compile
+        // refusal into the refusal (thread.rs); any other failure is ordinary.
+        return Err(ExecError::Compile(message_from(&err)));
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -623,7 +641,8 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
-    let mut err = [0u8; 512];
+    let mut compile_refused = 0i32;
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
@@ -663,14 +682,23 @@ pub(crate) fn region_open(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut compile_refused,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
     if raw.is_null() {
+        // The compile phase refused the source: nothing ran, so there are no
+        // says. The script thread turns a YEngine-routed compile refusal
+        // into the refusal (thread.rs); any other failure is ordinary.
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
-            error: ExecError::Engine(message_from(&err)),
+            error,
             killed: killed != 0,
         });
     }
@@ -997,6 +1025,11 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The compiler refused the source. The text is the shim's compiler
+    /// diagnostic, bounded by its 512-byte `err` buffer. This is the compile
+    /// phase, told from the run phase: [`Self::Engine`] carries a run that
+    /// opened and failed, or a message the shim wrote outside both.
+    Compile(String),
     /// `clock_step` or `quanta` is not a finite value this call can run.
     Clock,
     /// The slice was still preempted at [`QUANTA_RESUMES`].
@@ -1028,6 +1061,7 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Compile(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
             Self::Resume => formatter.write_str("quanta resume did not finish"),
             Self::Backlog => write!(
@@ -1768,6 +1802,7 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        compile_refused: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -3799,6 +3834,18 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// The routing a region-start test hands the script thread: no stored
+    /// choice, on a region with the shipped ini's layout (Phlox the default,
+    /// both engines loaded, no saved state). Its sources carry no
+    /// `//YEngine:` header, so a compile failure stays an ordinary error.
+    fn test_routing() -> crate::StartRouting {
+        crate::StartRouting {
+            object: Uuid::nil(),
+            flags: 0,
+            layout: crate::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
+
     /// Allocates past the default limit with no `pcall`. `seen` is set before
     /// that loop and assigned again only after it. This source is a test
     /// literal. It is not part of `fixtures/script-memory`.
@@ -5273,6 +5320,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(
@@ -5293,6 +5341,7 @@ seen = 1
                 CHANGED_REGION_START,
                 true,
                 Box::new(|_| {}),
+                test_routing(),
             )
             .unwrap();
         assert_eq!(

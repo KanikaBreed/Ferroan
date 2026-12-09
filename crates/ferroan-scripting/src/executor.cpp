@@ -30,6 +30,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/Compiler.h"
 #include "Luau/Executor.h"
 #include "Luau/LSLBuiltins.h"
+#include "Luau/ParseResult.h"
 #include "Luau/Script.h"
 
 #include <cmath>
@@ -2772,14 +2773,15 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        size_t *trunc_observed, int *queued_state_entry,
                                                        int *queued_changed, int *ran_state_entry,
                                                        int *ran_changed, float *sleep, int *finished,
-                                                       int *killed, char *err, size_t err_cap) {
+                                                       int *killed, int *compile_refused, char *err, size_t err_cap) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
         ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
-        killed == nullptr) {
+        killed == nullptr || compile_refused == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
     }
+    *compile_refused = 0;
     *says_len = 0;
     *truncated = 0;
     *trunc_says = 0;
@@ -2813,7 +2815,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         FreeBuf asset;
         asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
         if (asset.bytes == nullptr || is_error) {
+            // The compiler refused the source: the compile phase, flagged so
+            // the host tells it from a fault in the image build or the first
+            // drive, which leave the flag 0.
             write_err(err, err_cap, asset.bytes, out_len);
+            *compile_refused = 1;
             delete session;
             return nullptr;
         }
@@ -3300,13 +3306,38 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
             FreeBuf asset;
             asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
             if (asset.bytes == nullptr || is_error) {
+                // The compiler refused the source: code 3, the compile phase.
+                // Everything run_compiled reports is the run phase, code 1.
                 write_err(err, err_cap, asset.bytes, out_len);
-                return 1;
+                return 3;
             }
             return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
                                 message_len, nullptr, err, err_cap);
         }
-        std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        std::string asset;
+        try {
+            asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        } catch (const Luau::ParseErrors &ex) {
+            // The parser refused the source: code 3, the compile phase. The
+            // pinned compiler throws this type for a parse error; it is named
+            // here so the refusal does not rest on it deriving from
+            // std::exception (ParseResult.h 34).
+            write_cstr(err, err_cap, ex.what());
+            return 3;
+        } catch (const Luau::CompileError &ex) {
+            // The compiler refused the source: code 3, the compile phase,
+            // named for the same reason (Compiler.h 79).
+            write_cstr(err, err_cap, ex.what());
+            return 3;
+        } catch (const std::exception &ex) {
+            // Anything else thrown around the compile is still the compile
+            // phase: code 3. Both Luau types above derive from
+            // std::exception at the pin; this is the net for any other
+            // standard exception. The run phase is the outer catch below,
+            // which reports code 1.
+            write_cstr(err, err_cap, ex.what());
+            return 3;
+        }
         return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
                             message_cap, message_len, nullptr, err, err_cap);
     } catch (const std::exception &ex) {
@@ -5391,4 +5422,3 @@ extern "C" void ferroan_executor_perms_close(FerroanPerms *handle) {
     }
     delete reinterpret_cast<PermsSession *>(handle);
 }
-
