@@ -128,7 +128,7 @@ Each package is one branch and one PR in the Tranquillity fork. Run Tranquillity
 - Patch the LSL compiler to send `os*` calls to an `ossl` table and `bot*` calls to a `bot` table. Keep it to a few lines, and propose an upstream hook for extra built-in tables to Linden.
 - Register `ll`, `ossl` and `bot` in `populateEnvironment`, with `OsslGate` checking each OSSL call. Do not use `os`, which is Luau's standard library.
 - **Done when:** LSL and SLua scripts call an OSSL and a bot function, and a denied OSSL call fails as it does under Phlox.
-- P4.F1.7 (Q341) reaches four `iw` functions before this patch: the shim loads the engine's builtins text plus the four `iw` declarations as one extended symbol table, and `iwSubStringIndex` rides the `ll.SubStringIndex` entry by arity, because the compiler strips the first two characters of a builtin name. This guide's compiler hook replaces that arrangement; see `crates/ferroan-scripting/src/executor.cpp` and [found/Q341.md](found/Q341.md).
+- P4.F1.7 (Q341) reached four `iw` functions before this patch: the shim loaded the engine's builtins text plus the four `iw` declarations as one extended symbol table, and `iwSubStringIndex` rode the `ll.SubStringIndex` entry by arity, because the compiler strips the first two characters of a builtin name ([found/Q341.md](found/Q341.md)). Q418's patch ([D161](DECISIONS.md)) replaced that arrangement: the four declarations come with the other `iw*` signatures, and the shim binds the four bodies in `iw` under their full names as well as the cut names SLua scripts call.
 
 ### S1.3 Delays and deferred calls
 

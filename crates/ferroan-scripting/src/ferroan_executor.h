@@ -122,6 +122,21 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
 
+/* Longest OSSL gate denial text, in bytes. Keep this equal to
+ * OSSL_DENIAL_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_OSSL_DENIAL_BYTES 1024
+
+/*
+ * The OSSL gate's master switch for every script the calling thread runs
+ * from now on (Q418). len 0: the switch is on, and an `os*` placeholder
+ * answers. Otherwise text is the gate's denial: an `os*` call that no row
+ * has bound kills the script with exactly that message, as Phlox's tick
+ * catch stops a script on the gate's VMException. The bytes are copied.
+ * Returns 1, and changes nothing, when len is above
+ * FERROAN_EXECUTOR_OSSL_DENIAL_BYTES or text is null with len above 0.
+ */
+int ferroan_executor_set_ossl_denial(const char *text, size_t len);
+
 /*
  * Like ferroan_executor_run_script, but records every say in order, up to
  * the two caps passed here. Each say is written into out as a
