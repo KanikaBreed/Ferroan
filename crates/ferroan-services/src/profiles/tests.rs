@@ -60,6 +60,23 @@ const THREE_HUNDRED_SIXTY_FIVE_DAYS: i64 = 365 * 86_400;
 /// How far apart two clock readings may be and still count as the same one.
 const CLOCK_SLACK: i64 = 600;
 
+/// The two list bounds as `docs/LIMITS.md` records them, written out here and
+/// deliberately **not** taken from `store.rs`.
+///
+/// A test that sizes its input from the constant it is checking cannot see the
+/// constant move: raise `MAX_LIST_BYTES` and the seed row grows with it, so the
+/// read still refuses and the test still passes with the bound lifted. That is
+/// how the byte bound's mutation stayed green. These are the published numbers,
+/// the test asserts the store's constants equal them, and the seed is built from
+/// them, so a bound that moves in either direction fails here.
+const DOCUMENTED_MAX_LIST_ROWS: usize = 4096;
+const DOCUMENTED_MAX_LIST_BYTES: usize = 1024 * 1024;
+
+/// How many characters `seed_classifieds` writes into `classifieduuid`. The byte
+/// bound is charged over both text columns of a row, so a name that is meant to
+/// land exactly on the bound is that much shorter than the bound.
+const SEEDED_UUID_LEN: usize = 36;
+
 /// The write script both sides run. One place describes it, so the C# body and
 /// the Rust calls cannot drift apart.
 struct Script;
@@ -324,20 +341,47 @@ async fn app_data_view(store: &ProfilesStore, user: &str, tag: &str) -> Value {
     })
 }
 
-/// The two list bounds, each driven past its cap.
+/// The two list bounds, each driven from both sides.
 ///
 /// The pin has no `LIMIT`, no `OFFSET` and no `COUNT` anywhere in this layer, so
 /// both of these are Ferroan's bounds and both refuse rather than truncate: a
 /// short list would answer as though the creator had fewer ads. Each refusal
 /// reports its limit id through `ferroan-diag`, which is what `docs/LIMITS.md`
 /// promises and what the metrics render shows.
+///
+/// Both bounds are checked against the numbers the document publishes and then
+/// driven one step inside and one step past, so a bound that moves, or a guard
+/// that is off by one in either direction, fails here. Sizing the seed from the
+/// store's own constant would not: the seed would move with it and the read
+/// would still refuse.
 #[tokio::test]
 async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
+    assert_eq!(
+        MAX_LIST_ROWS, DOCUMENTED_MAX_LIST_ROWS,
+        "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_ROWS} rows for profiles.rows"
+    );
+    assert_eq!(
+        MAX_LIST_BYTES, DOCUMENTED_MAX_LIST_BYTES,
+        "docs/LIMITS.md records {DOCUMENTED_MAX_LIST_BYTES} bytes for profiles.row-bytes"
+    );
+
     let dir = ferroan_testkit::TempDir::new("ferroan-profiles-bounds");
+
+    // The row bound: 4,096 rows are kept and the 4,097th is refused.
+    let at_rows = dir.path().join("rows-at.db");
+    std::fs::copy(fixture_db(), &at_rows).unwrap();
+    seed_classifieds(&at_rows, DOCUMENTED_MAX_LIST_ROWS, "ad").await;
+    let store = open(&at_rows).await;
+    let records = store
+        .get_classified_records(uuid(CREATOR))
+        .await
+        .expect("a list at the row bound is kept");
+    assert_eq!(records.len(), DOCUMENTED_MAX_LIST_ROWS);
+    store.close().await;
 
     let rows = dir.path().join("rows.db");
     std::fs::copy(fixture_db(), &rows).unwrap();
-    seed_classifieds(&rows, MAX_LIST_ROWS + 1, "ad").await;
+    seed_classifieds(&rows, DOCUMENTED_MAX_LIST_ROWS + 1, "ad").await;
     let store = open(&rows).await;
     let error = store
         .get_classified_records(uuid(CREATOR))
@@ -350,9 +394,25 @@ async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
         "the row bound did not report through ferroan-diag"
     );
 
+    // The byte bound, which is charged across every query of one read together
+    // and so is the sum of the two text columns of each row. `seed_classifieds`
+    // writes a 36-character `classifieduuid`, so a name of the bound less that
+    // lands exactly on it and one byte more passes it.
+    let at_bound = DOCUMENTED_MAX_LIST_BYTES - SEEDED_UUID_LEN;
+    let at_bytes = dir.path().join("bytes-at.db");
+    std::fs::copy(fixture_db(), &at_bytes).unwrap();
+    seed_classifieds(&at_bytes, 1, &"x".repeat(at_bound)).await;
+    let store = open(&at_bytes).await;
+    let records = store
+        .get_classified_records(uuid(CREATOR))
+        .await
+        .expect("a row at the byte bound is kept");
+    assert_eq!(records.len(), 1);
+    store.close().await;
+
     let bytes = dir.path().join("bytes.db");
     std::fs::copy(fixture_db(), &bytes).unwrap();
-    seed_classifieds(&bytes, 1, &"x".repeat(MAX_LIST_BYTES + 1)).await;
+    seed_classifieds(&bytes, 1, &"x".repeat(at_bound + 1)).await;
     let store = open(&bytes).await;
     let error = store
         .get_classified_records(uuid(CREATOR))
@@ -372,6 +432,12 @@ async fn the_profiles_list_bounds_refuse_instead_of_truncating() {
 /// columns, so the rows are built as one statement: 4,097 of them one at a time
 /// would be slower than the read under test.
 async fn seed_classifieds(path: &Path, count: usize, name: &str) {
+    // The bounds test works out how long a name has to be to land on the byte
+    // bound from this, so the two cannot drift apart silently.
+    assert_eq!(
+        format!("{:08x}-0000-4000-8000-000000000000", 0).len(),
+        SEEDED_UUID_LEN
+    );
     let pool = Pool::open(
         Backend::Sqlite,
         &format!("Data Source={};Version=3;", path.display()),

@@ -144,12 +144,11 @@ drops. Three points it settles that no reading of the source can:
 [`xtask/src/asset_oracle.rs`](../../xtask/src/asset_oracle.rs), sets
 `FERROAN_PROFILES_ORACLE` to the built DLL and `FERROAN_PROFILES_CROSS=1`, and
 runs `profiles_sqlite_cross_read` in `ferroan-services`. A second test,
-`the_profiles_list_bounds_refuse_instead_of_truncating`, needs no oracle: it drives
-both list bounds past their cap and asserts the refusal and the limit id
+`the_profiles_list_bounds_refuse_instead_of_truncating`, needs no oracle: it
+drives both list bounds from both sides and asserts the refusal and the limit id
 `ferroan-diag` reports.
 
-That test writes the
-six tables through the pinned plugin and through
+The cross-read writes the six tables through the pinned plugin and through
 `crates/ferroan-services/src/profiles`, dumps both databases with `dump`, and
 compares every cell; then it reads each database with the other side and
 compares every field. The test says so and passes when the two environment
