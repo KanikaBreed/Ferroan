@@ -192,6 +192,34 @@ async fn one_packet_ack_lists_at_most_255_ids_and_carries_the_rest() {
 }
 
 #[tokio::test]
+async fn past_4096_waiting_acks_the_oldest_are_dropped_and_the_rest_still_go() {
+    let (mut circuit, region) = pair().await;
+    let over = 10u32;
+    let first = 1_000u32;
+    let last = first + PENDING_ACK_LIMIT as u32 + over - 1;
+    for sequence in first..=last {
+        circuit.accept(RELIABLE, sequence);
+    }
+    assert_eq!(circuit.acks.len(), PENDING_ACK_LIMIT);
+    assert_eq!(circuit.acks.front(), Some(&(first + over)));
+    assert_eq!(circuit.acks.back(), Some(&last));
+    assert!(ferroan_diag::metrics().contains(&format!("limit=\"{BOT_PENDING_ACKS}\"")));
+
+    circuit.flush_acks().await;
+    assert!(circuit.acks.is_empty());
+    let mut sent = Vec::new();
+    while sent.len() < PENDING_ACK_LIMIT {
+        let packet = next(&region).await;
+        let ack: PacketAck = packet.decode().unwrap();
+        sent.extend(ack.packets.iter().map(|block| block.id));
+        sent.extend_from_slice(&packet.acks);
+    }
+    nothing(&region).await;
+    sent.sort_unstable();
+    assert_eq!(sent, (first + over..=last).collect::<Vec<_>>());
+}
+
+#[tokio::test]
 async fn use_circuit_code_keeps_its_own_policy_then_is_dropped() {
     let (mut circuit, region) = pair().await;
     let start = Instant::now();
