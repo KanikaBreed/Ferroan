@@ -47,11 +47,12 @@
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
 // (PrimCellsOracle.cs).
-// It also writes linkset-cells.txt: a cut child welded into a box root, the
-// shape density the weld writes per hull through MakeShapePrivate, the mass
-// sum the welded linkset carries, and rays whose answers name the struck
-// child while the cut hole stays open inside the compound
-// (LinksetCellsOracle.cs).
+// It also writes linkset-cells.txt: a two-metre cut child welded into a box
+// root, the shape density the weld writes per hull through MakeShapePrivate —
+// which first re-cooks the child's cells at its own size, because the scaled
+// record it was placed with takes no density — the mass sum the welded
+// linkset carries, and rays whose answers name the struck child while the cut
+// hole stays open inside the compound (LinksetCellsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
