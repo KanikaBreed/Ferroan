@@ -1627,7 +1627,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let properties = parcel_properties::extract(&root, ferroan)?;
         Ok(format!("{}\n{properties}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectCross {
-        let capture = login_capture::object_cross::extract(&root)?;
+        let capture = if ferroan {
+            login_capture::object_cross::compare_ferroan(&root)?
+        } else {
+            login_capture::object_cross::extract(&root)?
+        };
         Ok(format!("{}\n{capture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::SeatedCross {
         let capture = login_capture::seated_cross::extract(&root)?;
@@ -2158,6 +2162,7 @@ fn run_bot(
     harness.require_logout_reply = strict_logout;
     harness.after_login = after_login;
     harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
+    harness.home_ferroan = ferroan;
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }
