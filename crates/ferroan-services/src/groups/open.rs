@@ -83,6 +83,7 @@ impl GroupsHttp {
         }
         connector::require_http(config).map_err(GroupsOpenError::Config)?;
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
+        require_no_secret_key(config).map_err(GroupsOpenError::Config)?;
 
         // `GroupsServiceBase` 46-70: `[Groups]` overrides `[DatabaseService]`,
         // and `[GridUserService]` overrides both for the user store. A key that
@@ -151,6 +152,28 @@ fn griduser_backend(provider: &str) -> Result<Backend, GroupsOpenError> {
     }
 }
 
+/// `[Groups] SecretKey` selects the gate `ProcessRequest` 143-149 applies: the
+/// pin answers a 403 with an empty body when the key is set and the request
+/// does not carry `X-OpenSim-Groups-Key` (`GroupsSecretKey.Matches`,
+/// `GroupsSecretKey.cs` 44-52, a constant-time compare of the two UTF-8 byte
+/// sequences). This build does not implement that gate, so mounting the route
+/// with a key configured and unused would publish group membership, roles and
+/// notices to anyone who can reach the port while the operator believes a key
+/// protects it. A configured value this build cannot honour therefore refuses
+/// to start, as `AuthType BasicHttpAuthentication` and `https_main` do in
+/// [`crate::connector`], and the message does not echo the key. Q33f owns the
+/// key-conditional change notifier at 84-111 and 173-179 and is the row that
+/// would implement the gate; `docs/found/Q33d.md` records both.
+fn require_no_secret_key(config: &Config) -> Result<(), String> {
+    if connector::nonempty(config, SECTION, "SecretKey").is_some() {
+        return Err(
+            "[Groups] SecretKey is set and this build does not implement the pin's key gate"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +200,47 @@ mod tests {
         assert_eq!(
             setting(&config, "GridUserService", "Realm", USER_REALM),
             USER_REALM
+        );
+    }
+
+    /// A key that is set refuses to start, and the message does not carry the
+    /// key. An absent key and an empty one both open, which is what the pin's
+    /// `m_secretKey.Length > 0` guard does at 143.
+    #[test]
+    fn a_groups_secret_key_refuses_to_open_the_connector() {
+        let config = Config::parse("[Groups]\nSecretKey=0123456789abcdef\n").expect("config");
+        let error = require_no_secret_key(&config).expect_err("a key refuses");
+        assert!(error.contains("SecretKey"), "{error}");
+        assert!(
+            !error.contains("0123456789abcdef"),
+            "the message must not echo the key"
+        );
+        for ini in ["[Groups]\nRealm=os_groups\n", "[Groups]\nSecretKey=\n"] {
+            let config = Config::parse(ini).expect("config");
+            require_no_secret_key(&config).expect("no key set");
+        }
+    }
+
+    /// `open` calls the refusal beside the two `connector` ones and before it
+    /// opens a database, so a key refuses without a store to connect to: the
+    /// connection string below names a file that does not exist, and reaching
+    /// it would fail a different way.
+    #[tokio::test]
+    async fn a_key_refuses_before_the_connector_opens() {
+        let config = Config::parse(
+            "[Groups]\n\
+             SecretKey=0123456789abcdef\n\
+             StorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=Data Source=never-opened.db;Version=3;\n",
+        )
+        .expect("config");
+        let error = match GroupsHttp::open(&config).await {
+            Ok(_) => panic!("a key refuses before the connector opens"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(&error, GroupsOpenError::Config(text) if text.contains("SecretKey")),
+            "{error:?}"
         );
     }
 

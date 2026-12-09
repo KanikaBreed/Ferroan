@@ -49,8 +49,10 @@ own store tests use: the one-argument one starts a 24 hour cleanup timer. Its
 `StorageProvider` is the built plugin's own assembly path, because the pin's
 plugin loader looks for the file beside the running assembly. The handler takes
 no `IServiceAuth` and no `SecretKey`, so the `[Groups] SecretKey` gate at
-`GroupsServiceRobustConnector.cs` 143-149 is not exercised; Ferroan does not
-implement it either (see `crates/ferroan-services/README.md`).
+`GroupsServiceRobustConnector.cs` 143-149 is not exercised and the fixture
+records no 403. Ferroan does not implement the gate either: a non-empty
+`[Groups] SecretKey` refuses to start the connector, so the recorded steps are
+the ones a grid without a key sees (see `crates/ferroan-services/README.md`).
 
 Each store operation names the `IGroupsData` method it drives
 (`SQLiteGroupsData.cs` or `PGSQLGroupsData.cs` at the pin);
