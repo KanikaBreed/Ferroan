@@ -9097,6 +9097,234 @@ mod tests {
         ));
     }
 
+    /// Pin9's cast channel against the P3.7a cut box
+    /// (`fixtures/jolt-record/cut-ray.txt`): the part `CookPrimShape` refuses
+    /// to build analytically, mesher-cooked into a static triangle mesh and
+    /// cast through `JoltScene.RaycastWorld` (`JoltScene.cs` 2274–2280). The
+    /// recording names a hit through the cut, a hit on the face beside the
+    /// opening, and a miss along the extrusion axis through the void the cut
+    /// leaves. Every number is compared bit for bit, and the analytic fast
+    /// path is asserted to refuse the same parameters, so the mesh cook is the
+    /// only thing that can answer.
+    ///
+    /// `CastAll` (2415–2448) normalises the direction, clips the ray to the
+    /// region and reports `Depth = from + Distance`. Each recorded ray is
+    /// already unit and both of its ends are inside the clip box, so the
+    /// normalise changes nothing and the clip leaves `from` at 0; a divergence
+    /// in either would show as differing bits below.
+    #[test]
+    fn a_ray_through_the_cut_hits_and_the_opening_misses_as_recorded() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/cut-ray.txt");
+        fn bits(word: &str) -> f32 {
+            f32::from_bits(hex(word))
+        }
+        fn hex(word: &str) -> u32 {
+            u32::from_str_radix(word, 16).expect("bits")
+        }
+        fn words(text: &str) -> Vec<&str> {
+            text.split_whitespace().collect()
+        }
+        fn line<'a>(recording: &'a str, prefix: &str) -> &'a str {
+            recording
+                .lines()
+                .find(|text| text.starts_with(prefix))
+                .unwrap_or_else(|| panic!("the recording has no {prefix} line"))
+        }
+        fn field<'a>(shape: &'a [&str], name: &str) -> &'a str {
+            shape
+                .iter()
+                .position(|word| *word == name)
+                .and_then(|at| shape.get(at + 1))
+                .copied()
+                .unwrap_or_else(|| panic!("the shape line has no {name}"))
+        }
+        fn triple(shape: &[&str], name: &str) -> [f32; 3] {
+            let at = shape
+                .iter()
+                .position(|word| *word == name)
+                .unwrap_or_else(|| panic!("the shape line has no {name}"));
+            std::array::from_fn(|i| bits(shape[at + 1 + i]))
+        }
+        assert_eq!(words(line(recording, "scenario "))[1], "cut-ray");
+
+        let shape = words(line(recording, "shape "));
+        let size = triple(&shape, "size");
+        let profile = crate::ProfilePrim {
+            profile_begin: field(&shape, "profile_begin")
+                .parse()
+                .expect("profile begin"),
+            profile_end: field(&shape, "profile_end").parse().expect("profile end"),
+            path_begin: field(&shape, "path_begin").parse().expect("path begin"),
+            path_end: field(&shape, "path_end").parse().expect("path end"),
+            profile_curve: field(&shape, "profile").parse().expect("profile"),
+            path_curve: field(&shape, "path").parse().expect("path"),
+            profile_hollow: field(&shape, "hollow").parse().expect("hollow"),
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        };
+        // The P3.7a parameters, and the fast path `PrimHasNoCuts` gate keeps:
+        // a profile begin past zero is a cut, so nothing analytic answers.
+        assert_eq!(profile.profile_begin, 9375, "the P3.7a cut box");
+        assert!(
+            crate::analytic_shape(
+                profile.profile_curve & 0x0F,
+                profile.path_curve,
+                crate::PrimCuts {
+                    profile_begin: profile.profile_begin,
+                    profile_end: profile.profile_end,
+                    profile_hollow: profile.profile_hollow,
+                    path_twist: 0,
+                    path_twist_begin: 0,
+                    path_begin: profile.path_begin,
+                    path_end: profile.path_end,
+                    path_taper_x: 0,
+                    path_taper_y: 0,
+                    path_scale_x: 100,
+                    path_scale_y: 100,
+                    path_shear_x: 0,
+                    path_shear_y: 0,
+                },
+                size
+            )
+            .is_none(),
+            "the analytic fast path answered a cut profile"
+        );
+
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(bits(words(line(recording, "terrain "))[1])))
+            .expect("terrain");
+        let local: u32 = field(&shape, "local").parse().expect("local");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![crate::ScenePrim {
+                        local,
+                        shape: crate::ScenePrimShape::Profile(profile),
+                        position: triple(&shape, "pos"),
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: false,
+                        convex: false,
+                        // The harness's `AddPart` gives a physical part density
+                        // 1000; this one is static and carries none.
+                        dynamics: None,
+                        link_root: local,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    }]
+                )
+                .expect("sync"),
+            1
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+
+        let rays: Vec<&str> = recording
+            .lines()
+            .filter(|text| text.starts_with("ray "))
+            .collect();
+        let replies: Vec<&str> = recording
+            .lines()
+            .filter(|text| text.starts_with("reply "))
+            .collect();
+        assert_eq!(rays.len(), replies.len(), "every ray has a reply");
+        assert_eq!(rays.len(), 3, "the recording cast three rays");
+        let mut hit_count = 0;
+        let mut miss_count = 0;
+        for (ray, reply) in rays.iter().zip(&replies) {
+            let ray = words(ray);
+            let reply = words(reply);
+            assert_eq!(ray[1], reply[1], "the reply order");
+            let name = ray[1];
+            let origin = std::array::from_fn(|i| bits(ray[3 + i]));
+            let direction = std::array::from_fn(|i| bits(ray[7 + i]));
+            let length = bits(ray[11]);
+            assert_eq!(
+                direction.iter().map(|v| v * v).sum::<f32>(),
+                1.0,
+                "{name} is not unit, so CastAll's normalise would move it"
+            );
+            for axis in 0..3 {
+                let end = origin[axis] + direction[axis] * length;
+                let (low, high) = if axis == 2 {
+                    (-128.0, 10_000.0)
+                } else {
+                    (-8.0, REGION_METRES as f32 + 8.0)
+                };
+                assert!(
+                    (low..=high).contains(&origin[axis]) && (low..=high).contains(&end),
+                    "{name} leaves the clip box on axis {axis}"
+                );
+            }
+            let hit = physics
+                .scene_ray(origin, direction, length, QUERY_DEFAULT)
+                .expect("cast");
+            match reply[3] {
+                "0" => {
+                    assert_eq!(reply.len(), 4, "{name} recorded a miss with numbers");
+                    assert!(hit.is_none(), "{name} recorded a miss and Rust hit");
+                    miss_count += 1;
+                }
+                "1" => {
+                    assert_eq!(reply.len(), 16, "{name} reply is not one hit");
+                    let hit =
+                        hit.unwrap_or_else(|| panic!("{name} recorded a hit and Rust missed"));
+                    // `ConsumerID`: the struck child of a welded linkset, else
+                    // the body's part (`JoltScene.cs` 2440–2445).
+                    let consumer = if hit.child_user_data != 0 {
+                        hit.child_user_data
+                    } else {
+                        u32::try_from(hit.user_data).unwrap_or(0)
+                    };
+                    assert_eq!(
+                        consumer,
+                        reply[5].parse::<u32>().expect("consumer"),
+                        "{name} consumer"
+                    );
+                    assert_eq!(
+                        hit.point.map(f32::to_bits),
+                        std::array::from_fn(
+                            |i| u32::from_str_radix(reply[7 + i], 16).expect("bits")
+                        ),
+                        "{name} position"
+                    );
+                    assert_eq!(
+                        hit.normal.map(f32::to_bits),
+                        std::array::from_fn(
+                            |i| u32::from_str_radix(reply[11 + i], 16).expect("bits")
+                        ),
+                        "{name} normal"
+                    );
+                    assert_eq!(
+                        hit.distance.to_bits(),
+                        u32::from_str_radix(reply[15], 16).expect("bits"),
+                        "{name} depth"
+                    );
+                    hit_count += 1;
+                }
+                other => panic!("{name} recorded {other} hits; the cast asked for one"),
+            }
+        }
+        assert_eq!(
+            (hit_count, miss_count),
+            (2, 1),
+            "the recording does not name a hit through the cut and a miss through the opening"
+        );
+    }
+
     #[test]
     fn coincident_raw_hits_do_not_fill_the_output_span() {
         let first = JPH_RayCastResult {
