@@ -51,7 +51,7 @@
 // LLClientView.SendLayerData and OpenMetaverse.BitPack at
 // KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Read-only region terrain, the prim load, region settings, object XML and
 //! the frame thread. The frame ticks at the shipped `FrameTime`,
@@ -76,6 +76,9 @@
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
 //! Region environment settings load, store and remove are [`environment`].
 //! Startup applies a stored document and does not write one.
+//! Region settings load is [`open_region_settings`] and the writer is
+//! [`store_region_settings`]. Startup does not call that writer; the OAR load
+//! rows do, where `RegionSettings.Save()` calls it.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -122,6 +125,7 @@ mod store;
 mod stored_scene;
 mod viewer_cache;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub mod take;
 pub mod terse;
 #[cfg(test)]
 mod test_store;
@@ -149,8 +153,10 @@ pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_
 pub use ferroan_physics::CameraReply;
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
-// the engine stays linked through the scene alone (P4.17, D123).
-pub use ferroan_scripting::{HostSay, RegionNote, RegionSink};
+// the engine stays linked through the scene alone (P4.17, D123). The frame's
+// rez path carries the routing types too: the script-start refusal names the
+// owning object and reads the region's engine layout (D125, Q294).
+pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
@@ -187,10 +193,16 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
-pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
+pub use settings::{
+    RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
+};
+pub use take::{
+    ASSET_TYPE_OBJECT, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT, FolderSpec, TakeBundle,
+    TakeInbox, TakeJob, plan_bundles,
 };
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::blank_part;

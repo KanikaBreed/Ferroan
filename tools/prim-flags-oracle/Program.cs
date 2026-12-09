@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 using System.Reflection;
 using System.Security.Cryptography;
@@ -129,6 +129,8 @@ public static class Program
         cases.Add(TighterChild());
         cases.Add(InventoryFold());
         cases.Add(AfterTransfer());
+        cases.Add(Adjust("adjust-child-masks-change", false));
+        cases.Add(Adjust("adjust-child-masks-stay", true));
         return cases;
     }
 
@@ -327,6 +329,62 @@ public static class Program
         parts[1].BaseMask = (uint)Mask.All;
         Attach(group, scene);
         return FinishPermissions("child-tighter-base", scene, group, parts, 4, 1, 0, Owner, false);
+    }
+
+    /// <summary>
+    /// `SceneObjectGroup.AdjustChildPrimPermissions(false)` (`SceneObjectGroup.cs`
+    /// 5478–5503), the edit `DeRezObjects` runs on every admitted take candidate
+    /// (`Scene.Inventory.cs` 2924). The root always steps once
+    /// (`RootPart.ScheduleFullUpdate`); the child steps only when one of the
+    /// four masks `ClonePermissions` (`SceneObjectPart.cs` 4883–4900) writes
+    /// changes (`SendFullUpdateToAllClients`). `childAlreadyCloned` pre-sets the
+    /// child's masks to what the clone writes, so the two cases tell a child
+    /// that schedules on a mask change apart from one that always or never
+    /// schedules.
+    /// </summary>
+    static JsonObject Adjust(string name, bool childAlreadyCloned)
+    {
+        var (scene, _) = ModuleScene();
+        var (group, parts) = GroupOf(2);
+        Prepare(parts[0], false, false, false, 0);
+        Prepare(parts[1], false, false, false, 0);
+        parts[0].BaseMask = (uint)(Mask.All | Mask.Export);
+        parts[0].OwnerMask = (uint)(Mask.All | Mask.Export);
+        parts[0].NextOwnerMask = (uint)(Mask.Copy | Mask.Transfer | Mask.Move);
+        parts[0].EveryoneMask = (uint)(Mask.Copy | Mask.Export);
+        parts[0].GroupMask = (uint)Mask.Modify;
+        // The child's base lacks Export, so the clone drops that bit from the
+        // root's masks wherever it lands.
+        parts[1].BaseMask = (uint)Mask.All;
+        if (childAlreadyCloned)
+        {
+            parts[1].OwnerMask = parts[0].OwnerMask & parts[1].BaseMask;
+            parts[1].GroupMask = parts[0].GroupMask & parts[1].BaseMask;
+            parts[1].EveryoneMask = parts[0].EveryoneMask & parts[1].BaseMask;
+            parts[1].NextOwnerMask = parts[0].NextOwnerMask & parts[1].BaseMask;
+        }
+        else
+        {
+            parts[1].OwnerMask = 0;
+            parts[1].GroupMask = 0;
+            parts[1].EveryoneMask = 0;
+            parts[1].NextOwnerMask = 0;
+        }
+        Attach(group, scene);
+        JsonArray before = Snap(parts);
+        bool attached = group.Scene != null;
+        int[] crcBefore = parts.ConvertAll(part => part.PseudoCRC).ToArray();
+        group.AdjustChildPrimPermissions(false);
+        int[] crcAfter = parts.ConvertAll(part => part.PseudoCRC).ToArray();
+        JsonArray after = Snap(parts);
+        var edit = new JsonObject
+        {
+            ["kind"] = "adjust",
+            ["local_id"] = parts[0].LocalId,
+        };
+        JsonObject row = Row(name, before, after, edit, null, null, null);
+        NoteCrc(row, crcBefore, crcAfter, attached);
+        return row;
     }
 
     static JsonObject AfterTransfer()

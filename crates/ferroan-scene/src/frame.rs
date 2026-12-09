@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The region frame thread. [D6](../../../docs/DECISIONS.md) keeps it off the
 //! async runtime. It ticks at the shipped `FrameTime` and still answers height
@@ -73,14 +73,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::{ExecError, HostSay, RegionClock, RegionSink, RezError, ScriptThread};
+use ferroan_scripting::{
+    EngineLayout, ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread,
+};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -99,7 +101,7 @@ use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, item_state};
+use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
@@ -619,6 +621,14 @@ fn backup_channel() -> (
     tokio::sync::mpsc::channel(4)
 }
 
+fn take_channel() -> (
+    tokio::sync::mpsc::Sender<crate::take::TakeJob>,
+    tokio::sync::mpsc::Receiver<crate::take::TakeJob>,
+) {
+    // The same guard for the one copy worker, sized by [`TAKE_JOBS`].
+    tokio::sync::mpsc::channel(TAKE_JOBS)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -694,6 +704,24 @@ enum Request {
     #[cfg(test)]
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// The water plane the worker's scene stores. Tests only: the region
+    /// entry reads back what `SetWaterLevel` pushes (`JoltScene.cs` 3691-3695).
+    #[cfg(test)]
+    SceneWaterHeight {
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
+    /// The height the worker's retained field reads at region XY. Tests only:
+    /// the startup map is checked through the scene-owned field, as
+    /// `TerrainHeightAt` reads it (`JoltScene.cs` 195-210). The terrain tick
+    /// stores only until a caller runs it, and the tick's
+    /// `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949-960) lands with
+    /// that caller.
+    #[cfg(test)]
+    SceneTerrainHeight {
+        x: f32,
+        y: f32,
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
     },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
@@ -860,6 +888,7 @@ enum Request {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
+        routing: RezRouting,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -878,6 +907,7 @@ enum Request {
         source: Vec<u8>,
         parcel_allows: bool,
         sink: RegionSink,
+        layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
@@ -940,6 +970,14 @@ enum Inbound {
     /// `DeRezObject` Delete. Owner, root, and not an attachment.
     DeRezDelete {
         agent: Uuid,
+        local_ids: Vec<u32>,
+    },
+    /// `DeRezObject` Take or TakeCopy. `destination_id` is the packet's
+    /// `DestinationID`; a take uses it as the item's folder when nonzero.
+    DeRezTake {
+        agent: Uuid,
+        take_copy: bool,
+        destination_id: Uuid,
         local_ids: Vec<u32>,
     },
     /// Replace `CanDeleteObject` inputs captured for this viewer.
@@ -1065,6 +1103,10 @@ struct Scene {
     interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     water_height: f32,
+    /// A water height a `WaterHeight` request stored that the worker has not
+    /// taken yet. The hand-off pushes it, as `SetWaterLevel`
+    /// (`JoltScene.cs` 3691-3695) pushes the backend.
+    water_pending: Option<f32>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1110,6 +1152,16 @@ struct Scene {
     _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     backup_stopped: bool,
+    /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
+    take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
+    /// Keeps the take channel open when no region task has taken the receiver.
+    /// The value is held for its drop, so nothing reads it.
+    _take_hold: Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>,
+    /// Take jobs accepted and not yet taken by the copy worker — the
+    /// `region.take-jobs` count. A [`TakeSlot`] is reserved before the frame
+    /// copies any group; [`crate::take::TakeInbox`] frees one as the worker
+    /// takes the job.
+    take_waiting: Arc<AtomicUsize>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
 }
@@ -1118,6 +1170,13 @@ struct Scene {
 /// script thread (`script.rez-requests`). The request channel itself has no
 /// cap, so this bounds the sources it holds.
 pub const REZ_REQUESTS: usize = 64;
+
+/// Take jobs the frame has accepted and the region's copy worker has not
+/// taken yet (`region.take-jobs`). One job is one admitted `DeRezObjects`
+/// call; C#'s deleter queue is unbounded, so this is a Ferroan bound. A full
+/// queue refuses the call before any group is copied and before any kill, and
+/// the prims stay.
+pub const TAKE_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
@@ -1145,6 +1204,47 @@ impl RezTicket {
 impl Drop for RezTicket {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// One `region.take-jobs` slot. The frame reserves it before it snapshots any
+/// admitted group, so a call the queue refuses allocates nothing. Dropping it
+/// — the call sent nothing, or the queue dropped the job — frees the slot;
+/// [`TakeSlot::keep`] hands it to the queued job, whose
+/// [`crate::take::TakeInbox`] frees it when the copy worker takes the job.
+struct TakeSlot(Option<Arc<AtomicUsize>>);
+
+impl TakeSlot {
+    /// Take a slot, or refuse and report when [`TAKE_JOBS`] jobs are already
+    /// accepted and untaken.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < TAKE_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_TAKE_JOBS,
+            Kind::Hard,
+            TAKE_JOBS as u64,
+            held as u64 + 1,
+            "take",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the copy worker's inbox frees it on
+    /// receipt, so the frame keeps nothing.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TakeSlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -1195,6 +1295,11 @@ pub struct TerrainFrame {
     time_dilation: Arc<AtomicU32>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
+    take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
+    /// Take jobs the frame has accepted and the copy worker has not taken
+    /// yet — the `region.take-jobs` count, shared with the frame's
+    /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
+    take_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
 }
@@ -1340,6 +1445,8 @@ impl TerrainFrame {
         );
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
+        let take_waiting = Arc::new(AtomicUsize::new(0));
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -1355,6 +1462,7 @@ impl TerrainFrame {
             fly_slow: false,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -1378,6 +1486,9 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            take_tx: take_tx.clone(),
+            _take_hold: None,
+            take_waiting: Arc::clone(&take_waiting),
             script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -1412,6 +1523,8 @@ impl TerrainFrame {
             time_dilation,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
+            take_rx: Mutex::new(Some(take_rx)),
+            take_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -1429,6 +1542,17 @@ impl TerrainFrame {
     /// A clone the region uses for the shutdown batch. The frame keeps its own.
     pub fn backup_sender(&self) -> tokio::sync::mpsc::Sender<crate::persist::QueuedBackup> {
         self.backup_tx.clone()
+    }
+
+    /// The region's copy worker takes this once and copies each admitted job.
+    /// Every job the inbox takes back its `region.take-jobs` slot, so the
+    /// frame's reservation keeps counting the jobs accepted and untaken.
+    pub fn take_inbox(&self) -> Option<crate::take::TakeInbox> {
+        self.take_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
     }
 
     /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
@@ -1654,6 +1778,23 @@ impl TerrainFrame {
     /// `DeRezObject` Delete for roots this agent may delete. The store row stays.
     pub fn derez_delete(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::DeRezDelete { agent, local_ids })
+    }
+
+    /// `DeRezObject` with destination Take or TakeCopy. One inbound slot, no
+    /// answer. The admitted copies reach the region's take worker.
+    pub fn derez_take(
+        &self,
+        agent: Uuid,
+        take_copy: bool,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::DeRezTake {
+            agent,
+            take_copy,
+            destination_id,
+            local_ids,
+        })
     }
 
     /// `CanDeleteObject` inputs from the login membership map, god level and
@@ -1959,11 +2100,23 @@ impl TerrainFrame {
     /// once with [`ExecError::Chunk`] or [`ExecError::Backlog`]. Neither
     /// copies the source. A refusal from the script thread's own queue
     /// reaches the answer too.
+    ///
+    /// `routing` carries the object that owns the script item, the item's
+    /// flags and the region's engine layout. When the compile refuses a
+    /// script the region routes to YEngine, the answer is
+    /// [`RezError::Refused`]: the report named the object, the item and the
+    /// reason once under `script.yengine-only`, and the script is not
+    /// started (D125). Every other failure is an ordinary error.
+    ///
+    /// The region's own fresh start of loaded prims goes through
+    /// [`Self::start_region_script`], which makes the same refusal from the
+    /// stored item's flags and the region's engine layout.
     pub fn rez_script(
         &self,
         id: u64,
         source: &[u8],
         lsl: bool,
+        routing: RezRouting,
     ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -1978,6 +2131,7 @@ impl TerrainFrame {
             id,
             source: source.to_vec(),
             lsl,
+            routing,
             reply,
             _ticket: ticket,
         })?;
@@ -2015,12 +2169,24 @@ impl TerrainFrame {
     /// source over `script.chunk-bytes` is answered at once with
     /// [`RegionScriptOutcome::Refused`]; it is not copied and does not
     /// reach the frame.
+    ///
+    /// `layout` is the region's engine layout (`[Startup]
+    /// DefaultScriptEngine` and the engines its ini loads). The frame reads
+    /// the stored item's flags, and with the source and `layout` routes the
+    /// item as the pin's `ResolveScriptEngine` does at each start
+    /// (`SceneObjectPartInventory.cs` 551-553). When the compile refuses a
+    /// script that routes to YEngine, the answer is
+    /// [`RegionScriptOutcome::YEngineOnly`]: the script is not started, and
+    /// the report named the part, the item and the reason once under
+    /// `script.yengine-only` (D125). Every other refusal stays
+    /// [`RegionScriptOutcome::Refused`].
     pub fn start_region_script(
         &self,
         item: RegionScriptItem,
         source: &[u8],
         parcel_allows: bool,
         sink: RegionSink,
+        layout: EngineLayout,
     ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -2032,6 +2198,7 @@ impl TerrainFrame {
             source: source.to_vec(),
             parcel_allows,
             sink,
+            layout,
             reply,
         })?;
         Ok(answer)
@@ -2260,6 +2427,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The water plane the worker's scene stores. Tests only: the region
+    /// entry reads back what a `set_water_height` pushed to the worker, as
+    /// the recording reads the backend's `_waterHeight`.
+    #[cfg(test)]
+    pub(crate) fn scene_water_height(
+        &self,
+    ) -> Result<Pending<Result<f32, ferroan_physics::NativeError>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SceneWaterHeight { reply })?;
+        Ok(answer)
+    }
+
+    /// The bilinear height the worker's retained field reads at region XY.
+    /// Tests only: the startup map reads back this way, as `TerrainHeightAt`
+    /// reads the scene's `_terrainField`. The terrain tick stores only until
+    /// a caller runs it, and the tick's `PhysicsScene.SetTerrain` step
+    /// (`TerrainModule.cs` 949-960) lands with that caller.
+    #[cfg(test)]
+    pub(crate) fn scene_terrain_height(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Result<Pending<Result<f32, ferroan_physics::NativeError>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SceneTerrainHeight { x, y, reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -2347,6 +2542,15 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.cache_empty = flags & CACHE_EMPTY != 0;
+                // `HandlerRegionHandshakeReply` (`LLClientView.cs`
+                // 9311–9323): the viewer keeps the region's flags only while
+                // the region object cache is on, and reads 0 otherwise.
+                let handshake = if scene.interest.viewer_cache {
+                    flags
+                } else {
+                    0
+                };
+                viewer.link.feed.set_handshake_flags(handshake);
                 viewer.initial.handshake_reply();
             }
         }
@@ -2380,6 +2584,12 @@ fn apply(post: Inbound, scene: &mut Scene) {
         } => scene.enqueue_family(agent, object_id, request_flags),
         Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
         Inbound::DeRezDelete { agent, local_ids } => scene.delete_owned_roots(agent, &local_ids),
+        Inbound::DeRezTake {
+            agent,
+            take_copy,
+            destination_id,
+            local_ids,
+        } => scene.take_objects(agent, take_copy, destination_id, &local_ids),
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
@@ -2477,6 +2687,12 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        #[cfg(test)]
+        Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
+            // The frame loop answers these with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
         }
         Request::Remove {
             agent,
@@ -2800,6 +3016,12 @@ fn answer(
         }
         Request::WaterHeight { height, reply } => {
             scene.water_height = height;
+            // `JoltScene.SetWaterLevel` (`JoltScene.cs` 3691-3695) stores the
+            // scene copy and pushes the backend. The push to the worker goes
+            // out with the next hand-off; the answer does not wait on it, as
+            // the C# scene-level store is unconditional and a backend refusal
+            // is counted there, not answered here.
+            scene.water_pending = Some(height);
             let _ = reply.send(());
         }
         Request::ParcelProperties {
@@ -2859,6 +3081,7 @@ fn answer(
             id,
             source,
             lsl,
+            routing,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -2873,6 +3096,7 @@ fn answer(
                     id,
                     &source,
                     lsl,
+                    routing,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -2904,6 +3128,7 @@ fn answer(
             source,
             parcel_allows,
             sink,
+            layout,
             reply,
         } => {
             // The frame re-reads the item: the region walked the stored
@@ -2912,10 +3137,21 @@ fn answer(
             // source is the pin's missing asset.
             let outcome = match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
-                    match item_state(&scene.objects.groups, item.part_id, item.item_id) {
-                        None | Some(false) => RegionScriptOutcome::Stopped,
-                        Some(true) if source.is_empty() => RegionScriptOutcome::MissingAsset,
-                        Some(true) => decide(thread, item, &source, parcel_allows, sink),
+                    match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
+                        None => RegionScriptOutcome::Stopped,
+                        Some(stored) if !stored.running => RegionScriptOutcome::Stopped,
+                        Some(_) if source.is_empty() => RegionScriptOutcome::MissingAsset,
+                        // The stored item's flags carry its saved engine
+                        // choice, read with the source and the layout.
+                        Some(stored) => decide(
+                            thread,
+                            item,
+                            &source,
+                            parcel_allows,
+                            sink,
+                            stored.flags,
+                            layout,
+                        ),
                     }
                 }
                 None => RegionScriptOutcome::Refused(
@@ -3699,6 +3935,19 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
 fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     sync_prim_bodies(physics, scene, false);
     submit_camera_rays(physics, scene);
+    submit_scene_water(physics, scene);
+}
+
+/// Push the water height a `WaterHeight` request stored to the worker, as
+/// `JoltScene.SetWaterLevel` pushes the backend (`JoltScene.cs` 3691-3695).
+/// The worker refuses a non-finite height and keeps its own; the frame's copy
+/// keeps the value, as the scene copy does, and the refusal is logged.
+fn submit_scene_water(physics: &Physics, scene: &mut Scene) {
+    if let Some(height) = scene.water_pending.take()
+        && let Err(error) = physics.set_scene_water(height)
+    {
+        log::error!("ferroan-scene: the water height did not reach the worker: {error}");
+    }
 }
 
 /// Run the callback for every camera ray the worker has answered. A ray the
@@ -3796,6 +4045,19 @@ fn run(
         return;
     };
     scene.camera_supported = physics.supports_camera_ray();
+    // `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122): the region's
+    // field and water are on the physics scene before the first request, so
+    // the scene never steps without them. A map the worker refuses — not the
+    // 256 m cell count, or a non-finite cell — leaves the region without a
+    // field and is logged, as the C# module logs the refused terrain body.
+    if let Some(map) = map.as_ref()
+        && let Err(error) = physics.set_scene_terrain(map.cells())
+    {
+        log::error!("ferroan-scene: the startup terrain did not reach the worker: {error}");
+    }
+    if let Err(error) = physics.set_scene_water(scene.water_height) {
+        log::error!("ferroan-scene: the startup water did not reach the worker: {error}");
+    }
     // `ApplyPhysics` for each restored group as it joins the scene, before
     // the first viewer can attach.
     sync_prim_bodies(&physics, &mut scene, true);
@@ -3881,6 +4143,14 @@ fn run(
         let request = match request {
             Request::SamplePhysics { reply } => {
                 let _ = reply.send(physics.sample());
+                continue;
+            }
+            Request::SceneWaterHeight { reply } => {
+                let _ = reply.send(physics.scene_water_height());
+                continue;
+            }
+            Request::SceneTerrainHeight { x, y, reply } => {
+                let _ = reply.send(physics.scene_terrain_height_at(x, y));
                 continue;
             }
             other => other,
@@ -5596,6 +5866,192 @@ impl Scene {
         }
     }
 
+    /// `Scene.DeRezObjects` for Take and TakeCopy (`Scene.Inventory.cs`
+    /// 2870–3033). One packet carries one action, so this is one
+    /// `DeleteToInventory` enqueue at most. A missing part joins `deleteIDs`,
+    /// and `SendKillObject` filters it out, so nothing is sent (TB183). A
+    /// child part is skipped (2913). An attachment never reaches the check:
+    /// the condition at 2915–2921 is a tautology (TB184) and `describe`
+    /// reports none. `AdjustChildPrimPermissions(false)` (2924) runs on every
+    /// admitted candidate before its check, scheduling the root's full update
+    /// whatever changed. A denied TakeCopy names the group in one alert
+    /// (2997–3013); a denied Take is silent. Each admitted group is prepared
+    /// by [`StoredScene::take_copy_prepare`], which narrows the root's
+    /// next-owner mask the way `CopyBundleToInventory` does (538–545) and
+    /// snapshots the group; the snapshots ride one [`crate::take::TakeJob`] to
+    /// the region's copy worker. C# enqueues before `DeleteGroupFromScene`, so
+    /// the refusal here precedes any copy and any kill: a [`TakeSlot`] is
+    /// reserved before the first group is snapshotted, so a refused caller
+    /// allocates nothing, and an overloaded region leaves the prims in the
+    /// world with the adjust's full update still queued. The narrowing lands
+    /// on the live part only once the queue admits the job, so a refused job
+    /// strips nothing. A Take then removes
+    /// each root and kills it everywhere (the immediate kill drops the adjust's queued
+    /// full update, as `SendKillObject` drops the queued updates); a TakeCopy
+    /// leaves the prim and its revised full update for the viewer. The
+    /// snapshot comes from `StoredScene::take_copy_prepare`.
+    fn take_objects(&self, agent: Uuid, take_copy: bool, destination: Uuid, local_ids: &[u32]) {
+        let Some(rights) = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.clone())
+        else {
+            return;
+        };
+        let mut admitted: Vec<u32> = Vec::new();
+        let mut denied: Vec<String> = Vec::new();
+        for &local_id in local_ids {
+            let Some(facts) = self.objects.describe(local_id) else {
+                continue;
+            };
+            if !facts.is_root {
+                continue;
+            }
+            let root = facts.root_local_id;
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
+            self.offer_flag_effect(&effect);
+            if self.can_take(agent, root, &rights, take_copy) {
+                admitted.push(root);
+            } else if take_copy && let Some((_, root_part)) = self.objects.parts_of(root) {
+                denied.push(root_part.name.clone());
+            }
+        }
+        if !denied.is_empty() {
+            self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
+        }
+        if admitted.is_empty() {
+            return;
+        }
+        // The slot is reserved before any group is copied: a full queue
+        // refuses here, so a refused caller allocates nothing. The adjust's
+        // full updates above are already queued, as C#'s per-candidate work
+        // runs before its enqueue.
+        let Some(slot) = TakeSlot::take(&self.take_waiting) else {
+            return;
+        };
+        // The snapshot carries the narrowed mask the worker serializes. A root
+        // that vanished between the check and the snapshot is skipped whole:
+        // no copy, and for a Take no kill either. The narrowing lands on the
+        // live part only once the queue admits the job.
+        let mut kept: Vec<(u32, crate::stored_scene::TakePrepare)> =
+            Vec::with_capacity(admitted.len());
+        for root in admitted {
+            if let Some(prepare) = self.objects.take_copy_prepare(root) {
+                kept.push((root, prepare));
+            }
+        }
+        if kept.is_empty() {
+            // Nothing was sent: dropping the slot frees it.
+            return;
+        }
+        let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
+        let job = crate::take::TakeJob {
+            agent,
+            take_copy,
+            destination,
+            groups: kept
+                .iter()
+                .map(|(_, prepare)| prepare.group.clone())
+                .collect(),
+        };
+        match self.take_tx.try_send(job) {
+            Ok(()) => {
+                // The job is queued; its inbox frees the slot when the copy
+                // worker takes it, so the frame keeps nothing.
+                slot.keep();
+                for (_, prepare) in &kept {
+                    self.objects.take_copy_commit(prepare);
+                }
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                // The reservation makes this arm a fallback: the frame is the
+                // channel's one sender and the counter never trails the queue,
+                // so a send only ever follows a reservation the queue had room
+                // for. Should that change, this stays the refusal that
+                // reports; the slot drops and frees on the return.
+                refuse(
+                    REGION_TAKE_JOBS,
+                    Kind::Hard,
+                    TAKE_JOBS as u64,
+                    (TAKE_JOBS as u64).saturating_add(1),
+                    "take",
+                );
+                drop(job);
+                return;
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No copy worker holds the receiver: a missing inventory or
+                // asset URI, or an inbox already taken. That is not the queue
+                // bound and no queue depth was measured, so the job is dropped
+                // with its own line instead of borrowing `region.take-jobs`
+                // and an invented observed value. The slot drops and frees on
+                // the return.
+                tracing::error!(
+                    "ferroan-scene: the take queue is closed; the admitted take job was dropped without a copy worker"
+                );
+                drop(job);
+                return;
+            }
+        }
+        if !take_copy {
+            for root in roots {
+                if self.objects.remove_group(root) {
+                    self.kill_object_everywhere(root);
+                }
+            }
+        }
+    }
+
+    /// `PermissionsModule.CanTakeObject` (1964–2003) and
+    /// `CanTakeCopyObject` (2005–2027) for a live client. The taker is the
+    /// agent on the packet. Unlike the delete check this also answers for a
+    /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
+    /// as its own root, and the stored group through its parts.
+    fn can_take(&self, agent: Uuid, local_id: u32, rights: &DeleteRights, take_copy: bool) -> bool {
+        let action = if take_copy {
+            ObjectAction::TakeCopy
+        } else {
+            ObjectAction::Take
+        };
+        let presence = if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        };
+        self.with_target(local_id, |target| {
+            let group = target.root.group_id;
+            let membership = rights.groups.get(&group).map(|powers| (group, *powers));
+            let root_id = target.root.uuid;
+            let owner = target.root.owner_id;
+            let permissions = ActionPermissions {
+                agent,
+                is_god: rights.is_god,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator: false,
+                bypass_value: true,
+                service_group_powers: &|_| None,
+                friend_grant: &|grantee, grant_owner| {
+                    grant_owner == owner
+                        && grantee == root_id
+                        && rights.friend_roots.contains(&root_id)
+                },
+            };
+            permissions.allows(action, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The denial alert of `DeRezObjects` (2997–3013): the prefix, then the
+    /// names joined with ", " — the C# loop appends each name but the last
+    /// with a comma and a space, and the last on its own.
+    fn take_copy_alert(denied: &[String]) -> String {
+        format!("No permission to take copy object {}", denied.join(", "))
+    }
+
     /// `RemoveClient`: the leaving root's local id on every remaining viewer.
     fn kill_everywhere(&self, local_id: u32) {
         for (other, _) in self.viewer_order() {
@@ -5793,8 +6249,10 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod cache_states;
     mod probes;
     mod stored_arrival;
+    mod viewer_cache_fixture;
     use std::time::Duration;
 
     use super::*;
@@ -5837,6 +6295,7 @@ mod tests {
             },
         ));
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -5852,6 +6311,7 @@ mod tests {
             fly_slow: false,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -5873,6 +6333,9 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            take_tx,
+            _take_hold: Some(take_rx),
+            take_waiting: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -6674,6 +7137,24 @@ mod tests {
         assert!(index + 1 >= ticks, "saw only {} ticks", index + 1);
     }
 
+    /// The engine layout the shipped ini gives a region: Phlox the default,
+    /// both engines loaded (`RegionServerDefaults.ini` at the pin), and no
+    /// saved state, as a Ferroan region keeps none.
+    fn shipped_layout() -> EngineLayout {
+        EngineLayout::from_region("InWorldz.Phlox", true, true)
+    }
+
+    /// The routing the frame rez tests hand the script thread: no owning
+    /// object, no saved choice, and a Phlox-default region with both engines
+    /// loaded and no saved state.
+    fn test_routing() -> RezRouting {
+        RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        }
+    }
+
     /// A source past `script.chunk-bytes` and a rez past
     /// `script.rez-requests` are answered at once with the refusal, and
     /// neither reaches the frame. A rez the frame took frees its slot.
@@ -6682,7 +7163,10 @@ mod tests {
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let frame = TerrainFrame::start_without_map().unwrap();
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
-        let refused = frame.rez_script(1, &long, true).unwrap().blocking_wait();
+        let refused = frame
+            .rez_script(1, &long, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             refused.unwrap(),
             Err(RezError::Exec(ExecError::Chunk))
@@ -6692,13 +7176,16 @@ mod tests {
         // Hold the frame so accepted rezzes wait in its request channel.
         let stalled = frame.stall(Duration::from_millis(400)).unwrap();
         let waiting: Vec<_> = (1..=3)
-            .map(|id| frame.rez_script(id, lsl, true).unwrap())
+            .map(|id| frame.rez_script(id, lsl, true, test_routing()).unwrap())
             .collect();
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
         frame
             .rez_waiting
             .fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
-        let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
+        let full = frame
+            .rez_script(99, lsl, true, test_routing())
+            .unwrap()
+            .blocking_wait();
         assert!(matches!(
             full.unwrap(),
             Err(RezError::Exec(ExecError::Backlog))
@@ -6762,7 +7249,7 @@ mod tests {
         };
 
         let started = frame
-            .start_region_script(item(33), source, true, Box::new(|_| {}))
+            .start_region_script(item(33), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6788,7 +7275,7 @@ mod tests {
         );
 
         let stopped_outcome = frame
-            .start_region_script(item(34), source, true, Box::new(|_| {}))
+            .start_region_script(item(34), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6798,14 +7285,14 @@ mod tests {
         // above: the pin registers one interpreter per item id, so a second
         // fresh start of the same item is refused.
         let again = frame
-            .start_region_script(item(33), source, true, Box::new(|_| {}))
+            .start_region_script(item(33), source, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
         assert!(matches!(again, RegionScriptOutcome::Refused(_)));
 
         let paused = frame
-            .start_region_script(item(35), source, false, Box::new(|_| {}))
+            .start_region_script(item(35), source, false, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6818,7 +7305,7 @@ mod tests {
         );
 
         let missing = frame
-            .start_region_script(item(33), b"", true, Box::new(|_| {}))
+            .start_region_script(item(33), b"", true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6826,7 +7313,7 @@ mod tests {
 
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
         let refused = frame
-            .start_region_script(item(33), &long, true, Box::new(|_| {}))
+            .start_region_script(item(33), &long, true, Box::new(|_| {}), shipped_layout())
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6867,6 +7354,7 @@ mod tests {
                 source,
                 true,
                 Box::new(|_| {}),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -6898,6 +7386,7 @@ mod tests {
                 source,
                 true,
                 Box::new(|_| {}),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -6944,6 +7433,7 @@ mod tests {
                 Box::new(move |note| {
                     let _ = tx.send(note);
                 }),
+                shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
@@ -6979,6 +7469,155 @@ mod tests {
             ]
         );
         assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    /// The script-start API answers a YEngine-routed compile failure with
+    /// the refusal: the script is not started, and the answer names the
+    /// object, the item and the reason (D125, Q294). The region's fresh
+    /// start makes the same refusal; see
+    /// `a_yengine_routed_loaded_item_is_refused_at_the_region_start`.
+    #[test]
+    fn a_yengine_routed_compile_failure_is_refused_on_the_rez_path() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        // The header routes the script to YEngine on a Phlox-default region;
+        // the yoption body is what only YEngine can compile, so the LSL
+        // compiler refuses it.
+        let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+        let routing = RezRouting {
+            object: 5,
+            flags: 0,
+            layout: ferroan_scripting::EngineLayout::new("InWorldz.Phlox"),
+        };
+        let answer = frame
+            .rez_script(6, source, true, routing)
+            .unwrap()
+            .blocking_wait();
+        match answer.unwrap() {
+            Err(RezError::Refused(refusal)) => {
+                assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+                assert!(refusal.message.contains("object=5"));
+                assert!(refusal.message.contains("item=6"));
+                assert!(refusal.message.contains("reason="));
+            }
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        // The script is not started: it is not counted.
+        assert!(!frame.derez_script(6).unwrap().blocking_wait().unwrap());
+    }
+
+    /// One stored part holding LSL items with the given ids and flags, all
+    /// running, on a frame with no map.
+    fn frame_with_items(part_id: Uuid, items: &[(u128, u32)]) -> TerrainFrame {
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        for (id, flags) in items {
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = Uuid::from_u128(*id);
+            row.inv_type = INV_TYPE_LSL;
+            row.running = true;
+            row.flags = *flags;
+            part.items.push(row);
+        }
+        TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The production start path refuses a loaded item only YEngine can
+    /// compile (D125, P4.29): the region routes it to YEngine and the
+    /// compile refuses it, so the answer is the refusal naming the part, the
+    /// item and the reason under `script.yengine-only`, and the script is
+    /// neither started nor held. Each of the routes a Ferroan region can
+    /// reach is driven: the `//YEngine:` header, the engine choice saved in
+    /// the item's flags (`ScriptEngineChoices` code 1 in bits 25 to 27), and
+    /// a YEngine default engine. A compile failure the region routes to
+    /// Phlox stays an ordinary refusal with no report.
+    #[test]
+    fn a_yengine_routed_loaded_item_is_refused_at_the_region_start() {
+        let part_id = Uuid::from_u128(61);
+        // Saved choice YEngine: `ScriptEngineChoices` code 1 at bit 25.
+        let yengine_choice = 1u32 << 25;
+        let frame = frame_with_items(part_id, &[(62, 0), (63, yengine_choice), (64, 0), (65, 0)]);
+        let item = |id: u128| RegionScriptItem {
+            item_id: Uuid::from_u128(id),
+            part_id,
+            asset_id: Uuid::nil(),
+        };
+        // The yoption body is what only YEngine compiles; the LSL compiler
+        // refuses it.
+        let headed = b"//YEngine:\nyoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let plain = b"yoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let start = |id: u128, source: &[u8], layout: EngineLayout| {
+            frame
+                .start_region_script(item(id), source, true, Box::new(|_| {}), layout)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        let refused = |outcome: RegionScriptOutcome, id: u128| match outcome {
+            RegionScriptOutcome::YEngineOnly(refusal) => {
+                assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+                assert!(
+                    refusal.message.contains(&format!("object={part_id}")),
+                    "{}",
+                    refusal.message
+                );
+                assert!(
+                    refusal
+                        .message
+                        .contains(&format!("item={}", Uuid::from_u128(id))),
+                    "{}",
+                    refusal.message
+                );
+                assert!(refusal.message.contains("reason="), "{}", refusal.message);
+                // The compiler's diagnostic spans lines; the report is one.
+                assert!(
+                    !refusal.message.chars().any(char::is_control),
+                    "{}",
+                    refusal.message
+                );
+            }
+            other => panic!("expected the YEngine-only refusal, got {other:?}"),
+        };
+
+        // The header routes it on the shipped Phlox-default layout.
+        refused(start(62, headed, shipped_layout()), 62);
+        // The saved choice routes it with no header.
+        refused(start(63, plain, shipped_layout()), 63);
+        // A YEngine default routes it with neither.
+        refused(
+            start(64, plain, EngineLayout::from_region("YEngine", true, true)),
+            64,
+        );
+        // A header for YEngine when the region does not load YEngine falls
+        // through to the Phlox default: an ordinary refusal.
+        let unloaded = start(
+            65,
+            headed,
+            EngineLayout::from_region("InWorldz.Phlox", false, true),
+        );
+        assert!(
+            matches!(unloaded, RegionScriptOutcome::Refused(_)),
+            "{unloaded:?}"
+        );
+
+        // Nothing was held: the same items start once given a source the
+        // compiler takes, which a held item would refuse as already held.
+        let good = b"default { state_entry() { llSay(0, \"ok\"); } }";
+        for id in [62, 63, 64, 65] {
+            let outcome = start(id, good, shipped_layout());
+            assert!(
+                matches!(outcome, RegionScriptOutcome::Started { .. }),
+                "item {id}: {outcome:?}"
+            );
+        }
     }
 
     #[test]
@@ -7829,6 +8468,7 @@ mod tests {
     /// is exact.
     fn bare_scene() -> Scene {
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -7851,6 +8491,7 @@ mod tests {
                 viewer_cache: true,
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -7872,6 +8513,9 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            take_tx,
+            _take_hold: Some(take_rx),
+            take_waiting: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -10736,6 +11380,813 @@ mod tests {
         assert!(frame.objects.describe(deeded_root).is_none());
     }
 
+    /// A stored scene of four boxes for the take tests: the owner's own default
+    /// box, a stranger's copyable box, a stranger's locked box and a linked
+    /// pair. Every feed is drained, and the take inbox is in hand.
+    fn take_scene() -> (
+        TerrainFrame,
+        [Arc<crate::terse::ViewerFeed>; 3],
+        Uuid,
+        Uuid,
+        Uuid,
+        crate::take::TakeInbox,
+    ) {
+        use crate::xml::blank_part;
+        use crate::{ObjectGroup, ObjectPart};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(2);
+        let watcher = Uuid::from_u128(3);
+        let part = |id: u128, owner_id: Uuid, name: &str, everyone: u32| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.owner_id = owner_id;
+            part.last_owner_id = owner_id;
+            part.name = name.into();
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.everyone_mask = everyone;
+            part.shape.pcode = 9;
+            part
+        };
+        let grouped = |parts: Vec<ObjectPart>| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        };
+        let mut child = part(0x22, owner, "Child", 0);
+        child.link_num = 2;
+        let mut groups = vec![
+            grouped(vec![part(0x41, owner, "Own Box", 0)]),
+            grouped(vec![part(
+                0x42,
+                stranger,
+                "Copy Box",
+                PERM_COPY | PERM_TRANSFER,
+            )]),
+            grouped(vec![part(0x43, stranger, "Locked Box", 0)]),
+            grouped(vec![part(0x44, stranger, "Another Box", 0)]),
+            grouped(vec![part(0x21, owner, "Link Root", 0), child]),
+        ];
+        // Own Box carries folded next-owner bits the copy narrowing clears, so
+        // the refusal test can see a stripped mask on the live part.
+        groups[0].parts[0].next_owner_mask |= ferroan_types::PERM_FOLDED_MASK;
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [
+            attach(&frame, owner).1,
+            attach(&frame, stranger).1,
+            attach(&frame, watcher).1,
+        ];
+        for agent in [owner, stranger, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let inbox = frame.take_inbox().unwrap();
+        (frame, feeds, owner, stranger, watcher, inbox)
+    }
+
+    /// The local id of the stored part with `uuid`.
+    fn take_local(frame: &TerrainFrame, uuid: u128) -> u32 {
+        let uuid = Uuid::from_u128(uuid);
+        frame
+            .objects
+            .groups
+            .iter()
+            .flat_map(|group| &group.parts)
+            .find(|part| part.uuid == uuid)
+            .unwrap()
+            .local_id
+    }
+
+    fn drain_feed(feed: &crate::terse::ViewerFeed) {
+        while !feed.take_avatar_packets(64).is_empty() {}
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+    }
+
+    /// The immediate and delayed kills of one root, as the delete test counts
+    /// them.
+    fn take_kills(feed: &crate::terse::ViewerFeed, root: u32) -> (usize, usize) {
+        use crate::terse::ViewerUpdate;
+        let mut immediate = 0;
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            immediate += batch
+                .iter()
+                .filter(|packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&root)))
+                .count();
+        }
+        feed.begin_update_pass();
+        let mut delayed = 0;
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Kill { local_id } = update
+                && local_id == root
+            {
+                delayed += 1;
+            }
+        }
+        (immediate, delayed)
+    }
+
+    /// `DeRezObjects` denials (Scene.Inventory.cs 2995–3013): a denied
+    /// TakeCopy names the group once, several names join with ", ", a denied
+    /// Take is silent, a missing part sends nothing (TB183), and a child part
+    /// is skipped before the adjust. The prims stay and no job rides out.
+    #[test]
+    fn take_denials_name_a_copy_only_and_keep_everything() {
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let local = |id: u128| take_local(&frame, id);
+
+        // One denied TakeCopy names the object once (2997–3001). The adjust
+        // still ran, so every viewer holds the root's full update.
+        let locked = local(0x43);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&feeds[0]),
+            ["No permission to take copy object Locked Box"]
+        );
+        assert!(alert_texts(&feeds[1]).is_empty());
+        assert!(alert_texts(&feeds[2]).is_empty());
+        assert!(frame.objects.describe(locked).is_some());
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[1], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[2], owner).len(), 1);
+        assert!(inbox.try_recv().is_err());
+
+        // Several names join into one alert (3002–3012).
+        let another = local(0x44);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![locked, another])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&feeds[0]),
+            ["No permission to take copy object Locked Box, Another Box"]
+        );
+        assert!(frame.objects.describe(locked).is_some());
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A denied Take is silent (2944–2948): the copyable box passes
+        // TakeCopy but not Take, and nothing is sent for the denial.
+        let copy_box = local(0x42);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![copy_box])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(frame.objects.describe(copy_box).is_some());
+        assert!(inbox.try_recv().is_err());
+        // The denied Take still ran its adjust, so drain that full update.
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A missing part sends nothing (TB183), and a child part is skipped
+        // before the adjust (2913): no full update reaches any viewer.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![9999])
+            .unwrap();
+        let child = local(0x22);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![child])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(full_flags(&feeds[0], owner).is_empty());
+        assert!(full_flags(&feeds[1], owner).is_empty());
+        assert!(full_flags(&feeds[2], owner).is_empty());
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// An admitted TakeCopy (`Scene.Inventory.cs` 2935–2941, then
+    /// `CopyBundleToInventory` 538–545): the job carries the taker, the action
+    /// and the snapshot with the narrowed next-owner mask. The prim stays and
+    /// every viewer holds the adjust's full update, revised onto the narrowed
+    /// mask without a kill.
+    #[test]
+    fn an_admitted_take_copy_journals_the_snapshot_and_keeps_the_prim() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_FOLDED_MASK, PERM_MOVE};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        // Folded bits only: the narrowing clears them and sets Move.
+        part.next_owner_mask = PERM_FOLDED_MASK;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        // The adjust's full update reached both viewers, once each. (The kill
+        // helper drains the same queues, so it reads after this one.)
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[1], watcher).len(), 1);
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        assert_eq!(take_kills(&feeds[1], root), (0, 0));
+        // The prim stays, with the narrowed mask on the live part.
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            PERM_MOVE
+        );
+        // The job carries the taker, the action and the narrowed snapshot.
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(job.take_copy);
+        assert_eq!(job.destination, Uuid::nil());
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert_eq!(job.groups[0].parts[0].next_owner_mask, PERM_MOVE);
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// An admitted Take (`Scene.Inventory.cs` 2944–2948, then
+    /// `DeleteToInventory` → `DeleteGroupFromScene`): the job rides out, the
+    /// root leaves the scene, and both viewers hold the immediate and the
+    /// delayed kill. The adjust's full update is gone — `SendKillObject`
+    /// drops the queued updates the way the immediate kill does here.
+    #[test]
+    fn an_admitted_take_kills_and_removes_and_journals() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        // The kill helper drains the avatar packets first, so it reads before
+        // the alert check.
+        assert_eq!(take_kills(&feeds[0], root), (1, 1));
+        assert_eq!(take_kills(&feeds[1], root), (1, 1));
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(frame.objects.describe(root).is_none());
+        // The kill dropped the adjust's full update from both feeds.
+        assert!(full_flags(&feeds[0], owner).is_empty());
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(!job.take_copy);
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// The two checks differ (`PermissionsModule.CanTakeObject` 1964–2003,
+    /// `CanTakeCopyObject` 2005–2027): the copyable box passes a stranger's
+    /// TakeCopy on its everyone mask but refuses the stranger's Take, which
+    /// needs owner, god, friend or group. A god passes both on the locked box.
+    #[test]
+    fn take_and_take_copy_follow_their_different_checks() {
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        let god = Uuid::from_u128(4);
+        let god_feed = attach(&frame, god).1;
+        login(&frame, god, pose_at([120.0, 128.0, 25.0]));
+        let rights = DeleteRights {
+            is_god: true,
+            ..Default::default()
+        };
+        frame.set_delete_rights(god, rights).unwrap();
+        for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
+            drain_feed(feed);
+        }
+
+        // The stranger's copyable box: the taker's TakeCopy passes on the
+        // everyone mask (2005–2027).
+        let copy_box = take_local(&frame, 0x42);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![copy_box])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        assert!(frame.objects.describe(copy_box).is_some());
+
+        // The locked box: a god takes it (CanTakeObject's god arm), so it
+        // leaves with the two kills, and the job carries the packet's
+        // destination folder through.
+        let locked = take_local(&frame, 0x43);
+        frame
+            .derez_take(god, false, Uuid::from_u128(0x50), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, god);
+        assert!(!job.take_copy);
+        assert_eq!(job.destination, Uuid::from_u128(0x50));
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
+        assert!(frame.objects.describe(locked).is_none());
+        for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
+            assert_eq!(take_kills(feed, locked), (1, 1));
+        }
+        // A god take-copy passes the copy check through the privileged mask,
+        // and leaves the prim.
+        let another = take_local(&frame, 0x44);
+        frame
+            .derez_take(god, true, Uuid::nil(), vec![another])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, god);
+        assert!(job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x44));
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// The friend arm of `CanTakeObject` (1986) asks `IsFriendWithPerms(object,
+    /// owner)` — the object's UUID, the TB96 overload — and `friend_roots`
+    /// injects exactly that answer, the engine passing the root as the grantee
+    /// on the Take arm. `CanTakeCopyObject` (2005–2027) has no such arm: the
+    /// copy path's only friend query is the acting agent's friend list
+    /// (`GetObjectPermissions` 1022), which the region does not wire, so a
+    /// friend's take-copy falls to the masks like any stranger's. The delete
+    /// side pins the same arm in its rights walk; this is the take side's.
+    #[test]
+    fn a_friend_of_the_owner_takes_the_box_but_not_its_copy() {
+        let (frame, feeds, _owner, _stranger, watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let local = |id: u128| take_local(&frame, id);
+
+        // The watcher holds no grant on the stranger's locked box: a denied
+        // Take is silent (2944–2948) and the box stays.
+        let locked = local(0x43);
+        frame
+            .derez_take(watcher, false, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        for feed in feeds.iter() {
+            assert!(alert_texts(feed).is_empty());
+        }
+        assert!(frame.objects.describe(locked).is_some());
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A friend of the box's owner takes it: the TB96 arm fires on the root
+        // id, with the two kills on every viewer.
+        let friend = Uuid::from_u128(8);
+        let friend_feed = attach(&frame, friend).1;
+        login(&frame, friend, pose_at([128.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.friend_roots.insert(Uuid::from_u128(0x43));
+        // Both boxes carry the grant, so the copy step below tells a closure
+        // that honours `friend_roots` for the acting agent apart from one that
+        // only answers the root-keyed TB96 query.
+        rights.friend_roots.insert(Uuid::from_u128(0x44));
+        frame.set_delete_rights(friend, rights).unwrap();
+        drain_feed(&friend_feed);
+        frame
+            .derez_take(friend, false, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, friend);
+        assert!(!job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
+        assert!(frame.objects.describe(locked).is_none());
+        for feed in feeds.iter().chain(std::iter::once(&friend_feed)) {
+            assert_eq!(take_kills(feed, locked), (1, 1));
+        }
+
+        // The same friend's take-copy of the everyone-locked Another Box: the
+        // copy path has no TB96 arm, so the denial names the box to the taker
+        // alone and the prim stays.
+        let another = local(0x44);
+        frame
+            .derez_take(friend, true, Uuid::nil(), vec![another])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&friend_feed),
+            ["No permission to take copy object Another Box"]
+        );
+        for feed in feeds.iter() {
+            assert!(alert_texts(feed).is_empty());
+        }
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A freshly rezzed prim is takeable: the permission check resolves the
+    /// runtime part as its own root. The take-copy leaves it in the runtime
+    /// set; the take removes it with the two kills.
+    #[test]
+    fn a_freshly_rezzed_prim_can_be_taken_and_copied() {
+        use crate::rez;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        drain_feed(&feed);
+
+        // The take-copy leaves the runtime prim in place.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert!(job.take_copy);
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].local_id, local_id);
+        assert!(frame.objects.describe(local_id).is_some());
+        assert!(frame.objects.runtime_ids().contains(&local_id));
+
+        // The take removes it, with the immediate and the delayed kill.
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert!(!job.take_copy);
+        assert!(frame.objects.describe(local_id).is_none());
+        assert!(!frame.objects.runtime_ids().contains(&local_id));
+        assert_eq!(take_kills(&feed, local_id), (1, 1));
+    }
+
+    /// The take queue is a Ferroan bound (`region.take-jobs`): the sixteenth
+    /// job rides out, the seventeenth refuses before any group is copied and
+    /// before any kill — the slot is reserved before the snapshot loop, so
+    /// the refused call snapshots nothing — and the prim stays with its
+    /// next-owner mask and its pending update alone. The narrowing lands on
+    /// the live part only once the queue admits the job, as C# narrows inside
+    /// the copy that always runs. C#'s deleter queue is unbounded. Both
+    /// refused calls are made: a TakeCopy, which has no kill to precede, and
+    /// a Take, whose kill block runs after the queue — the path the guarantee
+    /// names is the one that carries a kill. The tail follows the slot's
+    /// whole life: the inbox frees a reserved slot as it takes the job, and
+    /// the freed slot admits the next call.
+    #[test]
+    fn a_full_take_queue_refuses_before_any_kill() {
+        let _limits = crate::parcels::limits_lock();
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        let filler = take_local(&frame, 0x42);
+        let mask_before = frame.objects.view(root).unwrap().part.next_owner_mask;
+        let crc_before = take_wire_crc(&frame, root);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // Sixteen jobs on the copy box fill the queue; the seventeenth
+        // refuses at the reservation, before the snapshot loop runs.
+        for _ in 0..TAKE_JOBS {
+            frame
+                .derez_take(owner, true, Uuid::nil(), vec![filler])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the sixteen reservations hold the queue count"
+        );
+        // The refused call targets the own box, whose folded next-owner bits
+        // the narrowing would observably strip.
+        let prepared = frame.objects.take_prepared();
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(crate::parcels::limit_hits("region.take-jobs", "refuse") > before);
+        // The refusal copied nothing: the refused call never reached the
+        // snapshot loop, so the prepared count is the fillers' alone.
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused call snapshotted no group"
+        );
+        // The refusal stripped nothing: the mask is the fixture's, and the
+        // pending update is the adjust's, at the CRC the adjust advanced.
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(take_wire_crc(&frame, root), crc_before.wrapping_add(1));
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        // The guarantee on the path a kill follows. The queue is still full —
+        // nothing has been taken out of it — so a Take refuses at the
+        // reservation before the kill block after `try_send` runs: the root
+        // stays in the world, no viewer is told to kill it, and the bound
+        // reports again.
+        let hits = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            hits + 1
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(frame.objects.take_prepared(), prepared);
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, root), (0, 0));
+        }
+        // Neither refused call rode out; the sixteen fillers did. Each
+        // receipt frees its reserved slot, so the count falls to zero.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("a job rides out");
+            assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            0,
+            "draining the inbox freed every reserved slot"
+        );
+        assert!(inbox.try_recv().is_err());
+        // The freed slots admit the next call: the reservation follows the
+        // queue down and back up, and the job rides out.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![filler])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 1);
+        let job = inbox.try_recv().expect("the freed slot admits the job");
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
+    }
+
+    /// A closed take queue is not the bound: no copy worker holds the
+    /// receiver (a missing service URI, or an inbox already taken), so no
+    /// queue depth was measured. The job is dropped with its own log line
+    /// instead of borrowing `region.take-jobs` and an invented observed
+    /// value; the adjust's full update still reached the viewers. Both
+    /// dropped calls are made: a TakeCopy and a Take, whose kill block runs
+    /// after the queue — the path the refusal-before-any-kill guarantee
+    /// names is the one that carries a kill.
+    #[test]
+    fn a_closed_take_queue_drops_the_job_without_borrowing_the_cap_id() {
+        let _limits = crate::parcels::limits_lock();
+        let (frame, feeds, owner, _stranger, _watcher, inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        let mask_before = frame.objects.view(root).unwrap().part.next_owner_mask;
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        drop(inbox);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            before
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        // The adjust ran before the refusal, as it does on every candidate
+        // (Scene.Inventory.cs 2924): the root's full update is queued. The
+        // kill helper drains the same queues, so it reads after this one.
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        // The Take path again: with no receiver to admit the job, the Take
+        // drops too — the root stays in the world, no viewer is told to kill
+        // it, and the closed queue still borrows no bound id.
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            before
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, root), (0, 0));
+        }
+    }
+
+    /// `AdjustChildPrimPermissions` on the take path (`SceneObjectGroup.cs`
+    /// 5478–5503, run from `Scene.Inventory.cs` 2924): the root always
+    /// schedules its full update, and a child schedules only when one of the
+    /// four masks `ClonePermissions` (`SceneObjectPart.cs` 4883–4900) writes
+    /// changes. The fixture pair's child already holds the cloned masks, so
+    /// only the root's update reaches the viewers; a child the clone changes
+    /// gets one of its own beside the root's. The oracle's `adjust-*` cases
+    /// pin the same arm against the pinned C#.
+    #[test]
+    fn the_adjust_schedules_the_root_and_only_a_child_whose_masks_change() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        // The fixture pair: the child's masks already equal the clone's.
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let link_root = take_local(&frame, 0x21);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![link_root])
+            .unwrap();
+        let _ = frames(&frame);
+        for feed in &feeds {
+            assert_eq!(full_parts(feed), vec![link_root], "only the root schedules");
+        }
+        let job = inbox.try_recv().expect("the admitted copy rides out");
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts.len(), 2);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x21));
+        assert_eq!(job.groups[0].parts[1].uuid, Uuid::from_u128(0x22));
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A pair whose child the clone changes: its masks start clear and its
+        // base lacks Transfer, so the clone writes new masks and the child
+        // schedules beside the root.
+        let owner2 = Uuid::from_u128(1);
+        let watcher2 = Uuid::from_u128(2);
+        let mut root = blank_part();
+        root.uuid = Uuid::from_u128(0x61);
+        root.owner_id = owner2;
+        root.last_owner_id = owner2;
+        root.name = "Pair Root".into();
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.shape.pcode = 9;
+        let mut child = blank_part();
+        child.uuid = Uuid::from_u128(0x62);
+        child.owner_id = owner2;
+        child.last_owner_id = owner2;
+        child.name = "Pair Child".into();
+        child.link_num = 2;
+        child.base_mask = PERM_ALL_AND_EXPORT & !PERM_TRANSFER;
+        child.shape.pcode = 9;
+        let frame2 = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+        )
+        .unwrap();
+        let feeds2 = [attach(&frame2, owner2).1, attach(&frame2, watcher2).1];
+        for agent in [owner2, watcher2] {
+            login(&frame2, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox2 = frame2.take_inbox().unwrap();
+        for feed in &feeds2 {
+            drain_feed(feed);
+        }
+        let pair_root = take_local(&frame2, 0x61);
+        let pair_child = take_local(&frame2, 0x62);
+        frame2
+            .derez_take(owner2, true, Uuid::nil(), vec![pair_root])
+            .unwrap();
+        let _ = frames(&frame2);
+        for feed in &feeds2 {
+            let parts = full_parts(feed);
+            assert_eq!(
+                parts.len(),
+                2,
+                "the root and the changed child each schedule"
+            );
+            assert!(parts.contains(&pair_root) && parts.contains(&pair_child));
+        }
+        let job = inbox2.try_recv().expect("the admitted copy rides out");
+        assert_eq!(job.groups[0].parts.len(), 2);
+        assert!(inbox2.try_recv().is_err());
+    }
+
+    /// The pending full update's wire CRC of one part.
+    fn take_wire_crc(frame: &TerrainFrame, local_id: u32) -> u32 {
+        frame
+            .objects
+            .view(local_id)
+            .expect("part")
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("update")
+            .wire_crc()
+    }
+
+    /// The local ids of the full updates a feed delivers, in order.
+    fn full_parts(feed: &crate::terse::ViewerFeed) -> Vec<u32> {
+        use crate::terse::ViewerUpdate;
+        let mut ids = Vec::new();
+        feed.drain_pass(
+            false,
+            &mut ids,
+            |_: &Vec<u32>, _| true,
+            |ids, update| {
+                if let ViewerUpdate::Full { part, .. } = update {
+                    ids.push(part.local_id);
+                }
+            },
+        );
+        ids
+    }
+
     fn armed_gate(position: [f32; 3], draw: f32, view: f32) -> ChildGate {
         ChildGate {
             armed: true,
@@ -11267,6 +12718,55 @@ mod tests {
         let local_id = frame.objects.runtime_ids()[0];
         let position = frame.objects.view(local_id).unwrap().part.group_position;
         assert_eq!(position, [128.0, 130.0, 30.0]);
+    }
+
+    /// Q114: the region's terrain and water inputs reach the worker.
+    /// `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122) sets the region
+    /// field and the water on the physics scene at startup, and the frame's
+    /// startup does both: the worker's scene-owned field reads the map, and
+    /// the worker's water reads the 20 m default before any request — the
+    /// swap recording's `water_init` values. The region entry
+    /// `set_water_height` is `SetWaterLevel` (`JoltScene.cs` 3691-3695): the
+    /// stored copy and the push to the backend, read back from the worker's
+    /// scene.
+    #[test]
+    fn the_region_terrain_and_water_inputs_reach_the_worker() {
+        let map = Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
+        let frame = TerrainFrame::start(map).unwrap();
+        // The startup field: the worker's scene-owned bilinear reads the map.
+        let height = frame
+            .scene_terrain_height(128.0, 128.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(height.to_bits(), 25.0f32.to_bits());
+        // The startup water: the 20 m default, stored before the first
+        // request. The expected bits are the swap recording's
+        // `water_init_level` (`fixtures/jolt-record/terrain-swap.txt`), the
+        // init water `PhysicsScene.Initialise` stores (`PhysicsScene.cs`
+        // 118-122) — not the `DEFAULT_WATER_HEIGHT` constant the frame
+        // initialises from, so a wrong default fails here.
+        let water = frame
+            .scene_water_height()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(water.to_bits(), 0x41A00000);
+        // The region entry: the water request reaches the worker's scene.
+        frame
+            .set_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let water = frame
+            .scene_water_height()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(water.to_bits(), 30.0f32.to_bits());
     }
 
     /// `CanRezObject` allows a group member on a CreateGroupObjects parcel.

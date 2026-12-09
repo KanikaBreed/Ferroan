@@ -383,9 +383,11 @@ dependencies = [
  "ferroan-diag",
  "ferroan-llsd",
  "ferroan-protocol",
+ "ferroan-testkit",
  "glam",
  "md-5",
  "reqwest",
+ "serde_json",
  "thiserror",
  "tokio",
  "uuid",
@@ -397,6 +399,7 @@ version = "0.1.0"
 dependencies = [
  "ferroan-diag",
  "ferroan-protocol",
+ "ferroan-testkit",
  "glam",
  "serde_json",
  "thiserror",
@@ -417,6 +420,7 @@ dependencies = [
  "ferroan-protocol",
  "ferroan-scene",
  "ferroan-scripting",
+ "ferroan-testkit",
  "ferroan-types",
  "glam",
  "serde_json",
@@ -431,6 +435,7 @@ name = "ferroan-config"
 version = "0.1.0"
 dependencies = [
  "ferroan-diag",
+ "ferroan-testkit",
 ]
 
 [[package]]
@@ -438,6 +443,7 @@ name = "ferroan-db"
 version = "0.1.0"
 dependencies = [
  "ferroan-diag",
+ "ferroan-testkit",
  "sqlx",
  "tokio",
  "tracing",
@@ -464,6 +470,7 @@ name = "ferroan-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "ferroan-config",
  "ferroan-diag",
  "ferroan-llsd",
  "indexmap",
@@ -494,6 +501,7 @@ dependencies = [
  "axum",
  "ferroan-config",
  "ferroan-diag",
+ "ferroan-testkit",
  "serde_json",
  "thiserror",
  "tokio",
@@ -554,6 +562,7 @@ dependencies = [
  "ferroan-protocol",
  "ferroan-scene",
  "ferroan-services",
+ "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "hyper",
@@ -594,6 +603,7 @@ dependencies = [
  "ferroan-physics",
  "ferroan-protocol",
  "ferroan-scripting",
+ "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "futures-util",
@@ -624,6 +634,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-physics",
  "ferroan-protocol",
+ "ferroan-testkit",
  "md-5",
  "serde_json",
  "sha2",
@@ -638,10 +649,12 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "crc32fast",
  "ferroan-config",
  "ferroan-db",
  "ferroan-diag",
  "ferroan-http",
+ "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "futures-util",
@@ -657,6 +670,10 @@ dependencies = [
  "uuid",
  "xml",
 ]
+
+[[package]]
+name = "ferroan-testkit"
+version = "0.1.0"
 
 [[package]]
 name = "ferroan-types"
@@ -2875,6 +2892,7 @@ dependencies = [
  "ferroan-region",
  "ferroan-scene",
  "ferroan-services",
+ "ferroan-testkit",
  "ferroan-types",
  "flate2",
  "reqwest",

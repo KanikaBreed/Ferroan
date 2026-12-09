@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compare inventory and asset capabilities on the C# neighbour and the Ferroan
 //! home region. Seed URLs differ by port, so the check is the name set and that
@@ -557,11 +557,9 @@ mod tests {
     #[test]
     fn library_item_dates_may_differ_by_the_load_gap() {
         let now = unix_now();
-        let scratch = std::env::temp_dir().join(format!("ferroan-library-item-{now}"));
-        std::fs::create_dir_all(&scratch).unwrap();
-        same_library_item(&scratch, &item(now - 20), &item(now - 5)).unwrap();
-        assert!(same_library_item(&scratch, &item(now), &item(0)).is_err());
-        assert!(same_library_item(&scratch, &item(now), &item(now - 16 * 60)).is_err());
-        let _ = std::fs::remove_dir_all(&scratch);
+        let scratch = ferroan_testkit::TempDir::new("ferroan-library-item");
+        same_library_item(scratch.path(), &item(now - 20), &item(now - 5)).unwrap();
+        assert!(same_library_item(scratch.path(), &item(now), &item(0)).is_err());
+        assert!(same_library_item(scratch.path(), &item(now), &item(now - 16 * 60)).is_err());
     }
 }

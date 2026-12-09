@@ -13,6 +13,10 @@ The comparisons are `fixtures/http`, written by `cargo xtask http` calling that 
 
 Robust form bodies, `<ServerResponse>` XML and LLSD over HTTP, on axum and reqwest. A form call follows `MakeRequest` (non-2xx is an error) or `MakePostRequest` (the body is parsed either way). `accepted_nodelay` sets `TCP_NODELAY` on every accepted socket, matching `HttpListener.cs`. reqwest keeps its default `tcp_nodelay(true)`, matching `OutboundUrlFilter`.
 
+## Control-plane access
+
+`control_plane::ControlPlaneAccess` ports `Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs` (the general `Authorize` address policy; header and revision in the file). It moved here from `ferroan-region` (Q433) so the region, `ferroan-services` and `ferroan-robust` share one implementation. `from_config` reads both `ControlPlaneTrustedHosts` and `TrustedControlPlaneHosts` from `[Security]` and `[Network]`, plus `[Network] hostname`; `resolve` resolves names before listening; `allows` trusts loopback and the listed addresses and refreshes names on an untrusted call at most once a minute. `normalize_address` maps IPv4-mapped IPv6 to IPv4. The policy details are in the [region guide](../ferroan-region/README.md). The tests compare against `fixtures/pin3/trust.json`, which calls the C# class through the [Pin3 oracle](../../tools/pin3-oracle/README.md). Its bounds are `control.hosts`, `control.host-bytes` and `control.addresses` in [LIMITS.md](../../docs/LIMITS.md); over one, `from_config` or `resolve` returns `ControlPlaneError::Limit`.
+
 ## Limits
 
 | Limit | Value | Tranquillity |

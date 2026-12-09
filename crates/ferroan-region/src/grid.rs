@@ -44,7 +44,7 @@
 // The getaccount locality field follows Source/OpenSim.Services.Interfaces/IUserAccountService.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Region registration, presence verification and logout through C# Robust.
 //! Transport has a 30 second deadline and ferroan-http's bounded XML reader.

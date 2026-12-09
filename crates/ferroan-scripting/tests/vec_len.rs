@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The P4.F1.3 vector length, normalization and distance cases (Q337)
 //! against the Phlox recording. The recording is
@@ -24,8 +24,18 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -198,16 +208,27 @@ fn same_float(left: f32, right: f32) -> bool {
 fn the_vec_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+    let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
+    let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+    let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
     let text = include_str!("../../../fixtures/script-oracle/vec.txt");
+    let json = include_str!("../../../fixtures/script-oracle/json.txt");
+    let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+    let json_list = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
     let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}{rot}").as_bytes()
+            format!(
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{text}{json}{json_get}{json_list}{rot}"
+            )
+            .as_bytes()
         ),
         digest.trim(),
         "the digest does not cover the recordings"
@@ -340,6 +361,7 @@ fn a_region_start_sees_the_phlox_vec_values() {
             CHANGED_REGION_START,
             true,
             sink,
+            routing(),
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

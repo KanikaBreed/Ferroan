@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Physics for Ferroan.
 //!
@@ -98,7 +98,11 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+#[cfg(test)]
+mod keyframed;
+mod landing_ray;
 mod live_flags;
+mod materials;
 mod mesh;
 mod mesh_cache;
 #[allow(unsafe_code)]
@@ -174,6 +178,11 @@ pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
 };
+pub use landing_ray::{
+    Arrival, LANDING_FILTER_BITS, Landing, LandingHit, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
+    PHYS_SEARCH_HEIGHT, PHYS_SKIP_GAP_DELTA, TELEPORT_VIA_HG_LOGIN, TELEPORT_VIA_LOCATION,
+    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, arrival_landing,
+};
 pub use live_flags::{
     collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
 };
@@ -185,8 +194,9 @@ pub use mesh_cache::{
 };
 pub use native::{
     AnalyticKind, CompoundChild, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION,
-    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim,
-    ScenePrimShape, SceneRayHit, ShapeId, ShapeStore,
+    NativeError, PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneContactPhase,
+    SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
+    ShapeId, ShapeStore,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

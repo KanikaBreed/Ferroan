@@ -42,7 +42,7 @@
 // Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Child view settings follow Source/OpenSim.Region.Framework/Scenes/Scene.cs
 // and ScenePresence.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
@@ -55,13 +55,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use ferroan_client::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CapGrantSet, CircuitThrottle, CircuitTiming,
     HandshakeConfig, SCENE_MAX_BPS,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_diag::{self, Kind, TIMER_MILLISECONDS, TIMER_SECONDS};
+use ferroan_http::control_plane::{ControlPlaneAccess, ControlPlaneError};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +142,11 @@ pub struct RegionConfig {
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
+    /// The region's `Permissions.PropagatePermissions()` for a copy to
+    /// inventory: the `propagate_permissions` key (code default true) under
+    /// enforcement, false under bypass, and true without the permissions
+    /// module (`Scene.Permissions.cs` 236–248 has no handler then).
+    pub propagate_permissions: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -212,6 +217,14 @@ pub struct RegionConfig {
     /// `[Startup] physical_prim`, default true: whether a flag edit can make
     /// an actor physical (`Scene.PhysicalPrims`).
     pub physical_prims: bool,
+    /// The engine layout the pin's `ResolveScriptEngine` reads at each
+    /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
+    /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
+    /// (false when absent, as each engine reads it). A value other than true
+    /// or false stops startup, as Nini's `GetBoolean` throws at the pin. The
+    /// region start routes each loaded item with it, and a compile refusal on
+    /// a YEngine route is the `script.yengine-only` refusal (D125).
+    pub script_engines: ferroan_scene::EngineLayout,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -239,11 +252,14 @@ pub struct RegionConfig {
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
-    /// Applied when true and the viewer object cache is off.
+    /// Applied when true; the viewer object cache no longer turns it off
+    /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
+    /// (`LLClientView.cs` 5962–5967).
     pub objects_culling_by_distance: bool,
     /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent is true,
-    /// as `LLUDPServer` starts. While this is on, distance culling stays off
-    /// and startup warns when culling was requested. Re-entry probes are later.
+    /// as `LLUDPServer` starts. `HandlerRegionHandshakeReply` stores the
+    /// agent's flags here (`LLClientView.cs` 9311–9323), and the empty-cache
+    /// bit decides whether a re-entry probes the group or sends it in full.
     pub support_viewer_objects_cache: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
@@ -437,6 +453,15 @@ impl RegionConfig {
         // RegionSettings is not an INI section. The handshake owner stays the
         // INI estate owner. Admission may replace it from the estate tables.
         let staff_permissions = StaffPermissions::read(server)?;
+        let propagate_permissions = match staff_permissions {
+            // No module: `ScenePermissions.PropagatePermissions` finds no
+            // handler and answers true.
+            StaffPermissions::NoModule => true,
+            // `PermissionsModule.PropagatePermissions` answers false while
+            // server-side object permissions are off.
+            StaffPermissions::Bypass => false,
+            StaffPermissions::Enforce => permission_flag(server, "propagate_permissions", true)?,
+        };
         let (allow_grid_gods, region_owner_is_god, region_manager_is_god) =
             if staff_permissions == StaffPermissions::NoModule {
                 (false, false, false)
@@ -473,6 +498,7 @@ impl RegionConfig {
             control_plane: ControlPlaneAccess::from_config(server)?,
             estate_owner,
             staff_permissions,
+            propagate_permissions,
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -514,6 +540,7 @@ impl RegionConfig {
             physics_scale_limits: scales.physics,
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
+            script_engines: script_engines(server)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1340,6 +1367,25 @@ fn persist_ticks(
         })
 }
 
+/// The region's engine layout for the script start's routing (see
+/// [`RegionConfig::script_engines`]). Each engine reads `Enabled` only from
+/// its own section, and an absent section or key leaves it unloaded
+/// (`XMREngine.cs` 196-204, `PhloxEngine.cs` 251-258).
+pub(crate) fn script_engines(
+    server: &Config,
+) -> Result<ferroan_scene::EngineLayout, RegionConfigError> {
+    let default_engine = server
+        .get("Startup", "DefaultScriptEngine")
+        .unwrap_or("YEngine");
+    let yengine = boolean(server, "YEngine", "Enabled")?;
+    let phlox = boolean(server, "InWorldz.Phlox", "Enabled")?;
+    Ok(ferroan_scene::EngineLayout::from_region(
+        default_engine,
+        yengine,
+        phlox,
+    ))
+}
+
 fn boolean_or(
     config: &Config,
     section: &str,
@@ -1682,6 +1728,37 @@ mod tests {
                 .unwrap()
                 .collidable_prims
         );
+    }
+
+    /// The engine layout follows the pin's keys and defaults: `YEngine` is
+    /// the default engine when `DefaultScriptEngine` is absent, and an engine
+    /// is loaded only when its own section says `Enabled = true`.
+    #[test]
+    fn script_engines_follow_the_pin_keys_and_defaults() {
+        let mut server = server();
+        let regions = regions();
+        let read = |server: &Config| {
+            RegionConfig::from_configs(server, &regions)
+                .unwrap()
+                .script_engines
+        };
+        let absent = read(&server);
+        assert_eq!(absent.default_engine, "YEngine");
+        assert!(!absent.yengine_loaded);
+        assert!(!absent.phlox_loaded);
+        assert!(absent.module_order.is_empty());
+
+        server.set("Startup", "DefaultScriptEngine", "InWorldz.Phlox");
+        server.set("YEngine", "Enabled", "true");
+        server.set("InWorldz.Phlox", "Enabled", "True");
+        let shipped = read(&server);
+        assert_eq!(shipped.default_engine, "InWorldz.Phlox");
+        assert!(shipped.yengine_loaded);
+        assert!(shipped.phlox_loaded);
+        assert!(!shipped.yengine_state && !shipped.phlox_state);
+
+        server.set("YEngine", "Enabled", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
     #[test]
@@ -2072,6 +2149,50 @@ mod tests {
         server.set("Permissions", "serverside_object_permissions", "unused");
         server.set("Permissions", "allow_grid_gods", "unused");
         assert_eq!(mode(&server), StaffPermissions::NoModule);
+    }
+
+    /// Whether a copy widens the item's permissions to its next owner is the
+    /// region's `PropagatePermissions()` answer. With no permissions module no
+    /// handler answers and the region propagates (`Scene.Permissions.cs`
+    /// 236–248); `PermissionsModule` answers false while server-side object
+    /// permissions are off (159, 684–690) and otherwise reads the
+    /// `propagate_permissions` key, whose code default is true (159).
+    #[test]
+    fn the_propagate_answer_follows_the_module_and_the_key() {
+        let propagate = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .propagate_permissions
+        };
+        // A value that is neither true nor false is an error, not a default.
+        let mut broken = server();
+        broken.set("Permissions", "propagate_permissions", "perhaps");
+        assert!(RegionConfig::from_configs(&broken, &regions()).is_err());
+        let mut server = server();
+        // No key anywhere: the code default is true.
+        assert!(propagate(&server));
+        // `[Permissions]` overwrites `[Startup]`, and an empty value is not a
+        // value: it falls through as `GetConfigVarFromSections` does.
+        server.set("Permissions", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "propagate_permissions", "");
+        server.set("Startup", "propagate_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Startup", "propagate_permissions", "true");
+        assert!(propagate(&server));
+        // Server-side object permissions off: the module answers false whatever
+        // the key says.
+        server.set("Permissions", "propagate_permissions", "true");
+        server.set("Startup", "serverside_object_permissions", "false");
+        assert!(!propagate(&server));
+        server.set("Permissions", "serverside_object_permissions", "true");
+        assert!(propagate(&server));
+        // No permissions module: no handler answers, and the region propagates
+        // whatever the key says.
+        server.set("Permissions", "propagate_permissions", "false");
+        server.set("Permissions", "serverside_object_permissions", "unused");
+        server.set("Startup", "permissionmodules", "PrimLimitsModule");
+        assert!(propagate(&server));
     }
 
     #[test]

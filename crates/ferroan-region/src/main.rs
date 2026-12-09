@@ -38,7 +38,7 @@
 // (AllocateLocalId and avatar creation) at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Ferroan changes: async lifecycle, generation-safe cleanup and process orchestration.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Register a single region with C# Robust and accept its local login messages.
 
@@ -62,6 +62,7 @@ use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
+use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
@@ -222,11 +223,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
-    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
-        tracing::warn!(
-            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
-        );
-    }
     let terrain = load_terrain(&config).await?;
     // The stored region settings are read before the script walk: the
     // pin's `CreateScriptInstance` returns before starting an item when
@@ -258,6 +254,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             frame,
             assets.as_ref(),
             scripts_disabled,
+            &config.script_engines,
             &mut chat,
         )
         .await;
@@ -338,6 +335,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // Abort the task on the way out: it holds the frame, and the frame holds
     // the notice sender, so the task would not otherwise see the channel close.
     let mut child_drive = None;
+    let mut take_drive = None;
     if let Some(frame) = &terrain {
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
@@ -361,6 +359,41 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: child neighbours will not be posted: {error}");
+            }
+        }
+        // The take copy worker (Q212). The frame holds the sender, so a missing
+        // worker closes the channel and admitted jobs are dropped with their own
+        // log line rather than pile up; only a full queue reports
+        // `region.take-jobs`.
+        match frame.take_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match (inventory, assets) {
+                    (Some(inventory), Some(assets)) => {
+                        let backup_tx = object_backup.as_ref().map(|backup| backup.tx.clone());
+                        take_drive = Some(ferroan_region::take_drive::spawn(
+                            inbox,
+                            inventory,
+                            assets,
+                            backup_tx,
+                            config.propagate_permissions,
+                        ));
+                    }
+                    _ => tracing::warn!(
+                        "ferroan-region: take copies will not run; the inventory or asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the take queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -481,6 +514,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             simulation.abort_every_admission().await;
             ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
         }
+        if let Some(task) = take_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -558,6 +595,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // that logout already won stages its close, then take every close.
         simulation.abort_every_admission().await;
         ferroan_region::child_drive::close_staged_after_stop(&simulation).await;
+    }
+    // The copy worker goes with it: a copy in flight is abandoned the way the
+    // pin's worker thread dies with the process.
+    if let Some(task) = take_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
     }
     // PresenceDetector.RemoveRegion. A failure is logged and shutdown continues.
     notify_region_presence(&PresenceClient::new(&config.presence_server_uri), config.id).await;
@@ -1302,6 +1345,11 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
         SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::DeRezTake {
+            take_copy,
+            destination_id,
+            local_ids,
+        } => queued(frame.derez_take(agent, take_copy, destination_id, local_ids)),
         SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
@@ -2369,16 +2417,8 @@ mod tests {
     /// writer still stores the edited linkset and then exits.
     #[tokio::test]
     async fn shutdown_saves_when_deregister_fails_while_the_circuit_holds_the_frame() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-shutdown-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-shutdown");
+        let path = dir.path().join("store.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/persist/seeded.db");
         std::fs::copy(fixture, &path).unwrap();
@@ -2531,7 +2571,6 @@ mod tests {
             assert_ne!(part.pseudo_crc, Some(7401));
             assert_ne!(part.pseudo_crc, Some(7402));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2670,16 +2709,8 @@ mod tests {
             .find(|case| case["name"] == "sample")
             .unwrap();
         let text = sample["text"].as_str().unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-env-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -2700,7 +2731,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -2753,21 +2784,12 @@ mod tests {
         let absent = load_stored_environment(&config).await.unwrap();
         assert!(!absent.applied);
         assert_eq!(absent.version, -1);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn terrain_is_stored_in_the_simulation_data_store() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-terrain-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-terrain");
+        let path = dir.path().join("RegionStore.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -2790,7 +2812,7 @@ mod tests {
             .execute(&seed)
             .await
             .unwrap();
-        seed.close().await;
+        ferroan_db::close_sqlx_pool(&seed).await;
         // `[DatabaseService]` names MySQL; `[SimulationDataStore]` replaces it.
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
@@ -2836,7 +2858,6 @@ mod tests {
         .await
         .unwrap();
         assert!(stored.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use ferroan_client::CircuitExpect;
@@ -2935,16 +2956,8 @@ mod tests {
 
         use ferroan_scene::{AvatarLook, ObjectStoreKind, Presence, PrimEdit, ViewerLink};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-prim-terse-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-prim-terse");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3048,7 +3061,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(found.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A restored animesh root with one known animation sends that
@@ -3062,16 +3074,8 @@ mod tests {
         use ferroan_protocol::{PacketFlags, parse_packet};
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3148,7 +3152,6 @@ mod tests {
         let off = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(off.animations.is_empty());
         assert!(!off.full.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A queued animation whose root no longer has the mesh-flags entry still
@@ -3160,16 +3163,8 @@ mod tests {
 
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-stale-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim-stale");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3230,7 +3225,6 @@ mod tests {
         let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(sent.animations.is_empty());
         assert!(!sent.full.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One ordinary full update with one animation and no root mesh entry costs
@@ -3246,16 +3240,8 @@ mod tests {
         use ferroan_scene::terse::ViewerUpdate;
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-budget-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim-budget");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3343,7 +3329,6 @@ mod tests {
         };
         assert_eq!(waiting.local_id, second.local_id);
         assert!(feed.take_update().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn elapse(duration: Duration) {
@@ -4105,9 +4090,14 @@ mod tests {
         // `ScriptEps` is `Math.Round(events * updateTimeFactor)`: one event in
         // a three-second interval rounds to 0, two round to 1.
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let routing = ferroan_scene::RezRouting {
+            object: 0,
+            flags: 0,
+            layout: ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+        };
         for id in [1, 2] {
             let said = frame
-                .rez_script(id, lsl, true)
+                .rez_script(id, lsl, true, routing.clone())
                 .unwrap()
                 .wait()
                 .await
@@ -6733,16 +6723,8 @@ mod tests {
     /// parcel region. `InitialLand` is posted for that agent.
     #[tokio::test]
     async fn a_stored_row_sets_push_override_and_bonus_and_initial_land_uses_the_agent() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-parcel-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-parcel");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -6760,7 +6742,7 @@ mod tests {
         .await
         .unwrap()
         .rows_affected();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         assert_eq!(updated, 1);
 
         let server = ferroan_config::Config::parse(
@@ -6836,6 +6818,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), &[agent]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

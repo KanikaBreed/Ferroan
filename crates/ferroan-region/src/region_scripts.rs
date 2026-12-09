@@ -97,7 +97,7 @@
 // path the engine's `LSLSystemAPI` names, and `ChatModule`'s check of each
 // present avatar when a say is made. The C# sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The fresh region start: every loaded prim's LSL item.
 //!
@@ -152,8 +152,8 @@ use std::thread::JoinHandle;
 use ferroan_client::{AudienceSource, ChatAudience, deliver_script_say};
 use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
 use ferroan_scene::{
-    HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
-    TerrainFrame,
+    EngineLayout, HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome,
+    RegionSink, TerrainFrame,
 };
 use uuid::Uuid;
 
@@ -413,10 +413,20 @@ fn deliver_notes(
 /// a later drive, is routed through the object-say path by `chat`'s one
 /// delivery thread, which the first started item opens. The caller keeps
 /// `chat` for the region's life and closes it on shutdown.
+///
+/// `engines` is the region's engine layout ([`crate::config::RegionConfig::script_engines`]).
+/// Each item is routed with it, its stored flags and its source, as the
+/// pin's `CreateScriptInstance` resolves the engine for every item it starts
+/// (`SceneObjectPartInventory.cs` 551-553). An item the region routes to
+/// YEngine whose compile `slua` refuses is recorded
+/// [`RegionScriptOutcome::YEngineOnly`]: it is not started, and the script
+/// thread reported the part, the item and the reason once under
+/// `script.yengine-only` (D125, P4.29).
 pub async fn start_loaded_scripts(
     frame: &TerrainFrame,
     assets: Option<&AssetClient>,
     scripts_disabled: bool,
+    engines: &EngineLayout,
     chat: &mut StartChat,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
@@ -474,6 +484,7 @@ pub async fn start_loaded_scripts(
                         &asset.data,
                         true,
                         chat.sink(part.uuid, item.item_id),
+                        engines.clone(),
                     ) {
                         Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
                             RegionScriptOutcome::Refused(error.to_string())
@@ -528,8 +539,12 @@ fn deliver_start_says(
     };
     let mut built = 0;
     for say in says {
-        // The engine's strings are UTF-8 after the asset conversion; the
-        // lossy read only bounds a say the engine never produced.
+        // The outbox carries strict UTF-8: the shim's start say record runs
+        // the same conversion the single-say and print records do, so a
+        // lone surrogate arrives as the one U+FFFD the pin's encoder
+        // writes, not the three-byte form the lossy read would expand
+        // into three. The lossy read only bounds a say the engine never
+        // produced.
         let message = String::from_utf8_lossy(&say.message);
         match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,
@@ -554,6 +569,7 @@ pub fn log_summary(records: &[RegionStartRecord]) {
     let mut missing = 0usize;
     let mut failed = 0usize;
     let mut refused = 0usize;
+    let mut yengine_only = 0usize;
     for record in records {
         match &record.outcome {
             RegionScriptOutcome::Started {
@@ -613,17 +629,23 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                     record.item_id,
                 );
             }
+            // The script thread already reported it once under
+            // `script.yengine-only`; the summary only counts it.
+            RegionScriptOutcome::YEngineOnly(_) => {
+                yengine_only += 1;
+            }
         }
     }
     if !records.is_empty() {
         tracing::info!(
-            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused",
+            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
             started,
             paused,
             stopped,
             missing,
             failed,
             refused,
+            yengine_only,
         );
     }
 }
@@ -720,6 +742,125 @@ mod tests {
         }
     }
 
+    /// The engine layout the region reads from the shipped ini
+    /// (`RegionServerDefaults.ini` at the pin): Phlox the default, both
+    /// engines enabled.
+    fn shipped_engines() -> EngineLayout {
+        let server = ferroan_config::Config::parse(
+            "[Startup]\nDefaultScriptEngine = \"InWorldz.Phlox\"\n[YEngine]\nEnabled = true\n[InWorldz.Phlox]\nEnabled = true\n",
+        )
+        .unwrap();
+        let layout = crate::config::script_engines(&server).unwrap();
+        // The quoted ini value reads as the engine name, as Nini reads it.
+        assert_eq!(layout.default_engine, "InWorldz.Phlox");
+        layout
+    }
+
+    /// The region's production start refuses a loaded item only YEngine can
+    /// compile (D125, P4.29). Through `start_loaded_scripts`, with the
+    /// shipped ini's layout: an item whose source names `//YEngine:` and an
+    /// item whose flags save the YEngine choice are both routed to YEngine,
+    /// their compile is refused, and each is recorded
+    /// [`RegionScriptOutcome::YEngineOnly`] naming the part, the item and the
+    /// reason, not started. The same yoption source with no header and no
+    /// saved choice reaches the Phlox default, and its compile failure stays
+    /// an ordinary refusal. A good item beside them starts.
+    #[tokio::test]
+    async fn a_loaded_item_only_yengine_can_compile_is_refused_at_the_region_start() {
+        let headed = b"//YEngine:\nyoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let plain = b"yoption arrays\ninteger x = 1;\ndefault { state_entry() { } }\n";
+        let good = b"default { state_entry() { llSay(0, \"ok\"); } }";
+        let headed_asset = Uuid::from_u128(151);
+        let plain_asset = Uuid::from_u128(152);
+        let good_asset = Uuid::from_u128(153);
+        let mut bodies = HashMap::new();
+        bodies.insert(headed_asset, asset_body(headed_asset, headed));
+        bodies.insert(plain_asset, asset_body(plain_asset, plain));
+        bodies.insert(good_asset, asset_body(good_asset, good));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let part_id = Uuid::from_u128(161);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.items
+            .push(lsl_item(Uuid::from_u128(171), headed_asset, true));
+        // `ScriptEngineChoices` code 1, YEngine, saved in bits 25 to 27.
+        let mut chosen = lsl_item(Uuid::from_u128(172), plain_asset, true);
+        chosen.flags = 1 << 25;
+        part.items.push(chosen);
+        part.items
+            .push(lsl_item(Uuid::from_u128(173), plain_asset, true));
+        part.items
+            .push(lsl_item(Uuid::from_u128(174), good_asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let assets = AssetClient::new(&base, reqwest::Client::new()).unwrap();
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+
+        assert_eq!(records.len(), 4);
+        for (record, id) in records[..2].iter().zip([171u128, 172]) {
+            let item = Uuid::from_u128(id);
+            assert_eq!(record.item_id, item);
+            match &record.outcome {
+                RegionScriptOutcome::YEngineOnly(refusal) => {
+                    assert_eq!(refusal.route, "script.yengine-only");
+                    assert!(refusal.message.contains(&format!("object={part_id}")));
+                    assert!(refusal.message.contains(&format!("item={item}")));
+                    assert!(refusal.message.contains("reason="));
+                    assert!(!refusal.message.chars().any(char::is_control));
+                }
+                other => panic!("item {id} was not the YEngine-only refusal: {other:?}"),
+            }
+        }
+        assert!(
+            matches!(records[2].outcome, RegionScriptOutcome::Refused(_)),
+            "{:?}",
+            records[2].outcome
+        );
+        assert!(
+            matches!(records[3].outcome, RegionScriptOutcome::Started { .. }),
+            "{:?}",
+            records[3].outcome
+        );
+        // The refused items are not held: a later start of the same item is
+        // answered as a fresh start, not as one already held.
+        let again = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(171),
+                    part_id,
+                    asset_id: headed_asset,
+                },
+                good,
+                true,
+                Box::new(|_| {}),
+                shipped_engines(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert!(
+            matches!(again, RegionScriptOutcome::Started { .. }),
+            "{again:?}"
+        );
+        log_summary(&records);
+    }
+
     /// A fresh region start fetches each running item's asset and starts
     /// it, skips a stopped item without fetching it, and records a missing
     /// asset as the pin's `StoreScriptError` skips it.
@@ -759,7 +900,8 @@ mod tests {
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
         let mut chat = StartChat::new(&frame);
-        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
         server.abort();
 
         assert_eq!(records.len(), 3);
@@ -846,7 +988,8 @@ mod tests {
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
         let mut chat = StartChat::new(&frame);
-        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
         server.abort();
 
         assert!(matches!(
@@ -907,7 +1050,8 @@ mod tests {
         }
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
         server.abort();
         assert!(matches!(
             records[0].outcome,
@@ -989,7 +1133,8 @@ mod tests {
         let assets = AssetClient::new(&base, http).unwrap();
         let mut chat = StartChat::new(&frame);
         assert!(!chat.is_open(), "nothing is spawned before the walk");
-        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
         server.abort();
         assert!(matches!(
             records[0].outcome,
@@ -1041,7 +1186,8 @@ mod tests {
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
         let mut chat = StartChat::new(&frame);
-        let records = start_loaded_scripts(&frame, Some(&assets), true, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), true, &shipped_engines(), &mut chat).await;
         server.abort();
 
         assert!(records.is_empty(), "nothing is offered or started");
@@ -1092,7 +1238,8 @@ mod tests {
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
         let mut chat = StartChat::new(&frame);
-        let records = start_loaded_scripts(&frame, Some(&assets), false, &mut chat).await;
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
         server.abort();
 
         assert!(

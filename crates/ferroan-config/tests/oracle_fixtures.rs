@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares ferroan-config with the key/value sets `tools/config-oracle` wrote
 //! from Nini. Cases under `region-ref` and `grid-ref` read the pinned
@@ -78,22 +78,21 @@ fn unknown_keys_are_reported_and_the_value_remains() {
 
 #[test]
 fn glob_include_finds_one_file() {
-    let root = std::env::temp_dir().join(format!("ferroan-config-glob-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("nested")).unwrap();
-    std::fs::write(root.join("nested/one.ini"), "[S]\nA=1\n").unwrap();
-    std::fs::write(root.join("skip.txt"), "no\n").unwrap();
+    let root = ferroan_testkit::TempDir::new("ferroan-config-glob");
+    std::fs::create_dir_all(root.path().join("nested")).unwrap();
+    std::fs::write(root.path().join("nested/one.ini"), "[S]\nA=1\n").unwrap();
+    std::fs::write(root.path().join("skip.txt"), "no\n").unwrap();
     let mut argv = Config::default();
     argv.set("Startup", "inimaster", "none");
     argv.set("Startup", "inifile", "user.ini");
     argv.set("Startup", "inidirectory", "no-such-dir");
     std::fs::write(
-        root.join("user.ini"),
+        root.path().join("user.ini"),
         "[S]\nInclude-Nested = nested/*.ini\nB=2\n",
     )
     .unwrap();
     let resolved = RegionLoad {
-        config_dir: root.clone(),
+        config_dir: root.path().to_path_buf(),
         argv,
         environment: BTreeMap::new(),
     }
@@ -103,32 +102,30 @@ fn glob_include_finds_one_file() {
         resolved.config.get("S", "A"),
         Some("1"),
         "config_dir {}",
-        root.display()
+        root.path().display()
     );
     assert_eq!(resolved.config.get("S", "B"), Some("2"));
     assert!(resolved.warnings.is_empty());
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
 #[test]
 fn glob_include_follows_a_directory_symlink() {
-    let root = std::env::temp_dir().join(format!("ferroan-config-link-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("real")).unwrap();
-    std::fs::write(root.join("real/one.ini"), "[S]\nA=1\n").unwrap();
-    std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+    let root = ferroan_testkit::TempDir::new("ferroan-config-link");
+    std::fs::create_dir_all(root.path().join("real")).unwrap();
+    std::fs::write(root.path().join("real/one.ini"), "[S]\nA=1\n").unwrap();
+    std::os::unix::fs::symlink(root.path().join("real"), root.path().join("linked")).unwrap();
     let mut argv = Config::default();
     argv.set("Startup", "inimaster", "none");
     argv.set("Startup", "inifile", "user.ini");
     argv.set("Startup", "inidirectory", "no-such-dir");
     std::fs::write(
-        root.join("user.ini"),
+        root.path().join("user.ini"),
         "[S]\nInclude-Nested = linked/*.ini\n",
     )
     .unwrap();
     let resolved = RegionLoad {
-        config_dir: root.clone(),
+        config_dir: root.path().to_path_buf(),
         argv,
         environment: BTreeMap::new(),
     }
@@ -138,9 +135,8 @@ fn glob_include_follows_a_directory_symlink() {
         resolved.config.get("S", "A"),
         Some("1"),
         "config_dir {}",
-        root.display()
+        root.path().display()
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 struct Ran {

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Recovery records for grid processes. These contain no command arguments or
 //! credentials: an exact argv fingerprint supplements PID, start time and exe.
