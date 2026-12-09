@@ -408,6 +408,99 @@ async fn the_null_provider_refuses_a_row_past_its_bounds() {
     );
 }
 
+/// Every bound's mirror. The refusals above each feed one past the cap, so a
+/// check that refused the cap itself — `>=` where it means `>` — would pass
+/// all of them while the store turned away the boundary
+/// [docs/LIMITS.md](../../../LIMITS.md) publishes. These accept a row at each
+/// cap exactly and refuse one byte over the row-byte total, pinning both
+/// sides.
+#[tokio::test]
+async fn the_null_provider_accepts_a_row_at_its_bounds() {
+    let store = NullRegionData::local();
+
+    // Exactly MAX_FIELDS fields; the refusal above feeds MAX_FIELDS + 1.
+    let mut wide = BTreeMap::new();
+    for index in 0..MAX_FIELDS {
+        wide.insert(format!("f{index}"), Some("v".to_owned()));
+    }
+    assert!(
+        store
+            .store(Arc::new(RegionData::new(
+                id(20),
+                Uuid::nil(),
+                "at-cap-fields".into(),
+                0,
+                0,
+                1,
+                1,
+                wide,
+            )))
+            .await
+            .unwrap()
+    );
+    let held = store.get_by_id(id(20), Uuid::nil()).await.unwrap().unwrap();
+    assert_eq!(held.data().len(), MAX_FIELDS);
+
+    // Exactly MAX_ROW_BYTES validated bytes. `validate` sums the region name,
+    // the constant 72, both UUID strings and every key and value; the one
+    // value fills what is left of the 16 KiB.
+    let region_id = id(21);
+    let scope_id = Uuid::nil();
+    let name = "at-cap-bytes";
+    let key = "big";
+    let value_len = MAX_ROW_BYTES
+        - name.len()
+        - 72
+        - region_id.to_string().len()
+        - scope_id.to_string().len()
+        - key.len();
+    let mut heavy = BTreeMap::new();
+    heavy.insert(key.to_owned(), Some("x".repeat(value_len)));
+    assert!(
+        store
+            .store(Arc::new(RegionData::new(
+                region_id,
+                scope_id,
+                name.to_owned(),
+                0,
+                0,
+                1,
+                1,
+                heavy,
+            )))
+            .await
+            .unwrap()
+    );
+
+    // One byte over the same total is refused, so the acceptance above cannot
+    // pass a check that reads `>=` and the refusal below one cannot pass a
+    // check that reads `>`.
+    let mut over = BTreeMap::new();
+    over.insert(key.to_owned(), Some("x".repeat(value_len + 1)));
+    let err = store
+        .store(Arc::new(RegionData::new(
+            region_id,
+            scope_id,
+            name.to_owned(),
+            0,
+            0,
+            1,
+            1,
+            over,
+        )))
+        .await
+        .unwrap_err();
+    let limit = limit_of(err);
+    assert_eq!(limit.id, "regions.row-bytes");
+    assert_eq!(limit.maximum, 16 * 1024); // docs/LIMITS.md
+    assert_eq!(limit.observed, MAX_ROW_BYTES + 1);
+
+    // The refusal changed nothing: the at-cap row is still held, whole.
+    let held = store.get_by_id(region_id, scope_id).await.unwrap().unwrap();
+    let big = held.data().remove(key).unwrap();
+    assert_eq!(big.as_deref().map(str::len), Some(value_len));
+}
+
 #[test]
 fn the_containment_and_overlap_rules_match_both_providers() {
     let region = row("r", 100, 100, 256, 256);

@@ -765,6 +765,15 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         other => panic!("expected a limit refusal, got {other:?}"),
     }
 
+    // The bound accepts its own cap from the other side: a name of exactly
+    // MAX_ROW_BYTES passes the pre-query check and answers an empty list,
+    // the table having just been cleared, so the refusal above pins one side
+    // of the boundary and this the other.
+    match store.get_specific(&"w".repeat(MAX_ROW_BYTES), scope).await {
+        Ok(found) => assert!(found.is_none()),
+        other => panic!("expected the cap-length name to be accepted, got {other:?}"),
+    }
+
     // A row wider than the bound is refused on the way back, not only on the way
     // in. No column of the shipped schema can hold one, so the private copy
     // widens `Token` to a TEXT column, which the row-size limit does not count.
