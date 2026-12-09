@@ -942,9 +942,10 @@ mod tests {
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let list_edit = include_str!("../../../fixtures/script-oracle/list-edit.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
-            sha256_hex(format!("{text}{flood}{reset}{permissions}{int}{int_kill}").as_bytes()),
+            sha256_hex(format!("{text}{flood}{reset}{permissions}{int}{int_kill}{list_edit}").as_bytes()),
             digest.trim()
         );
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
