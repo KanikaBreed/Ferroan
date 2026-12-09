@@ -38,7 +38,11 @@
 //     GetBytes here) at OpenSim-NGC/libopenmetaverse
 //     a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
-//     (AvatarFactoryModule.cs is identical at Pin10 7dbaf74dd6)
+//     (AvatarFactoryModule.cs and AvatarAppearance.cs are byte-identical at
+//      Pin10 7dbaf74dd6, verified 9 December 2026 — the SetTextureEntries
+//      and GetBakesBytes bytes the fixture carries come from that code;
+//      LLClientView.cs and ScenePresence.cs differ at Pin10, and their
+//      cited lines were read at Pin9)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 

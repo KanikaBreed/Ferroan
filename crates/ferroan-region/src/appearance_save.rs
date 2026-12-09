@@ -31,6 +31,12 @@
 //   Source/OpenSim.Services.Interfaces/IAvatarService.cs (AvatarData 139,
 //     ToKeyValuePairs, ToAvatarAppearance)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//     (AvatarFactoryModule.cs, AvatarServicesConnector.cs, IAvatarService.cs
+//      and AvatarServerPostHandler.cs — the reply forms the tests below
+//      drive — are byte-identical at Pin10 7dbaf74dd6, verified 9 December
+//      2026; the connector's `setavatar`/`getavatar` forms and the reply
+//      acceptance are observed at Pin10 by fixtures/avatar/connector.json,
+//      recorded by `cargo xtask avatar connector-generate`)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
