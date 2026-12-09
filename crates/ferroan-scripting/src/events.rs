@@ -259,13 +259,14 @@ mod tests {
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{vec}"
+                    "{defaults}{text}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{vec}"
                 )
                 .as_bytes()
             ),
@@ -396,13 +397,14 @@ mod tests {
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{vec}"
+                    "{defaults}{flood}{strings}{overflow}{text}{permissions}{int}{int_kill}{parse}{vec}"
                 )
                 .as_bytes()
             ),
