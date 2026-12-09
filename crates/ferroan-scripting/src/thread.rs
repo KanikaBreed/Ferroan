@@ -649,6 +649,11 @@ impl Host {
             });
         if let Some(at) = marked {
             self.sleeping[at].pending_event = true;
+            // A fired timer's waiting entry is stale here: the event rides
+            // the sleep entry now and the script is Sleeping, not Waiting.
+            // Clearing it keeps the id out of other scripts' heap
+            // reservations while the sleep holds it (P4.6).
+            self.waiting.retain(|waiting| *waiting != id);
         }
         Ok(())
     }
@@ -3515,6 +3520,64 @@ mod tests {
             ready <= pass_end + 201,
             "the wake at {ready} ms is later than the pass end {pass_end} ms plus the sleep"
         );
+    }
+
+    /// A fired timer's waiting entry is stale once a sleep holds the
+    /// script (P4.6's review nit): the tick pushed the id when the timer
+    /// wake expired, the fired event now rides the plain sleep's pending
+    /// mark, and the holding branch of `enqueue` clears the id so it stops
+    /// counting in other scripts' heap reservations while the sleep holds
+    /// it. An expired minimum-delay wake with no event queued stays: its
+    /// reservation is what keeps it ineligible.
+    #[test]
+    fn a_fired_timer_beside_a_sleep_leaves_no_stale_waiting_entry() {
+        let mut host = Host {
+            running: Vec::new(),
+            sleeping: vec![
+                Entry {
+                    id: 1,
+                    ready_on: 100,
+                    wake: Wake::None,
+                    pending_event: false,
+                },
+                Entry {
+                    id: 1,
+                    ready_on: 50,
+                    wake: Wake::Timer,
+                    pending_event: false,
+                },
+                Entry {
+                    id: 2,
+                    ready_on: 10,
+                    wake: Wake::MinDelay,
+                    pending_event: false,
+                },
+            ],
+            waiting: Vec::new(),
+        };
+        // The pass at 50: script 1's timer wake and script 2's minimum
+        // delay both expire; both ids go on the waiting list, as a fired
+        // non-plain wake does.
+        let (_, fired, error) = host.tick(50);
+        assert_eq!(fired, vec![1]);
+        assert!(error.is_none());
+        assert!(host.waiting(1));
+        assert!(host.waiting(2));
+        // Script 1's fired event is posted: its plain sleep holds the
+        // script, the pending mark rides the sleep, and the stale waiting
+        // entry goes.
+        host.enqueue(1).unwrap();
+        assert!(!host.waiting(1), "the stale waiting entry stayed");
+        assert!(
+            host.waiting(2),
+            "the expired minimum delay lost its reservation"
+        );
+        assert!(
+            host.sleeping
+                .iter()
+                .any(|entry| entry.id == 1 && entry.wake == Wake::None && entry.pending_event)
+        );
+        assert!(host.running.is_empty());
     }
 
     /// A start that faults at runtime leaves nothing held: the session
