@@ -10814,8 +10814,19 @@ mod tests {
                 let flags_word = words
                     .next()
                     .unwrap_or_else(|| panic!("{case}: flags value"));
+                // The recorder writes this byte in decimal (`FastBodyOracle.cs`
+                // 344, `((byte)state.Flags).ToString(InvariantCulture)`), not in
+                // the hex the rest of the state line's words are. The recorded
+                // values (1 and 5) are single digits and read the same in either
+                // radix, and Pin9's `BodyStateFlags` tops out at 7
+                // (`IPhysicsBackend.cs` 194–203: Active 1, JustDeactivated 2,
+                // JustActivated 4), so the two agree today; a hex parse would
+                // silently read any value 10 and above wrong, and
+                // `fast_body_flags_parse_as_the_recorder_writes_them` binds the
+                // format with a value the radices read differently.
                 cur.flags = Some(
-                    u8::from_str_radix(flags_word, 16)
+                    flags_word
+                        .parse::<u8>()
                         .unwrap_or_else(|_| panic!("{case}: flags {flags_word}")),
                 );
                 assert!(words.next().is_none(), "{case}: state vel trailing");
@@ -10856,6 +10867,24 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// The `flags` word is the recorder's decimal byte (`FastBodyOracle.cs`
+    /// 344), not the hex the state line's other words are. The recorded values
+    /// (1 and 5) parse the same in either radix, so this case feeds the parser
+    /// a value the two radices read differently and binds it to the decimal
+    /// format the recorder writes.
+    #[test]
+    fn fast_body_flags_parse_as_the_recorder_writes_them() {
+        let beats = parse_fast_body_beats(
+            "beat 0 n 0 q 0 a 0 c 0\n\
+             state px=00000000 00000000 00000000\n\
+             state rot 00000000 00000000 00000000 3F800000\n\
+             state vel 00000000 00000000 00000000 flags 12\n",
+            "synthetic",
+            1,
+        );
+        assert_eq!(beats[0].flags, 12, "the flags word is decimal");
     }
 
     /// One beat the Rust scene gathered: the counters the recording reads
@@ -11494,9 +11523,16 @@ mod tests {
         // so the placed ball's records carry the recording's own `ball_mass`
         // bits, and the test ties the production path to the fixture, not
         // only the backend test's builder.
+        // The detector case's own `ball_mass`: this test builds the detector
+        // scene, and a whole-file read takes the wall case's line first — the
+        // same bit today because both cases place the same ball, but the
+        // binding must be the case this test runs.
         let ball_mass = u32::from_str_radix(
             fixture_word(
-                include_str!("../../../fixtures/jolt-record/fast-body.txt"),
+                case_block(
+                    include_str!("../../../fixtures/jolt-record/fast-body.txt"),
+                    "detector",
+                ),
                 "ball_mass",
             ),
             16,
