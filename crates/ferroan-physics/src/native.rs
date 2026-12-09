@@ -741,7 +741,7 @@ struct WeldPart {
     mass_volume: f64,
     /// `_pbs`'s shape fields and `_size`, for the one re-cook that reads them:
     /// `MakeShapePrivate` (389–397) re-cooks a part that may not share its
-    /// shape through `CookOwnShape` (410–427), which cooks from the profile at
+    /// shape through `CookOwnShape` (409–427), which cooks from the profile at
     /// the part's own size. `None` for an analytic part, whose shape is not a
     /// profile cook and never takes that re-cook.
     profile: Option<ProfilePrim>,
@@ -5274,7 +5274,7 @@ unsafe fn make_shape_private(
     let Some(profile) = profile else {
         return (shape, mass_volume, scaled_base);
     };
-    // `CookOwnShape` (410–427) with `share: MayShareShape`, which the caller
+    // `CookOwnShape` (409–427) with `share: MayShareShape`, which the caller
     // has just said is false: the cells copy at the part's own size. Its weight
     // is the basis's unit weight times the size's product (1493), the same
     // value the shared entry was registered with (1445), so a part that takes

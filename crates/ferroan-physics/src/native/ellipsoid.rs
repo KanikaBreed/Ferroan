@@ -191,7 +191,7 @@ pub(super) fn cook_profile(
 /// them as the basis), so this scales the basis's cells rather than forming a
 /// second opinion about the split. `None` is a cook that gives nothing: the
 /// rings, the search or a hull failed, or the search chose one cell, which
-/// `CookPrimCells` (1903–1904) rejects and `CookCompound` (445–473) would not
+/// `CookPrimCells` (1907–1908) rejects and `CookCompound` (445–473) would not
 /// make a compound of. The caller keeps the shape it has. The second value is
 /// `massVolume`, the basis's unit weight times the size's product, as 1493
 /// gives it.
@@ -214,12 +214,12 @@ pub(super) fn cook_cells_copy(
     // An internal invariant, as in [`physical`]: `accept` carries a winner
     // exactly when the build succeeded.
     let winner = build.winner?;
-    // `CookPrimCells` (1903–1904) rejects a one-cell set, and `compound` needs
+    // `CookPrimCells` (1907–1908) rejects a one-cell set, and `compound` needs
     // two cells to be a compound at all.
     if winner.cells.len() < 2 {
         return None;
     }
-    // `CookPrimCellsCopy` 1477–1484: every point of every cell times the size
+    // `CookPrimCellsCopy` 1475–1482: every point of every cell times the size
     // on that axis, in the cell's own layer order.
     let scaled: Vec<Vec<[f32; 3]>> = winner
         .cells
@@ -569,7 +569,7 @@ fn physical(
     scale: [f32; 3],
 ) -> Option<(Shape, ShapeCost)> {
     let build = accept(rings, mesh_volume);
-    // `CookPrimCells` (JoltScene.cs 1898-1901): a build that did not
+    // `CookPrimCells` (JoltScene.cs 1901-1906): a build that did not
     // succeed keeps one hull of the mesher's points, which the caller's
     // fallback builds.
     if !build.success {
@@ -580,14 +580,14 @@ fn physical(
         // build succeeded.
         return None;
     };
-    // `CookPrimCells` (JoltScene.cs 1903-1904) rejects a one-cell set: a
+    // `CookPrimCells` (JoltScene.cs 1907-1908) rejects a one-cell set: a
     // convex prim keeps its one hull, which the caller's fallback builds
     // from the mesher's points, and weighs no mass volume.
     if winner.cells.len() < 2 {
         return None;
     }
     // Build keeps nothing it cooks (117-121): the caller cooks the chosen
-    // cells itself (`CookPrimCells` 1906).
+    // cells itself (`CookPrimCells` 1910).
     let base = compound(&winner.cells)?;
     let scaled = if scale == [1.; 3] {
         base
@@ -1027,7 +1027,7 @@ mod tests {
         });
     }
 
-    /// `CookPrimCells`'s one-cell refusal (JoltScene.cs 1903-1904) and the
+    /// `CookPrimCells`'s one-cell refusal (JoltScene.cs 1907-1908) and the
     /// mass rule's gate: the box's winning candidate is the one hull, which a
     /// cells cook refuses and its prim keeps; the cut box and the hollow box
     /// weigh their mesh's signed volume — the hollow box's `MeshVolume` and
