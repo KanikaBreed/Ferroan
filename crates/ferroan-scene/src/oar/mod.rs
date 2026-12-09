@@ -1021,17 +1021,9 @@ mod tests {
         }
     }
 
-    async fn open_region_store() -> (std::path::PathBuf, String, ferroan_db::Pool) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-oar-baked-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+    async fn open_region_store() -> (ferroan_testkit::TempDir, String, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new("ferroan-oar-baked");
+        let path = dir.path().join("RegionStore.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/RegionStore.db");
         std::fs::copy(&fixture, &path).unwrap();
@@ -1045,7 +1037,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_member_bakes_its_resolved_scene_before_the_walk_advances() {
-        let (dir, _, pool) = open_region_store().await;
+        let (_dir, _, pool) = open_region_store().await;
         let db = pool.sqlite().unwrap();
         sqlx::query("CREATE TABLE writes (region TEXT, revision INTEGER, heightfield BLOB)")
             .execute(db)
@@ -1162,12 +1154,11 @@ mod tests {
             .unwrap();
         assert_eq!(baked.cells()[0], 1.0);
         pool.close().await;
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_successful_merge_stores_the_baked_row_and_leaves_the_live_row() {
-        let (dir, connection, pool) = open_region_store().await;
+        let (_dir, connection, pool) = open_region_store().await;
         let region = one_region().id;
         let mut job = flat_job(false, false);
         crate::store::store_terrain(&pool, region, &job.maps[&region])
@@ -1246,7 +1237,6 @@ mod tests {
             .unwrap();
         assert!(baked.cells().iter().all(|cell| *cell == 0.0));
         reopened.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

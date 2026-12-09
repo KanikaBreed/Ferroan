@@ -208,6 +208,13 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "targets"));
     assert!(manifest.lines().any(|line| line == "hover-ground"));
     assert!(manifest.lines().any(|line| line == "hover-ground-east"));
+    assert!(manifest.lines().any(|line| line == "hull-cells"));
+    let hull_cells = std::fs::read_to_string(root.join("hull-cells.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!hull_cells.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&hull_cells, "format "), "1");
+    assert_eq!(value(&hull_cells, "cases "), "6");
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
@@ -261,6 +268,77 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(flags.contains("leaving_z "));
     assert!(flags.contains("state held beat 9 "));
     assert!(manifest.lines().any(|line| line == "terrain-refusal"));
+    assert!(manifest.lines().any(|line| line == "mesh"));
+    let mesh = std::fs::read_to_string(root.join("mesh.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!mesh.contains(banned), "{banned}");
+    }
+    assert!(mesh.len() < 65_536);
+    assert_eq!(value(&mesh, "format "), "1");
+    assert_eq!(value(&mesh, "channel "), "harness");
+    assert_eq!(value(&mesh, "scenario "), "mesh");
+    assert_eq!(value(&mesh, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&mesh, "rate_hz "), "11");
+    assert_eq!(value(&mesh, "physics_rate_hz "), "0");
+    assert_eq!(value(&mesh, "reads "), "2");
+    assert_eq!(value(&mesh, "retry_ms "), "600000");
+    assert_eq!(value(&mesh, "mesher "), "Meshmerizer");
+    assert_eq!(value(&mesh, "mesher_off "), "none");
+    assert!(mesh.contains("source_request JoltScene.cs 2107-2136\n"));
+    assert!(mesh.contains("source_received JoltScene.cs 2140-2174\n"));
+    assert!(mesh.contains("source_failed JoltScene.cs 2176-2189\n"));
+    assert!(mesh.contains("source_small JoltScene.cs 1556-1562\n"));
+    assert!(mesh.contains("source_nomesher JoltScene.cs 1563-1568\n"));
+    assert!(mesh.contains("case shared\n"));
+    assert!(mesh.contains("case removed\n"));
+    assert!(mesh.contains("case changed\n"));
+    assert!(mesh.contains("case missing\n"));
+    assert!(mesh.contains("case unreadable\n"));
+    assert!(mesh.contains("case tiny\n"));
+    assert!(mesh.contains("case no-mesher\n"));
+    assert!(manifest.lines().any(|line| line == "terrain-swap"));
+    let swap = std::fs::read_to_string(root.join("terrain-swap.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!swap.contains(banned), "{banned}");
+    }
+    assert!(swap.len() < 65_536);
+    assert_eq!(value(&swap, "format "), "1");
+    assert_eq!(value(&swap, "channel "), "harness");
+    assert_eq!(value(&swap, "scenario "), "terrain-swap");
+    assert_eq!(value(&swap, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&swap, "reads "), "2");
+    assert_eq!(value(&swap, "rate_hz "), "11");
+    assert_eq!(value(&swap, "physics_rate_hz "), "0");
+    assert_eq!(value(&swap, "sleeps_at_swap "), "1");
+    assert_eq!(value(&swap, "body_slot_reused "), "1");
+    assert_eq!(value(&swap, "field_exact "), "1");
+    assert_eq!(value(&swap, "missing_before "), "false");
+    assert_eq!(value(&swap, "missing_after "), "false");
+    assert_eq!(value(&swap, "rest_awake "), "0");
+    assert_eq!(value(&swap, "field_edge "), "257");
+    assert_eq!(value(&swap, "field_samples "), "66049");
+    assert_eq!(value(&swap, "field_sha ").len(), 64);
+    assert!(
+        value(&swap, "field_sha ")
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit())
+    );
+    assert!(swap.contains("ray_before hit "));
+    assert!(swap.contains("ray_after hit "));
+    let swap_beat: usize = value(&swap, "swap_beat ").parse().unwrap();
+    let beats: usize = value(&swap, "beats ").parse().unwrap();
+    assert!(swap_beat > 0 && beats > 0);
+    let beat_lines: Vec<&str> = swap
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(beat_lines.len(), beats);
+    for (offset, line) in beat_lines.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("beat {}", swap_beat + offset)),
+            "{line}"
+        );
+    }
     let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!targets.contains(banned), "{banned}");

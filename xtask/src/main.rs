@@ -26,6 +26,9 @@
 //! need the .NET SDK and the reference checkouts. The Linux live workflow
 //! runs `verify` and `status-verify`.
 //!
+//! `login generate` and `login verify` run the pinned XML-RPC login handler
+//! and reply serializer over `fixtures/login`. Neither starts a server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -217,6 +220,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask login generate
+       cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-bakes generate
@@ -276,10 +281,12 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask script-oracle generate|verify
+       cargo xtask ossl-gate-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask take generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -347,6 +354,12 @@ fn main() -> ExitCode {
         ["script-oracle", "verify"] => {
             access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
         }
+        ["ossl-gate-oracle", "generate"] => {
+            access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", true)
+        }
+        ["ossl-gate-oracle", "verify"] => {
+            access_oracle::run_into("ossl-gate", "OsslGateOracle", "ossl-gate", false)
+        }
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -355,6 +368,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
+        ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -404,6 +419,18 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["login", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "generate",
+        ),
+        ["login", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",

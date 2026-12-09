@@ -4,7 +4,7 @@ Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `ca
 
 ## Tasks
 
-Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
 
 ## Oracles
 

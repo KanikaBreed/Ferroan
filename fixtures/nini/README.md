@@ -1,0 +1,14 @@
+# Nini library reader oracle round
+
+`round.txt` is the complete recorded output of [tools/nini-oracle](../../tools/nini-oracle/README.md) on the pinned stack: the NuGet packages `nini-core` 0.9.2.16 and `UtopiaSkye.OpenMetaverse` 1.2.9 on .NET 10.0.14 (Linux), driven through `XmlConfigSource` and `Utils`. The first line records the stack; the oracle refuses any other runtime. The inputs are constructed documents, not captures.
+
+`dotnet run --project tools/nini-oracle -c Release -- fixtures/nini` rewrites the file. The output is deterministic on Linux: no timestamps, no paths, no random ids. Regenerating on another operating system can differ in line endings only.
+
+The rounds, in order: the Nini document cases (well-formedness, names, attributes, entities, declarations, DOCTYPE, comments, processing instructions, CDATA), the OpenMetaverse `Utils` conversions, the review's FIX 1–4 cases, the encoding-name sweep (`enc8-*`, `encw-*`), the XML name production boundaries (`name-start-*`, `name-cont-*`, `attr-start-*`), the encoding registry and decode probes, the reflection scans of the name tables and the encoding registry (`EncodingTable.s_nameToCodePage`), the strict-vs-lenient UTF-8 probes, the DTD subset shapes, the colon entity references, the subset keyword edges, and the four rounds the second-pass review added:
+
+- Round 19 sweeps `XmlCharType.IsStartNCNameCharXml4e` / `IsNameCharXml4e` over all 65536 UTF-16 code units and prints the two tables (`nametable start:`, `nametable char:`), compares the look-alike functions to them (`candiff`; `XmlConvert.IsNCNameChar` is the NCName production and refuses the colon the reader's table carries), and re-runs every round-8 boundary point through the reader itself (`verify` lines, `verify mismatches: 0`). `crates/ferroan-region/src/library.rs` compares its two range tables against these lines.
+- Round 20 prints one `alias|<name>|<layout>|<verdict>` line per candidate encoding name and layout. `crates/ferroan-region/tests/library_review.rs` requires Ferroan to give the pin's verdict on every line.
+- Round 21 records that the pin loads a tag with 300 distinct attributes (`attrs-300-distinct`): Ferroan's `library.element-attrs` bound is a Ferroan divergence, documented in `docs/LIMITS.md`.
+- Round 22 (`numref-codes`) records the code points the reader contributes for numeric references. The earlier rounds printed the surrogate cases lossily — the console replaced a lone surrogate with U+FFFD — and the round-1 transcription read that as the reader's own value. The reader contributes the surrogate itself; a Rust `String` cannot carry it, and `docs/found/Q400.md` records Ferroan's U+FFFD substitution as the forced divergence. Every value line of every round escapes a surrogate — and the NUL the pin contributes — as `\uXXXX` text, so this fixture stays plain text to git and grep.
+
+The fixture is not part of `cargo xtask check`; the two Rust tests above read it.

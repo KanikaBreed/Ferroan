@@ -48,7 +48,8 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
         .run_conformance(b"return tostring(type(coroutine.finally))\n")
         .expect("the coroutine table probe runs");
     assert_eq!(
-        probe.result, b"function",
+        probe.value(),
+        b"function",
         "the VM did not open the coroutine library under LuauCoroutineFinally"
     );
 
@@ -66,6 +67,10 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
              LuauCoroutineFinally: {error}"
         )
     });
-    assert_eq!(run.result, b"OK", "the script did not return OK");
+    assert!(
+        run.passes(),
+        "the script did not return OK, recorded {:?}",
+        run.value()
+    );
     worker.stop().unwrap();
 }

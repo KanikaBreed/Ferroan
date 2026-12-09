@@ -807,6 +807,7 @@ impl FetchCaps {
             group_permissions: perms.1,
             flags: 0,
             creator_id: exchange.agent_id.to_string(),
+            creator_data: String::new(),
             owner: exchange.agent_id,
             group_id: Uuid::nil(),
             group_owned: false,
@@ -1108,6 +1109,7 @@ fn library_as_item(item: &LibraryItem) -> InvItem {
         group_permissions: item.group_permissions,
         flags: item.flags,
         creator_id: item.creator_id.clone(),
+        creator_data: String::new(),
         owner: item.owner,
         group_id: item.group_id,
         group_owned: item.group_owned,
@@ -1427,10 +1429,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_library_folder_fetch_uses_the_root_version_and_owner() {
-        let dir = std::env::temp_dir().join(format!("ferroan-fetch-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = ferroan_testkit::TempDir::new("ferroan-fetch");
         std::fs::write(
-            dir.join("Libraries.xml"),
+            dir.path().join("Libraries.xml"),
             r#"<Nini>
               <Section Name="root"><Key Name="RootVersion" Value="429"/></Section>
               <Section Name="textures">
@@ -1441,7 +1442,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.join("folders.xml"),
+            dir.path().join("folders.xml"),
             r#"<Nini><Section Name="Texture Library">
               <Key Name="folderID" Value="00000112-000f-0000-0000-000100bba001"/>
               <Key Name="parentFolderID" Value="00000112-000f-0000-0000-000100bba000"/>
@@ -1451,7 +1452,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.join("items.xml"),
+            dir.path().join("items.xml"),
             r#"<Nini><Section Name="item">
               <Key Name="inventoryID" Value="00000000-0000-2222-4444-100000001000"/>
               <Key Name="assetID" Value="00000000-0000-2222-3333-100000001000"/>
@@ -1463,7 +1464,7 @@ mod tests {
             </Section></Nini>"#,
         )
         .unwrap();
-        let library = Library::open(&dir.join("Libraries.xml"), "OpenSim Library").unwrap();
+        let library = Library::open(&dir.path().join("Libraries.xml"), "OpenSim Library").unwrap();
         let caps = FetchCaps {
             inventory: None,
             assets: None,
@@ -1511,7 +1512,6 @@ mod tests {
             folder.get("categories").at(0).get("name").as_str(),
             "Texture Library"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn agent_upload_refuses() -> u64 {
