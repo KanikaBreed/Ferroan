@@ -51,7 +51,7 @@
 // LLClientView.SendLayerData and OpenMetaverse.BitPack at
 // KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951.
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Read-only region terrain, the prim load, region settings, object XML and
 //! the frame thread. The frame ticks at the shipped `FrameTime`,
@@ -76,6 +76,9 @@
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
 //! Region environment settings load, store and remove are [`environment`].
 //! Startup applies a stored document and does not write one.
+//! Region settings load is [`open_region_settings`] and the writer is
+//! [`store_region_settings`]. Startup does not call that writer; the OAR load
+//! rows do, where `RegionSettings.Save()` calls it.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -188,7 +191,9 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
-pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
+pub use settings::{
+    RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,

@@ -28,7 +28,7 @@
 //   Source/OpenSim.Server.Handlers/Inventory/XInventoryInConnector.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust `xinventory` client. The region keeps no inventory store of its own.
 //! A non-success HTTP status is a transport failure. `CheckReturn` false is a

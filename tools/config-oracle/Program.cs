@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Writes the resolved key/value set Nini produces for synthetic INI trees and
 // for Tranquillity's shipped examples. The Rust crate reads the same trees.

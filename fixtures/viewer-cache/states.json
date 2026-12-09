@@ -1,0 +1,2487 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "filled_cache": 5,
+  "empty_cache": 7,
+  "clear_ticks": 3000000000,
+  "margin_ticks": 10000000,
+  "near_reprioritization": 32,
+  "exit_reprioritization": 0,
+  "steps": [
+    {
+      "Name": "stand-on-cold",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": [
+            {
+              "id": 14,
+              "category": 4,
+              "length": 30,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "records": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200,
+                  "flags": 268568892
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "miss-in-view",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "exit-to-midpoint",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 48,
+          "InView": [],
+          "Events": [
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730001
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 48,
+          "InView": [],
+          "Events": [
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730001
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "re-enter-cold",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": [
+            {
+              "id": 14,
+              "category": 4,
+              "length": 30,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "records": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200,
+                  "flags": 268568892
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "cold"
+          ],
+          "Events": [
+            {
+              "id": 14,
+              "category": 4,
+              "length": 30,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "records": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200,
+                  "flags": 268568892
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "re-enter-physical",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "physical"
+          ],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 86,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730002,
+                  "crc": 7201
+                }
+              ]
+            },
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730001
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [
+            "physical"
+          ],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 86,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730002,
+                  "crc": 7201
+                }
+              ]
+            },
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730001
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "exit-again",
+      "Scene": "viewer-cache-culling",
+      "Facts": [
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 48,
+          "InView": [],
+          "Events": [
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730002
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 5,
+          "Range": 48,
+          "InView": [],
+          "Events": [
+            {
+              "id": 16,
+              "category": 4,
+              "length": 12,
+              "ids": [
+                730002
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "unstamped",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "stamped-fresh",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 87,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "stamped-just-before",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 87,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "stamped-just-after",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "changed-again",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7200,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            },
+            {
+              "id": 12,
+              "category": 4,
+              "length": 87,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7200
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "toggle-physical-on",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "toggle-physical-off",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "toggle-off-aged",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "select",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": true,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 87,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "selected-sends",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": true,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 87,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "deselect",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "deselected-sends",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "excluded-physical",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 86,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730002,
+                  "crc": 7201
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "excluded-temporary",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 85,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730003,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "excluded-attached",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 75,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730004,
+                  "crc": 7203
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "miss-cold",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "miss-physical",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 86,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730002,
+                  "crc": 7201
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        }
+      ]
+    },
+    {
+      "Name": "miss-attached",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 12,
+              "category": 4,
+              "length": 75,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "count": 1,
+              "blocks": [
+                {
+                  "local_id": 730004,
+                  "crc": 7203
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "second-viewer-cold",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "Name": "second-viewer-miss",
+      "Scene": "viewer-cache-eligibility",
+      "Facts": [
+        {
+          "name": "attached",
+          "local_id": 730004,
+          "uuid": "71000000-0000-4000-8000-000000000103",
+          "pseudo_crc": 7203,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": true,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "cold",
+          "local_id": 730001,
+          "uuid": "71000000-0000-4000-8000-000000000100",
+          "pseudo_crc": 7202,
+          "cachable": true,
+          "selected": false,
+          "physics": false,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": true,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "physical",
+          "local_id": 730002,
+          "uuid": "71000000-0000-4000-8000-000000000101",
+          "pseudo_crc": 7201,
+          "cachable": false,
+          "selected": false,
+          "physics": true,
+          "temporary": false,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        },
+        {
+          "name": "temporary",
+          "local_id": 730003,
+          "uuid": "71000000-0000-4000-8000-000000000102",
+          "pseudo_crc": 7202,
+          "cachable": false,
+          "selected": false,
+          "physics": false,
+          "temporary": true,
+          "attachment_check": false,
+          "mesh": false,
+          "keyframe": false,
+          "stamped": false,
+          "backup": true,
+          "in_transit": false
+        }
+      ],
+      "Viewers": [
+        {
+          "Viewer": "owner",
+          "Handshake": 5,
+          "Range": 80,
+          "InView": [],
+          "Events": []
+        },
+        {
+          "Viewer": "other",
+          "Handshake": 7,
+          "Range": 80,
+          "InView": [],
+          "Events": [
+            {
+              "id": 13,
+              "category": 4,
+              "length": 93,
+              "handle": "1099511628032000",
+              "dilation": 65535,
+              "blocks": [
+                {
+                  "local_id": 730001,
+                  "crc": 7202
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

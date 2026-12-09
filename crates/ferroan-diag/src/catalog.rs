@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Stable limit ids. `docs/LIMITS.md` must list every one, and `cargo xtask
 //! check` fails when a const here is missing from that file or from a call site.
@@ -265,6 +265,11 @@ pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";
+pub const SCRIPT_PERMS_SESSIONS: &str = "script.perms-sessions";
+pub const SCRIPT_PERMS_SAYS: &str = "script.perms-says";
+pub const SCRIPT_PERMS_EVENTS: &str = "script.perms-events";
+pub const SCRIPT_PERMS_KEY: &str = "script.perms-key";
+pub const SCRIPT_PERMS_SLICES: &str = "script.perms-slices";
 pub const SCRIPT_MEMORY_GROW: &str = "script.memory-grow";
 pub const SCRIPT_CLOCK_FINITE: &str = "script.clock-finite";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
@@ -310,3 +315,6 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Rows in one Robust Experience store read.
+pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";

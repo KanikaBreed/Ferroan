@@ -29,7 +29,7 @@
 // Existence checks are parameterised. The C# method concatenates UUID text
 // after UUID.Parse has accepted it. The rows returned are the same.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `SQLiteAssetData` at the pin. The table has no `create_time` or `access_time`.
 

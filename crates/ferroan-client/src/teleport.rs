@@ -36,7 +36,7 @@
 // queue. A destination outside this region starts the circuit's source hop
 // when one is installed, and otherwise sends `Could not process the teleport`.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One teleport that stays inside this region.
 //!

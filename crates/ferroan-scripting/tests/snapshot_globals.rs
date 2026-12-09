@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The bytes, the compiled object and the texts come from
 //! `tools/yengine-globals-oracle` on the pinned compiler, `SendArrays` and

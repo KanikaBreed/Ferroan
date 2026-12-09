@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned SculptMap and SculptMesh (SculptMap.cs 46-161, SculptMesh.cs
 // 275-440 and 580-588, Meshmerizer.cs 669-735). A missing image is the box
