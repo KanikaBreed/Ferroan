@@ -211,9 +211,9 @@ pub(super) fn cook_cells_copy(
     if !build.success {
         return None;
     }
-    let Some(winner) = build.winner else {
-        return None;
-    };
+    // An internal invariant, as in [`physical`]: `accept` carries a winner
+    // exactly when the build succeeded.
+    let winner = build.winner?;
     // `CookPrimCells` (1903–1904) rejects a one-cell set, and `compound` needs
     // two cells to be a compound at all.
     if winner.cells.len() < 2 {

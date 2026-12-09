@@ -2162,22 +2162,22 @@ impl RegionScene {
         // of one (378–380): a concave root that weighs less than its cells'
         // volume is given a density of its own in the linkset, and a density has
         // to land on hulls that carry it.
-        //
-        // SAFETY:
-        // Ownership: the re-cook destroys the root's own shape exactly once,
-        // after the cells compound replaces it, and the compound the weld builds
-        // takes its own reference to each hull. Nothing else holds the old one:
-        // the root's body is destroyed below, before any of this runs.
-        // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
-        // `system` and `prims` live until `Drop`.
-        // Threading: `_guard` holds `system_lock` on the physics thread, outside
-        // `Update2`, and no step runs against these shapes.
-        // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each cell's
-        // points by the ring generator, every one finite; the size is the part's
-        // own, checked finite and positive at placement.
         let root_shape = {
-            let may_share = !unsafe { needs_own_density(root_shape, root_part.mass_volume) };
+            // SAFETY:
+            // Ownership: the re-cook destroys the root's own shape exactly once,
+            // after the cells compound replaces it, and the compound the weld builds
+            // takes its own reference to each hull. Nothing else holds the old one:
+            // the root's body is destroyed below, before any of this runs.
+            // Lifetime: `root_shape` is the pointer the entry held and `bodies`,
+            // `system` and `prims` live until `Drop`. Both borrows of `root_part`
+            // end with the call, before the two writes below.
+            // Threading: `_guard` holds `system_lock` on the physics thread, outside
+            // `Update2`, and no step runs against these shapes.
+            // Bounds: the re-cook's cells are bounded by `MAX_CELLS` and each cell's
+            // points by the ring generator, every one finite; the size is the part's
+            // own, checked finite and positive at placement.
             let (shape, mass, scaled) = unsafe {
+                let may_share = !needs_own_density(root_shape, root_part.mass_volume);
                 make_shape_private(
                     root_shape,
                     root_part.mass_volume,
@@ -2283,23 +2283,24 @@ impl RegionScene {
         // is the root's and its mass factor is within `OwnDensityMargin` of one
         // (378–380). The recorded case differs in density; a concave part that
         // weighs less than its cells' volume differs in the factor.
-        //
-        // SAFETY:
-        // Ownership: each re-cook destroys that child's own shape exactly once,
-        // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
-        // `Drop` are its one destroy — the child left `prims` above, so nothing
-        // else holds either. Its body is already destroyed.
-        // Lifetime: `children` lives until the entry is written back or
-        // `destroy_held_shapes` runs; `bodies` and `system` live until `Drop`.
-        // Threading: `_guard` holds `system_lock` on the physics thread, outside
-        // `Update2`.
-        // Bounds: as for the root's re-cook above — the cells are bounded by
-        // `MAX_CELLS`, each point by the ring generator, and the size is the
-        // part's own, checked finite and positive at placement.
         for child in &mut children {
-            let may_share = child.part.density == root_part.density
-                && !unsafe { needs_own_density(child.shape, child.part.mass_volume) };
+            // SAFETY:
+            // Ownership: each re-cook destroys that child's own shape exactly once,
+            // and the new one becomes the `WeldedChild`'s, whose `remove_prim` and
+            // `Drop` are its one destroy — the child left `prims` above, so nothing
+            // else holds either. Its body is already destroyed.
+            // Lifetime: `children` lives until the entry is written back or
+            // `destroy_held_shapes` runs; `bodies` and `system` live until `Drop`.
+            // Both borrows of `child.part` end with the call, before the three
+            // writes below.
+            // Threading: `_guard` holds `system_lock` on the physics thread, outside
+            // `Update2`.
+            // Bounds: as for the root's re-cook above — the cells are bounded by
+            // `MAX_CELLS`, each point by the ring generator, and the size is the
+            // part's own, checked finite and positive at placement.
             let (shape, mass, scaled) = unsafe {
+                let may_share = child.part.density == root_part.density
+                    && !needs_own_density(child.shape, child.part.mass_volume);
                 make_shape_private(
                     child.shape,
                     child.part.mass_volume,
@@ -2632,8 +2633,8 @@ impl RegionScene {
             // the part costs two live shapes and not one. The read takes no
             // reference and the shape is the one just cooked, held here until
             // the entry exists or the cook below destroys it.
-            let scaled_base = oxijolt_sys::JPH_Shape_GetType(shape)
-                == oxijolt_sys::JPH_ShapeType_Decorated;
+            let scaled_base =
+                oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated;
             let pose = PosedStatic {
                 position: JPH_Vec3 {
                     x: prim.position[0],
