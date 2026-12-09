@@ -4594,13 +4594,25 @@ impl Scene {
         if input.texture_entry.len() > 1 {
             match apply_texture_entries(&current.texture, &input.texture_entry) {
                 Ok(applied) => {
+                    if applied.fell_back {
+                        // The stored look bytes could not be read; the bake
+                        // converts onto the default entry, as C#'s presence
+                        // texture would be, instead of the entry being dropped.
+                        tracing::warn!(
+                            "set_appearance: the stored look texture of {agent} could not be read; the bake converts onto the default entry"
+                        );
+                    }
                     texture = applied.texture;
                     changed |= applied.changed;
                 }
                 Err(error) => {
                     // A bounded refusal (`texture.bytes`, `texture.faces`) or a
-                    // short entry. C# throws out of the handler and logs it.
+                    // short entry. C# parses the packet's entry in the circuit
+                    // handler, and a refusal throws out of the handler before
+                    // `OnSetAppearance`, so the whole update is skipped and
+                    // logged — not just the texture, and nothing is queued.
                     tracing::warn!("set_appearance: texture entry refused for {agent}: {error}");
+                    return;
                 }
             }
         }
@@ -14025,5 +14037,319 @@ mod tests {
             save_rx.try_recv().is_err(),
             "an unchanged appearance writes no row"
         );
+    }
+
+    /// The viewer-bakes fixture's `set_appearance` section, as
+    /// `tools/viewer-bakes-oracle` recorded it from the pinned C#
+    /// (`cargo xtask viewer-bakes generate`): the entry a viewer's bake pass
+    /// sends, the pinned `AvatarAppearance.SetTextureEntries` conversion of
+    /// it, and the two `AgentSetAppearance` datagrams.
+    fn set_appearance_case() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/viewer-bakes/cases.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["set_appearance"].clone()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A seated root and watcher, on the placeholder look `open_viewer`
+    /// seeds — two bytes the decoder reads as an empty texture entry, not as
+    /// a default bake.
+    fn seated_root(
+        scene: &mut Scene,
+        root: Uuid,
+        watcher: Uuid,
+    ) -> (Arc<ViewerFeed>, Arc<ViewerFeed>) {
+        arrive_in(scene, root, [128.0, 128.0, 25.0]);
+        let (root_feed, _) = open_viewer(scene, root, true);
+        let (watcher_feed, _) = open_viewer(scene, watcher, true);
+        (root_feed, watcher_feed)
+    }
+
+    /// The Ferroan bound on the deferred row writes (`region.appearance-saves`):
+    /// the cap's jobs ride out, the next `queue_save` is refused and reported
+    /// through ferroan-diag at the documented limit, and the refused job is
+    /// dropped — the channel holds exactly the cap. C#'s `m_savequeue` is an
+    /// unbounded `ConcurrentDictionary`; the look keeps the change either way,
+    /// so a later edit queues it again.
+    #[test]
+    fn a_full_appearance_save_queue_refuses_and_reports() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(65);
+        let watcher = Uuid::from_u128(68);
+        seated_root(&mut scene, root, watcher);
+        let before = crate::parcels::limit_hits("region.appearance-saves", "refuse");
+        for _ in 0..APPEARANCE_SAVE_JOBS {
+            scene.queue_save(root);
+        }
+        // The next job arrives at the full channel: refused, reported through
+        // ferroan-diag at the documented limit with the route named, and
+        // dropped — the channel still holds exactly the cap.
+        scene.queue_save(root);
+        assert!(
+            crate::parcels::limit_hits("region.appearance-saves", "refuse") > before,
+            "the refusal is counted"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout.contains(&format!(
+                "limit region.appearance-saves hard refuse configured={APPEARANCE_SAVE_JOBS}"
+            )),
+            "the readout carries the documented limit\n{readout}"
+        );
+        assert!(
+            readout.contains("route=appearance-saves"),
+            "the readout names the route\n{readout}"
+        );
+        let mut queued = 0;
+        while save_rx.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(
+            queued, APPEARANCE_SAVE_JOBS,
+            "the refused job was dropped and the channel holds the cap"
+        );
+    }
+
+    /// The look's stored bytes that cannot be read are not a refusal: C#'s
+    /// current entry is a live `TextureEntry` and the closest state to
+    /// unreadable stored bytes is the default entry a presence has before its
+    /// first bake, so a valid incoming bake converts onto it — the recorded
+    /// `GetBakesBytes` — and still queues the row write.
+    #[test]
+    fn an_unreadable_look_still_takes_a_valid_bake() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(66);
+        let watcher = Uuid::from_u128(69);
+        let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
+        let case = set_appearance_case();
+        // A stored look whose bytes the decoder refuses: the recorded wire
+        // entry, truncated. The placeholder look `open_viewer` seeds is not
+        // that case — two bytes read as an empty entry, which the conversion
+        // takes like the default.
+        let mut broken = unhex(case["incoming_hex"].as_str().unwrap());
+        broken.truncate(broken.len() / 2);
+        assert!(ferroan_types::TextureEntry::from_bytes(&broken).is_err());
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: broken,
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: unhex(case["incoming_hex"].as_str().unwrap()),
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // The bake landed: the recorded `GetBakesBytes` of the conversion,
+        // with the new parameters and height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(
+            look.texture
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            case["bakes_hex"].as_str().unwrap(),
+            "the valid bake converts onto the default entry, not dropped"
+        );
+        assert_eq!(look.visual_params, vec![9, 8, 7]);
+        assert_eq!(look.height, 1.95);
+
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        let seen = appearance_looks(&watcher_feed, root);
+        assert_eq!(seen.len(), 1, "the broadcast carries the bake");
+        assert_eq!(seen[0].texture.len(), 136);
+
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        let job = save_rx.try_recv().expect("the change queues the row write");
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
+    }
+
+    /// An incoming entry the decoder refuses skips the whole update: C# parses
+    /// the packet's entry in the circuit handler and a refusal throws out of
+    /// the handler before `OnSetAppearance`, so no visual parameter, no size
+    /// and no deferred broadcast or row write happens — only the log line.
+    #[test]
+    fn a_refused_texture_entry_skips_the_whole_update() {
+        let mut scene = bare_scene();
+        let (save_tx, mut save_rx) = appearance_channel();
+        scene.save_tx = Some(save_tx);
+        let root = Uuid::from_u128(67);
+        let watcher = Uuid::from_u128(70);
+        let (_root_feed, watcher_feed) = seated_root(&mut scene, root, watcher);
+        scene.viewers.get_mut(&root).unwrap().link.look = Arc::new(AvatarLook {
+            first_name: "Root".to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: default_bake(),
+            height: 1.9,
+            hover: 0.0,
+        });
+
+        // The recorded wire entry, truncated: a valid length prefix and
+        // bitfield, then an early end — `TextureEntry::from_bytes` refuses it.
+        let case = set_appearance_case();
+        let mut broken = unhex(case["incoming_hex"].as_str().unwrap());
+        broken.truncate(broken.len() / 2);
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 2.5],
+            visual_params: vec![9, 8, 7],
+            texture_entry: broken,
+        };
+        let t0 = Instant::now();
+        scene.set_appearance(root, input, t0);
+
+        // Nothing was applied: the look keeps the stored bytes, the old
+        // parameters and the old height.
+        let look = Arc::clone(&scene.viewers.get(&root).unwrap().link.look);
+        assert_eq!(look.texture, default_bake());
+        assert_eq!(look.visual_params, vec![1, 2, 3]);
+        assert_eq!(look.height, 1.9);
+
+        // And nothing was queued: past both deadlines there is no broadcast
+        // and no row write.
+        scene.appearance_due(t0 + APPEARANCE_SEND_DELAY);
+        assert!(
+            appearance_looks(&watcher_feed, root).is_empty(),
+            "a refused entry queues no broadcast"
+        );
+        scene.appearance_due(t0 + APPEARANCE_SAVE_DELAY);
+        assert!(
+            save_rx.try_recv().is_err(),
+            "a refused entry queues no save"
+        );
+        assert!(scene.appearance.is_empty(), "no timing entry was made");
+    }
+
+    /// `AgentSetAppearance` through the frame's public path: the circuit's
+    /// post becomes `Inbound::Appearance`, the frame thread applies it, the
+    /// deferred broadcast reaches the other viewer at `APPEARANCE_SEND_DELAY`
+    /// and the deferred row write reaches the save inbox at
+    /// `APPEARANCE_SAVE_DELAY`. The payload is the fixture's recorded wire
+    /// entry and the recorded `GetBakesBytes` pins what the broadcast carries,
+    /// so the whole path runs on bytes the pinned C# produced. The deadlines
+    /// are the shipped constants, so the test waits on the wall clock the way
+    /// the frame's own timer does.
+    #[test]
+    fn a_frame_set_appearance_reaches_the_feed_and_the_save_worker() {
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![]), None).unwrap();
+        let root = Uuid::from_u128(71);
+        let watcher = Uuid::from_u128(72);
+        let (root_local, root_feed, _root_seeds) = attach(&frame, root);
+        let (_watcher_local, watcher_feed, _watcher_seeds) = attach(&frame, watcher);
+        assert_ne!(root_local, 0);
+        // The arrival makes the presence a root (`arrive_at_rest`); a login
+        // pose alone keeps the `ScenePresence` constructor's child state, and
+        // a child broadcasts nothing and queues no save.
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The arrival itself announces the avatar (`SendViewTo`), and that
+        // packet lands a moment after the arrival's own reply, so a single
+        // drain right after `blocking_wait` can miss it. Wait for both feeds
+        // to go quiet instead: the deferred broadcast under test cannot fire
+        // before `set_appearance` is sent, so a quiet window far below
+        // `APPEARANCE_SEND_DELAY` drains the announcement and nothing else.
+        let quiet_deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let moved = !appearance_looks(&watcher_feed, root).is_empty()
+                || !appearance_looks(&root_feed, root).is_empty();
+            if !moved {
+                std::thread::sleep(Duration::from_millis(200));
+                if appearance_looks(&watcher_feed, root).is_empty()
+                    && appearance_looks(&root_feed, root).is_empty()
+                {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < quiet_deadline,
+                "the arrival announcement never settled"
+            );
+        }
+
+        let case = set_appearance_case();
+        let input = SetAppearanceInput {
+            size: [0.45, 0.6, 1.95],
+            visual_params: vec![9, 8, 7],
+            texture_entry: unhex(case["incoming_hex"].as_str().unwrap()),
+        };
+        frame.set_appearance(root, input).unwrap();
+        let mut inbox = frame.appearance_inbox().expect("the save inbox");
+
+        // The broadcast: the watcher's feed carries the recorded bake at the
+        // send deadline, and the setter hears nothing.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            let seen = appearance_looks(&watcher_feed, root);
+            if !seen.is_empty() {
+                break seen;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the broadcast did not reach the watcher"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0]
+                .texture
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            case["bakes_hex"].as_str().unwrap(),
+            "the broadcast carries the recorded bake bytes"
+        );
+        assert!(
+            appearance_looks(&root_feed, root).is_empty(),
+            "the setter is not a recipient"
+        );
+
+        // The row write: the save inbox carries the look's values at the save
+        // deadline.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let job = loop {
+            match inbox.try_recv() {
+                Ok(job) => break job,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    panic!("the save channel closed before the job arrived")
+                }
+                Err(_) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the save job did not reach the inbox"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+        assert_eq!(job.agent, root);
+        assert_eq!(job.visual_params, vec![9, 8, 7]);
+        assert_eq!(job.height, 1.95);
     }
 }

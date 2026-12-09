@@ -98,11 +98,18 @@ pub fn apply_visual_params(current: &[u8], incoming: &[u8]) -> (Vec<u8>, bool) {
 /// What `SetTextureEntries` (AvatarAppearance.cs 378) produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureApply {
-    /// `GetBakesBytes` of the new texture when it changed, else the current
-    /// bytes unchanged.
+    /// `GetBakesBytes` of the new texture when it changed; else the current
+    /// bytes unchanged — or the default entry's bytes when the current bytes
+    /// were unreadable and nothing changed (`fell_back`), so the look heals
+    /// instead of keeping bytes no reader can take.
     pub texture: Vec<u8>,
     /// True when a face id was copied or a non-default face was cleared.
     pub changed: bool,
+    /// True when the current bytes could not be read and the conversion
+    /// started from the default entry instead. C#'s current entry is a live
+    /// object and cannot fail to parse; the flag says Ferroan substituted the
+    /// state a presence has before its first bake.
+    pub fell_back: bool,
 }
 
 /// `SetTextureEntries` plus `GetBakesBytes`.
@@ -116,9 +123,22 @@ pub struct TextureApply {
 ///
 /// `current` is the look's texture bytes; `incoming` is the packet payload,
 /// already bounded by `texture.bytes` inside `TextureEntry::from_bytes`.
+///
+/// An `Err` is the incoming entry failing `TextureEntry::from_bytes`:
+/// `HandlerAgentSetAppearance` (LLClientView.cs 9332) parses the packet's
+/// entry inside the circuit handler, and a refusal throws out of the handler
+/// before `OnSetAppearance`, so the caller skips the whole update and logs it.
+/// A current entry that fails to parse is not an error: C#'s `m_texture` is a
+/// live `TextureEntry` and is never re-parsed here, and the closest C# state
+/// to unreadable stored bytes is the default entry a presence has before its
+/// first bake (`SetDefaultTexture`), so the conversion starts from that and
+/// `fell_back` says so. A valid incoming bake is then applied, not dropped.
 pub fn apply_texture_entries(current: &[u8], incoming: &[u8]) -> Result<TextureApply, WireError> {
     let incoming_entry = TextureEntry::from_bytes(incoming)?;
-    let current_entry = TextureEntry::from_bytes(current)?;
+    let (current_entry, fell_back) = match TextureEntry::from_bytes(current) {
+        Ok(entry) => (entry, false),
+        Err(_) => (TextureEntry::new(DEFAULT_AVATAR_TEXTURE), true),
+    };
     let mut converted = TextureEntry::new(DEFAULT_AVATAR_TEXTURE);
     let mut changed = false;
     for index in 0..TEXTURE_COUNT {
@@ -152,10 +172,15 @@ pub fn apply_texture_entries(current: &[u8], incoming: &[u8]) -> Result<TextureA
     Ok(TextureApply {
         texture: if changed {
             converted.to_bytes()
+        } else if fell_back {
+            // The look keeps the default entry rather than the unreadable
+            // bytes; C#'s `m_texture` would be the default object.
+            current_entry.to_bytes()
         } else {
             current.to_vec()
         },
         changed,
+        fell_back,
     })
 }
 
@@ -185,6 +210,30 @@ pub struct AppearanceSave {
 mod tests {
     use super::*;
 
+    /// The viewer-bakes fixture: the pinned C# oracle (`tools/viewer-bakes-oracle`,
+    /// `cargo xtask viewer-bakes generate`) ran `AvatarAppearance.SetTextureEntries`
+    /// and `TextureEntry.GetBakesBytes` at the Pin10 revision and recorded the
+    /// bake entry, its conversion and the two `AgentSetAppearance` datagrams.
+    fn fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    }
+
     /// The default entry has no faces, so `GetBakesBytes` is the 64-byte
     /// default bake and nothing changed.
     #[test]
@@ -192,57 +241,117 @@ mod tests {
         let current = default_bake();
         let apply = apply_texture_entries(&current, &default_bake()).unwrap();
         assert!(!apply.changed);
+        assert!(!apply.fell_back);
         assert_eq!(apply.texture, current);
     }
 
     /// Faces 8..=11 carrying baked ids, as a viewer's bake entry serialises.
-    /// The C# run of `HandlerAgentSetAppearance` over these bytes produces the
-    /// 136-byte entry the fixtures record (`viewer_bakes` oracle).
+    /// The conversion and the default entry are pinned byte-for-byte against
+    /// the fixture the viewer-bakes oracle recorded from the pinned C#: the
+    /// C# wire entry feeds this port's `from_bytes`, Ferroan's own encoder is
+    /// compared against the C# wire bytes, and the result is compared against
+    /// the C# `GetBakesBytes` of the converted entry.
     #[test]
     fn baked_faces_are_copied_onto_the_default_entry() {
-        let baked = [
-            "aaaaaaaa-0000-4000-8000-000000000008",
-            "aaaaaaaa-0000-4000-8000-000000000009",
-            "aaaaaaaa-0000-4000-8000-00000000000a",
-            "aaaaaaaa-0000-4000-8000-00000000000b",
-        ];
-        let mut incoming = TextureEntry::new(DEFAULT_AVATAR_TEXTURE);
-        for (offset, id) in baked.iter().enumerate() {
-            incoming
+        let section = &fixture()["set_appearance"];
+        let default_hex = section["default_hex"].as_str().unwrap();
+        let incoming_hex = section["incoming_hex"].as_str().unwrap();
+        let bakes_hex = section["bakes_hex"].as_str().unwrap();
+
+        // The bake Ferroan seeds the look with is the C# default entry.
+        assert_eq!(hex(&default_bake()), default_hex);
+
+        // Ferroan's encoder writes the same wire bytes C# wrote, repeat and
+        // all: face 8 carries the repeat the conversion later drops.
+        let mut encoded = TextureEntry::new(DEFAULT_AVATAR_TEXTURE);
+        for face in section["baked_faces"].as_array().unwrap() {
+            let index = face["index"].as_u64().unwrap() as usize;
+            let id = Uuid::parse_str(face["id"].as_str().unwrap()).unwrap();
+            encoded
                 .apply_face(
-                    8 + offset,
+                    index,
                     &TextureFaceSet {
-                        texture_id: Some(id.parse().unwrap()),
+                        texture_id: Some(id),
+                        repeat_u: face["repeat_u"].as_f64().map(|value| value as f32),
                         ..TextureFaceSet::default()
                     },
                 )
                 .unwrap();
         }
-        let bytes = incoming.to_bytes();
-        let apply = apply_texture_entries(&default_bake(), &bytes).unwrap();
-        assert!(apply.changed);
+        assert_eq!(hex(&encoded.to_bytes()), incoming_hex);
+        // The wire entry and the conversion are not the same bytes, so a
+        // pass-through of the incoming entry would not match either.
+        assert_ne!(incoming_hex, bakes_hex);
+
+        // The C# wire entry converts onto the default entry to the recorded
+        // `GetBakesBytes`, and the recorded `changed` holds.
+        let incoming = unhex(incoming_hex);
+        let apply = apply_texture_entries(&default_bake(), &incoming).unwrap();
+        assert_eq!(section["changed"].as_bool(), Some(apply.changed));
+        assert!(!apply.fell_back);
         assert_eq!(apply.texture.len(), 136);
-        // Byte-for-byte the `GetBakesBytes` of the same entry, captured from a
-        // C# run of the pinned OpenMetaverse `TextureEntry` (faces 8..=11
-        // baked). The input entry is Ferroan-encoded, so the match also pins
-        // the port's `from_bytes`/`to_bytes` round trip against those bytes.
-        const CS: &str = "c228d1cf4b5d4ba884f4899a0796aa979000aaaaaaaa00004000800000000000000b8800aaaaaaaa00004000800000000000000a8400aaaaaaaa0000400080000000000000098200aaaaaaaa0000400080000000000000080000000000000000803f000000803f000000000000000000000000000000000000000000000000000000000000000000";
-        let hex: String = apply.texture.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, CS, "bakes bytes differ from the pinned C#");
+        assert_eq!(
+            hex(&apply.texture),
+            bakes_hex,
+            "bakes bytes differ from the pinned C#"
+        );
         // The four ids appear, highest face first, each after its bitfield.
-        for id in baked.iter().rev() {
-            let parsed = id.parse::<Uuid>().unwrap();
+        for face in section["baked_faces"].as_array().unwrap().iter().rev() {
+            let id = Uuid::parse_str(face["id"].as_str().unwrap()).unwrap();
             let at = apply
                 .texture
                 .windows(16)
-                .position(|w| w == parsed.as_bytes())
-                .unwrap_or_else(|| panic!("{id} missing"));
-            assert!(at >= 16, "{id} too early");
+                .position(|w| w == id.as_bytes())
+                .unwrap_or_else(|| panic!("{} missing", face["id"]));
+            assert!(at >= 16, "{} too early", face["id"]);
         }
-        // Idempotent: applying the same entry again changes nothing.
-        let again = apply_texture_entries(&apply.texture, &bytes).unwrap();
-        assert!(!again.changed);
+        // Idempotent: applying the same entry again changes nothing, as the
+        // C# run recorded for its second pass.
+        let again = apply_texture_entries(&apply.texture, &incoming).unwrap();
+        assert_eq!(section["changed_again"].as_bool(), Some(again.changed));
+        assert_eq!(
+            hex(&again.texture),
+            section["bakes_hex_again"].as_str().unwrap()
+        );
         assert_eq!(again.texture, apply.texture);
+    }
+
+    /// Bytes `TextureEntry::from_bytes` refuses: the recorded wire entry,
+    /// truncated, so a valid length and bitfield run into an early end
+    /// (`WireError::Short`). A stub under 16 bytes is not that case — the
+    /// decoder reads those as an empty entry, as C# reads a stub.
+    fn unreadable(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out.truncate(out.len() / 2);
+        assert!(TextureEntry::from_bytes(&out).is_err());
+        out
+    }
+
+    /// Stored bytes that cannot be read are not a refusal: C#'s current entry
+    /// is a live object and the closest state to unreadable bytes is the
+    /// default entry a presence has before its first bake, so a valid
+    /// incoming entry still converts onto it.
+    #[test]
+    fn an_unreadable_current_still_takes_a_valid_bake() {
+        let section = &fixture()["set_appearance"];
+        let incoming = unhex(section["incoming_hex"].as_str().unwrap());
+        let apply = apply_texture_entries(&unreadable(&incoming), &incoming).unwrap();
+        assert!(apply.fell_back);
+        assert!(apply.changed);
+        assert_eq!(hex(&apply.texture), section["bakes_hex"].as_str().unwrap());
+    }
+
+    /// An unreadable current with an all-default incoming changes nothing and
+    /// leaves the default entry behind, not the unreadable bytes.
+    #[test]
+    fn an_unreadable_current_with_a_default_incoming_heals_to_the_default() {
+        let section = &fixture()["set_appearance"];
+        let default_hex = section["default_hex"].as_str().unwrap();
+        let incoming = unhex(section["incoming_hex"].as_str().unwrap());
+        let apply = apply_texture_entries(&unreadable(&incoming), &unhex(default_hex)).unwrap();
+        assert!(apply.fell_back);
+        assert!(!apply.changed);
+        assert_eq!(hex(&apply.texture), default_hex);
     }
 
     /// A face the viewer sends as the default clears a current non-default
