@@ -424,11 +424,17 @@ mod tests {
         NoFolder,
         /// The first add is refused; the later ones succeed.
         AddFails,
+        /// The type lookup finds nothing and the root folder does, and the
+        /// first add is refused; the later ones succeed.
+        RootFolder,
+        /// Both folder lookups find nothing and the first add is refused.
+        NoFolders,
     }
 
     struct MockServices {
         mode: MockMode,
         folder: Uuid,
+        root: Uuid,
         adds: AtomicUsize,
         recorded: Mutex<Vec<(String, Vec<u8>)>>,
     }
@@ -490,6 +496,14 @@ mod tests {
             .unwrap_or_default()
     }
 
+    fn principal_of(body: &str) -> Uuid {
+        body.split("PRINCIPAL=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .and_then(|text| Uuid::parse_str(text.trim()).ok())
+            .unwrap_or_else(Uuid::nil)
+    }
+
     fn item_fields(body: &str) -> HashMap<String, String> {
         ferroan_http::parse_query_string(body)
             .unwrap()
@@ -506,10 +520,15 @@ mod tests {
             .collect()
     }
 
-    async fn mock_services(mode: MockMode, folder: Uuid) -> (String, Arc<MockServices>) {
+    async fn mock_services(
+        mode: MockMode,
+        folder: Uuid,
+        root: Uuid,
+    ) -> (String, Arc<MockServices>) {
         let services = Arc::new(MockServices {
             mode,
             folder,
+            root,
             adds: AtomicUsize::new(0),
             recorded: Mutex::new(Vec::new()),
         });
@@ -540,24 +559,31 @@ mod tests {
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     services.record("/xinventory", bytes.to_vec());
-                    let reply = if body.contains("METHOD=GETFOLDERFORTYPE")
-                        || body.contains("METHOD=GETROOTFOLDER")
-                    {
-                        if services.mode == MockMode::NoFolder {
+                    let reply = if body.contains("METHOD=GETFOLDERFORTYPE") {
+                        if matches!(
+                            services.mode,
+                            MockMode::NoFolder | MockMode::NoFolders | MockMode::RootFolder
+                        ) {
                             result_reply(false)
                         } else {
-                            let owner = body
-                                .split("PRINCIPAL=")
-                                .nth(1)
-                                .and_then(|rest| rest.split('&').next())
-                                .and_then(|text| Uuid::parse_str(text.trim()).ok())
-                                .unwrap_or_else(Uuid::nil);
                             let type_code = form_field(&body, "TYPE").parse().unwrap_or(0);
-                            folder_reply(services.folder, owner, type_code)
+                            folder_reply(services.folder, principal_of(&body), type_code)
+                        }
+                    } else if body.contains("METHOD=GETROOTFOLDER") {
+                        if matches!(services.mode, MockMode::NoFolder | MockMode::NoFolders) {
+                            result_reply(false)
+                        } else {
+                            // The root folder answers with its own id; the
+                            // worker reads nothing but the id from either reply.
+                            folder_reply(services.root, principal_of(&body), 0)
                         }
                     } else {
                         let seen = services.adds.fetch_add(1, Ordering::SeqCst);
-                        result_reply(!(services.mode == MockMode::AddFails && seen == 0))
+                        let first_refused = matches!(
+                            services.mode,
+                            MockMode::AddFails | MockMode::RootFolder | MockMode::NoFolders
+                        );
+                        result_reply(!(first_refused && seen == 0))
                     };
                     (axum::http::StatusCode::OK, reply)
                 }
@@ -589,7 +615,12 @@ mod tests {
     /// every field the plan computed, over the worker's real HTTP path.
     #[tokio::test]
     async fn the_worker_stores_the_terminated_xml_and_every_item_field() {
-        let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
         let (inventory, assets) = mock_clients(&base);
         let agent = Uuid::from_u128(1);
         let mut bundle = bundle(1);
@@ -666,7 +697,12 @@ mod tests {
     /// the folder, the way `CreateItemForObject`'s null-folder tail does.
     #[tokio::test]
     async fn a_folder_lookup_that_finds_nothing_leaves_the_packet_destination() {
-        let (base, services) = mock_services(MockMode::NoFolder, Uuid::from_u128(0x10)).await;
+        let (base, services) = mock_services(
+            MockMode::NoFolder,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
         let (inventory, assets) = mock_clients(&base);
         let agent = Uuid::from_u128(1);
         let bundle = bundle(1);
@@ -689,7 +725,12 @@ mod tests {
     /// folder the packet carried.
     #[tokio::test]
     async fn a_refused_add_falls_back_to_the_type_folder() {
-        let (base, services) = mock_services(MockMode::AddFails, Uuid::from_u128(0x11)).await;
+        let (base, services) = mock_services(
+            MockMode::AddFails,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x20),
+        )
+        .await;
         let (inventory, assets) = mock_clients(&base);
         let agent = Uuid::from_u128(1);
         let mut bundle = bundle(1);
@@ -708,6 +749,75 @@ mod tests {
             Some(Uuid::from_u128(0x11).to_string().as_str())
         );
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
+    }
+
+    /// A refused add whose type folder is gone lands in the principal's root
+    /// folder: `Scene.AddInventoryItem`'s `GetRootFolder` step (639–643), over
+    /// the worker's real HTTP path. The root folder answers with its own id,
+    /// distinct from the type folder the other modes use.
+    #[tokio::test]
+    async fn a_refused_add_without_a_type_folder_lands_in_the_root_folder() {
+        let (base, services) = mock_services(
+            MockMode::RootFolder,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x21),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let agent = Uuid::from_u128(1);
+        let mut bundle = bundle(1);
+        let explicit = Uuid::from_u128(0x30);
+        bundle.folder = FolderSpec::Explicit(explicit);
+        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+
+        assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
+        let roots = services.bodies("GETROOTFOLDER");
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].contains(&format!("PRINCIPAL={agent}")));
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 2);
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(explicit.to_string().as_str())
+        );
+        assert_eq!(
+            item_fields(&adds[1]).get("Folder").map(String::as_str),
+            Some(Uuid::from_u128(0x21).to_string().as_str()),
+            "the item landed in the root folder, not the type folder"
+        );
+    }
+
+    /// When both folder lookups find nothing the fallback refuses: the arm
+    /// logs "could not find a root folder" and returns, as the pin's warning
+    /// and `return false` do (646–648), so no second add rides and the item
+    /// stays out of every folder. The copy keeps the item either way, the
+    /// pin dropping `AddInventoryItem`'s result (InventoryAccessModule.cs
+    /// 631) as it does the store's.
+    #[tokio::test]
+    async fn a_missing_root_folder_refuses_the_fallback_add() {
+        let (base, services) = mock_services(
+            MockMode::NoFolders,
+            Uuid::from_u128(0x11),
+            Uuid::from_u128(0x21),
+        )
+        .await;
+        let (inventory, assets) = mock_clients(&base);
+        let agent = Uuid::from_u128(1);
+        let mut bundle = bundle(1);
+        let explicit = Uuid::from_u128(0x30);
+        bundle.folder = FolderSpec::Explicit(explicit);
+        assert!(copy_bundle(&bundle, agent, Uuid::nil(), &inventory, &assets).await);
+
+        assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
+        let roots = services.bodies("GETROOTFOLDER");
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].contains(&format!("PRINCIPAL={agent}")));
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 1, "the refusal arm posts no second add");
+        assert_eq!(
+            item_fields(&adds[0]).get("Folder").map(String::as_str),
+            Some(explicit.to_string().as_str())
+        );
     }
 
     /// One admitted group with a pinned root uuid and owner.
@@ -732,7 +842,12 @@ mod tests {
     /// reserved before the copy, so the counter ends where it began.
     #[tokio::test]
     async fn the_worker_copies_every_job_and_queues_the_store_rows_once() {
-        let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
         let (inventory, assets) = mock_clients(&base);
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (backup_tx, mut backup_rx) = tokio::sync::mpsc::channel(4);
@@ -787,7 +902,12 @@ mod tests {
     /// refusal is driven here directly.
     #[tokio::test]
     async fn a_bundle_with_no_groups_refuses_rather_than_store_an_empty_asset() {
-        let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
+        let (base, services) = mock_services(
+            MockMode::Normal,
+            Uuid::from_u128(0x10),
+            Uuid::from_u128(0x20),
+        )
+        .await;
         let (inventory, assets) = mock_clients(&base);
         let mut bundle = bundle(1);
         bundle.groups.clear();
