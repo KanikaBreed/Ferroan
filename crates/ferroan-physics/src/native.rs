@@ -3231,21 +3231,47 @@ impl RegionScene {
                 });
             }
             let held = self.prims.get(&local)?;
-            let (position, body, linear, angular) = body_state(self.bodies, held.id);
+            let (body_position, body, linear, angular) = body_state(self.bodies, held.id);
             // The part's fields with its body's state written over them, which
             // is what the drain leaves in the actor's cache.
             let part = held.weld.map(|part| {
                 if held.pending {
                     part
                 } else {
-                    with_body(part, position, body, linear, angular)
+                    with_body(part, body_position, body, linear, angular)
                 }
             });
             // `ApplyStepState` writes `_orientation = Conjugate(_axisCorrection)
             // × bodyRotation` (`JoltPrim.cs` 678–727) and skips a kinematic
             // body, so the correction is the part's own either way.
             let axis = held.axis;
-            let rotation = crate::physical_limits::quaternion_mul(conjugate(axis), body);
+            // The readout answers the actor's cache, and the cache is the body's
+            // state once the drain has written it and the pose the body was
+            // created with until then: `Position` and `Orientation` return
+            // `_position` and `_orientation` (1046–1075), which the drain writes
+            // from the body (717–721) and which placement, `SyncFromLink` and
+            // the delink write from the pose the body is created with (225–228,
+            // 1535–1536, 2010–2011). A part whose body has not been activated
+            // and stepped yet — `pending` — therefore still holds the one it was
+            // created with, and undoing a cylinder's axis correction is not
+            // exact, so reading the body there would answer a rotation the
+            // actor does not hold: one ULP off the identity for an upright
+            // cylinder, and one ULP off the pose a `delink` gave the part back.
+            // Every other part has been drained, so its cache is the body's and
+            // the correction is undone here, from the entry's own copy, as it is
+            // for a part with no dynamics — whose body never moves and never
+            // drains.
+            let (position, rotation, linear, angular) = match part {
+                Some(part) if held.pending => {
+                    (part.position, part.prim_rotation, part.linear, part.angular)
+                }
+                _ => (
+                    body_position,
+                    crate::physical_limits::quaternion_mul(conjugate(axis), body),
+                    linear,
+                    angular,
+                ),
+            };
             let density = part.map_or(DEFAULT_PART_DENSITY, |part| part.density);
             let mass_volume = part.map_or(0.0, |part| part.mass_volume);
             // `OwnMass`: the volume the part weighs times its density.
