@@ -61,10 +61,12 @@
 //! admission gate: `CalcRightsGodLevel` builds the rights level from the
 //! folded flags, the account level and the estate identities, and the
 //! constructor's `automatic_gods` without `implicit_gods` fills the initial
-//! `viewergodlevel` that `IsViewerUIGod` reads. The frame stores the flag on
-//! the viewer's link at attach; the hide checks read it there. The runtime
-//! viewer toggle, the child `GodData` sync and `IsGod` stay with a
-//! GodController row.
+//! `viewergodlevel` that `IsViewerUIGod` reads. C# fetches the account for
+//! every presence, estate staff included (`ScenePresence.cs` 1208–1218), and
+//! the account level applies to every agent, so the fetch gate admits estate
+//! staff too. The frame stores the flag on the viewer's link at attach; the
+//! hide checks read it there. The runtime viewer toggle, the child `GodData`
+//! sync and `IsGod` stay with a GodController row.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -265,11 +267,18 @@ impl StaffGate {
     }
 
     /// Whether this agent needs an account level for the viewer-god flag.
-    /// Unlike the admission lookup ([`Self::needs_account_level`]) this does
-    /// not need the permissions module: `GodController` reads the config keys
-    /// directly (`GodController.cs` 74–99).
+    /// C# fetches the account for every presence, estate staff included
+    /// (`ScenePresence.cs` 1208–1218), and `CalcRightsGodLevel` applies that
+    /// level to every agent (`GodController.cs` 138): the estate identities
+    /// fill only the implicit paths, so a grid god who is estate staff keeps
+    /// the grid level and the viewer-god flag. The gate therefore admits
+    /// every non-nil candidate while grid gods are allowed, and the shared
+    /// cache keeps the lookup cheap. Unlike the admission lookup
+    /// ([`Self::needs_account_level`]) this does not need the permissions
+    /// module: `GodController` reads the config keys directly
+    /// (`GodController.cs` 74–99).
     pub fn needs_god_level(&self, agent: Uuid) -> bool {
-        self.allow_grid_gods && !agent.is_nil() && !self.is_estate_staff(agent)
+        self.allow_grid_gods && !agent.is_nil()
     }
 
     /// `GodController.CalcRightsGodLevel` (`GodController.cs` 135–152). The
@@ -494,15 +503,127 @@ mod tests {
         let mut auto_owner = owner_gate.clone();
         auto_owner.automatic_gods = true;
         assert!(auto_owner.viewer_ui_god(owner, None));
-        // The gate is the config flag, the nil agent and staff only: a region
-        // under bypass still looks a grid god up.
+        // The gate is the config flag and the nil agent only: C# fetches the
+        // account for every presence, estate staff included, so the estate
+        // owner and manager are looked up too, and a region under bypass still
+        // looks a grid god up.
         assert!(gate.needs_god_level(stranger));
-        assert!(!gate.needs_god_level(owner));
+        assert!(gate.needs_god_level(owner));
+        assert!(gate.needs_god_level(Uuid::from_u128(2)));
         assert!(!gate.needs_god_level(Uuid::nil()));
         let mut bypassed = gate.clone();
         bypassed.permissions = StaffPermissions::Bypass;
         assert!(bypassed.needs_god_level(stranger));
         let closed = sample(false, false, false, false);
         assert!(!closed.needs_god_level(stranger));
+    }
+
+    /// An estate owner or manager who is also a grid god keeps the viewer-god
+    /// flag: C# fetches the account for every presence (`ScenePresence.cs`
+    /// 1208–1218) and `CalcRightsGodLevel` applies the account level to every
+    /// agent (`GodController.cs` 138), so the estate identities never
+    /// suppress the account path. The fetch gate must admit estate staff, or
+    /// the level never arrives and the flag reads false.
+    #[test]
+    fn an_estate_staff_grid_god_keeps_the_viewer_god_flag() {
+        let owner = Uuid::from_u128(1);
+        let manager = Uuid::from_u128(2);
+        // The region flags are off: only the account level can fill the
+        // rights level, and the gate must admit the fetch for it to arrive.
+        let gate = sample(true, false, false, false);
+        assert!(gate.needs_god_level(owner));
+        assert!(gate.needs_god_level(manager));
+        let mut auto = gate.clone();
+        auto.automatic_gods = true;
+        assert!(auto.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
+        assert!(auto.viewer_ui_god(manager, Some(240)));
+        assert!(!auto.viewer_ui_god(owner, Some(199)));
+        assert!(!auto.viewer_ui_god(owner, None));
+        // implicit_gods still suppresses the viewer flag for everyone.
+        let mut implicit = auto.clone();
+        implicit.implicit_gods = true;
+        assert!(!implicit.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
+        // With grid gods off no level is fetched and the flag stays off.
+        let closed = sample(false, false, false, false);
+        assert!(!closed.needs_god_level(owner));
+        assert!(!closed.viewer_ui_god(owner, Some(GOD_USER_LEVEL)));
+    }
+
+    /// The oracle records `IsViewerUIGod` from the pinned `GodController`
+    /// built at the real presence construction (`ScenePresence.cs`
+    /// 1208–1218). Ferroan must reach the same flag through the same two
+    /// steps the attach path takes: the fetch gate decides whether the
+    /// account level is asked for, and the rights fold decides the flag.
+    /// Every permissions case replays here, so a gate that skips estate
+    /// staff, a fold that drops the account level or a missing
+    /// `automatic_gods` check fails on the recorded value.
+    #[test]
+    fn captured_viewer_god_matches_the_permissions_oracle() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let cases = fixture["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 88);
+        let agent = Uuid::from_u128(1);
+        let land_owner = Uuid::from_u128(9);
+        for case in cases {
+            let name = case["input"]["name"].as_str().unwrap();
+            let input = &case["input"];
+            let settings = &case["settings"];
+            // Every case registers the module, so the production NoModule
+            // gate on the god keys cannot fire here.
+            assert_eq!(
+                settings["permissionmodules"].as_str().unwrap(),
+                "DefaultPermissionsModule",
+                "{name}"
+            );
+            let (allow, owner_god, manager_god) = fold_god_flags(
+                settings["allow_grid_gods"].as_bool().unwrap(),
+                settings["region_owner_is_god"].as_bool().unwrap(),
+                settings["region_manager_is_god"].as_bool().unwrap(),
+                settings["force_grid_gods_only"].as_bool().unwrap(),
+            );
+            let gate = StaffGate {
+                owner: if input["estateOwner"].as_bool().unwrap() {
+                    agent
+                } else {
+                    land_owner
+                },
+                managers: if input["manager"].as_bool().unwrap() {
+                    vec![agent]
+                } else {
+                    Vec::new()
+                },
+                permissions: if settings["serverside_object_permissions"].as_bool().unwrap() {
+                    StaffPermissions::Enforce
+                } else {
+                    StaffPermissions::Bypass
+                },
+                allow_grid_gods: allow,
+                region_owner_is_god: owner_god,
+                region_manager_is_god: manager_god,
+                automatic_gods: settings["automatic_gods"].as_bool().unwrap(),
+                implicit_gods: settings["implicit_gods"].as_bool().unwrap(),
+                account_uri: String::new(),
+                scope_id: Uuid::nil(),
+                levels: Arc::new(Mutex::new(LevelCache::default())),
+            };
+            // The account service answers the case's level for the case's
+            // agent when Ferroan asks; C# asks for every presence.
+            let level = if gate.needs_god_level(agent) {
+                Some(i32::try_from(input["userLevel"].as_i64().unwrap()).unwrap())
+            } else {
+                None
+            };
+            assert_eq!(
+                gate.viewer_ui_god(agent, level),
+                case["expected"]["isViewerUIGod"].as_bool().unwrap(),
+                "{name}: viewer UI god"
+            );
+        }
     }
 }

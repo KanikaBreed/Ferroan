@@ -1693,8 +1693,9 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         );
         // `GodController`'s initial `IsViewerUIGod`, built at the same point
         // as the C# presence (`ScenePresence.cs` 1208–1218). The account
-        // lookup runs only for a grid-god candidate and shares the admission
-        // cache; a failure reads as no level.
+        // lookup runs for every grid-god candidate, estate staff included,
+        // as C# fetches the account for every presence, and shares the
+        // admission cache; a failure reads as no level.
         let god_level = staff.god_level(expect.agent_id).await;
         let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
