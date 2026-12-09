@@ -13948,14 +13948,15 @@ mod tests {
     /// the next simulate. The root therefore does not keep the handle it rested
     /// with, and the old body's manifolds go with it.
     ///
-    /// The scene welds inside the sync, where C# welds at the top of the first
-    /// simulate (`JoltScene.DrainDirtyLinksets` 2768–2783, which `sync_prims`
-    /// makes there because nothing runs between the two), so the link case reads
-    /// from `resting`: after the first heartbeat both sides hold the same
-    /// compound and the same body. The parent is what the rays name — the root's
-    /// local id as the body's user data and the welded child's as the struck
-    /// child's — which is exact on this channel, and the old body's contacts are
-    /// gone from the scene's own reports by the time the rebuild has run.
+    /// The scene welds at the top of the next heartbeat's drain, where C# welds
+    /// at the top of the first simulate (`JoltScene.DrainDirtyLinksets`
+    /// 2768–2783, which runs before that heartbeat's rays and its steps), so the
+    /// link case reads from `resting`: after the first heartbeat both sides hold
+    /// the same compound and the same body. The parent is what the rays name —
+    /// the root's local id as the body's user data and the welded child's as
+    /// the struck child's — which is exact on this channel, and the old body's
+    /// contacts are gone from the scene's own reports by the time the rebuild
+    /// has run.
     ///
     /// The scene's handle at each of those phases is the number the recording
     /// read — `33554434`, `33554433`, `50331650` — so each rebuild's body lands
@@ -14146,7 +14147,8 @@ mod tests {
         );
         // As in the link case the `placed` phase is not comparable: the harness
         // reads it before its first simulate, while the children still have
-        // bodies of their own, and the scene welds inside the sync.
+        // bodies of their own, and the scene welds at the next heartbeat's
+        // drain, before that heartbeat's rays.
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let resting_body =
             compare_resize_rays(&physics, &fixture, "linkroot", "resting", filter, false);
