@@ -5,6 +5,11 @@
 // or one length cut the pinned store code performs. stdout is one JSON object;
 // the connection string stays in the environment. Keys are the XInventoryStore
 // column names, so a reply reads like the row it came from.
+//
+// FERROAN_INVENTORY_BACKEND names the plugin: sqlite (SQLiteXInventoryData, the
+// default) or postgres (PGSQLXInventoryData). A request whose "guard" is true
+// answers the exception a plugin call throws instead of exiting 1, so the
+// statements PostgreSQL refuses are recorded as data (TB274).
 
 using System.Text;
 using System.Text.Json;
@@ -50,10 +55,7 @@ try
             Write(new JsonObject { ["asset_type"] = (int)AssetType.Gesture });
             break;
         default:
-            // SQLiteXInventoryData ignores its realm argument and names the two
-            // tables itself, so the value passed here only reads as the store.
-            IXInventoryData plugin = new SQLiteXInventoryData(ado, "XInventoryStore");
-            Write(Call(plugin, args[0], body));
+            Write(Guarded(body) ? Guard(ado, args[0], body) : Call(Open(ado), args[0], body));
             break;
     }
 }
@@ -71,6 +73,61 @@ static bool IsOperation(string name)
         or "delete-folder" or "delete-folders" or "delete-item" or "delete-items" or "move-item"
         or "move-folder" or "get-active-gestures" or "get-asset-permissions" or "gesture-asset-type"
         or "cut";
+}
+
+/// The plugin `FERROAN_INVENTORY_BACKEND` names. Both pinned plugins ignore the
+/// realm they are given and name `inventoryfolders` and `inventoryitems`
+/// themselves (`SQLiteXInventoryData.cs` 47-55, `PGSQLXInventoryData.cs` 44-48),
+/// so the value passed here only reads as the store.
+static IXInventoryData Open(string ado)
+{
+    return Backend() switch
+    {
+        "sqlite" => new SQLiteXInventoryData(ado, "XInventoryStore"),
+        "postgres" => new OpenSim.Data.PGSQL.PGSQLXInventoryData(ado, "InventoryStore"),
+        _ => throw new InvalidOperationException("backend must be sqlite or postgres"),
+    };
+}
+
+static string Backend() =>
+    Environment.GetEnvironmentVariable("FERROAN_INVENTORY_BACKEND") ?? "sqlite";
+
+/// Whether the request asks a refused statement to be answered as data.
+static bool Guarded(JsonNode body) => body["guard"]?.GetValueKind() == JsonValueKind.True;
+
+/// One operation whose exception becomes the reply instead of an exit status.
+///
+/// PostgreSQL refuses the statements of `PGSQLXInventoryData.cs` that name a
+/// mixed-case column without quotes (TB274), and what escapes is what the
+/// pin's callers get: `XInventoryService.GetActiveGestures` (787-800) and
+/// `GetAssetPermissions` (802-805) have no catch of their own, so the exception
+/// reaches the login's `catch (Exception e)` at `LLLoginService.cs` 691-696,
+/// which logs it, logs the agent out and answers `InternalError`. The reply
+/// therefore carries the exception that caller sees, with its SQL state.
+static JsonObject Guard(string ado, string op, JsonNode body)
+{
+    try
+    {
+        JsonObject reply = Call(Open(ado), op, body);
+        reply["ok"] = true;
+        return reply;
+    }
+    catch (Npgsql.PostgresException error)
+    {
+        return Refused(op, Scrub(error.GetType().Name + ": " + error.Message), error.SqlState);
+    }
+    catch (Exception error)
+    {
+        return Refused(op, Scrub(error.GetType().Name + ": " + error.Message), null);
+    }
+}
+
+static JsonObject Refused(string op, string error, string sqlState)
+{
+    var reply = new JsonObject { ["ok"] = false, ["operation"] = op, ["error"] = error };
+    if (sqlState != null)
+        reply["sqlstate"] = sqlState;
+    return reply;
 }
 
 static JsonObject Call(IXInventoryData plugin, string op, JsonNode body)
