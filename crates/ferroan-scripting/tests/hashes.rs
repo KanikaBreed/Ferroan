@@ -137,13 +137,25 @@ fn hash_recording() -> HashRecording {
     for line in cases.lines() {
         let mut fields = line.split('\t');
         let name = fields.next().unwrap();
-        let expr = fields.next().unwrap_or_else(|| panic!("a case line has no expression: {line}"));
-        let flag = fields.next().unwrap_or_else(|| panic!("a case line has no shout flag: {line}"));
-        assert!(fields.next().is_none(), "a case line has extra fields: {line}");
-        assert!(flag == "0" || flag == "1", "the {name} shout flag is {flag}");
+        let expr = fields
+            .next()
+            .unwrap_or_else(|| panic!("a case line has no expression: {line}"));
+        let flag = fields
+            .next()
+            .unwrap_or_else(|| panic!("a case line has no shout flag: {line}"));
+        assert!(
+            fields.next().is_none(),
+            "a case line has extra fields: {line}"
+        );
+        assert!(
+            flag == "0" || flag == "1",
+            "the {name} shout flag is {flag}"
+        );
         let shouts = flag == "1";
         let shout = if shouts {
-            let (channel, bytes) = said.get(at).unwrap_or_else(|| panic!("the {name} shout is missing"));
+            let (channel, bytes) = said
+                .get(at)
+                .unwrap_or_else(|| panic!("the {name} shout is missing"));
             at += 1;
             assert_eq!(
                 *channel, DEBUG_CHANNEL,
@@ -157,7 +169,9 @@ fn hash_recording() -> HashRecording {
         } else {
             None
         };
-        let (channel, bytes) = said.get(at).unwrap_or_else(|| panic!("the {name} say is missing"));
+        let (channel, bytes) = said
+            .get(at)
+            .unwrap_or_else(|| panic!("the {name} say is missing"));
         at += 1;
         assert_eq!(*channel, 0, "the {name} say was not said on channel 0");
         out.push(HashCase {
@@ -191,7 +205,9 @@ fn the_hash_cases_match_the_phlox_recording() {
     let text = include_str!("../../../fixtures/script-oracle/hash.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
-        sha256_hex(format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()),
+        sha256_hex(
+            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
+        ),
         digest.trim(),
         "the digest does not cover the recordings"
     );
@@ -202,8 +218,10 @@ fn the_hash_cases_match_the_phlox_recording() {
         if NONCE_CASES.contains(&case.name) {
             continue;
         }
-        let source =
-            format!("default{{state_entry(){{llSay(0, \"{} \" + (string)({}));}}}}", case.name, case.expr);
+        let source = format!(
+            "default{{state_entry(){{llSay(0, \"{} \" + (string)({}));}}}}",
+            case.name, case.expr
+        );
         let (run, _) = worker
             .run_script(source.as_bytes(), true)
             .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
@@ -215,16 +233,22 @@ fn the_hash_cases_match_the_phlox_recording() {
                 case.name
             );
             assert_eq!(
-                run.message, *shout,
+                run.message,
+                *shout,
                 "case {}: Ferroan shouts {:?}, the Phlox recording says {:?}",
                 case.name,
                 String::from_utf8_lossy(&run.message),
                 String::from_utf8_lossy(shout)
             );
         } else {
-            assert_eq!(run.channel, 0, "case {} did not say on channel 0", case.name);
             assert_eq!(
-                run.message, case.say,
+                run.channel, 0,
+                "case {} did not say on channel 0",
+                case.name
+            );
+            assert_eq!(
+                run.message,
+                case.say,
                 "case {}: Ferroan says {:?}, the Phlox recording says {:?}",
                 case.name,
                 String::from_utf8_lossy(&run.message),
