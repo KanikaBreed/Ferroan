@@ -34,6 +34,7 @@
     <Compile Remove="ToggleOracle.cs" />
     <Compile Remove="ResizeOracle.cs" />
     <Compile Remove="PoseOracle.cs" />
+    <Compile Remove="KeyframedOracle.cs" />
     <Compile Remove="CameraCastOracle.cs" />
     <Compile Remove="MeshCacheOracle.cs" />
     <Compile Remove="TerrainSwapOracle.cs" />
