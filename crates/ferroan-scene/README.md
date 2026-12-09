@@ -24,6 +24,10 @@ Whenever a root's animator owes a pack (`SendAnimPack`: a new movement state, or
 
 The frame hands the region's terrain and water inputs to the physics worker the way Pin9 connects them: startup submits the loaded map and the 20 m default water before the first request (`PhysicsScene.Initialise` 118–122), and every stored water height goes to the worker with the next hand-off (`JoltScene.SetWaterLevel` 3691–3695). The OAR load path has no worker and only stores. A tainted terrain tick also only stores: no production caller runs the tick yet, and the C# order's `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949–960) lands with the caller that runs it.
 
+## AgentSetAppearance
+
+A viewer's `AgentSetAppearance` applies its visual parameters, baked texture entry and size to the presence (`AvatarFactoryModule.SetAppearance`): `SetTextureEntries` copies each non-default face onto the default bake, `SetSize` clamps each axis to 0.1..=32, and the look is replaced whole so a viewer already holding the old `Arc` keeps its bytes. The update timer's appearance half (`HandleAppearanceUpdateTimer`) fires each due deadline on the frame tick: the broadcast (`SendAppearanceToAllOtherAgents`) goes to every other open viewer two seconds after the edit, and the deferred row write (`SaveAppearance`) five seconds after a change. A departure flushes a pending write before the presence is removed (`FlushAppearanceSaveOnClose`). The write rides one `AppearanceSave` job to the region's save worker, which re-reads the stored row and writes it back through `setavatar`; a full queue refuses the write and reports [`region.appearance-saves`](../../docs/LIMITS.md). The pure conversions are in `ferroan-scene::set_appearance`, pinned byte-for-byte against the C# `GetBakesBytes`.
+
 ## Child agents and culling
 
 The child gate offers one enable at SendInitialData for a root, not from CompleteMovement, and reproduces the arrival stamp wrap (TB155, D113).
