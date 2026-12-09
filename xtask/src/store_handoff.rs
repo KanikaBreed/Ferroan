@@ -432,11 +432,9 @@ mod tests {
             (426, 1, 0)
         );
         assert_eq!(view.receipts[&Uuid::from_u128(2)].fresh_repeats, 0);
-        let dir = std::env::temp_dir().join(format!("prim-receipts-{}", Uuid::new_v4()));
-        fs::create_dir(&dir).unwrap();
-        let line = view.report("Pin8", &dir).unwrap();
-        let rows = fs::read_to_string(dir.join("prim-load-Pin8.tsv")).unwrap();
-        let _ = fs::remove_dir_all(dir);
+        let dir = ferroan_testkit::TempDir::new("prim-receipts");
+        let line = view.report("Pin8", dir.path()).unwrap();
+        let rows = fs::read_to_string(dir.path().join("prim-load-Pin8.tsv")).unwrap();
         assert_eq!(
             line,
             "Pin8: 8 first deliveries, 7 fresh repeats, 0 RESENT repeats, 15 ms first to last at 512000 bit/s"
