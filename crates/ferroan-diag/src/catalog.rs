@@ -310,3 +310,6 @@ pub const OSSL_FUNCTIONS: &str = "ossl.functions";
 
 /// Comma entries one OSSL `Allow_` or `Creators_` line may hold.
 pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
+
+/// Rows in one Robust Experience store read.
+pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
