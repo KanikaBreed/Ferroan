@@ -5785,7 +5785,7 @@ impl Scene {
             // The copy persists and inherits the source group's inventory
             // metadata, as the memberwise clone leaves it (Q71).
             let meta = self.objects.group_meta(facts.root_local_id);
-            self.commit_parts(&plan.parts, &plan.schedules, meta);
+            self.commit_duplicate(&plan, meta);
             if plan.selected {
                 // `copy.IsSelected = createSelected`: the group flag the
                 // viewer cache reads. ferroan keeps selection per part, and
@@ -5875,6 +5875,46 @@ impl Scene {
             .iter()
             .zip(schedules)
             .filter_map(|(part, scheduled)| self.link_member(part, scheduled, &linkset, root))
+            .collect();
+        if members.len() < 2 {
+            let Some(member) = members.into_iter().next() else {
+                return;
+            };
+            self.objects.commit_solo(member, meta);
+            return;
+        }
+        self.objects.commit_link(members, meta);
+    }
+
+    /// Commit one duplicate copy (Q71). Every part is new, so its block is
+    /// built fresh — the raw-tick CRC `CopyRootPart` seeds, revised by the
+    /// steps the copy's schedules took — and installs as a solo or a linkset.
+    /// A part whose block could not be built keeps the error shape every other
+    /// build path reports.
+    fn commit_duplicate(&self, plan: &link::DuplicatePlan, meta: (Uuid, Option<String>)) {
+        if plan.parts.is_empty() {
+            return;
+        }
+        let root = plan.parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&plan.parts[0], &plan.parts[1..]);
+        let members: Vec<LinkMember> = plan
+            .parts
+            .iter()
+            .zip(&plan.schedules)
+            .map(|(part, scheduled)| {
+                let update = StoredPrimUpdate::from_rez(part, &linkset, part.local_id, false)
+                    .and_then(|built| built.revise_steps(part, &linkset, root, scheduled.steps))
+                    .map_err(|err| crate::stored_scene::copy_update_error(&err));
+                LinkMember {
+                    part: part.clone(),
+                    update: Arc::new(update),
+                    flags: if scheduled.anim {
+                        FULL_UPDATE_WITH_ANIM
+                    } else {
+                        FULL_UPDATE
+                    },
+                }
+            })
             .collect();
         if members.len() < 2 {
             let Some(member) = members.into_iter().next() else {
@@ -14241,5 +14281,691 @@ mod tests {
             *component = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
         }
         quat
+    }
+
+    /// A link-capable part at `position`, owned by `owner` with the full
+    /// permission set.
+    fn link_part(uuid: u128, owner: Uuid, position: [f32; 3]) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.owner_id = owner;
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        part.group_position = position;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part
+    }
+
+    /// The estate flags with CreateObjects: the owner rezzes, and a stranger
+    /// holding transferable copy can duplicate.
+    fn link_parcels(owner: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        )
+    }
+
+    fn link_test_frame(
+        parcels: crate::parcels::ParcelMap,
+        groups: Vec<crate::ObjectGroup>,
+    ) -> TerrainFrame {
+        TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// One drain pass: the full updates as `(local id, queue flags)` pairs and
+    /// the killed ids. Everything else the pass drops.
+    fn wire_fulls_and_kills(feed: &ViewerFeed) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut batch: (Vec<(u32, u32)>, Vec<u32>) = (Vec::new(), Vec::new());
+        feed.drain_pass(
+            false,
+            &mut batch,
+            |_: &(Vec<(u32, u32)>, Vec<u32>), _| true,
+            |batch, update| match update {
+                ViewerUpdate::Full { part, queued, .. } => {
+                    batch.0.push((part.local_id, queued.flags))
+                }
+                ViewerUpdate::Kill { local_id } => batch.1.push(local_id),
+                _ => {}
+            },
+        );
+        batch
+    }
+
+    /// Wait until the drain holds at least `expected` full updates and return
+    /// them, with no kill among them.
+    fn wait_fulls(feed: &ViewerFeed, expected: usize) -> Vec<(u32, u32)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (fulls, kills) = wire_fulls_and_kills(feed);
+            assert!(kills.is_empty(), "a kill arrived: {kills:?}");
+            if fulls.len() >= expected {
+                return fulls;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The full updates one link operation offers, as sorted local ids.
+    fn sorted_full_ids(fulls: &[(u32, u32)]) -> Vec<u32> {
+        let mut ids: Vec<u32> = fulls.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Two solo groups link over the runtime layer: the merged structure, the
+    /// numbering and the absorbed transforms, the sale the collection resets,
+    /// the metadata the merge keeps, a full update per part — the animations
+    /// bit on the absorbed root under the mesh root — the root's properties to
+    /// the linking client only, and no kill for either viewer.
+    #[test]
+    fn linking_two_groups_merges_them_over_the_runtime_layer() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let observer = Uuid::from_u128(91);
+        let mut parent = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // The mesh-flags entry on the parent root makes the merge schedule the
+        // animations word for a child that carries animations.
+        parent.shape.extra_params = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+        let mut child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        child.animations = Some(Vec::new());
+        // The sale the collection resets before the merge.
+        child.sale_type = 2;
+        child.sale_price = 777;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xA1),
+                    rez_parameter: Some("param".to_owned()),
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_observer_id, observer_feed, _) = attach(&frame, observer);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, observer, pose_at([126.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `SendInitialData` never runs here — no handshake reply, no seeds —
+        // so the operations' offers are all the queues hold. Clear anything
+        // the logins themselves left.
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let _ = wire_fulls_and_kills(&observer_feed);
+
+        frame
+            .object_link(owner, parent_id, vec![child_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+
+        // The merged structure: the parent's root, the child absorbed under it.
+        let facts = frame.objects.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, parent_id);
+        assert!(!facts.is_root);
+        let live = frame.objects.live_linkset(parent_id).expect("live linkset");
+        assert_eq!(live.children.len(), 1);
+        assert_eq!(live.children[0].local_id, child_id);
+        assert_eq!(frame.objects.live_prim_count(), 2);
+        // The merge keeps the parent's inventory metadata.
+        assert_eq!(
+            frame.objects.group_meta(parent_id),
+            (Uuid::from_u128(0xA1), Some("param".to_owned()))
+        );
+
+        // The numbering and the absorbed transforms: C# numbers a merged root
+        // 1 and the first absorbed root 2; the absorbed root takes the
+        // parent's group position and frame, keeping its world pose.
+        let root_part = frame.objects.view(parent_id).expect("root").part;
+        let child_part = frame.objects.view(child_id).expect("child").part;
+        assert_eq!(root_part.link_num, 1);
+        assert_eq!(child_part.link_num, 2);
+        assert_eq!(child_part.parent_id, parent_id);
+        assert_eq!(child_part.group_position, [120.0, 128.0, 30.0]);
+        assert_eq!(child_part.offset, [10.0, 0.0, 0.0]);
+        // The collection reset the child's sale before the merge.
+        assert_eq!(child_part.sale_type, 0);
+        assert_eq!(child_part.sale_price, 10);
+
+        // A full update per viewer, the animations bit on the absorbed root
+        // that carries animations under the mesh root and none on the parent.
+        let owner_offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&owner_offers), vec![parent_id, child_id]);
+        let child_flags = owner_offers
+            .iter()
+            .find(|(id, _)| *id == child_id)
+            .map(|(_, flags)| *flags)
+            .expect("the absorbed root's update");
+        assert_ne!(child_flags & crate::ANIMATIONS, 0);
+        let parent_flags = owner_offers
+            .iter()
+            .find(|(id, _)| *id == parent_id)
+            .map(|(_, flags)| *flags)
+            .expect("the root's update");
+        assert_eq!(parent_flags & crate::ANIMATIONS, 0);
+        let observer_offers = wait_fulls(&observer_feed, 2);
+        assert_eq!(
+            sorted_full_ids(&observer_offers),
+            vec![parent_id, child_id]
+        );
+        // No kill leaves the group for either viewer.
+        let (_, owner_kills) = wire_fulls_and_kills(&owner_feed);
+        let (_, observer_kills) = wire_fulls_and_kills(&observer_feed);
+        assert!(owner_kills.is_empty());
+        assert!(observer_kills.is_empty());
+        // The linking client gets the merged root's properties; the observer
+        // gets none.
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+        assert_eq!(observer_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A deeded parent refuses the link before the lock: the children are never
+    /// collected, nothing schedules, and the linking client still gets the
+    /// root's properties.
+    #[test]
+    fn a_deeded_parent_refuses_the_link_and_still_answers_the_client() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        // The deeded root: owner and group are the same id, the agent's own.
+        let mut deeded = link_part(11, owner, [120.0, 128.0, 30.0]);
+        deeded.group_id = owner;
+        let child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![deeded],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let deeded_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_link(owner, deeded_id, vec![child_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        // The refusal commits the parent as it came in and leaves the child
+        // admitted and untouched.
+        assert_eq!(frame.objects.runtime_ids(), vec![deeded_id]);
+        let facts = frame.objects.describe(child_id).expect("child facts");
+        assert_eq!(facts.root_local_id, child_id);
+        assert!(facts.is_root);
+        let (fulls, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(fulls.is_empty(), "the deeded refusal scheduled nothing: {fulls:?}");
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+    }
+
+    /// The frame collects every listed child's owner before any check: two
+    /// children of different owners refuse the whole operation, and the
+    /// administrator rule lets the permission gate pass so the owner gate is
+    /// the one that answers.
+    #[test]
+    fn a_link_of_two_owners_refuses_before_any_check() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let stranger = Uuid::from_u128(91);
+        let admin = Uuid::from_u128(92);
+        let parent = link_part(11, owner, [120.0, 128.0, 30.0]);
+        let first_child = link_part(12, owner, [126.0, 128.0, 30.0]);
+        let second_child = link_part(13, stranger, [132.0, 128.0, 30.0]);
+        let parcels = link_parcels(owner);
+        parcels.set_administrator(Arc::new(move |agent: Uuid| agent == admin));
+        let frame = link_test_frame(
+            parcels,
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first_child],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second_child],
+                },
+            ],
+        );
+        let (_admin_id, admin_feed, _) = attach(&frame, admin);
+        login(&frame, admin, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let first_id = frame.stored_groups()[1].parts[0].local_id;
+        let second_id = frame.stored_groups()[2].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&admin_feed);
+
+        frame
+            .object_link(admin, parent_id, vec![first_id, second_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        // Nothing committed, nothing scheduled, no properties, no kills: the
+        // three groups stay admitted exactly as they came in.
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(frame.objects.view(parent_id).is_some());
+        assert!(frame.objects.view(first_id).is_some());
+        assert!(frame.objects.view(second_id).is_some());
+        let (fulls, kills) = wire_fulls_and_kills(&admin_feed);
+        assert!(fulls.is_empty(), "the owner refusal scheduled nothing: {fulls:?}");
+        assert!(kills.is_empty());
+        assert_eq!(admin_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A link then a child delink round trip: the delinked part leaves on its
+    /// world pose with the old root's last owner and rezzer, the remainder
+    /// keeps the group's metadata and renumbers to a solo root, and the new
+    /// group starts without metadata. No properties and no kill leave the
+    /// operation.
+    #[test]
+    fn delinking_a_child_leaves_solos_with_the_old_roots_identity() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let last_owner = Uuid::from_u128(0x111);
+        let rezzer = Uuid::from_u128(0x222);
+        let mut root = link_part(11, owner, [120.0, 128.0, 30.0]);
+        root.last_owner_id = last_owner;
+        root.rezzer_id = rezzer;
+        root.creation_date = 12_345;
+        let child = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xC1),
+                    rez_parameter: Some("group param".to_owned()),
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Link the two, then delink the child back out.
+        frame
+            .object_link(owner, root_id, vec![child_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        assert_eq!(wait_fulls(&owner_feed, 2).len(), 2);
+        // The link answers the linking client with the merged root's
+        // properties; the delink after it answers with none.
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+
+        frame.object_delink(owner, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![child_id])
+        });
+
+        // Both parts are runtime solos now.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime, vec![root_id, child_id]);
+        assert!(frame.objects.describe(child_id).expect("child").is_root);
+        assert!(frame.objects.describe(root_id).expect("root").is_root);
+        assert_eq!(frame.objects.live_prim_count(), 2);
+
+        // The delinked part leaves on its world pose: its group position is
+        // where it stood, its offset and parent clear, and the old root's
+        // last owner, rezzer and rezzed clock come with it.
+        let delinked = frame.objects.view(child_id).expect("delinked").part;
+        assert_eq!(delinked.group_position, [130.0, 128.0, 30.0]);
+        assert_eq!(delinked.offset, [0.0, 0.0, 0.0]);
+        assert_eq!(delinked.parent_id, 0);
+        assert_eq!(delinked.link_num, 0);
+        assert_eq!(delinked.last_owner_id, last_owner);
+        assert_eq!(delinked.rezzer_id, rezzer);
+        assert_eq!(delinked.creation_date, 12_345);
+        // The remainder renumbers its root to a solo and keeps the group's
+        // metadata; the new group starts without any.
+        let remainder = frame.objects.view(root_id).expect("remainder").part;
+        assert_eq!(remainder.link_num, 0);
+        assert_eq!(remainder.group_position, [120.0, 128.0, 30.0]);
+        assert_eq!(
+            frame.objects.group_meta(root_id),
+            (Uuid::from_u128(0xC1), Some("group param".to_owned()))
+        );
+        assert_eq!(frame.objects.group_meta(child_id), (Uuid::nil(), None));
+
+        // A full update per solo, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&offers), vec![root_id, child_id]);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A duplicate builds a distinct group beside an unchanged source: a fresh
+    /// uuid and local id at the offset position, the sale copied rather than
+    /// reset, the masks trimmed and re-owned, and the source part byte-for-byte
+    /// what it was. `CreateSelected` selects the copy's root; the plain
+    /// duplicate leaves it unselected.
+    #[test]
+    fn duplicate_builds_a_distinct_group_beside_an_unchanged_source() {
+        use crate::rez::CREATE_SELECTED;
+        use ferroan_types::PERM_EXPORT;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let mut source = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // A base mask wider than the copy trims to shows the trim.
+        source.base_mask = u32::MAX;
+        source.sale_type = 2;
+        source.sale_price = 500;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::from_u128(0xD1),
+                rez_parameter: Some("dup param".to_owned()),
+                parts: vec![source],
+            }],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let source_id = frame.stored_groups()[0].parts[0].local_id;
+        let source_before = frame.objects.view(source_id).expect("source").part;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source_id])
+            .unwrap();
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [-3.0, 0.0, 0.0],
+                CREATE_SELECTED,
+                vec![source_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Two runtime copies beside the admitted source.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 2);
+        assert!(!runtime.contains(&source_id));
+        let plain_id = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [123.0, 128.0, 30.0])
+            })
+            .expect("the plain copy");
+        let selected_id = *runtime
+            .iter()
+            .find(|id| {
+                frame
+                    .objects
+                    .view(**id)
+                    .is_some_and(|view| view.part.group_position == [117.0, 128.0, 30.0])
+            })
+            .expect("the selected copy");
+
+        // The plain copy: distinct from the source, at the offset, rezzed by
+        // the duplicating agent, sale copied, masks trimmed and re-owned.
+        let copy = frame.objects.view(plain_id).expect("copy").part;
+        let before = frame.objects.view(source_id).expect("source").part;
+        assert_ne!(copy.uuid, before.uuid);
+        assert_ne!(copy.local_id, before.local_id);
+        assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
+        assert_eq!(copy.owner_id, owner);
+        assert_eq!(copy.rezzer_id, owner);
+        assert!(copy.creation_date > before.creation_date);
+        assert_eq!(copy.sale_type, 2);
+        assert_eq!(copy.sale_price, 500);
+        // The next-owner masks apply through the propagation: the owner keeps
+        // move and transfer, and the base keeps them plus export — the copy
+        // bit falls away with the next-owner mask that lacks it.
+        assert_eq!(
+            copy.owner_mask,
+            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER
+        );
+        assert_eq!(
+            copy.base_mask,
+            ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER | PERM_EXPORT
+        );
+        assert_eq!(copy.group_mask, 0);
+        assert_eq!(copy.link_num, 0);
+        assert_eq!(copy.parent_id, 0);
+        assert_eq!(copy.velocity, [0.0, 0.0, 0.0]);
+        // The metadata the memberwise clone leaves: the copy inherits the
+        // source group's.
+        assert_eq!(
+            frame.objects.group_meta(plain_id),
+            (Uuid::from_u128(0xD1), Some("dup param".to_owned()))
+        );
+
+        // The source is unchanged, byte for byte.
+        let source_now = frame.objects.view(source_id).expect("source").part;
+        assert_eq!(*source_now, *source_before);
+
+        // `CreateSelected` selects the copy's root; the plain copy stays
+        // unselected.
+        assert!(frame.objects.group_selected_for_test(selected_id));
+        assert!(!frame.objects.group_selected_for_test(plain_id));
+
+        // One full update per copy, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        assert_eq!(sorted_full_ids(&offers), vec![plain_id, selected_id]);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
+    }
+
+    /// A stranger holding transferable copy duplicates into their own object:
+    /// `SetOwner` re-owns the copy and keeps the source owner as the last
+    /// owner, the folded rez group stays nil, and the next-owner masks apply.
+    /// A source without the copy bit refuses silently and copies nothing.
+    #[test]
+    fn a_stranger_duplicate_reowns_the_copy_and_a_no_copy_source_refuses() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let stranger = Uuid::from_u128(91);
+        let mut copyable = link_part(11, owner, [120.0, 128.0, 30.0]);
+        // The everyone mask gives the stranger copy and transfer.
+        copyable.everyone_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        let mut sealed = link_part(12, owner, [130.0, 128.0, 30.0]);
+        // Transfer without copy: the stranger cannot duplicate it.
+        sealed.everyone_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![copyable],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![sealed],
+                },
+            ],
+        );
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, stranger, pose_at([128.0, 128.0, 25.0]));
+        let copyable_id = frame.stored_groups()[0].parts[0].local_id;
+        let sealed_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&stranger_feed);
+
+        frame
+            .object_duplicate(
+                stranger,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![copyable_id, sealed_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Only the copyable source duplicated; the sealed one refused silently.
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 1);
+        let copy_id = runtime[0];
+        assert_ne!(copy_id, copyable_id);
+        assert_ne!(copy_id, sealed_id);
+        let copy = frame.objects.view(copy_id).expect("copy").part;
+        assert_eq!(copy.owner_id, stranger);
+        assert_eq!(copy.last_owner_id, owner);
+        assert_eq!(copy.group_id, Uuid::nil());
+        assert_eq!(copy.owner_mask, ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER);
+        assert_eq!(copy.group_position, [123.0, 128.0, 30.0]);
+        // The sealed source stays admitted and untouched.
+        assert!(frame.objects.view(sealed_id).is_some());
+        assert_eq!(frame.objects.live_prim_count(), 3);
+
+        // The copy's full update, no alert for the refusal, no kills.
+        let offers = wait_fulls(&stranger_feed, 1);
+        assert_eq!(sorted_full_ids(&offers), vec![copy_id]);
+        let (_, kills) = wire_fulls_and_kills(&stranger_feed);
+        assert!(kills.is_empty());
+        assert!(alert_texts(&stranger_feed).is_empty());
+    }
+
+    /// A duplicate of a linked pair copies the whole linkset: the copy is a
+    /// distinct runtime linkset at the offset, the source linkset untouched
+    /// part for part.
+    #[test]
+    fn duplicating_a_linkset_copies_the_whole_group() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(90);
+        let first = link_part(11, owner, [120.0, 128.0, 30.0]);
+        let second = link_part(12, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let first_id = frame.stored_groups()[0].parts[0].local_id;
+        let second_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Link the pair, then duplicate the linked set.
+        frame
+            .object_link(owner, first_id, vec![second_id])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let source_root = frame.objects.view(first_id).expect("root").part;
+        let source_child = frame.objects.view(second_id).expect("child").part;
+        assert_eq!(wait_fulls(&owner_feed, 2).len(), 2);
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 1);
+
+        frame
+            .object_duplicate(owner, Uuid::nil(), [0.0, 4.0, 0.0], 0, vec![first_id])
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        // Four runtime parts: the source linkset and the copy beside it.
+        let mut runtime = frame.objects.runtime_ids();
+        runtime.sort_unstable();
+        assert_eq!(runtime.len(), 4);
+        let copy_root = runtime
+            .iter()
+            .copied()
+            .find(|id| {
+                frame.objects.view(*id).is_some_and(|view| {
+                    view.part.parent_id == 0 && view.part.group_position == [120.0, 132.0, 30.0]
+                })
+            })
+            .expect("the copy's root");
+        assert_ne!(copy_root, first_id);
+        let live = frame.objects.live_linkset(copy_root).expect("copy linkset");
+        assert_eq!(live.children.len(), 1);
+        let copy_child = live.children[0].local_id;
+        assert_ne!(copy_child, second_id);
+
+        // The copy's transforms: the root at the offset, the child under it
+        // keeping the source's relative pose, the numbering the merge left.
+        assert_eq!(live.root.link_num, 1);
+        assert_ne!(live.root.uuid, source_root.uuid);
+        assert_eq!(live.children[0].link_num, 2);
+        assert_eq!(live.children[0].parent_id, copy_root);
+        assert_eq!(live.children[0].offset, [10.0, 0.0, 0.0]);
+        assert_eq!(live.children[0].group_position, [120.0, 128.0, 30.0]);
+
+        // The source linkset is untouched, part for part.
+        assert_eq!(*frame.objects.view(first_id).expect("root").part, *source_root);
+        assert_eq!(
+            *frame.objects.view(second_id).expect("child").part,
+            *source_child
+        );
+        let source_live = frame.objects.live_linkset(first_id).expect("source live");
+        assert_eq!(source_live.children.len(), 1);
+
+        // One full update per copy part, no properties, no kills.
+        let offers = wait_fulls(&owner_feed, 2);
+        let mut offered = sorted_full_ids(&offers);
+        offered.sort_unstable();
+        let mut expected = vec![copy_root, copy_child];
+        expected.sort_unstable();
+        assert_eq!(offered, expected);
+        let (_, kills) = wire_fulls_and_kills(&owner_feed);
+        assert!(kills.is_empty());
+        assert_eq!(owner_feed.drain_properties(1_000).objects.len(), 0);
     }
 }
