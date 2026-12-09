@@ -416,6 +416,7 @@ static class Program
         string simPath = Path.Combine(scratch, "sim.sqlite");
         string estatePath = Path.Combine(scratch, "estate.sqlite");
         string oarPath = Path.Combine(scratch, "region.oar");
+        SQLiteSimulationData seed = null;
         SQLiteSimulationData sim = null;
         SQLiteSimulationData readback = null;
         try
@@ -439,12 +440,11 @@ static class Program
             // spawns empty — an artifact a real server, whose file already
             // holds its rows, never sees.
             {
-                var seed = new SQLiteSimulationData();
+                seed = new SQLiteSimulationData();
                 seed.Initialise(Connection(simPath));
                 seed.StoreRegionSettings(decoy);
                 if (envSeed is not null)
                     seed.StoreRegionEnvironmentSettings(RegionId, envSeed);
-                seed.Dispose();
             }
             sim = new SQLiteSimulationData();
             sim.Initialise(Connection(simPath));
@@ -608,9 +608,14 @@ static class Program
         }
         finally
         {
-            // Close the scratch stores before the delete: an open handle
-            // would block the removal on Windows and leave the directory
-            // behind.
+            // Close the simulation-data handles before the delete: an open
+            // handle would block the removal on Windows and leave the
+            // directory behind. The estate store has no close path — the
+            // pin keeps its connection for the process lifetime — so on
+            // Windows its handle can still block the removal, and the
+            // catch below lets the run leave the scratch behind instead
+            // of failing.
+            seed?.Dispose();
             sim?.Dispose();
             readback?.Dispose();
             try
