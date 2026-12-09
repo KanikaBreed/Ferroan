@@ -1,0 +1,431 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Nini.Config;
+using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Region.CoreModules.Framework.InventoryAccess;
+using OpenSim.Region.Framework.Interfaces;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.Framework.Scenes.Serialization;
+using OpenSim.Services.Interfaces;
+using Mask = OpenSim.Framework.PermissionMask;
+
+namespace Ferroan.TakeOracle;
+
+/// <summary>
+/// Observes what the pinned <c>BasicInventoryAccessModule</c> writes for the
+/// Take and TakeCopy admissions of Q212: the asset fields and XML, the
+/// inventory item fields, the folder lookups, the item permissions
+/// <c>AddPermissions</c> computes, the owner bundling, the creator zeroing,
+/// the sale fields, the next-owner-mask narrowing the copy keeps on the group,
+/// and the <c>UpdateCreateInventoryItem</c> replies. The services are fakes
+/// that record; the module, the scene and the serializers are the pinned ones,
+/// and the propagate decision is wired to the configured value the permissions
+/// module would hand the scene.
+///
+/// The groups never enter the scene graph: the copy path reads part fields,
+/// narrows the next-owner mask, serializes and writes through the services.
+/// A group outside the graph keeps <c>LocalId</c> and <c>RegionHandle</c> at
+/// zero and every scene touch null-safe, so the recorded XML carries no
+/// wall-clock or random value beyond the aliased ids.
+/// </summary>
+static class Program
+{
+    static readonly UUID Taker = new("00000000-0000-4000-8000-000000000001");
+    static readonly UUID Other = new("00000000-0000-4000-8000-000000000002");
+    static readonly UUID CreatorA = new("00000000-0000-4000-8000-000000000003");
+    static readonly UUID CreatorB = new("00000000-0000-4000-8000-000000000004");
+    static readonly UUID ObjectsFolderId = new("00000000-0000-4000-8000-000000000010");
+    static readonly UUID LostAndFoundFolderId = new("00000000-0000-4000-8000-000000000011");
+    static readonly UUID RootFolderId = new("00000000-0000-4000-8000-000000000012");
+    static readonly UUID ExplicitFolderId = new("00000000-0000-4000-8000-000000000030");
+    static readonly UUID TaskItemId = new("00000000-0000-4000-8000-000000000020");
+    static readonly Vector3 Position = new(128, 130, 22);
+    static readonly int FixedDate = 1_700_000_000;
+
+    /// <summary>
+    /// The configuration the observed behavior reads: the inventory module's
+    /// coalescing key and the propagate decision the permissions module would
+    /// hand to the scene (<c>bypass ? false : m_propagate</c>, with
+    /// serverside object permissions on in every case, so the configured
+    /// value). The permissions oracle pins the module's own wiring.
+    /// </summary>
+    record Settings(bool propagate_permissions = true, bool coalesce_multiple_objects_to_inventory = true)
+    {
+        public IConfigSource Config()
+        {
+            var config = new IniConfigSource();
+            config.AddConfig("Modules").Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            config.AddConfig("Inventory")
+                .Set("CoalesceMultipleObjectsToInventory", coalesce_multiple_objects_to_inventory ? "true" : "false");
+            return config;
+        }
+    }
+
+    record Case(
+        string Name,
+        bool Take = false,
+        bool TakerOwns = false,
+        bool ExplicitFolder = false,
+        int GroupCount = 1,
+        bool SplitOwners = false,
+        bool CreatorsDiffer = false,
+        bool Sale = false,
+        bool TaskItem = false,
+        bool AddItemFails = false,
+        uint EveryoneMask = 0,
+        uint NextOwnerMask = (uint)(Mask.Move | Mask.Transfer))
+    {
+        [JsonIgnore]
+        public Settings Settings { get; init; } = new();
+    }
+
+    static readonly Case[] Cases =
+    [
+        // The action and the taker's relation to the object.
+        new("takecopy-own-default", TakerOwns: true),
+        new("takecopy-other-propagate"),
+        new("takecopy-other-no-propagate") { Settings = new(propagate_permissions: false) },
+        new("take-own-zero-folder", Take: true, TakerOwns: true),
+        new("take-other-zero-folder", Take: true),
+        new("take-explicit-folder", Take: true, ExplicitFolder: true),
+        new("takecopy-explicit-ignored", ExplicitFolder: true),
+        // The masks that fold into the item permissions.
+        new("takecopy-everyone-restricted") { EveryoneMask = (uint)Mask.Copy },
+        new("takecopy-task-item-fold") { TaskItem = true },
+        new("takecopy-next-owner-narrowed")
+        {
+            NextOwnerMask = (uint)(Mask.Move | Mask.Transfer | Mask.Export | Mask.FoldedMask),
+        },
+        // The bundle rules: same owner coalesces and drops the sale, differing
+        // creators zero the item creator, differing owners split, the config
+        // key splits, and a single group keeps its sale.
+        new("coalesce-same-owner") { GroupCount = 2, Sale = true },
+        new("coalesce-creators-differ") { GroupCount = 2, CreatorsDiffer = true },
+        new("coalesce-different-owners") { GroupCount = 2, SplitOwners = true },
+        new("no-coalesce-config")
+        {
+            GroupCount = 2,
+            Settings = new(coalesce_multiple_objects_to_inventory: false),
+        },
+        new("sale-single-group") { Sale = true },
+        // The inventory service refuses the first add: the scene falls back to
+        // the type folder and re-adds, and the item no longer rides the
+        // viewer's destination.
+        new("take-explicit-folder-add-fails") { Take = true, ExplicitFolder = true, AddItemFails = true },
+    ];
+
+    static int Main(string[] args)
+    {
+        if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
+            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+        {
+            Console.Error.WriteLine("usage: TakeOracle generate|verify <directory> --revision <40 hex>");
+            return 2;
+        }
+        string path = Path.GetFullPath(Path.Combine(args[1], "cases.json"));
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory); // ScenePresenceAnimator loads data/avataranimations.xml.
+        var rows = Cases
+            .Select((input, ci) => new { input, settings = input.Settings, expected = Observe(input, ci) })
+            .ToArray();
+        var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        string json = JsonSerializer.Serialize(new { revision = args[3], cases = rows }, options).ReplaceLineEndings("\n") + "\n";
+        if (args[0] == "generate")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, json);
+        }
+        else
+        {
+            if (!File.Exists(path))
+            {
+                Console.Error.WriteLine($"take: missing fixture {path}");
+                return 1;
+            }
+            string stored = File.ReadAllText(path).ReplaceLineEndings("\n");
+            if (stored != json)
+            {
+                try
+                {
+                    using var observation = JsonDocument.Parse(json);
+                    using var fixture = JsonDocument.Parse(stored);
+                    string field = Difference(observation.RootElement, fixture.RootElement, "fixture");
+                    Console.Error.WriteLine($"take: fixture differs at {field ?? "formatting or property order"}");
+                }
+                catch (JsonException error)
+                {
+                    Console.Error.WriteLine($"take: invalid fixture JSON at line {error.LineNumber}, byte {error.BytePositionInLine}");
+                }
+                return 1;
+            }
+        }
+        Console.WriteLine($"take: {rows.Length} cases {args[0]} passed");
+        return 0;
+    }
+
+    static string Difference(JsonElement observed, JsonElement stored, string path)
+    {
+        if (observed.ValueKind != stored.ValueKind) return path;
+        if (observed.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var field in observed.EnumerateObject())
+            {
+                string key = $"{path}.{field.Name}";
+                if (!stored.TryGetProperty(field.Name, out var value)) return key;
+                if (Difference(field.Value, value, key) is { } difference) return difference;
+            }
+            foreach (var field in stored.EnumerateObject())
+                if (!observed.TryGetProperty(field.Name, out _)) return $"{path}.{field.Name} (extra)";
+            return null;
+        }
+        if (path == "fixture.cases")
+        {
+            int index = 0;
+            foreach (var row in observed.EnumerateArray())
+            {
+                string name = row.GetProperty("input").GetProperty("name").GetString();
+                string key = $"case {name}";
+                if (index >= stored.GetArrayLength()) return $"{key} (missing)";
+                if (Difference(row, stored[index++], key) is { } difference) return difference;
+            }
+            return index == stored.GetArrayLength() ? null : $"fixture.cases[{index}] (extra)";
+        }
+        return JsonElement.DeepEquals(observed, stored) ? null : path;
+    }
+
+    // The lightweight scene constructor provides a real event manager and
+    // permission event dispatcher, as in the permissions oracle.
+    sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
+    {
+        protected override IConfigSource GetConfig() => config;
+    }
+
+    sealed class Recording
+    {
+        public List<string> Calls { get; } = [];
+        public List<AssetBase> Assets { get; } = [];
+        public List<InventoryItemBase> Added { get; } = [];
+        public List<InventoryItemBase> CreateUpdates { get; } = [];
+        public List<int> FolderLookups { get; } = [];
+        public bool AddItemFails { get; init; }
+        public int AddItemSeen { get; set; }
+    }
+
+    static object Observe(Case c, int caseIndex)
+    {
+        var config = c.Settings.Config();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        var scene = new FixtureScene(info, config);
+        // The permissions module hands the scene this value: with serverside
+        // object permissions on, as in every case, the module returns its
+        // configured propagate_permissions. The permissions oracle pins the
+        // module's own wiring; the copy path only reads the scene's answer.
+        bool propagate = c.Settings.propagate_permissions;
+        scene.Permissions.OnPropagatePermissions += () => propagate;
+
+        var recording = new Recording { AddItemFails = c.AddItemFails };
+        scene.RegisterModuleInterface<IAssetService>(InputProxy.For<IAssetService>((m, a) =>
+            m == "Store" ? RecordAsset(recording, (AssetBase)a[0]) : throw Unexpected(m)));
+        scene.RegisterModuleInterface<IInventoryService>(InputProxy.For<IInventoryService>((m, a) =>
+            m switch
+            {
+                "AddItem" => RecordAddItem(recording, (InventoryItemBase)a[0]),
+                "GetFolderForType" => RecordFolderLookup(recording, (UUID)a[0], (FolderType)a[1]),
+                "GetRootFolder" => RecordRootLookup(recording, (UUID)a[0]),
+                _ => throw Unexpected(m),
+            }));
+
+        var client = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => Taker,
+            "SendInventoryItemCreateUpdate" => RecordCreateUpdate(recording, (InventoryItemBase)a[0]),
+            _ => throw Unexpected(m),
+        });
+
+        // The admitted groups, before the copy. Every group carries a pinned
+        // UUID so the recorded XML is stable across runs.
+        UUID owner = c.TakerOwns ? Taker : Other;
+        var groups = new List<SceneObjectGroup>();
+        for (int index = 0; index < c.GroupCount; index++)
+        {
+            UUID groupOwner = c.SplitOwners && index == 1 ? Taker : owner;
+            groups.Add(BuildGroup(c, groupOwner, index, caseIndex * 4 + index));
+        }
+        var sourceXml = groups.Select(group => SceneObjectSerializer.ToOriginalXmlFormat(group)).ToArray();
+
+        var module = new BasicInventoryAccessModule();
+        module.Initialise(config);
+        module.AddRegion(scene);
+        if (scene.RequestModuleInterface<IInventoryAccessModule>() != module)
+            throw new InvalidOperationException("BasicInventoryAccessModule did not register");
+
+        UUID folderID = c.ExplicitFolder ? ExplicitFolderId : UUID.Zero;
+        var action = c.Take ? DeRezAction.Take : DeRezAction.TakeCopy;
+        List<InventoryItemBase> copied = module.CopyToInventory(action, folderID, groups, client, false)
+            ?? new List<InventoryItemBase>();
+
+        return new
+        {
+            sourceXml,
+            assets = recording.Assets.Select(DescribeAsset).ToArray(),
+            items = copied.Select(item => DescribeItem(item, recording.Added.Contains(item))).ToArray(),
+            calls = recording.Calls.ToArray(),
+            folderLookups = recording.FolderLookups.ToArray(),
+            nextOwnerMasks = groups.Select(group => group.RootPart.NextOwnerMask).ToArray(),
+            fromFolderIds = groups.Select(group => group.FromFolderID.ToString()).ToArray(),
+            createUpdates = recording.CreateUpdates.Select(DescribeCreateUpdate).ToArray(),
+            copiedCount = copied.Count,
+        };
+    }
+
+    static SceneObjectGroup BuildGroup(Case c, UUID owner, int index, int uuidSeed)
+    {
+        var group = new SceneObjectGroup(owner, Position, PrimitiveBaseShape.CreateBox());
+        group.UUID = new UUID($"00000000-0000-4000-8000-{uuidSeed:X4}00000001");
+        var root = group.RootPart;
+        root.GroupID = UUID.Zero;
+        root.Name = index == 0 ? "Box One" : "Box Two";
+        root.Description = index == 0 ? "first" : "second";
+        root.OwnerMask = (uint)Mask.AllEffective;
+        root.BaseMask = (uint)Mask.AllEffective;
+        root.NextOwnerMask = c.NextOwnerMask;
+        root.GroupMask = 0;
+        root.EveryoneMask = c.EveryoneMask;
+        root.CreatorID = c.CreatorsDiffer && index == 1 ? CreatorB : CreatorA;
+        root.CreatorData = index == 1 && c.CreatorsDiffer ? "https://second/creator;Name" : "https://first/creator;Name";
+        root.CreationDate = FixedDate;
+        root.Flags = PrimFlags.Phantom;
+        if (c.Sale && index == 0)
+        {
+            root.ObjectSaleType = 1;
+            root.SalePrice = 250;
+        }
+        if (c.TaskItem && index == 0)
+        {
+            root.Inventory.RestoreInventoryItems([new TaskInventoryItem
+            {
+                ItemID = TaskItemId,
+                OwnerID = owner,
+                InvType = (int)InventoryType.Notecard,
+                CurrentPermissions = (uint)(Mask.Copy | Mask.Transfer),
+                NextPermissions = 0,
+                GroupPermissions = 0,
+                EveryonePermissions = 0,
+                CreationDate = (uint)FixedDate,
+                Name = "note",
+                // A prim's contents are attached to it: the pin's UUID setter
+                // re-parents them (ResetObjectID) and the store keeps the prim
+                // id on every item row.
+                ParentID = group.UUID,
+                ParentPartID = group.UUID,
+            }]);
+        }
+        return group;
+    }
+
+    static string RecordAsset(Recording recording, AssetBase asset)
+    {
+        recording.Calls.Add("store");
+        recording.Assets.Add(asset);
+        return asset.FullID.ToString();
+    }
+
+    static bool RecordAddItem(Recording recording, InventoryItemBase item)
+    {
+        recording.Calls.Add("addItem");
+        if (recording.AddItemFails && recording.AddItemSeen++ == 0)
+            return false;
+        recording.Added.Add(item);
+        return true;
+    }
+
+    static InventoryFolderBase RecordFolderLookup(Recording recording, UUID principal, FolderType type)
+    {
+        if (principal != Taker) throw new InvalidOperationException("folder lookup for another principal");
+        recording.Calls.Add("GetFolderForType");
+        recording.FolderLookups.Add((int)type);
+        UUID id = type switch
+        {
+            FolderType.Object => ObjectsFolderId,
+            FolderType.LostAndFound => LostAndFoundFolderId,
+            _ => throw new InvalidOperationException($"unexpected folder type {type}"),
+        };
+        return new InventoryFolderBase(id, "fixture", principal, UUID.Zero);
+    }
+
+    static InventoryFolderBase RecordRootLookup(Recording recording, UUID principal)
+    {
+        if (principal != Taker) throw new InvalidOperationException("root lookup for another principal");
+        recording.Calls.Add("GetRootFolder");
+        recording.FolderLookups.Add(-1);
+        return new InventoryFolderBase(RootFolderId, "root", principal, UUID.Zero);
+    }
+
+    static object RecordCreateUpdate(Recording recording, InventoryItemBase item)
+    {
+        recording.Calls.Add("createUpdate");
+        recording.CreateUpdates.Add(item);
+        return null;
+    }
+
+    static object DescribeAsset(AssetBase asset) => new
+    {
+        name = asset.Name,
+        description = asset.Description,
+        type = (int)asset.Type,
+        creatorId = asset.CreatorID,
+        xml = Encoding.UTF8.GetString(asset.Data),
+        idRandom = asset.FullID.Guid.Version == 4,
+    };
+
+    static object DescribeItem(InventoryItemBase item, bool added) => new
+    {
+        folder = item.Folder.ToString(),
+        owner = item.Owner.ToString(),
+        invType = item.InvType,
+        assetType = item.AssetType,
+        name = item.Name,
+        description = item.Description,
+        basePermissions = item.BasePermissions,
+        currentPermissions = item.CurrentPermissions,
+        nextPermissions = item.NextPermissions,
+        everyOnePermissions = item.EveryOnePermissions,
+        groupPermissions = item.GroupPermissions,
+        flags = item.Flags,
+        creatorId = item.CreatorId,
+        creatorData = item.CreatorData,
+        saleType = item.SaleType,
+        salePrice = item.SalePrice,
+        idRandom = item.ID.Guid.Version == 4,
+        assetIdRandom = item.AssetID.Guid.Version == 4,
+        creationDateUnix = item.CreationDate > FixedDate,
+        added,
+    };
+
+    static object DescribeCreateUpdate(InventoryItemBase item) => new
+    {
+        folder = item.Folder.ToString(),
+        owner = item.Owner.ToString(),
+        name = item.Name,
+    };
+
+    static Exception Unexpected(string method) => new InvalidOperationException("unexpected fixture input: " + method);
+}
+
+// Only service and viewer inputs are supplied. Unknown calls fail generation.
+public class InputProxy : DispatchProxy
+{
+    Func<string, object[], object> read;
+    public static T For<T>(Func<string, object[], object> read) where T : class
+    {
+        T proxy = Create<T, InputProxy>();
+        ((InputProxy)(object)proxy).read = read;
+        return proxy;
+    }
+    protected override object Invoke(MethodInfo method, object[] args) => read(method.Name, args);
+}
