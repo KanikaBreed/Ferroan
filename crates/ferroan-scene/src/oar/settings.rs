@@ -87,7 +87,10 @@
 //! classic texture takes the shipped default at parse time; the PBR setters
 //! do not substitute. `FixedSun` and `SunPosition` parse and are discarded —
 //! their setters are no-ops — but a malformed value still fails the member.
-//! `UUID.Parse` is the strict form: no trailing spaces.
+//! `UUID.Parse` is the lenient form: it skips leading spaces and ignores
+//! whatever follows the fixed 36- or 32-character part. `UUID.TryParse`,
+//! which `viewer_environment::parse_uuid` models, accepts only spaces there;
+//! the serializer calls `Parse` for every UUID field.
 //!
 //! [`LoadRegionSettings`] then runs in its recorded order: the environment
 //! store (`EnvironmentModule.StoreOnRegion`, whose caught failures leave the
