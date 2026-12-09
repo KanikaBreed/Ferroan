@@ -281,7 +281,11 @@ static partial class RecordOracle
             text.Append("slope ").Append(F(slope)).Append('\n');
             text.Append("rate_hz ").Append(result.RateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
             text.Append("physics_rate_hz ").Append(result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
-            text.Append("duration ").Append((result.Samples.Count / result.RateHz)
+            // The span the stored state and sample lines cover — the
+            // avatar's own heartbeats, not the scenario's whole run when it
+            // arrives mid-run. `frames` equals duration * rate_hz exactly,
+            // and the Rust replay asserts that.
+            text.Append("duration ").Append((States.Count / result.RateHz)
                 .ToString("R", CultureInfo.InvariantCulture)).Append('\n');
             text.Append("frames ").Append(States.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (Arrival > 0)
@@ -346,13 +350,27 @@ static partial class RecordOracle
             text.Append("marker_user_data ").Append(((uint)Member(markerRecord, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("marker_wants_contact_events ").Append(Bit((bool)Member(markerRecord, "WantsContactEvents"))).Append('\n');
             // What CreateCharacter and the first StepCharacter leave to the
-            // platform's arithmetic: the settings struct's explicit fields
-            // (the up axis, the supporting plane under the descriptor's radius,
-            // the edge-removal flag and the push strength scaled by the base
-            // newtons), the push knobs ApplyPushes reads, the
-            // ExtendedUpdateSettings the first step builds for this record
-            // (step-up and stick-to-floor both on here: nothing loose is in
-            // the way and gravity pulls down), and the capsule's Y-to-Z turn.
+            // platform's arithmetic, sourced from the pin itself so a wrong
+            // constant on the port's side cannot hide behind a formula both
+            // sides share: the up axis and the supporting plane's normal are
+            // the library constant the pin's settings initializer writes
+            // (`Up = Vector3.UnitZ`, `new Plane(Vector3.UnitZ, ...)`,
+            // 3176-3177); the plane's distance is the pin's own
+            // `SupportRadiusOf` (3170) invoked through reflection, negated
+            // as the pin negates it (3177); the push strength's scale is the
+            // pin's own `PushStrengthBaseNewtons` (714) reflected, under the
+            // pin's `MathF.Max(0f, ...)` (3180); the capsule's Y-to-Z turn
+            // is the pin's own `CapsuleYToZ` (710) field read. The backend
+            // keeps no live settings object to read — it builds them locally
+            // at 3043 and 3920 and hands them to the controller — so these
+            // are the pin's own construction inputs; the edge-removal flag
+            // and the push knobs are live reads of the backend's settings.
+            // The ExtendedUpdateSettings have no live source either — the
+            // pin builds them inside StepCharacter each step and keeps none
+            // (4246-4253) — so their two overwritten fields mirror those
+            // lines (step-up and stick-to-floor both on here: nothing loose
+            // is in the way and gravity pulls down) and the rest are the
+            // library's constructor defaults.
             object backendSettings = Member(Backend!, "_settings");
             float stepHeight = (float)Member(record, "StepHeight");
             var ext = new JoltPhysicsSharp.ExtendedUpdateSettings
@@ -360,15 +378,21 @@ static partial class RecordOracle
                 WalkStairsStepUp = new Num.Vector3(0f, 0f, MathF.Max(0f, stepHeight)),
                 StickToFloorStepDown = new Num.Vector3(0f, 0f, -MathF.Max(0.05f, stepHeight)),
             };
-            Num.Quaternion turn = Num.Quaternion.CreateFromAxisAngle(Num.Vector3.UnitX, MathF.PI / 2f);
-            text.Append("settings_up 00000000 00000000 3F800000\n");
-            text.Append("settings_plane_normal 00000000 00000000 3F800000\n");
-            text.Append("settings_plane_distance ")
-                .Append(F(-MathF.Max(0.01f, (float)Member(record, "CapsuleRadius")))).Append('\n');
+            const BindingFlags pinned = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type backendType = typeof(JoltPhysicsBackend);
+            float baseNewtons = (float)backendType.GetField("PushStrengthBaseNewtons", pinned)!.GetValue(null)!;
+            float supportRadius = (float)backendType
+                .GetMethod("SupportRadiusOf", pinned)!
+                .Invoke(null, new object[] { (float)Member(record, "CapsuleRadius") })!;
+            Num.Quaternion turn = (Num.Quaternion)backendType.GetField("CapsuleYToZ", pinned)!.GetValue(null)!;
+            Num.Vector3 up = Num.Vector3.UnitZ;
+            text.Append("settings_up ").Append(F(up.X)).Append(' ').Append(F(up.Y)).Append(' ').Append(F(up.Z)).Append('\n');
+            text.Append("settings_plane_normal ").Append(F(up.X)).Append(' ').Append(F(up.Y)).Append(' ').Append(F(up.Z)).Append('\n');
+            text.Append("settings_plane_distance ").Append(F(-supportRadius)).Append('\n');
             text.Append("settings_edge_removal ")
                 .Append(Bit((bool)Member(backendSettings, "AvatarInternalEdgeRemoval"))).Append('\n');
             text.Append("settings_max_strength ")
-                .Append(F(MathF.Max(0f, (float)Member(record, "PushStrength")) * 100f)).Append('\n');
+                .Append(F(MathF.Max(0f, (float)Member(record, "PushStrength")) * baseNewtons)).Append('\n');
             text.Append("push_cap ").Append(F((float)Member(backendSettings, "AvatarPushMaxSpeed"))).Append('\n');
             text.Append("push_recovery ").Append(F((float)Member(backendSettings, "AvatarPushRecovery"))).Append('\n');
             text.Append("ext_step_up ").Append(F(ext.WalkStairsStepUp.X)).Append(' ')

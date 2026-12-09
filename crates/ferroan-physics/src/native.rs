@@ -6828,6 +6828,21 @@ mod tests {
                 }
             }
             let frames = frames.expect("frames");
+            // The duration line describes the span the stored lines cover:
+            // frames heartbeats at the recording's rate, exactly. A
+            // mid-run arrival's duration is the avatar's own span, not the
+            // scenario's whole run.
+            let duration: usize = fields
+                .get("duration")
+                .expect("duration")
+                .parse()
+                .expect("duration");
+            let rate_hz: usize = fields
+                .get("rate_hz")
+                .expect("rate_hz")
+                .parse()
+                .expect("rate_hz");
+            assert_eq!(frames, duration * rate_hz, "frames vs duration x rate_hz");
             assert_eq!(rows.len(), 256, "terrain rows");
             assert_eq!(states.len(), frames, "state lines");
             assert_eq!(samples.len(), frames, "sample lines");

@@ -4,7 +4,7 @@ scenario avatar-stand-up-inside
 slope 00000000
 rate_hz 11
 physics_rate_hz 0
-duration 3
+duration 2
 frames 22
 arrival 11
 reads 2
