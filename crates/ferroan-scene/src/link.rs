@@ -1586,6 +1586,14 @@ mod tests {
         assert_eq!(part.inventory_serial, Some(0));
     }
 
+    /// The runtime bound reads the D42 hard cap when the setting is zero or
+    /// below, and the configured value unchanged when it is positive (Q71).
+    #[test]
+    fn the_runtime_link_capacity_reads_the_hard_cap_when_the_setting_is_zero() {
+        assert_eq!(effective_capacity(0), MAX_LINKSET_PRIMS);
+        assert_eq!(effective_capacity(7), 7);
+    }
+
     #[test]
     fn propagate_reowns_items_and_applies_next_owner_masks() {
         let mut source = group(&[5], owner());
