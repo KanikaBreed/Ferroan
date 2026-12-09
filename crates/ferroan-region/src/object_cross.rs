@@ -37,7 +37,8 @@
 //! region beyond the border, posts `CreateObject` there, and tells the frame
 //! whether the object was taken. No region, a lookup that fails, a refusal and
 //! a failed post all keep the source. The worker owns its crossing tasks in a
-//! `JoinSet`, so stopping it cancels every crossing still in flight and none
+//! `JoinSet` and reaps each finished one, so the set holds only crossings in
+//! flight; stopping it cancels every crossing still in flight and none
 //! outlives it.
 
 use std::sync::Arc;
@@ -88,19 +89,38 @@ pub fn spawn(inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext)
     tokio::spawn(run(inbox, frame, context))
 }
 
-async fn run(mut inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) {
+async fn run(inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) {
+    run_with(inbox, frame, context, |_| {}).await
+}
+
+/// The worker loop. `reaped` sees the set's size after every reap; the
+/// production path ignores it, and the bounded-set test records it to prove
+/// the set stays within the crossing bound (Q77).
+async fn run_with(
+    mut inbox: CrossInbox,
+    frame: Arc<TerrainFrame>,
+    context: CrossContext,
+    mut reaped: impl FnMut(usize),
+) {
     let mut crossings = tokio::task::JoinSet::new();
     while let Some(job) = inbox.recv().await {
         let frame = Arc::clone(&frame);
         let context = context.clone();
-        // The frame admits at most `CROSS_JOBS` crossings in transit, so
-        // these tasks are bounded by it.
         crossings.spawn(async move {
             let crossed = cross(&context, &job).await;
             if frame.finish_crossing(job.root, crossed).is_err() {
                 tracing::debug!("object crossing: the frame stopped before the answer");
             }
         });
+        // A tokio `JoinSet` (1.54.1, task/join_set.rs) keeps every finished
+        // task's handle, and with it the task cell sized for the crossing
+        // future, until `try_join_next` reaps it. The frame bounds crossings
+        // in flight (`region.cross-jobs`), not entries in this set: without
+        // the reap the set grows by one per crossing for the region's
+        // lifetime. `try_join_next` drains every finished task, so crossings
+        // still in flight are untouched.
+        while crossings.try_join_next().is_some() {}
+        reaped(crossings.len());
     }
     // The inbox closed while this worker still holds the frame alive, so
     // every crossing handed on so far finishes here. Stopping the worker
@@ -654,5 +674,142 @@ mod tests {
         .await
         .expect("the frame never told the viewer the group was gone");
         worker.abort();
+    }
+
+    /// The worker reaps each finished crossing, so its set stays bounded over
+    /// the region's lifetime (AGENTS.md §6): tokio's `JoinSet` keeps every
+    /// finished task's handle and task cell until reaped, and the frame's
+    /// 16-crossing bound limits crossings in flight, not entries in the set.
+    /// The test drives 40 refused crossings — `CROSS_JOBS + 24` — through the
+    /// production loop in turn: with no region beyond the border the frame
+    /// keeps each group clamped inside the border, so one group can cross
+    /// again and again. The `run_with` hook records the set's size after every
+    /// spawn and reap; removing the reap leaves all 40 finished tasks in the
+    /// set and fails the bound. `spawn` returns an `AbortHandle`, so the test
+    /// cannot await the crossings, and a test-owned set would reap in the
+    /// production loop's place — hence the hook (Q77).
+    #[tokio::test]
+    async fn the_worker_reaps_finished_crossings_so_the_set_stays_bounded() {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let fields: serde_json::Value = serde_json::from_str(body).unwrap();
+        let group = ferroan_scene::from_xml2(fields["sog"].as_str().unwrap()).unwrap();
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap(),
+        );
+        // Admission re-keys every part with a frame-allocated local id, so the
+        // edit has to name the stored parts, not the fixture's.
+        let stored = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.parent_id == 0)
+            .expect("stored root")
+            .clone();
+        let root = stored.local_id;
+        let owner = stored.owner_id;
+        let child = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.parent_id != 0)
+            .expect("stored child")
+            .local_id;
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        frame
+            .post_login(
+                owner,
+                ferroan_scene::Presence {
+                    position: [172.0, 128.0, 35.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // No region beyond the border: every crossing is refused at the grid
+        // lookup, before any POST, and the frame keeps the group.
+        let (base, _seen) = mock(
+            axum::http::StatusCode::OK,
+            "True",
+            false,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let lens = Arc::new(Mutex::new(Vec::new()));
+        let worker = {
+            let lens = Arc::clone(&lens);
+            tokio::spawn(run_with(
+                frame.cross_inbox().unwrap(),
+                Arc::clone(&frame),
+                context(&base),
+                move |len: usize| lens.lock().unwrap().push(len),
+            ))
+        };
+        let mut data = Vec::new();
+        for axis in [264.0f32, 128.0, 40.0] {
+            data.extend(axis.to_le_bytes());
+        }
+        let crossings = ferroan_scene::CROSS_JOBS + 24;
+        for _ in 0..crossings {
+            // Drop whatever the previous keep offered, so the wait below only
+            // sees this crossing's updates.
+            while feed.take_update().is_some() {}
+            frame
+                .object_change(
+                    owner,
+                    vec![ferroan_scene::PrimEdit {
+                        local_id: root,
+                        kind: 9,
+                        data: data.clone(),
+                    }],
+                )
+                .unwrap();
+            // The kept linkset's full update proves `finish_crossing` ran: the
+            // frame frees the crossing's slot before `keep_after_crossing`
+            // offers the group again, so the next edit can start a crossing.
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(ferroan_scene::terse::ViewerUpdate::Full { part, .. }) =
+                        feed.take_update()
+                        && (part.local_id == root || part.local_id == child)
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the kept crossing never reached the viewer");
+        }
+        worker.abort();
+        let lens = lens.lock().unwrap();
+        assert_eq!(lens.len(), crossings, "an edit never reached the worker");
+        assert!(
+            lens.iter().copied().max().unwrap() <= ferroan_scene::CROSS_JOBS,
+            "the crossing set grew past the bound: {lens:?}"
+        );
     }
 }
