@@ -2198,6 +2198,17 @@ internal static class Program
         h.Scene.AddNewSceneObject(group, false);
         group.AbsolutePosition = PrimAt;
 
+        // The sweep's origin is the prim's position as the scene holds it:
+        // doAgentSensor reads the host's AbsolutePosition live
+        // (SensorRepeat.cs), the scene's own read of the placed object, so
+        // the recording carries that read-back and not the constant the
+        // setter was given. Each sweep's scene capture requires the prim
+        // never left it, so the ranges the sweeps filter with are computed
+        // against the position the scene held.
+        var scenePrim = h.Scene.GetSceneObjectPart(Source);
+        Require(scenePrim != null, "the scene does not hold the prim after it was placed");
+        Vector3 primAt = scenePrim.AbsolutePosition;
+
         // The near viewer stands 10 m from the prim, the far viewer away: the
         // range-20 sweep hits the near one and only it, the range-2 sweep nothing.
         Viewer(h, NearId, NearAt);
@@ -2285,7 +2296,9 @@ internal static class Program
         // The scene the sweep ran over, as the scene held it: the presence set
         // doAgentSensor walks. Recorded beside what the sweep posted, so the
         // one detect is the range filtering the far viewer out and not a scene
-        // the far viewer was never in.
+        // the far viewer was never in. The prim's origin comes first: the
+        // sweep ran from the position the recording's prim line carries.
+        RequirePrimHeld(h, primAt, "hit");
         List<(UUID Id, Vector3 At)> hitScene = ScenePresences(h);
 
         // The miss: the same repeat path with a range nothing is within, so the
@@ -2312,6 +2325,7 @@ internal static class Program
             "a second no_sensor event posted after the removal");
         int missSensorSweeps = tap.DetectsOf(SupportedEventList.Events.NO_SENSOR).Count;
         Require(plugin.RepeatersFor(item) == 0, "the repeater survived the handler's llSensorRemove");
+        RequirePrimHeld(h, primAt, "miss");
         List<(UUID Id, Vector3 At)> missScene = ScenePresences(h);
 
         Require(h.RunStateOf(item) == "Waiting", "the sensor script is " + h.RunStateOf(item));
@@ -2322,7 +2336,9 @@ internal static class Program
         Line(sb, "pin " + revision);
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(SensorsScript))));
-        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(PrimAt));
+        // The scene's read-back of the prim's position (above), not PrimAt:
+        // the sweep's origin, as the scene held it.
+        Line(sb, "prim " + PrimName + " " + Source + " owner " + Owner + " at " + V(primAt));
         Line(sb, "viewer near " + NearId + " at " + V(NearAt));
         Line(sb, "viewer far " + FarId + " at " + V(FarAt));
         Line(sb, "section repeater");
@@ -2377,6 +2393,20 @@ internal static class Program
             presences.Add((p.UUID, p.AbsolutePosition));
         presences.Sort((a, b) => string.CompareOrdinal(a.Item1.ToString(), b.Item1.ToString()));
         return presences;
+    }
+
+    /// <summary>
+    /// The prim as the scene holds it at sweep time, still at the position the
+    /// recording's prim line carries. The sweep's origin is the host's
+    /// AbsolutePosition read live when the sweep runs
+    /// (<c>doAgentSensor</c>, SensorRepeat.cs), so the recorded origin is only
+    /// what the sweep used while the prim never left it.
+    /// </summary>
+    private static void RequirePrimHeld(SchedulerHarness h, Vector3 primAt, string when)
+    {
+        var prim = h.Scene.GetSceneObjectPart(Source);
+        Require(prim != null && prim.AbsolutePosition == primAt,
+            "the prim left its recorded position " + V(primAt) + " before the " + when + " sweep");
     }
 
     /// <summary>
