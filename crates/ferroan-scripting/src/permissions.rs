@@ -333,19 +333,26 @@ mod tests {
     fn the_permission_run_matches_the_p4_19h_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The recording is the file the digest covers, and its script line is
         // this source: the run is matched against Q264's recording, not a copy.
-        // The digest joins the six recordings in the set's order (Q263's reset
-        // and Q336's int and int-kill recordings joined after they landed).
+        // The digest joins the nine recordings in the set's order (Q341's
+        // strings and overflow, Q263's reset, Q336's int and int-kill and
+        // Q362's parsestring2list recordings joined as they landed).
         assert_eq!(
-            sha256(format!("{defaults}{flood}{reset}{text}{int}{int_kill}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
         let rec = parse_recording(text);
