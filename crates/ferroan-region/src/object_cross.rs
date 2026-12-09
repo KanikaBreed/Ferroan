@@ -36,7 +36,9 @@
 //! as `StartCrossing` runs each on its own thread. It asks the grid for the
 //! region beyond the border, posts `CreateObject` there, and tells the frame
 //! whether the object was taken. No region, a lookup that fails, a refusal and
-//! a failed post all keep the source.
+//! a failed post all keep the source. The worker owns its crossing tasks in a
+//! `JoinSet`, so stopping it cancels every crossing still in flight and none
+//! outlives it.
 
 use std::sync::Arc;
 
@@ -80,24 +82,31 @@ impl CrossContext {
     }
 }
 
-/// Run every crossing the frame hands on until the frame stops.
+/// Run every crossing the frame hands on until the worker stops; stopping it
+/// cancels the crossings still in flight, and none outlives it.
 pub fn spawn(inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) -> JoinHandle<()> {
     tokio::spawn(run(inbox, frame, context))
 }
 
 async fn run(mut inbox: CrossInbox, frame: Arc<TerrainFrame>, context: CrossContext) {
+    let mut crossings = tokio::task::JoinSet::new();
     while let Some(job) = inbox.recv().await {
         let frame = Arc::clone(&frame);
         let context = context.clone();
         // The frame admits at most `CROSS_JOBS` crossings in transit, so
         // these tasks are bounded by it.
-        tokio::spawn(async move {
+        crossings.spawn(async move {
             let crossed = cross(&context, &job).await;
             if frame.finish_crossing(job.root, crossed).is_err() {
                 tracing::debug!("object crossing: the frame stopped before the answer");
             }
         });
     }
+    // The inbox closed while this worker still holds the frame alive, so
+    // every crossing handed on so far finishes here. Stopping the worker
+    // instead drops the `JoinSet`, which cancels the crossings still in
+    // flight: none of them outlives `cross_drive` (Q77).
+    crossings.join_all().await;
 }
 
 /// `GetObjectDestination`, then `CrossPrimGroupIntoNewRegion`'s
@@ -272,11 +281,14 @@ mod tests {
         assert!(nan_entry[0].is_nan() && nan_entry[1].is_nan());
     }
 
-    /// One mock grid and object handler. `answer` is the object reply.
+    /// One mock grid and object handler. `answer` is the object reply, and
+    /// `park` holds that reply for the given duration, so a test can stop the
+    /// worker while a `CreateObject` is still in flight.
     async fn mock(
         status: axum::http::StatusCode,
         answer: &'static str,
         found: bool,
+        park: std::time::Duration,
     ) -> (String, Arc<Mutex<Vec<(String, String)>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
@@ -317,6 +329,7 @@ mod tests {
                     let xml = ferroan_http::build_xml_response(&reply).unwrap();
                     return (axum::http::StatusCode::OK, xml);
                 }
+                tokio::time::sleep(park).await;
                 (status, answer.to_string())
             }
         });
@@ -350,7 +363,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_taken_object_posts_the_pin8_body_and_reports_crossed() {
-        let (base, seen) = mock(axum::http::StatusCode::OK, "True", true).await;
+        let (base, seen) = mock(
+            axum::http::StatusCode::OK,
+            "True",
+            true,
+            std::time::Duration::ZERO,
+        )
+        .await;
         assert!(cross(&context(&base), &job()).await);
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2);
@@ -369,9 +388,120 @@ mod tests {
             (axum::http::StatusCode::BAD_REQUEST, "", true, 2),
             (axum::http::StatusCode::OK, "True", false, 1),
         ] {
-            let (base, seen) = mock(status, answer, found).await;
+            let (base, seen) = mock(status, answer, found, std::time::Duration::ZERO).await;
             assert!(!cross(&context(&base), &job()).await, "{status} {answer}");
             assert_eq!(seen.lock().unwrap().len(), posts);
         }
+    }
+
+    /// Stopping the worker cancels a crossing still in flight: a `CreateObject`
+    /// POST parked on the mock's reply must never answer the frame, so the
+    /// object stays, nothing is deleted and no storage flush follows (Q77).
+    #[tokio::test]
+    async fn stopping_the_worker_cancels_a_crossing_still_in_flight() {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let fields: serde_json::Value = serde_json::from_str(body).unwrap();
+        let group = ferroan_scene::from_xml2(fields["sog"].as_str().unwrap()).unwrap();
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap(),
+        );
+        // Admission re-keys every part with a frame-allocated local id, so the
+        // edit has to name the stored root, not the fixture's.
+        let stored = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.parent_id == 0)
+            .expect("stored root")
+            .clone();
+        let root = stored.local_id;
+        let owner = stored.owner_id;
+        let mut backups = frame.take_backup_inbox().unwrap();
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        frame
+            .post_login(
+                owner,
+                ferroan_scene::Presence {
+                    position: [172.0, 128.0, 35.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (base, seen) = mock(
+            axum::http::StatusCode::OK,
+            "True",
+            true,
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+        let worker = spawn(
+            frame.cross_inbox().unwrap(),
+            Arc::clone(&frame),
+            context(&base),
+        );
+        let mut data = Vec::new();
+        for axis in [264.0f32, 128.0, 40.0] {
+            data.extend(axis.to_le_bytes());
+        }
+        frame
+            .object_change(
+                owner,
+                vec![ferroan_scene::PrimEdit {
+                    local_id: root,
+                    kind: 9,
+                    data,
+                }],
+            )
+            .unwrap();
+        // The crossing is in flight: the grid answered and the `CreateObject`
+        // post reached the mock, which parks before replying.
+        let posted = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(path, _)| path.starts_with("/object/"))
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(posted.is_ok(), "the crossing never reached the mock");
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        // Past the mock's park: a crossing that outlived the worker would
+        // answer "True", delete the object and flush storage.
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        assert!(
+            backups.try_recv().is_err(),
+            "a cancelled crossing still deleted the object"
+        );
     }
 }

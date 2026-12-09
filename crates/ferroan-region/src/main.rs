@@ -625,8 +625,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         task.abort();
         let _ = task.await;
     }
-    // A crossing still being posted keeps its object here: the frame never
-    // hears the answer, as the pin's crossing thread dies with the process.
+    // A crossing still being posted dies here with its worker: the task is
+    // cancelled before it answers, so the frame never hears and the object
+    // stays, as the pin's crossing thread dies with the process.
     if let Some(task) = cross_drive.as_mut() {
         task.abort();
         let _ = task.await;
