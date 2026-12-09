@@ -281,6 +281,20 @@ internal static class Program
     // shim that mapped U+2145 to `d` would answer the digest instead. The
     // flag marks the cases whose expression makes the pin shout: an
     // algorithm the switch does not know.
+    // The boundary-length cases pin the digest shell's padding edges, which
+    // the short recorded inputs never reach: every other message here is far
+    // below one block, so a wrong multi-block feed or a wrong padding
+    // arithmetic would have matched the recording. 55 and 111 bytes are the
+    // exact-fit lengths (pad0 and the length field fill the block with no
+    // zeros between), 56 and 112 the spill lengths (the zeros run wraps into
+    // a further block), 64 and 128 the full-block message (the message itself
+    // transforms before the padding starts), md5_sha1_55 the two-step over an
+    // exact-fit first step, hmac_msg64 the block-aligned message inside the
+    // HMAC construction and md5_nonce_55 the same edge through the nonce
+    // entry's src + ":" + nonce assembly. The set stays under the
+    // region-start replay's one-drive say cap: the recording's 56 cases with
+    // 8 shouts put 62 says in one drive, and script.start-says bounds the
+    // drive at 64.
     private static readonly (string Name, string Expr, bool Shouts)[] HashCases =
     {
         ("md5_empty_zero", "llMD5String(\"\", 0)", false),
@@ -288,6 +302,7 @@ internal static class Program
         ("md5_abc_negative", "llMD5String(\"abc\", -5)", false),
         ("md5_abc_large", "llMD5String(\"abc\", 1234567)", false),
         ("md5_nonascii", "llMD5String(\"h\u00e9llo w\u00e9rld\", 3)", false),
+        ("md5_nonce_55", "llMD5String(\"" + Lit(53) + "\", 7)", false),
         ("sha256_empty", "llSHA256String(\"\")", false),
         ("sha256_abc", "llSHA256String(\"abc\")", false),
         ("sha256_nonce_empty", "llSHA256String(\"\", 0)", false),
@@ -303,6 +318,19 @@ internal static class Program
         ("compute_sha512", "llComputeHash(\"abc\", \"sha512\")", false),
         ("compute_md5_sha1", "llComputeHash(\"abc\", \"md5_sha1\")", false),
         ("compute_upper_sha256", "llComputeHash(\"abc\", \"SHA256\")", false),
+        ("compute_md5_55", "llComputeHash(\"" + Lit(55) + "\", \"md5\")", false),
+        ("compute_md5_56", "llComputeHash(\"" + Lit(56) + "\", \"md5\")", false),
+        ("compute_sha1_55", "llComputeHash(\"" + Lit(55) + "\", \"sha1\")", false),
+        ("compute_sha1_56", "llComputeHash(\"" + Lit(56) + "\", \"sha1\")", false),
+        ("compute_sha256_55", "llComputeHash(\"" + Lit(55) + "\", \"sha256\")", false),
+        ("compute_sha256_56", "llComputeHash(\"" + Lit(56) + "\", \"sha256\")", false),
+        ("compute_sha256_64", "llComputeHash(\"" + Lit(64) + "\", \"sha256\")", false),
+        ("compute_sha384_111", "llComputeHash(\"" + Lit(111) + "\", \"sha384\")", false),
+        ("compute_sha384_112", "llComputeHash(\"" + Lit(112) + "\", \"sha384\")", false),
+        ("compute_sha512_111", "llComputeHash(\"" + Lit(111) + "\", \"sha512\")", false),
+        ("compute_sha512_112", "llComputeHash(\"" + Lit(112) + "\", \"sha512\")", false),
+        ("compute_sha512_128", "llComputeHash(\"" + Lit(128) + "\", \"sha512\")", false),
+        ("compute_md5_sha1_55", "llComputeHash(\"" + Lit(55) + "\", \"md5_sha1\")", false),
         ("compute_empty_algo", "llComputeHash(\"abc\", \"\")", true),
         ("compute_sha224", "llComputeHash(\"abc\", \"sha224\")", true),
         ("compute_misspelled", "llComputeHash(\"abc\", \"shha1\")", true),
@@ -315,6 +343,7 @@ internal static class Program
         ("hmac_empty_key", "llHMAC(\"abc\", \"\", \"sha256\")", false),
         ("hmac_empty_msg", "llHMAC(\"\", \"key\", \"sha256\")", false),
         ("hmac_long_key", "llHMAC(\"abc\", \"" + new string('k', 200) + "\", \"sha256\")", false),
+        ("hmac_msg64_sha256", "llHMAC(\"" + Lit(64) + "\", \"key\", \"sha256\")", false),
         ("hmac_sha224", "llHMAC(\"abc\", \"key\", \"sha224\")", true),
         ("hmac_unknown", "llHMAC(\"abc\", \"key\", \"rot13\")", true),
         ("hmac_long_algo_cut", "llHMAC(\"abc\", \"key\", \"" + new string('\u00e9', 500) + "\")", true),
@@ -325,6 +354,18 @@ internal static class Program
         ("hash_surrogate", "llHash(\"\uD83D\uDE00\")", false),
         ("compute_long_algo_cut", "llComputeHash(\"abc\", \"" + new string('a', 1200) + "\")", true),
     };
+
+    /// <summary>The block-boundary literals: the repeating digit pattern
+    /// truncated to an exact byte length, so a case's input length — and only
+    /// its length — is what varies. All ASCII, so the byte length equals the
+    /// character length on every side.</summary>
+    private static string Lit(int n)
+    {
+        const string pattern = "0123456789";
+        var sb = new StringBuilder(pattern);
+        while (sb.Length < n) sb.Append(pattern);
+        return sb.ToString(0, n);
+    }
 
     /// <summary>The F1.9 script: one llSay line per case, in list order.</summary>
     private static string HashScript()

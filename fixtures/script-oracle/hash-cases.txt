@@ -3,6 +3,7 @@ md5_abc_zero	llMD5String("abc", 0)	0
 md5_abc_negative	llMD5String("abc", -5)	0
 md5_abc_large	llMD5String("abc", 1234567)	0
 md5_nonascii	llMD5String("héllo wérld", 3)	0
+md5_nonce_55	llMD5String("01234567890123456789012345678901234567890123456789012", 7)	0
 sha256_empty	llSHA256String("")	0
 sha256_abc	llSHA256String("abc")	0
 sha256_nonce_empty	llSHA256String("", 0)	0
@@ -18,6 +19,19 @@ compute_sha384	llComputeHash("abc", "sha384")	0
 compute_sha512	llComputeHash("abc", "sha512")	0
 compute_md5_sha1	llComputeHash("abc", "md5_sha1")	0
 compute_upper_sha256	llComputeHash("abc", "SHA256")	0
+compute_md5_55	llComputeHash("0123456789012345678901234567890123456789012345678901234", "md5")	0
+compute_md5_56	llComputeHash("01234567890123456789012345678901234567890123456789012345", "md5")	0
+compute_sha1_55	llComputeHash("0123456789012345678901234567890123456789012345678901234", "sha1")	0
+compute_sha1_56	llComputeHash("01234567890123456789012345678901234567890123456789012345", "sha1")	0
+compute_sha256_55	llComputeHash("0123456789012345678901234567890123456789012345678901234", "sha256")	0
+compute_sha256_56	llComputeHash("01234567890123456789012345678901234567890123456789012345", "sha256")	0
+compute_sha256_64	llComputeHash("0123456789012345678901234567890123456789012345678901234567890123", "sha256")	0
+compute_sha384_111	llComputeHash("012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890", "sha384")	0
+compute_sha384_112	llComputeHash("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901", "sha384")	0
+compute_sha512_111	llComputeHash("012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890", "sha512")	0
+compute_sha512_112	llComputeHash("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901", "sha512")	0
+compute_sha512_128	llComputeHash("01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567", "sha512")	0
+compute_md5_sha1_55	llComputeHash("0123456789012345678901234567890123456789012345678901234", "md5_sha1")	0
 compute_empty_algo	llComputeHash("abc", "")	1
 compute_sha224	llComputeHash("abc", "sha224")	1
 compute_misspelled	llComputeHash("abc", "shha1")	1
@@ -30,6 +44,7 @@ hmac_sha512	llHMAC("abc", "key", "sha512")	0
 hmac_empty_key	llHMAC("abc", "", "sha256")	0
 hmac_empty_msg	llHMAC("", "key", "sha256")	0
 hmac_long_key	llHMAC("abc", "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", "sha256")	0
+hmac_msg64_sha256	llHMAC("0123456789012345678901234567890123456789012345678901234567890123", "key", "sha256")	0
 hmac_sha224	llHMAC("abc", "key", "sha224")	1
 hmac_unknown	llHMAC("abc", "key", "rot13")	1
 hmac_long_algo_cut	llHMAC("abc", "key", "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé")	1
