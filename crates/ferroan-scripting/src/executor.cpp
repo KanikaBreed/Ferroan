@@ -2324,13 +2324,19 @@ void host_shout(lua_State *L, const std::string &detail) {
 }
 
 // The pin matches the algorithm with `(algorithm ?? "").ToLowerInvariant()`
-// (LSLSystemAPI.cs 15949 and 16000). The only non-ASCII characters
-// ToLowerInvariant maps to ASCII are U+0130 (to "i" plus a combining dot,
-// so the result is not ASCII either) and U+212A (to "k"), and neither 'i'
-// nor 'k' appears in md5, sha1, sha256, sha384, sha512 or md5_sha1, so
-// ASCII-only lowercasing matches exactly the same strings as the invariant
-// one on every input. The shout carries the algorithm as written, the way
-// the pin's concatenation does.
+// (LSLSystemAPI.cs 15949 and 16000). A sweep of every code point on the
+// pin's runtime (.NET 10) found exactly one whose ToLowerInvariant result
+// is pure ASCII: U+212A (KELVIN SIGN) to "k", and 'k' is in none of md5,
+// sha1, sha256, sha384, sha512 or md5_sha1. The candidates a review raised
+// are fixed points there: U+0130 keeps its own case — the "i" plus a
+// combining dot is SpecialCasing, which the invariant table does not apply
+// — and U+2145 (DOUBLE-STRUCK ITALIC CAPITAL D) has no simple lowercase
+// mapping in the Unicode data either, so a name carrying it never matches
+// and the pin shouts the unsupported-algorithm line, which
+// fixtures/script-oracle/hash.txt records (compute_struck_d). ASCII-only
+// lowercasing therefore answers the same names as the invariant one on
+// every input. The shout carries the algorithm as written, the way the
+// pin's concatenation does.
 std::string ascii_lower(const char *text, size_t len) {
     std::string out(text, len);
     for (char &c : out) {
