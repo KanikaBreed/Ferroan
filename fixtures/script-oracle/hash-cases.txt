@@ -21,6 +21,7 @@ compute_upper_sha256	llComputeHash("abc", "SHA256")	0
 compute_empty_algo	llComputeHash("abc", "")	1
 compute_sha224	llComputeHash("abc", "sha224")	1
 compute_misspelled	llComputeHash("abc", "shha1")	1
+compute_struck_d	llComputeHash("abc", "Mⅅ5")	1
 hmac_md5	llHMAC("abc", "key", "md5")	0
 hmac_sha1	llHMAC("abc", "key", "sha1")	0
 hmac_sha256	llHMAC("abc", "key", "sha256")	0

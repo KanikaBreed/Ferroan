@@ -250,8 +250,15 @@ internal static class Program
     // the 1024-byte chat cut lands on a character boundary for the
     // llComputeHash shout (its prefix is an even 52 bytes), and on a
     // continuation byte for the llHMAC one (an odd 45), where the pin drops
-    // the split character whole. The flag marks the cases whose expression
-    // makes the pin shout: an algorithm the switch does not know.
+    // the split character whole. The struck-D case is the first-pass
+    // review's example: U+2145 (DOUBLE-STRUCK ITALIC CAPITAL D) is a fixed
+    // point of the pin's ToLowerInvariant — an exhaustive sweep of every
+    // code point on .NET 10, the pin's runtime, found only U+212A mapping
+    // to pure ASCII — so "M\u21455" cannot become "md5" there and the pin
+    // shouts the unsupported-algorithm line; the case records that, and a
+    // shim that mapped U+2145 to `d` would answer the digest instead. The
+    // flag marks the cases whose expression makes the pin shout: an
+    // algorithm the switch does not know.
     private static readonly (string Name, string Expr, bool Shouts)[] HashCases =
     {
         ("md5_empty_zero", "llMD5String(\"\", 0)", false),
@@ -277,6 +284,7 @@ internal static class Program
         ("compute_empty_algo", "llComputeHash(\"abc\", \"\")", true),
         ("compute_sha224", "llComputeHash(\"abc\", \"sha224\")", true),
         ("compute_misspelled", "llComputeHash(\"abc\", \"shha1\")", true),
+        ("compute_struck_d", "llComputeHash(\"abc\", \"M\u21455\")", true),
         ("hmac_md5", "llHMAC(\"abc\", \"key\", \"md5\")", false),
         ("hmac_sha1", "llHMAC(\"abc\", \"key\", \"sha1\")", false),
         ("hmac_sha256", "llHMAC(\"abc\", \"key\", \"sha256\")", false),

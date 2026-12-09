@@ -25,6 +25,7 @@ default
         llSay(0, "compute_empty_algo " + (string)(llComputeHash("abc", "")));
         llSay(0, "compute_sha224 " + (string)(llComputeHash("abc", "sha224")));
         llSay(0, "compute_misspelled " + (string)(llComputeHash("abc", "shha1")));
+        llSay(0, "compute_struck_d " + (string)(llComputeHash("abc", "Mⅅ5")));
         llSay(0, "hmac_md5 " + (string)(llHMAC("abc", "key", "md5")));
         llSay(0, "hmac_sha1 " + (string)(llHMAC("abc", "key", "sha1")));
         llSay(0, "hmac_sha256 " + (string)(llHMAC("abc", "key", "sha256")));
