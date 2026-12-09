@@ -13796,6 +13796,149 @@ mod tests {
         );
     }
 
+    /// Q137: a part the worker does not hold is placed again, not refused.
+    /// `Rebuild` (`JoltPrim.cs` 962–984) answers `if (!_body.IsValid) Build()`,
+    /// and `recook_prims`'s `Ok(false)` fallback is that branch: it removes any
+    /// stale entry, admits a body and places the part, and — when it is a physical
+    /// child of a root the scene holds as welded — marks that root for `rebuild`
+    /// (`SceneObjectPart.AddToPhysics`, `SceneObjectPart.cs` 5123–5133), relying on
+    /// `place_prim` to register the child in the root's `children`. The frame does
+    /// not reach it, because it re-cooks only the parts it placed and a place the
+    /// worker refused is reported by `sync_scene_prims`'s applied count and warned
+    /// rather than re-cooked, so the branch is driven from the worker's own state
+    /// here: a child is taken out of the scene, which unlinks it from its root's
+    /// compound, and then handed back as if the frame had sent it to a re-cook.
+    /// What the branch has to get right is that the child comes back *into* the
+    /// compound rather than beside it, on the one body that answers for the set.
+    #[test]
+    fn a_part_the_worker_does_not_hold_is_placed_back_into_its_compound() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as the resize recording casts: the terrain stays out.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7811;
+        let west = 7812;
+        let east = 7813;
+        let part = |local: u32, link: u32, x: f32| ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [x, 64.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at.
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: link,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        part(root, root, 64.5),
+                        part(west, root, 66.5),
+                        part(east, root, 68.5),
+                    ],
+                )
+                .expect("sync"),
+            3
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cast = || {
+            let hits = physics
+                .scene_rays([62.5, 64.5, 40.0], [1.0, 0.0, 0.0], 10.0, filter, 8)
+                .expect("rays");
+            let mut names: Vec<u32> = hits.iter().map(|hit| hit.child_user_data).collect();
+            names.sort_unstable();
+            names.dedup();
+            (names, hits)
+        };
+        let (names, before) = cast();
+        assert_eq!(
+            names,
+            vec![root, west, east],
+            "the placed linkset is not three parts on one body"
+        );
+
+        // The child leaves the scene, which unlinks it from its root's compound:
+        // `UnlinkChild` (`JoltPrim.cs` 1003–1005) takes it out of the root's list
+        // and marks the root, and `RebuildCompoundNow` (2070–2142) rebuilds without
+        // it. The worker no longer holds it, so the next re-cook of it is the
+        // `!_body.IsValid` case.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![west], Vec::new())
+                .expect("sync"),
+            0,
+            "removing the child placed something"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let (names, _) = cast();
+        assert_eq!(
+            names,
+            vec![root, east],
+            "the removed child was still in its root's compound"
+        );
+
+        // The frame hands it back as a re-cook: the fallback places it and marks
+        // its root, which welds it into the compound again.
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![part(west, root, 66.5)])
+                .expect("recook"),
+            1,
+            "the part the worker does not hold was not placed"
+        );
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let (names, after) = cast();
+        assert_eq!(
+            names,
+            vec![root, west, east],
+            "the re-placed child did not come back into its root's compound"
+        );
+        let first = after.first().expect("the compound answered nothing");
+        assert!(
+            after.iter().all(|hit| hit.body == first.body),
+            "the re-placed child is not on the one compound body: {:?}",
+            after.iter().map(|hit| hit.body).collect::<Vec<_>>()
+        );
+        // It comes back where it was placed and not somewhere else: the face the
+        // engine answers for it is the face it answered before it left, which is
+        // the engine's own answer on both sides and not a position the test put
+        // there and read back.
+        let face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        assert_eq!(
+            face(&before, west),
+            face(&after, west),
+            "the re-placed child came back at a different place: {:?} then {:?}",
+            face(&before, west),
+            face(&after, west)
+        );
+        assert!(
+            face(&after, west).is_some(),
+            "the re-placed child was not answered at all"
+        );
+    }
+
     /// Q137 (P3.41b) on the linkset channel: the same two changes on a hollow box
     /// welded as a child of a plain box root. A welded part takes
     /// `RecookLinkedShape` (`JoltPrim.cs` 494–509) instead of `Rebuild`: its own
