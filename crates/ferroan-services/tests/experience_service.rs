@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Replay the Pin10 `POST /experience` observations from
 //! `fixtures/experience` (written by `cargo xtask experience
