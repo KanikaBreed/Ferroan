@@ -1211,6 +1211,7 @@ pub(crate) fn harness(
             })
         }),
         stored_visual_params: None,
+        home_ferroan: false,
     })
 }
 
