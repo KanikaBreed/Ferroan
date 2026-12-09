@@ -27,10 +27,11 @@
 //   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier)
 //   Source/OpenSim.Data/SqlLike.cs (PrefixPattern)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The `UUID.TryParse` and `Convert.ToInt32` rules below are the pinned
-// runtime's, not a copied file: UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are
-// what the pin ships, and `tools/friends-oracle` records their answers for the
-// cases the friends and mute-list handlers reach.
+// The `UUID.TryParse`, `Int32.TryParse`, `UInt32.TryParse` and
+// `Convert.ToInt32` rules below are the pinned runtime's, not a copied file:
+// UtopiaSkye.OpenMetaverse 1.2.9 and .NET 10 are what the pin ships, and
+// `tools/friends-oracle` records their answers for the cases the friends and
+// mute-list handlers reach.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -105,12 +106,36 @@ pub fn universal_user_identifier(raw: &str) -> Option<Uuid> {
     parse_uuid(&head)
 }
 
+/// The whitespace .NET 10's integer parsers allow: U+0009 through U+000D and
+/// U+0020, and nothing else. `char::is_whitespace` counts U+0085, U+00A0,
+/// U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F, U+3000,
+/// U+200B and U+FEFF too, and the parsers refuse all of them: probed on the
+/// .NET 10 the pin ships, `int.TryParse` and `uint.TryParse` answer false and
+/// `Convert.ToInt32` throws `FormatException` for each, leading or trailing.
+/// The fixtures record the non-breaking space spellings the handlers reach.
+fn is_dotnet_integer_ws(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ')
+}
+
+/// Strips the edges .NET 10's integer parsers strip, and no others: leading
+/// whitespace, then trailing NULs, then trailing whitespace again. A NUL is
+/// accepted only at the end and only after that whitespace — probed: `"5\0"`,
+/// `"0\0\0"` and `"5 \0"` parse, while `"5\0 "`, `"5\0\t"` and `"\05"` do
+/// not — so the strip runs in that order and does not loop. What is left
+/// must be sign and digits, or the parse below refuses it.
+fn strip_dotnet_integer_edges(raw: &str) -> &str {
+    let head = raw.trim_start_matches(is_dotnet_integer_ws);
+    let without_nuls = head.trim_end_matches('\0');
+    without_nuls.trim_end_matches(is_dotnet_integer_ws)
+}
+
 /// `Convert.ToInt32(string)`: the current culture's number rules, which for
-/// the en-US and invariant cultures the oracle records are leading and
-/// trailing whitespace, an optional sign, and digits. Group separators are
-/// not accepted: .NET 10 answers `FormatException` for `"1,024"` under both
-/// cultures, and the friends fixture seeds a grouped `Flags` and records the
-/// Failure that answers.
+/// the en-US and invariant cultures the oracle records are the edges
+/// [`strip_dotnet_integer_edges`] names, an optional sign, and digits. Group
+/// separators are not accepted: .NET 10 answers `FormatException` for
+/// `"1,024"` under both cultures, and the friends fixture seeds a grouped
+/// `Flags` and a non-breaking-space `Flags` and records the Failure each
+/// answers.
 ///
 /// `Err(ConvertError::Format)` is .NET's `FormatException` and
 /// `Err(ConvertError::Overflow)` its `OverflowException`. `FriendsService`
@@ -122,7 +147,7 @@ pub enum ConvertError {
 }
 
 pub fn convert_i32(raw: &str) -> Result<i32, ConvertError> {
-    let text = raw.trim();
+    let text = strip_dotnet_integer_edges(raw);
     if !looks_like_integer(text) {
         return Err(ConvertError::Format);
     }
@@ -136,23 +161,35 @@ fn looks_like_integer(text: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `Int32.TryParse`. The same whitespace and sign rules, and no separators.
+/// `Int32.TryParse`. The same edges as [`convert_i32`], the same sign and
+/// digit rules, and no separators: `"+5"`, `"-0"` and `"0005"` parse, and
+/// anything carrying a whitespace character .NET refuses, a NUL that is not
+/// trailing, or a separator does not.
 pub fn parse_i32(raw: &str) -> Option<i32> {
-    raw.trim().parse().ok()
+    strip_dotnet_integer_edges(raw).parse().ok()
 }
 
-/// `UInt32.TryParse`. Whitespace at either end is allowed; a `-` is refused.
-/// A leading `+` is allowed, as .NET allows it for an unsigned type.
+/// `UInt32.TryParse`. The same edges, a leading `+` is allowed, and a leading
+/// `-` is allowed only when the value is zero: probed on .NET 10, `"-0"`,
+/// `"-00"`, `" -0 "` and `"-0\0"` answer true and 0, while `"-1"` answers
+/// false. The mutelist fixture records `mutecrc=-0` and `mutecrc=0%00`
+/// answering the list, where `mutecrc=-1` answers Failure.
 pub fn parse_u32(raw: &str) -> Option<u32> {
-    let text = raw.trim();
-    if text.starts_with('-') {
-        return None;
-    }
-    let digits = text.strip_prefix('+').unwrap_or(text);
+    let text = strip_dotnet_integer_edges(raw);
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse::<u32>().ok()
+    if negative {
+        // A minus sign survives only on a value of zero, however many
+        // leading zeros it carries.
+        digits.bytes().all(|b| b == b'0').then_some(0)
+    } else {
+        digits.parse::<u32>().ok()
+    }
 }
 
 /// `SqlLike.PrefixPattern`: escape `%`, `_` and the escape character with
@@ -227,6 +264,74 @@ mod tests {
         assert_eq!(parse_u32("4294967295"), Some(4294967295));
         assert_eq!(parse_u32("4294967296"), None);
         assert_eq!(parse_u32("-1"), None);
+    }
+
+    /// The edges the pinned runtime's integer parsers actually strip, probed
+    /// on .NET 10 (the SDK the pin's `global.json` rolls forward to) under
+    /// both the invariant and the en-US culture, and recorded by the two
+    /// fixtures: `FriendSteps` in tools/friends-oracle/ServiceCases.cs sends
+    /// the non-breaking-space and NUL `MyFlags` spellings and seeds a
+    /// non-breaking-space `Flags`, and `MuteSteps` sends `mutecrc=-0`,
+    /// `mutecrc=0%00`, a non-breaking-space `mutetype` and a NUL-terminated
+    /// `mutetype`. Every assertion here is one the probe or a fixture step
+    /// answers, never a guess about `char::is_whitespace`.
+    #[test]
+    fn integer_edges_are_the_six_the_runtime_allows_plus_trailing_nuls() {
+        // The six it allows, at either end, through all three calls.
+        for ws in ['\t', '\n', '\u{0b}', '\u{0c}', '\r', ' '] {
+            assert_eq!(convert_i32(&format!("{ws}5")), Ok(5));
+            assert_eq!(convert_i32(&format!("5{ws}")), Ok(5));
+            assert_eq!(parse_i32(&format!("{ws}5")), Some(5));
+            assert_eq!(parse_i32(&format!("5{ws}")), Some(5));
+            assert_eq!(parse_u32(&format!("{ws}5")), Some(5));
+            assert_eq!(parse_u32(&format!("5{ws}")), Some(5));
+        }
+        // The unicode spaces and controls the probe refused, leading and
+        // trailing: no whitespace character outside the six is a space here.
+        for ws in [
+            '\u{85}', '\u{a0}', '\u{1680}', '\u{2000}', '\u{2002}', '\u{2003}', '\u{200a}',
+            '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}', '\u{3000}', '\u{200b}', '\u{feff}',
+            '\u{1c}', '\u{1f}',
+        ] {
+            assert_eq!(convert_i32(&format!("{ws}5")), Err(ConvertError::Format));
+            assert_eq!(convert_i32(&format!("5{ws}")), Err(ConvertError::Format));
+            assert_eq!(parse_i32(&format!("{ws}5")), None);
+            assert_eq!(parse_i32(&format!("5{ws}")), None);
+            assert_eq!(parse_u32(&format!("{ws}5")), None);
+            assert_eq!(parse_u32(&format!("5{ws}")), None);
+        }
+        // Trailing NULs, and only after the whitespace: `"5\0"`, `"0\0\0"`,
+        // `"5 \0"` and `"\t5\0"` parse; `"5\0 "`, `"5\0\t"`, `"\05"` and
+        // `" \05"` do not.
+        assert_eq!(convert_i32("5\0"), Ok(5));
+        assert_eq!(convert_i32("5 \0\0"), Ok(5));
+        assert_eq!(convert_i32("\t5\0"), Ok(5));
+        assert_eq!(convert_i32("5\0 "), Err(ConvertError::Format));
+        assert_eq!(convert_i32("5\0\t"), Err(ConvertError::Format));
+        assert_eq!(convert_i32("\05"), Err(ConvertError::Format));
+        assert_eq!(convert_i32(" \05"), Err(ConvertError::Format));
+        assert_eq!(parse_i32("7\0"), Some(7));
+        assert_eq!(parse_i32("7 \0"), Some(7));
+        assert_eq!(parse_i32("\07"), None);
+        assert_eq!(parse_i32("7\0 "), None);
+        assert_eq!(parse_u32("0\0\0"), Some(0));
+        assert_eq!(parse_u32("5\0"), Some(5));
+        assert_eq!(parse_u32("5\0 "), None);
+        // `UInt32.TryParse` takes a minus sign only on zero: the mutelist
+        // fixture records `mutecrc=-0` answering the list.
+        assert_eq!(parse_u32("-0"), Some(0));
+        assert_eq!(parse_u32("-00"), Some(0));
+        assert_eq!(parse_u32(" -0 "), Some(0));
+        assert_eq!(parse_u32("-0\0"), Some(0));
+        assert_eq!(parse_u32("-00000000000000000000000000000"), Some(0));
+        assert_eq!(parse_u32("-1"), None);
+        // The sign is refused on a non-zero value however the zeros are
+        // written: probed, `uint.TryParse("-01")` answers false.
+        assert_eq!(parse_u32("-01"), None);
+        assert_eq!(parse_u32("-001"), None);
+        assert_eq!(parse_u32("- 5"), None);
+        assert_eq!(parse_u32("+-5"), None);
+        assert_eq!(parse_u32("+0"), Some(0));
     }
 
     #[test]
