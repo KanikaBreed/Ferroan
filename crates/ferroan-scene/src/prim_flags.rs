@@ -106,6 +106,12 @@ pub enum PrimFlagEdit {
     },
     /// `ApplyNextOwnerPermissions` on an owner change. Not a viewer packet.
     Transfer { local_id: u32 },
+    /// `DeRezObjects` runs `AdjustChildPrimPermissions(false)` on every
+    /// admitted candidate before the Take and TakeCopy checks
+    /// (`Scene.Inventory.cs` 2924). The root always schedules its full update
+    /// and advances its wire CRC once; a child schedules when one of the four
+    /// broadcast masks changes (`ClonePermissions`). Not a viewer packet.
+    Adjust { local_id: u32 },
 }
 
 impl PrimFlagEdit {
@@ -113,7 +119,8 @@ impl PrimFlagEdit {
         match *self {
             Self::Flags { local_id, .. }
             | Self::Permissions { local_id, .. }
-            | Self::Transfer { local_id } => local_id,
+            | Self::Transfer { local_id }
+            | Self::Adjust { local_id } => local_id,
         }
     }
 }
@@ -199,6 +206,10 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             apply_next_owner(parts);
             (false, false, false)
         }
+        PrimFlagEdit::Adjust { .. } => {
+            adjust_children(parts);
+            (false, false, false)
+        }
     };
     let updated: Vec<u32> = parts
         .iter()
@@ -264,6 +275,22 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
             .iter()
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
+            .collect(),
+        // `ScheduleFullUpdate` runs on the root whatever changed, and
+        // `ClonePermissions` schedules a child only on a mask change.
+        PrimFlagEdit::Adjust { .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let steps = if index == 0 {
+                    1
+                } else if broadcast_masks_changed(&before[index], part) {
+                    1
+                } else {
+                    0
+                };
+                (part.local_id, steps)
+            })
             .collect(),
     }
 }

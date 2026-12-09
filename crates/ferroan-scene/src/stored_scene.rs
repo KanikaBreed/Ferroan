@@ -1910,6 +1910,64 @@ impl StoredScene {
         effect
     }
 
+    /// The `CopyBundleToInventory` preparation for one admitted group
+    /// (`InventoryAccessModule.cs` 538–545): narrow the root's next-owner mask
+    /// to Copy, Transfer, Modify and Export plus Move, and snapshot the group
+    /// for the serialization the region task runs. The narrowing stays on the
+    /// group; C# restores only the position and rotation afterwards, and for a
+    /// non-attachment group those restores change nothing.
+    ///
+    /// The C# worker mutates the live group before the frame that builds the
+    /// scheduled full update reads it, so the update carries the narrowed mask.
+    /// The root's block is revised at the CRC the adjust already advanced
+    /// (zero extra steps); the mutation itself schedules nothing, as C#'s
+    /// direct field write does not. A `None` is a missing or hidden root.
+    pub(crate) fn take_copy_prepare(&self, root: u32) -> Option<crate::ObjectGroup> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if root == 0 || self.hidden(root) {
+            return None;
+        }
+        let ids = self.group_local_ids(root)?;
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return None;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        crate::take::copy_next_owner_mask(&mut parts[0]);
+        if parts[0] != before[0] {
+            let Some((root_part, children)) = parts.split_first() else {
+                return None;
+            };
+            let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+            let revised = match views[0].update.as_ref() {
+                Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&root) {
+                prim.part = root_part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&root) {
+                runtime.posed.insert(
+                    root,
+                    PosedPart {
+                        part: Arc::new(root_part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        self.snapshot_group(root)
+    }
+
     fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;

@@ -73,7 +73,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
@@ -619,6 +619,14 @@ fn backup_channel() -> (
     tokio::sync::mpsc::channel(4)
 }
 
+fn take_channel() -> (
+    tokio::sync::mpsc::Sender<crate::take::TakeJob>,
+    tokio::sync::mpsc::Receiver<crate::take::TakeJob>,
+) {
+    // The same guard for the one copy worker, sized by [`TAKE_JOBS`].
+    tokio::sync::mpsc::channel(TAKE_JOBS)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -960,6 +968,14 @@ enum Inbound {
         agent: Uuid,
         local_ids: Vec<u32>,
     },
+    /// `DeRezObject` Take or TakeCopy. `destination_id` is the packet's
+    /// `DestinationID`; a take uses it as the item's folder when nonzero.
+    DeRezTake {
+        agent: Uuid,
+        take_copy: bool,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    },
     /// Replace `CanDeleteObject` inputs captured for this viewer.
     DeleteRights {
         agent: Uuid,
@@ -1132,6 +1148,11 @@ struct Scene {
     _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     backup_stopped: bool,
+    /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
+    take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
+    /// Keeps the take channel open when no region task has taken the receiver.
+    /// The value is held for its drop, so nothing reads it.
+    _take_hold: Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
 }
@@ -1140,6 +1161,12 @@ struct Scene {
 /// script thread (`script.rez-requests`). The request channel itself has no
 /// cap, so this bounds the sources it holds.
 pub const REZ_REQUESTS: usize = 64;
+
+/// Take jobs the frame has accepted and the region's copy worker has not
+/// taken yet (`region.take-jobs`). One job is one admitted `DeRezObjects`
+/// call; C#'s deleter queue is unbounded, so this is a Ferroan bound. A full
+/// queue refuses the job before any kill, and the prims stay.
+pub const TAKE_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
 /// the request or the channel is gone, frees the slot.
@@ -1217,6 +1244,7 @@ pub struct TerrainFrame {
     time_dilation: Arc<AtomicU32>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
+    take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
 }
@@ -1362,6 +1390,7 @@ impl TerrainFrame {
         );
         let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -1401,6 +1430,8 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            take_tx: take_tx.clone(),
+            _take_hold: None,
             script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -1435,6 +1466,7 @@ impl TerrainFrame {
             time_dilation,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
+            take_rx: Mutex::new(Some(take_rx)),
             rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -1452,6 +1484,14 @@ impl TerrainFrame {
     /// A clone the region uses for the shutdown batch. The frame keeps its own.
     pub fn backup_sender(&self) -> tokio::sync::mpsc::Sender<crate::persist::QueuedBackup> {
         self.backup_tx.clone()
+    }
+
+    /// The region's copy worker takes this once and copies each admitted job.
+    pub fn take_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>> {
+        self.take_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
@@ -1677,6 +1717,23 @@ impl TerrainFrame {
     /// `DeRezObject` Delete for roots this agent may delete. The store row stays.
     pub fn derez_delete(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::DeRezDelete { agent, local_ids })
+    }
+
+    /// `DeRezObject` with destination Take or TakeCopy. One inbound slot, no
+    /// answer. The admitted copies reach the region's take worker.
+    pub fn derez_take(
+        &self,
+        agent: Uuid,
+        take_copy: bool,
+        destination_id: Uuid,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::DeRezTake {
+            agent,
+            take_copy,
+            destination_id,
+            local_ids,
+        })
     }
 
     /// `CanDeleteObject` inputs from the login membership map, god level and
@@ -2431,6 +2488,12 @@ fn apply(post: Inbound, scene: &mut Scene) {
         } => scene.enqueue_family(agent, object_id, request_flags),
         Inbound::ObjectSelect { agent, local_ids } => scene.enqueue_selected(&agent, &local_ids),
         Inbound::DeRezDelete { agent, local_ids } => scene.delete_owned_roots(agent, &local_ids),
+        Inbound::DeRezTake {
+            agent,
+            take_copy,
+            destination_id,
+            local_ids,
+        } => scene.take_objects(agent, take_copy, destination_id, &local_ids),
         Inbound::DeleteRights { agent, rights } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
@@ -5693,6 +5756,156 @@ impl Scene {
         }
     }
 
+    /// `Scene.DeRezObjects` for Take and TakeCopy (`Scene.Inventory.cs`
+    /// 2870–3033). One packet carries one action, so this is one
+    /// `DeleteToInventory` enqueue at most. A missing part joins `deleteIDs`,
+    /// and `SendKillObject` filters it out, so nothing is sent (TB183). A
+    /// child part is skipped (2913). An attachment never reaches the check:
+    /// the condition at 2915–2921 is a tautology (TB184) and `describe`
+    /// reports none. `AdjustChildPrimPermissions(false)` (2924) runs on every
+    /// admitted candidate before its check, scheduling the root's full update
+    /// whatever changed. A denied TakeCopy names the group in one alert
+    /// (2997–3013); a denied Take is silent. Each admitted group is narrowed
+    /// by [`StoredScene::take_copy_prepare`] and snapshotted; the snapshots
+    /// ride one [`crate::take::TakeJob`] to the region's copy worker. C#
+    /// enqueues before `DeleteGroupFromScene`, so the refusal here precedes
+    /// any kill: an overloaded region leaves the prims in the world. A Take
+    /// then removes each root and kills it everywhere (the immediate kill
+    /// drops the adjust's queued full update, as `SendKillObject` drops the
+    /// queued updates); a TakeCopy leaves the prim and its revised full
+    /// update for the viewer. The snapshot comes from
+    /// `StoredScene::take_copy_prepare`.
+    fn take_objects(&self, agent: Uuid, take_copy: bool, destination: Uuid, local_ids: &[u32]) {
+        let Some(rights) = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.clone())
+        else {
+            return;
+        };
+        let mut admitted: Vec<u32> = Vec::new();
+        let mut denied: Vec<String> = Vec::new();
+        for &local_id in local_ids {
+            let Some(facts) = self.objects.describe(local_id) else {
+                continue;
+            };
+            if !facts.is_root {
+                continue;
+            }
+            let root = facts.root_local_id;
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
+            self.offer_flag_effect(&effect);
+            if self.can_take(agent, root, &rights, take_copy) {
+                admitted.push(root);
+            } else if take_copy && let Some((_, root_part)) = self.objects.parts_of(root) {
+                denied.push(root_part.name.clone());
+            }
+        }
+        if !denied.is_empty() {
+            self.send(&agent, AvatarPacket::Alert(Self::take_copy_alert(&denied)));
+        }
+        if admitted.is_empty() {
+            return;
+        }
+        // The snapshot carries the narrowed mask the worker serializes. A root
+        // that vanished between the check and the snapshot is skipped whole:
+        // no copy, and for a Take no kill either.
+        let mut kept: Vec<(u32, crate::ObjectGroup)> = Vec::with_capacity(admitted.len());
+        for root in admitted {
+            if let Some(group) = self.objects.take_copy_prepare(root) {
+                kept.push((root, group));
+            }
+        }
+        if kept.is_empty() {
+            return;
+        }
+        let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
+        let job = crate::take::TakeJob {
+            agent,
+            take_copy,
+            destination,
+            groups: kept.into_iter().map(|(_, group)| group).collect(),
+        };
+        match self.take_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job))
+            | Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                refuse(
+                    REGION_TAKE_JOBS,
+                    Kind::Hard,
+                    TAKE_JOBS as u64,
+                    (TAKE_JOBS as u64).saturating_add(1),
+                    "take",
+                );
+                drop(job);
+                return;
+            }
+        }
+        if !take_copy {
+            for root in roots {
+                if self.objects.remove_group(root) {
+                    self.kill_object_everywhere(root);
+                }
+            }
+        }
+    }
+
+    /// `PermissionsModule.CanTakeObject` (1964–2003) and
+    /// `CanTakeCopyObject` (2005–2027) for a live client. The taker is the
+    /// agent on the packet. Unlike the delete check this also answers for a
+    /// freshly rezzed prim: [`Self::with_target`] resolves the runtime part
+    /// as its own root, and the stored group through its parts.
+    fn can_take(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        rights: &DeleteRights,
+        take_copy: bool,
+    ) -> bool {
+        let action = if take_copy {
+            ObjectAction::TakeCopy
+        } else {
+            ObjectAction::Take
+        };
+        let presence = if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        };
+        self.with_target(local_id, |target| {
+            let group = target.root.group_id;
+            let membership = rights.groups.get(&group).map(|powers| (group, *powers));
+            let root_id = target.root.uuid;
+            let owner = target.root.owner_id;
+            let permissions = ActionPermissions {
+                agent,
+                is_god: rights.is_god,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator: false,
+                bypass_value: true,
+                service_group_powers: &|_| None,
+                friend_grant: &|grantee, grant_owner| {
+                    grant_owner == owner
+                        && grantee == root_id
+                        && rights.friend_roots.contains(&root_id)
+                },
+            };
+            permissions.allows(action, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The denial alert of `DeRezObjects` (2997–3013): the prefix, then the
+    /// names joined with ", " — the C# loop appends each name but the last
+    /// with a comma and a space, and the last on its own.
+    fn take_copy_alert(denied: &[String]) -> String {
+        format!("No permission to take copy object {}", denied.join(", "))
+    }
+
     /// `RemoveClient`: the leaving root's local id on every remaining viewer.
     fn kill_everywhere(&self, local_id: u32) {
         for (other, _) in self.viewer_order() {
@@ -5934,6 +6147,7 @@ mod tests {
             },
         ));
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -5971,6 +6185,8 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            take_tx,
+            _take_hold: Some(take_rx),
         }
     }
 
@@ -7927,6 +8143,7 @@ mod tests {
     /// is exact.
     fn bare_scene() -> Scene {
         let (backup_tx, backup_rx) = backup_channel();
+        let (take_tx, take_rx) = take_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -7971,6 +8188,8 @@ mod tests {
             backup_tx,
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
+            take_tx,
+            _take_hold: Some(take_rx),
         }
     }
 
@@ -10833,6 +11052,462 @@ mod tests {
         assert_eq!(kills(&feeds[0], deeded_root), (1, 1));
         assert_eq!(kills(&feeds[1], deeded_root), (1, 1));
         assert!(frame.objects.describe(deeded_root).is_none());
+    }
+
+    /// A stored scene of four boxes for the take tests: the owner's own default
+    /// box, a stranger's copyable box, a stranger's locked box and a linked
+    /// pair. Every feed is drained, and the take inbox is in hand.
+    fn take_scene() -> (
+        TerrainFrame,
+        [Arc<crate::terse::ViewerFeed>; 3],
+        Uuid,
+        Uuid,
+        Uuid,
+        tokio::sync::mpsc::Receiver<crate::take::TakeJob>,
+    ) {
+        use crate::xml::blank_part;
+        use crate::{ObjectGroup, ObjectPart};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let stranger = Uuid::from_u128(2);
+        let watcher = Uuid::from_u128(3);
+        let part = |id: u128, owner_id: Uuid, name: &str, everyone: u32| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.owner_id = owner_id;
+            part.last_owner_id = owner_id;
+            part.name = name.into();
+            part.owner_mask = PERM_ALL_AND_EXPORT;
+            part.base_mask = PERM_ALL_AND_EXPORT;
+            part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+            part.everyone_mask = everyone;
+            part.shape.pcode = 9;
+            part
+        };
+        let grouped = |parts: Vec<ObjectPart>| ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        };
+        let mut child = part(0x22, owner, "Child", 0);
+        child.link_num = 2;
+        let groups = vec![
+            grouped(vec![part(0x41, owner, "Own Box", 0)]),
+            grouped(vec![part(0x42, stranger, "Copy Box", PERM_COPY | PERM_TRANSFER)]),
+            grouped(vec![part(0x43, stranger, "Locked Box", 0)]),
+            grouped(vec![part(0x44, stranger, "Another Box", 0)]),
+            grouped(vec![part(0x21, owner, "Link Root", 0), child]),
+        ];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [
+            attach(&frame, owner).1,
+            attach(&frame, stranger).1,
+            attach(&frame, watcher).1,
+        ];
+        for agent in [owner, stranger, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let inbox = frame.take_inbox().unwrap();
+        (frame, feeds, owner, stranger, watcher, inbox)
+    }
+
+    /// The local id of the stored part with `uuid`.
+    fn take_local(frame: &TerrainFrame, uuid: u128) -> u32 {
+        let uuid = Uuid::from_u128(uuid);
+        frame
+            .objects
+            .groups
+            .iter()
+            .flat_map(|group| &group.parts)
+            .find(|part| part.uuid == uuid)
+            .unwrap()
+            .local_id
+    }
+
+    fn drain_feed(feed: &crate::terse::ViewerFeed) {
+        while !feed.take_avatar_packets(64).is_empty() {}
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+    }
+
+    /// The immediate and delayed kills of one root, as the delete test counts
+    /// them.
+    fn take_kills(feed: &crate::terse::ViewerFeed, root: u32) -> (usize, usize) {
+        use crate::terse::ViewerUpdate;
+        let mut immediate = 0;
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            immediate += batch
+                .iter()
+                .filter(
+                    |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&root)),
+                )
+                .count();
+        }
+        feed.begin_update_pass();
+        let mut delayed = 0;
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Kill { local_id } = update
+                && local_id == root
+            {
+                delayed += 1;
+            }
+        }
+        (immediate, delayed)
+    }
+
+    /// `DeRezObjects` denials (Scene.Inventory.cs 2995–3013): a denied
+    /// TakeCopy names the group once, several names join with ", ", a denied
+    /// Take is silent, a missing part sends nothing (TB183), and a child part
+    /// is skipped before the adjust. The prims stay and no job rides out.
+    #[test]
+    fn take_denials_name_a_copy_only_and_keep_everything() {
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let local = |id: u128| take_local(&frame, id);
+
+        // One denied TakeCopy names the object once (2997–3001). The adjust
+        // still ran, so every viewer holds the root's full update.
+        let locked = local(0x43);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&feeds[0]),
+            ["No permission to take copy object Locked Box"]
+        );
+        assert!(alert_texts(&feeds[1]).is_empty());
+        assert!(alert_texts(&feeds[2]).is_empty());
+        assert!(frame.objects.describe(locked).is_some());
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[1], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[2], owner).len(), 1);
+        assert!(inbox.try_recv().is_err());
+
+        // Several names join into one alert (3002–3012).
+        let another = local(0x44);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![locked, another])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            alert_texts(&feeds[0]),
+            ["No permission to take copy object Locked Box, Another Box"]
+        );
+        assert!(frame.objects.describe(locked).is_some());
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A denied Take is silent (2944–2948): the copyable box passes
+        // TakeCopy but not Take, and nothing is sent for the denial.
+        let copy_box = local(0x42);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![copy_box])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(frame.objects.describe(copy_box).is_some());
+        assert!(inbox.try_recv().is_err());
+        // The denied Take still ran its adjust, so drain that full update.
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+
+        // A missing part sends nothing (TB183), and a child part is skipped
+        // before the adjust (2913): no full update reaches any viewer.
+        frame.derez_take(owner, true, Uuid::nil(), vec![9999]).unwrap();
+        let child = local(0x22);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![child])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(full_flags(&feeds[0], owner).is_empty());
+        assert!(full_flags(&feeds[1], owner).is_empty());
+        assert!(full_flags(&feeds[2], owner).is_empty());
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// An admitted TakeCopy (`Scene.Inventory.cs` 2935–2941, then
+    /// `CopyBundleToInventory` 538–545): the job carries the taker, the action
+    /// and the snapshot with the narrowed next-owner mask. The prim stays and
+    /// every viewer holds the adjust's full update, revised onto the narrowed
+    /// mask without a kill.
+    #[test]
+    fn an_admitted_take_copy_journals_the_snapshot_and_keeps_the_prim() {
+        use crate::xml::blank_part;
+        use crate::ObjectGroup;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_FOLDED_MASK, PERM_MOVE};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        // Folded bits only: the narrowing clears them and sets Move.
+        part.next_owner_mask = PERM_FOLDED_MASK;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        // The adjust's full update reached both viewers, once each. (The kill
+        // helper drains the same queues, so it reads after this one.)
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
+        assert_eq!(full_flags(&feeds[1], watcher).len(), 1);
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
+        assert_eq!(take_kills(&feeds[1], root), (0, 0));
+        // The prim stays, with the narrowed mask on the live part.
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            PERM_MOVE
+        );
+        // The job carries the taker, the action and the narrowed snapshot.
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(job.take_copy);
+        assert_eq!(job.destination, Uuid::nil());
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert_eq!(job.groups[0].parts[0].next_owner_mask, PERM_MOVE);
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// An admitted Take (`Scene.Inventory.cs` 2944–2948, then
+    /// `DeleteToInventory` → `DeleteGroupFromScene`): the job rides out, the
+    /// root leaves the scene, and both viewers hold the immediate and the
+    /// delayed kill. The adjust's full update is gone — `SendKillObject`
+    /// drops the queued updates the way the immediate kill does here.
+    #[test]
+    fn an_admitted_take_kills_and_removes_and_journals() {
+        use crate::xml::blank_part;
+        use crate::ObjectGroup;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let feeds = [attach(&frame, owner).1, attach(&frame, watcher).1];
+        for agent in [owner, watcher] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        // The kill helper drains the avatar packets first, so it reads before
+        // the alert check.
+        assert_eq!(take_kills(&feeds[0], root), (1, 1));
+        assert_eq!(take_kills(&feeds[1], root), (1, 1));
+        assert!(alert_texts(&feeds[0]).is_empty());
+        assert!(frame.objects.describe(root).is_none());
+        // The kill dropped the adjust's full update from both feeds.
+        assert!(full_flags(&feeds[0], owner).is_empty());
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(!job.take_copy);
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x41));
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// The two checks differ (`PermissionsModule.CanTakeObject` 1964–2003,
+    /// `CanTakeCopyObject` 2005–2027): the copyable box passes a stranger's
+    /// TakeCopy on its everyone mask but refuses the stranger's Take, which
+    /// needs owner, god, friend or group. A god passes both on the locked box.
+    #[test]
+    fn take_and_take_copy_follow_their_different_checks() {
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        let god = Uuid::from_u128(4);
+        let god_feed = attach(&frame, god).1;
+        login(&frame, god, pose_at([120.0, 128.0, 25.0]));
+        let mut rights = DeleteRights::default();
+        rights.is_god = true;
+        frame.set_delete_rights(god, rights).unwrap();
+        for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
+            drain_feed(feed);
+        }
+
+        // The stranger's copyable box: the taker's TakeCopy passes on the
+        // everyone mask (2005–2027).
+        let copy_box = take_local(&frame, 0x42);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![copy_box])
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(alert_texts(&feeds[0]).is_empty());
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, owner);
+        assert!(job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
+        assert!(frame.objects.describe(copy_box).is_some());
+
+        // The locked box: a god takes it (CanTakeObject's god arm), so it
+        // leaves with the two kills, and the job carries the packet's
+        // destination folder through.
+        let locked = take_local(&frame, 0x43);
+        frame
+            .derez_take(god, false, Uuid::from_u128(0x50), vec![locked])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, god);
+        assert!(!job.take_copy);
+        assert_eq!(job.destination, Uuid::from_u128(0x50));
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x43));
+        assert!(frame.objects.describe(locked).is_none());
+        for feed in feeds.iter().chain(std::iter::once(&god_feed)) {
+            assert_eq!(take_kills(feed, locked), (1, 1));
+        }
+        // A god take-copy passes the copy check through the privileged mask,
+        // and leaves the prim.
+        let another = take_local(&frame, 0x44);
+        frame
+            .derez_take(god, true, Uuid::nil(), vec![another])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert_eq!(job.agent, god);
+        assert!(job.take_copy);
+        assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x44));
+        assert!(frame.objects.describe(another).is_some());
+        assert!(inbox.try_recv().is_err());
+    }
+
+    /// A freshly rezzed prim is takeable: the permission check resolves the
+    /// runtime part as its own root. The take-copy leaves it in the runtime
+    /// set; the take removes it with the two kills.
+    #[test]
+    fn a_freshly_rezzed_prim_can_be_taken_and_copied() {
+        use crate::rez;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let parcels =
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29));
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        frame
+            .object_add(owner, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_until(&frame, |f| !f.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        drain_feed(&feed);
+
+        // The take-copy leaves the runtime prim in place.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert!(job.take_copy);
+        assert_eq!(job.groups.len(), 1);
+        assert_eq!(job.groups[0].parts[0].local_id, local_id);
+        assert!(frame.objects.describe(local_id).is_some());
+        assert!(frame.objects.runtime_ids().contains(&local_id));
+
+        // The take removes it, with the immediate and the delayed kill.
+        frame
+            .derez_take(owner, false, Uuid::nil(), vec![local_id])
+            .unwrap();
+        let _ = frames(&frame);
+        let job = inbox.try_recv().unwrap();
+        assert!(!job.take_copy);
+        assert!(frame.objects.describe(local_id).is_none());
+        assert!(!frame.objects.runtime_ids().contains(&local_id));
+        assert_eq!(take_kills(&feed, local_id), (1, 1));
+    }
+
+    /// The take queue is a Ferroan bound (`region.take-jobs`): the sixteenth
+    /// job rides out, the seventeenth refuses before any kill, and the prim
+    /// stays. C#'s deleter queue is unbounded.
+    #[test]
+    fn a_full_take_queue_refuses_before_any_kill() {
+        let _limits = crate::parcels::limits_lock();
+        let (frame, feeds, owner, _stranger, _watcher, mut inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // Sixteen jobs fill the queue; the seventeenth refuses before it is
+        // taken out, so the buffer is still full when it sends.
+        for _ in 0..=TAKE_JOBS {
+            frame
+                .derez_take(owner, true, Uuid::nil(), vec![root])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert!(crate::parcels::limit_hits("region.take-jobs", "refuse") > before);
+        for _ in 0..TAKE_JOBS {
+            assert!(inbox.try_recv().is_ok());
+        }
+        assert!(inbox.try_recv().is_err());
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
     }
 
     fn armed_gate(position: [f32; 3], draw: f32, view: f32) -> ChildGate {
