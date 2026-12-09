@@ -14,7 +14,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-diag`](crates/ferroan-diag/README.md) | Limit readouts, recent events and diagnostic dumps | 0 | In use by the region and Robust |
 | [`ferroan-log`](crates/ferroan-log/README.md) | Logging: stdout, `LOGDIR`, JSON, OTLP and the remote console | 0 | In use by the region and Robust |
 | [`ferroan-llsd`](crates/ferroan-llsd/README.md) | LLSD in XML, binary and notation | 0 | Done |
-| [`ferroan-http`](crates/ferroan-http/README.md) | Robust forms, XML replies and LLSD over HTTP | 0 | Done |
+| [`ferroan-http`](crates/ferroan-http/README.md) | Robust forms, XML replies, LLSD over HTTP, and the `ControlPlaneAccess` trusted-host policy shared by the region and the grid services | 0 | Done |
 | [`ferroan-protocol`](crates/ferroan-protocol/README.md) | LLUDP messages from the message template, framing and reliability | 0 | Done |
 | [`ferroan-capture`](crates/ferroan-capture/README.md) | Capture files, the HTTP logging proxy and redaction | 0 | Done |
 | [`ferroan-bot`](tools/bot/README.md) | Headless viewer for the live harness (`tools/bot`) | 0 | Done; scenarios grow with each phase |
@@ -26,7 +26,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
 | [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates and OAR loads | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
-| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua and YEngine state (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
+| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua, YEngine state and the engine routing that refuses a script only YEngine can compile (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |

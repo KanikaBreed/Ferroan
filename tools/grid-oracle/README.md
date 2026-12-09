@@ -57,7 +57,7 @@ The Rust provider then writes two rows and four rows behind its back, and the
 plugin reads them, deletes one, and the Rust provider confirms both. One row has
 no position at all, and both sides refuse it: the plugin throws
 `InvalidCastException` out of `RunCommand` and Ferroan answers
-`RegionStoreError::Row` (TB266). Three rows have a `uuid` cell that is not a
+`RegionStoreError::Row` (TB271). Three rows have a `uuid` cell that is not a
 hyphenated id: `RunCommand` reads the cell through `DBGuid.FromDB`, so the
 garbage cell answers the zero UUID on both sides and stays in the flag list and
 the name search, a 32-hex compact id in upper case answers its real id because

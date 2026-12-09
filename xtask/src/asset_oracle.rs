@@ -167,6 +167,24 @@ const GROUPS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_GROUPS_ADO",
 };
 
+/// Q28f's library oracle: no database and no HTTP, only the pinned
+/// `LibraryService` tree over the shipped control file.
+const LIBRARY_ORACLE: PluginCross = PluginCross {
+    label: "library",
+    artifacts: ".scratch/library-oracle/artifacts",
+    project: "tools/library-oracle/LibraryOracle.csproj",
+    dll: "bin/LibraryOracle/release/LibraryOracle.dll",
+    oracle_env: "FERROAN_LIBRARY_ORACLE",
+    ado_prefix: "FERROAN_LIBRARY_ADO",
+};
+
+/// The shipped library control file inside the prepared reference clone.
+fn library_control(reference: &Path) -> PathBuf {
+    reference.join(
+        "OpenSim-Tranquillity/Source/OpenSim.Services.InventoryService/AppData/inventory/Libraries.xml",
+    )
+}
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -387,6 +405,115 @@ pub fn groups_cross_sqlite() -> ExitCode {
         "FERROAN_GROUPS_CROSS",
         false,
     )
+}
+
+/// Record the pin's `LibraryService` tree over the shipped
+/// `AppData/inventory/Libraries.xml` into `fixtures/library/tree.json`
+/// (Q28f): the digest of the order-sensitive canonical form, the counts,
+/// and the representative literal cases.
+pub fn library_generate() -> ExitCode {
+    library_oracle_run(&["record"])
+}
+
+/// Re-run the pin against the committed fixture and fail on any mismatch.
+pub fn library_verify() -> ExitCode {
+    library_oracle_run(&["verify"])
+}
+
+/// The Rust loader's tree against the pin's live `GetAllFolders` and
+/// `GetMultipleItems` answers, folder by folder and item by item.
+pub fn library_compare() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&LIBRARY_ORACLE) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("library: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_LIBRARY_CROSS", "1")
+        .env(LIBRARY_ORACLE.oracle_env, &dll)
+        .env("FERROAN_LIBRARY_REF", &reference);
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--test",
+        "library_tree",
+        "library_tree_matches_the_oracle",
+        "--",
+        "--nocapture",
+    ]);
+    println!(
+        "$ cargo test -p ferroan-services --test library_tree library_tree_matches_the_oracle"
+    );
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("library: compare exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("library: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn library_oracle_run(action: &[&str]) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, revision) = match build_plugin_oracle(&LIBRARY_ORACLE) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("library: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let control = library_control(&reference);
+    if !control.is_file() {
+        eprintln!("library: missing {}", control.display());
+        return ExitCode::FAILURE;
+    }
+    let fixture = root.join("fixtures/library/tree.json");
+    if action[0] == "record"
+        && let Some(parent) = fixture.parent()
+        && let Err(error) = fs::create_dir_all(parent)
+    {
+        eprintln!("library: could not create {}: {error}", parent.display());
+        return ExitCode::FAILURE;
+    }
+    let control = control.to_string_lossy().into_owned();
+    let revision = revision.clone();
+    let fixture = fixture.to_string_lossy().into_owned();
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .arg(action[0])
+        .arg(&revision)
+        .arg(&control)
+        .arg(&fixture)
+        .status();
+    match status {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("library: {} exited with {status}", action[0]);
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("library: could not run dotnet: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn service_http(

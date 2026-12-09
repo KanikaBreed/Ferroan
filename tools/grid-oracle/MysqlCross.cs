@@ -227,7 +227,7 @@ static class MysqlCross
                 Check(tabbed != null && tabbed.RegionID == UUID.Zero,
                     "a tab does not pad a uuid on the pin");
                 // Written with no position at all. RunCommand reads locX with
-                // Convert.ToInt32, and DBNull.ToInt32 throws (TB266).
+                // Convert.ToInt32, and DBNull.ToInt32 throws (TB271).
                 string bare = null;
                 try
                 {

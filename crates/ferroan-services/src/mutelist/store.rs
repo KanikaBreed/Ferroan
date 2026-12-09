@@ -1,0 +1,360 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data/IMuteListData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteMuteListData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteGenericTableHandler.cs
+//   Source/OpenSim.Data.MySQL/MySQLMuteListData.cs
+//   Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLMuteListData.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLGenericTableHandler.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLManager.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `IMuteListData` for the three SQL plugins.
+//!
+//! The three agree on the statements and disagree on three answers:
+//!
+//! * SQLite and MySQL `Delete` answer true only when a row went. PostgreSQL
+//!   answers true always, so deleting a mute that is not there still answers
+//!   Success.
+//! * SQLite's `MuteListStore` version 1 keys the table on `AgentID` alone, so
+//!   one agent keeps one mute and a second store replaces the first. MySQL keys
+//!   on the triple and PostgreSQL on the triple since its version 2 (TB34,
+//!   fixed at this pin), so an agent keeps many.
+//! * MySQL's row converter sets a uuid field from `DBGuid.FromDB`, which is null
+//!   for a column that does not parse, so one bad `MuteID` makes the whole `get`
+//!   for that agent answer Failure. SQLite and PostgreSQL seed `UUID.Zero` and
+//!   answer the zero uuid. See [`UuidField`] and TB263.
+//!
+//! SQLite and MySQL `Store` bind every column as the text `ToString` gives and
+//! are a `REPLACE`. PostgreSQL binds the two ids and the name as text and the
+//! three integers as integers, updates on the pin's one unique key
+//! (`AgentID`, `MuteID`, `MuteName`) and inserts when that matches nothing.
+//!
+//! Ferroan stops a read at [`MAX_ROWS`] rows or [`MAX_ROW_BYTES`] of column
+//! text and refuses past it, because the service turns every row it read into
+//! reply text. C#'s plugins return every row the query finds.
+
+use std::collections::BTreeMap;
+
+use ferroan_db::{Backend, Pool};
+use ferroan_diag::{self, Kind};
+use futures_util::TryStreamExt;
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::model::{MuteData, MuteRow, TABLE, UuidField};
+
+/// Rows one read may return before Ferroan refuses.
+pub const MAX_ROWS: usize = 4096;
+
+/// Total column text one read may keep before Ferroan refuses. A row is at
+/// most 36 + 36 + 64 + 11 + 11 + 11 characters at the pin's schema, so this
+/// is about 6,200 rows of the widest row, and 4,096 of them stay under 1 MiB:
+/// the row count bound trips first.
+pub const MAX_ROW_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("mute-list database: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("a mute-list column is not text, a number or a uuid")]
+    Row(String),
+    #[error("a mute-list read passed its row or byte bound")]
+    Limit,
+}
+
+/// One column as the text `IDataReader.ToString` gives. A macro, because
+/// `try_get` needs the concrete row type of the pool. Two numeric widths, because
+/// the pools do not agree on one: a PostgreSQL `integer` and a MySQL `int` decode
+/// as `i32` and as nothing wider, and a SQLite integer as `i64`. C#'s reader hands
+/// back one `object` and `Convert.ToString` spells all three the same way.
+macro_rules! cell {
+    ($row:expr, $name:expr) => {{
+        match $row.try_get::<Option<String>, _>($name) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => Ok(String::new()),
+            Err(_) => match $row.try_get::<Option<i64>, _>($name) {
+                Ok(Some(number)) => Ok(number.to_string()),
+                Ok(None) => Ok(String::new()),
+                Err(_) => match $row.try_get::<Option<i32>, _>($name) {
+                    Ok(Some(number)) => Ok(number.to_string()),
+                    Ok(None) => Ok(String::new()),
+                    Err(_) => match $row.try_get::<Option<Uuid>, _>($name) {
+                        Ok(Some(id)) => Ok(id.to_string()),
+                        Ok(None) => Ok(String::new()),
+                        Err(_) => Err(StoreError::Row($name.to_string())),
+                    },
+                },
+            },
+        }
+    }};
+}
+
+/// Reads every row of one query, bounding what it keeps as it goes. `$uuid` is
+/// the rule this plugin's row converter applies to the uuid columns.
+macro_rules! read_rows {
+    ($pool:expr, $sql:expr, $uuid:expr, $($bind:expr),*) => {{
+        let mut result: Vec<MuteRow> = Vec::new();
+        let mut bytes = 0usize;
+        let mut stream = sqlx::query(&$sql).bind($($bind),*).fetch($pool);
+        while let Some(row) = stream.try_next().await? {
+            if result.len() == MAX_ROWS {
+                ferroan_diag::refuse(
+                    ferroan_diag::MUTELIST_ROWS,
+                    Kind::Hard,
+                    MAX_ROWS as u64,
+                    (MAX_ROWS + 1) as u64,
+                    "mutelist",
+                );
+                return Err(StoreError::Limit);
+            }
+            let mut data = BTreeMap::new();
+            for column in ["AgentID", "MuteID", "MuteName", "MuteType", "MuteFlags", "Stamp"] {
+                let text = cell!(row, column)?;
+                bytes = bytes.saturating_add(text.len());
+                data.insert(column.to_string(), text);
+            }
+            if bytes > MAX_ROW_BYTES {
+                ferroan_diag::refuse(
+                    ferroan_diag::MUTELIST_ROW_BYTES,
+                    Kind::Hard,
+                    MAX_ROW_BYTES as u64,
+                    bytes as u64,
+                    "mutelist",
+                );
+                return Err(StoreError::Limit);
+            }
+            result.push(MuteRow::new(data, $uuid));
+        }
+        Ok(result)
+    }};
+}
+
+pub struct MuteListStore {
+    pool: Pool,
+}
+
+impl MuteListStore {
+    pub fn new(pool: Pool) -> Self {
+        Self { pool }
+    }
+
+    pub const fn backend(&self) -> Backend {
+        self.pool.backend()
+    }
+
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+
+    pub(crate) fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
+    /// `Get(UUID agentID)`, which is `base.Get("AgentID", agentID.ToString())`.
+    pub async fn get(&self, agent: Uuid) -> Result<Vec<MuteRow>, StoreError> {
+        let principal = agent.to_string();
+        match self.backend() {
+            Backend::Sqlite => {
+                let Some(pool) = self.pool.sqlite() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!("select * from {TABLE} where `AgentID` in (?)");
+                read_rows!(pool, sql, UuidField::Zero, principal)
+            }
+            Backend::Mysql => {
+                let Some(pool) = self.pool.mysql() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!("select * from {TABLE} where `AgentID` = ?");
+                read_rows!(pool, sql, UuidField::Null, principal)
+            }
+            Backend::Postgres => {
+                let Some(pool) = self.pool.postgres() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(r#"SELECT * FROM {TABLE} WHERE "AgentID" = $1"#);
+                read_rows!(pool, sql, UuidField::Zero, principal)
+            }
+        }
+    }
+
+    /// `Store(MuteData)`.
+    pub async fn store(&self, data: &MuteData) -> Result<bool, StoreError> {
+        match self.backend() {
+            Backend::Postgres => {
+                let Some(pool) = self.pool.postgres() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                // The pin's `MuteList` has one unique key since version 2, the
+                // triple (`AgentID`, `MuteID`, `MuteName`), which is what C#'s
+                // `GetConstraints` reads back and what its `UPDATE` matches on.
+                // No backslash continuations: this is a raw string, so a `\` at
+                // the end of a line is a character of the statement and
+                // PostgreSQL rejects it. The fixture caught exactly that.
+                let update = format!(
+                    r#"UPDATE {TABLE} SET "AgentID" = $1, "MuteID" = $2, "MuteName" = $3,
+                       "MuteType" = $4, "MuteFlags" = $5, "Stamp" = $6
+                       WHERE "AgentID" = $1 AND "MuteID" = $2 AND "MuteName" = $3"#
+                );
+                let updated = sqlx::query(&update)
+                    .bind(data.agent_id.to_string())
+                    .bind(data.mute_id.to_string())
+                    .bind(&data.mute_name)
+                    .bind(data.mute_type)
+                    .bind(data.mute_flags)
+                    .bind(data.stamp)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
+                if updated > 0 {
+                    return Ok(true);
+                }
+                let insert = format!(
+                    r#"INSERT INTO {TABLE} ("AgentID","MuteID","MuteName","MuteType","MuteFlags","Stamp")
+                       VALUES ($1, $2, $3, $4, $5, $6)"#
+                );
+                let inserted = sqlx::query(&insert)
+                    .bind(data.agent_id.to_string())
+                    .bind(data.mute_id.to_string())
+                    .bind(&data.mute_name)
+                    .bind(data.mute_type)
+                    .bind(data.mute_flags)
+                    .bind(data.stamp)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
+                Ok(inserted > 0)
+            }
+            Backend::Sqlite | Backend::Mysql => {
+                // C# binds every column as the text `ToString` gives, and the
+                // column affinity converts the three integers.
+                let sql = format!(
+                    "replace into {TABLE} (`AgentID`,`MuteID`,`MuteName`,`MuteType`,`MuteFlags`,`Stamp`) \
+                     values (?, ?, ?, ?, ?, ?)"
+                );
+                let changed = match self.backend() {
+                    Backend::Sqlite => {
+                        let Some(pool) = self.pool.sqlite() else {
+                            return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                        };
+                        sqlx::query(&sql)
+                            .bind(data.agent_id.to_string())
+                            .bind(data.mute_id.to_string())
+                            .bind(&data.mute_name)
+                            .bind(data.mute_type.to_string())
+                            .bind(data.mute_flags.to_string())
+                            .bind(data.stamp.to_string())
+                            .execute(pool)
+                            .await?
+                            .rows_affected()
+                    }
+                    Backend::Mysql => {
+                        let Some(pool) = self.pool.mysql() else {
+                            return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                        };
+                        sqlx::query(&sql)
+                            .bind(data.agent_id.to_string())
+                            .bind(data.mute_id.to_string())
+                            .bind(&data.mute_name)
+                            .bind(data.mute_type.to_string())
+                            .bind(data.mute_flags.to_string())
+                            .bind(data.stamp.to_string())
+                            .execute(pool)
+                            .await?
+                            .rows_affected()
+                    }
+                    Backend::Postgres => 0,
+                };
+                Ok(changed > 0)
+            }
+        }
+    }
+
+    /// `Delete(UUID agentID, UUID muteID, string muteName)`. PostgreSQL answers
+    /// true whether or not a row went.
+    pub async fn delete(&self, agent: Uuid, mute: Uuid, name: &str) -> Result<bool, StoreError> {
+        let principal = agent.to_string();
+        let mute_id = mute.to_string();
+        match self.backend() {
+            Backend::Sqlite => {
+                let Some(pool) = self.pool.sqlite() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    "delete from {TABLE} where `AgentID` = ? and `MuteID` = ? and `MuteName` = ?"
+                );
+                let changed = sqlx::query(&sql)
+                    .bind(&principal)
+                    .bind(&mute_id)
+                    .bind(name)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
+                Ok(changed > 0)
+            }
+            Backend::Mysql => {
+                let Some(pool) = self.pool.mysql() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    "delete from {TABLE} where AgentID = ? and MuteID = ? and MuteName = ?"
+                );
+                let changed = sqlx::query(&sql)
+                    .bind(&principal)
+                    .bind(&mute_id)
+                    .bind(name)
+                    .execute(pool)
+                    .await?
+                    .rows_affected();
+                Ok(changed > 0)
+            }
+            Backend::Postgres => {
+                let Some(pool) = self.pool.postgres() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    r#"DELETE FROM {TABLE} WHERE "AgentID" = $1 and "MuteID" = $2 and "MuteName" = $3"#
+                );
+                sqlx::query(&sql)
+                    .bind(&principal)
+                    .bind(&mute_id)
+                    .bind(name)
+                    .execute(pool)
+                    .await?;
+                Ok(true)
+            }
+        }
+    }
+}
