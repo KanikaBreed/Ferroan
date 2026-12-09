@@ -221,6 +221,11 @@ static class MysqlCross
                 Check(compact != null
                       && compact.RegionID == UUID.Parse("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
                     "a compact upper-case uuid reads with its real id on the pin");
+                // The same compact id behind a tab. UUID.TryParse pads with ASCII
+                // spaces only, so this cell fails like the garbage one.
+                var tabbed = store.GetSpecific("Tabbed Region", UUID.Zero);
+                Check(tabbed != null && tabbed.RegionID == UUID.Zero,
+                    "a tab does not pad a uuid on the pin");
                 // Written with no position at all. RunCommand reads locX with
                 // Convert.ToInt32, and DBNull.ToInt32 throws (TB266).
                 string bare = null;

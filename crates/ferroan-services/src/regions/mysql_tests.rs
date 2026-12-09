@@ -450,13 +450,16 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
         .await
         .unwrap();
 
-    // Two more rows written behind the provider's back, whose `uuid` cell is
-    // not a hyphenated id. The pinned `RunCommand` takes the cell through
+    // Three more rows written behind the provider's back, whose `uuid` cell
+    // is not a hyphenated id. The pinned `RunCommand` takes the cell through
     // `DBGuid.FromDB` (`MySQLRegionData.cs` 233): a string `UUID.TryParse`
     // rejects is the nil UUID and the row stays in the lists with that id.
     // The first cell is garbage and its flags bit puts it in the online list;
     // the second is a 32-hex compact id in upper case, which `UUID.TryParse`
-    // also accepts, so it reads with its real id. Both sit far outside every
+    // also accepts, so it reads with its real id; the third is that compact id
+    // behind a tab, which only ASCII spaces pad, so it reads as the nil UUID.
+    // A parser that trimmed every kind of whitespace would answer the real id
+    // here and nowhere else in the cross-read. All three sit far outside every
     // box the checks above search, so no position read can reach them.
     let bad_uuid = format!(
         "insert into `{realm}` (`uuid`, `regionHandle`, `regionName`, `Token`, `ScopeID`, `locX`, `locY`, `flags`) \
@@ -474,6 +477,16 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
     );
     sqlx::query(&compact_uuid)
         .bind("6BA7B8109DAD11D180B400C04FD430C8")
+        .bind(Uuid::nil().to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let tabbed_uuid = format!(
+        "insert into `{realm}` (`uuid`, `regionHandle`, `regionName`, `Token`, `ScopeID`, `locX`, `locY`, `flags`) \
+         values (?, 1, 'Tabbed Region', 'token', ?, 20000, 20000, 0)"
+    );
+    sqlx::query(&tabbed_uuid)
+        .bind("\t6BA7B8109DAD11D180B400C04FD430C8")
         .bind(Uuid::nil().to_string())
         .execute(pool)
         .await
@@ -563,6 +576,16 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
         compact.region_id(),
         Uuid::parse_str("6ba7b810-9dad-11d1-80b4-00c04fd430c8").expect("a fixed test id"),
         "a compact upper-case uuid reads with its real id"
+    );
+    let tabbed = store
+        .get_specific("Tabbed Region", Uuid::nil())
+        .await
+        .unwrap()
+        .expect("the name search answers the tabbed row");
+    assert_eq!(
+        tabbed.region_id(),
+        Uuid::nil(),
+        "a tab does not pad a uuid, so the cell reads as the nil UUID"
     );
 
     // The plugin deleted the row Rust wrote second.
