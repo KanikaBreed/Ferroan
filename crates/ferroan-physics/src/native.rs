@@ -613,9 +613,17 @@ struct HeldPrim {
     /// the part's own shape, flags and material (`JoltPrim.cs` 1196–1221),
     /// so the toggle reads them back from here.
     prim: ScenePrim,
-    /// How the current shape was cooked, and the facts the actor keeps from
-    /// it: `_shapeKind`'s side, `HullCount`, `_massVolume` and
-    /// `_massFactor` (`JoltPrim.cs` 409–424).
+    /// How the current shape was cooked and the facts the actor keeps from it.
+    cook: CookFacts,
+}
+
+/// The cook facts a part's actor keeps: `_shapeKind`'s side, `HullCount`,
+/// `_massVolume` and `_massFactor` (`JoltPrim.cs` 409–424, 266 and 369). The
+/// actor holds them whether the part has a body of its own or is a sub-shape
+/// of its root's compound, so the scene holds them either way and a `delink`
+/// gives the part back with them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CookFacts {
     kind: PrimCookKind,
     hulls: u32,
     mass_volume: Option<f64>,
@@ -630,6 +638,12 @@ struct WeldedChild {
     local: u32,
     shape: *mut JPH_Shape,
     part: WeldPart,
+    /// The descriptor the part was placed with, which a `delink` gives its
+    /// entry back so a later toggle re-cooks from the part and not from the
+    /// compound (`RecreateBody`'s own path, `JoltPrim.cs` 1210–1221).
+    prim: ScenePrim,
+    /// The part's own cook facts, which its entry kept until it was welded.
+    cook: CookFacts,
     offset: [f32; 3],
     relative: [f32; 4],
 }
@@ -2117,6 +2131,8 @@ impl RegionScene {
                 local,
                 shape: held.shape,
                 part,
+                prim: held.prim,
+                cook: held.cook,
                 offset,
                 relative,
             });
@@ -2460,10 +2476,12 @@ impl RegionScene {
                             weld,
                             link_root: prim.link_root,
                             prim: *prim,
-                            kind: cook_kind,
-                            hulls,
-                            mass_volume,
-                            mass_factor: factor,
+                            cook: CookFacts {
+                                kind: cook_kind,
+                                hulls,
+                                mass_volume,
+                                mass_factor: factor,
+                            },
                         },
                     );
                     id
@@ -2795,10 +2813,12 @@ impl RegionScene {
                             dynamics: if physical { Some(dynamics) } else { None },
                             ..stored_prim
                         };
-                        held.kind = cook_kind;
-                        held.hulls = hulls;
-                        held.mass_volume = mass_volume;
-                        held.mass_factor = factor;
+                        held.cook = CookFacts {
+                            kind: cook_kind,
+                            hulls,
+                            mass_volume,
+                            mass_factor: factor,
+                        };
                     }
                     (carried, state)
                 }
@@ -2864,10 +2884,10 @@ impl RegionScene {
                 velocity: [velocity.x, velocity.y, velocity.z],
                 angular: [angular.x, angular.y, angular.z],
                 rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
-                kind: held.kind,
-                hulls: held.hulls,
-                mass_volume_bits: held.mass_volume.map_or(0, f64::to_bits),
-                mass_factor_bits: held.mass_factor.to_bits(),
+                kind: held.cook.kind,
+                hulls: held.cook.hulls,
+                mass_volume_bits: held.cook.mass_volume.map_or(0, f64::to_bits),
+                mass_factor_bits: held.cook.mass_factor.to_bits(),
             })
         }
     }
@@ -3069,7 +3089,7 @@ impl RegionScene {
         };
         // The root's actor fields now and the child's place on the object,
         // copied out before the scene is edited.
-        let (root_part, offset, relative, shape, part) = match self.prims.get(&root) {
+        let (root_part, offset, relative, shape, part, placed, cook) = match self.prims.get(&root) {
             Some(held) => match self.current_part(held) {
                 Some(root_part) => {
                     let Some(child) = held.children.iter().find(|c| c.local == local) else {
@@ -3081,6 +3101,8 @@ impl RegionScene {
                         child.relative,
                         child.shape,
                         child.part,
+                        child.prim,
+                        child.cook,
                     )
                 }
                 None => return false,
@@ -3162,6 +3184,15 @@ impl RegionScene {
             held.children.retain(|child| child.local != local);
         }
         self.linked_to.remove(&local);
+        // The descriptor the part was welded with, as its entry kept it: the
+        // material the setter last gave it and its own root now, so a later
+        // toggle re-cooks from the part and not from the compound. Its pose is
+        // the placed one, as every entry's is; the body the part has now is
+        // read off the body, not off the descriptor.
+        let mut prim = placed;
+        prim.friction = moved.friction;
+        prim.restitution = moved.restitution;
+        prim.link_root = local;
         self.prims.insert(
             local,
             HeldPrim {
@@ -3175,6 +3206,8 @@ impl RegionScene {
                 pending: true,
                 weld: Some(moved),
                 link_root: local,
+                prim,
+                cook,
             },
         );
         self.register_handle(id);
@@ -12168,7 +12201,10 @@ mod tests {
             "an id that is not placed does not recreate"
         );
         assert!(
-            physics.scene_prim_body_state(u32::MAX).expect("read").is_none(),
+            physics
+                .scene_prim_body_state(u32::MAX)
+                .expect("read")
+                .is_none(),
             "an unplaced id reads nothing"
         );
 
@@ -12310,9 +12346,9 @@ mod tests {
     /// a wrong implementation there would still match the recording.
     ///
     /// A welded root is not toggled: its body is the compound, whose rebuild is
-    /// P3.12b, and a welded child has left `prims` for its root's list
-    /// (`RebuildCompoundNow`), so neither id recreates anything and neither
-    /// body moves. An analytic part re-cooks through the fast path, and a
+    /// P3.12b, and once the drain has welded it a child has left `prims` for
+    /// its root's list (`RebuildCompoundNow`), so neither id recreates anything
+    /// and neither body moves. An analytic part re-cooks through the fast path, and a
     /// toggle that supplies no material reads the entry's stored one and then
     /// the actor defaults `AddToPhysics` starts from (`SceneObjectPart.cs`
     /// 5072–5076). The mass that default weighs is the one number here that
@@ -12326,11 +12362,12 @@ mod tests {
     #[test]
     fn the_toggle_refuses_a_welded_root_and_recooks_an_analytic_part() {
         let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
         let config = ferroan_config::Config::parse(
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
         )
         .expect("config");
-        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("thread");
 
         // A physical one-metre box root and its physical child 3 m east.
         let box_prim = |local: u32, root: u32, x: f32, physical: bool| crate::ScenePrim {
@@ -12363,9 +12400,22 @@ mod tests {
                 .expect("sync"),
             2
         );
-        // The child left the table for the root's compound, so its id places
-        // nothing and recreates nothing.
-        assert!(physics.scene_prim_body_state(8102).expect("state").is_none());
+        // The weld waits for the drain at the top of the next heartbeat, as
+        // `link` waits for `DrainDirtyLinksets`: until then the child keeps the
+        // body it was placed with and reads as a part of its own.
+        assert!(physics
+            .scene_prim_body_state(8102)
+            .expect("state")
+            .is_some());
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        // The drain has welded it: the child has left the table for the root's
+        // compound, so its id places nothing and recreates nothing.
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_none()
+        );
         let root = physics
             .scene_prim_body_state(8101)
             .expect("state")
