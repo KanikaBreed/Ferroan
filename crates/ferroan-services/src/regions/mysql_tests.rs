@@ -696,22 +696,26 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         db.close().await;
         return;
     }
-    let realm = "RegionsBound";
-    sqlx::query(&format!("DROP TABLE IF EXISTS `{realm}`"))
-        .execute(pool)
-        .await
-        .unwrap();
+    // A per-run realm name, as `cross_realm` derives its own: a fixed name
+    // would drop and recreate whatever `RegionsBound` a shared database
+    // already holds, and two concurrent runs would collide on it. The
+    // trailing DROP is this run's cleanup; a name no other run can hold
+    // needs no leading DROP.
+    let realm = format!(
+        "RegionsBound{}",
+        Uuid::new_v4().to_string().replace('-', "")
+    );
     sqlx::query(&format!("CREATE TABLE `{realm}` LIKE regions"))
         .execute(pool)
         .await
         .unwrap();
-    let store = MySqlRegionData::new(pool.clone(), realm).unwrap();
+    let store = MySqlRegionData::new(pool.clone(), &realm).unwrap();
 
     let scope = Uuid::new_v4();
-    let mut insert = sqlx::QueryBuilder::new(
-        "INSERT INTO `RegionsBound` \
-         (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) ",
-    );
+    let mut insert = sqlx::QueryBuilder::new(format!(
+        "INSERT INTO `{realm}` \
+         (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) "
+    ));
     insert.push_values(0..=MAX_RESULTS, |mut values, index| {
         values
             .push_bind(Uuid::new_v4().to_string())
@@ -745,7 +749,7 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
         .unwrap();
     assert_eq!((one.pos_x(), one.pos_y()), (4200, 4200));
 
-    let delete = sqlx::query("DELETE FROM `RegionsBound` WHERE ScopeID = ?")
+    let delete = sqlx::query(&format!("DELETE FROM `{realm}` WHERE ScopeID = ?"))
         .bind(scope.to_string())
         .execute(pool)
         .await
@@ -777,14 +781,16 @@ async fn mysql_regions_lookup_bound_refuses_the_extra_row() {
     // A row wider than the bound is refused on the way back, not only on the way
     // in. No column of the shipped schema can hold one, so the private copy
     // widens `Token` to a TEXT column, which the row-size limit does not count.
-    sqlx::query("ALTER TABLE `RegionsBound` MODIFY `Token` text NOT NULL")
-        .execute(pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO `RegionsBound` (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) \
-         values (?, 1, 'Wide Region', ?, '1', ?, 4200, 4200, 256, 256)",
-    )
+    sqlx::query(&format!(
+        "ALTER TABLE `{realm}` MODIFY `Token` text NOT NULL"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "INSERT INTO `{realm}` (uuid, regionHandle, regionName, Token, flags, ScopeID, locX, locY, sizeX, sizeY) \
+         values (?, 1, 'Wide Region', ?, '1', ?, 4200, 4200, 256, 256)"
+    ))
     .bind(Uuid::new_v4().to_string())
     .bind("w".repeat(MAX_ROW_BYTES + 1))
     .bind(scope.to_string())
