@@ -92,12 +92,13 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentThrottle, AgentUpdate,
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
     DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
-    ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
+    ObjectPermissions, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
+    ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -401,6 +402,23 @@ pub enum SceneCall {
     PrimFlags(FlagUpdate),
     /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
     PrimPermissions(Vec<PermissionUpdate>),
+    /// `ObjectLink`. The first block is the parent and the rest the children,
+    /// as `HandleObjectLink` reads them; a packet with fewer than two blocks
+    /// posts nothing, its empty link being a no-op at the scene. One post, no
+    /// answer.
+    ObjectLink { parent: u32, children: Vec<u32> },
+    /// `ObjectDelink`. Every requested id; the frame decides which is the
+    /// root. One post, no answer.
+    ObjectDelink(Vec<u32>),
+    /// `ObjectDuplicate`. One post carries every block. `group_id` is the
+    /// packet's raw group; the frame folds it through the membership cache as
+    /// `IsGroupMember` does in the client. One post, no answer.
+    ObjectDuplicate {
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
@@ -2132,6 +2150,55 @@ impl State {
                     })
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
+            }
+        } else if packet.id == ObjectLink::ID {
+            // HandleObjectLink does not check AgentData. NeedValidateIDs
+            // already did.
+            if let Ok(request) = packet.decode::<ObjectLink>()
+                && request.object_data.len() > 1
+            {
+                let mut blocks = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id);
+                // `blocks.next` cannot fail past the length guard above.
+                let parent = blocks.next().unwrap_or(0);
+                let children = blocks.collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectLink { parent, children });
+            }
+        } else if packet.id == ObjectDelink::ID {
+            // HandleObjectDelink passes every id, the first not necessarily
+            // the root. It does not check AgentData. NeedValidateIDs already
+            // did.
+            if let Ok(request) = packet.decode::<ObjectDelink>() {
+                let ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectDelink(ids));
+            }
+        } else if packet.id == ObjectDuplicate::ID {
+            // HandleObjectDuplicate folds the packet's group through the
+            // client's membership cache; the frame repeats the fold from its
+            // login membership map. It does not check AgentData.
+            // NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDuplicate>() {
+                let offset = request.shared_data.offset;
+                let local_ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectDuplicate {
+                        group_id: request.agent_data.group_id,
+                        offset: [offset.x, offset.y, offset.z],
+                        flags: request.shared_data.duplicate_flags,
+                        local_ids,
+                    },
+                );
             }
         } else if packet.id == AgentWearablesRequest::ID {
             if packet.decode::<AgentWearablesRequest>().is_ok() {
@@ -4639,7 +4706,10 @@ mod tests {
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
                 | SceneCall::PrimFlags(_)
-                | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
+                | SceneCall::PrimPermissions(_)
+                | SceneCall::ObjectLink { .. }
+                | SceneCall::ObjectDelink(_)
+                | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

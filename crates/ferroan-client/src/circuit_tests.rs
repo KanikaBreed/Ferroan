@@ -428,7 +428,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
             | SceneCall::PrimFlags(_)
-            | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
+            | SceneCall::PrimPermissions(_)
+            | SceneCall::ObjectLink { .. }
+            | SceneCall::ObjectDelink(_)
+            | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
