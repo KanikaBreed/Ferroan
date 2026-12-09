@@ -1688,12 +1688,115 @@ void populate_intconv(IEnvironment &, lua_State *L) {
     register_intconv(L, "llcompat");
 }
 
+// The F1.3 vector length family (Q337). Phlox at Pin10 7dbaf74dd6 declares
+// the three at LSLSystemAPI.cs 1385-1387 as one-line calls into
+// OpenMetaverse's `Vector3` (libopenmetaverse a3596616c1,
+// OpenMetaverse.Types/Vector3.cs): `llVecMag` is `v.Length()` (194-204),
+// `llVecNorm` is `Vector3.Normalize(in v)` (816-846) and `llVecDist` is
+// `Vector3.Distance(a, b)` (717-730). On x64 the first two take their
+// SSE4.1 paths, which is what the recording ran: `DPPS` with masks 0x71
+// and 0x7f. `DPPS` rounds each product to float, adds lanes 0 and 1, adds
+// lanes 2 and 3 (lane 3 is +0 here) and adds the two sums, so the dot
+// product is `(x*x + y*y) + z*z` rounded in float at every step.
+// `Normalize` divides each lane by the square root (the non-SSE fallback
+// multiplies by its reciprocal, which can differ by an ulp) when the dot
+// product is above 1e-6f, and otherwise answers the zero vector: a NaN dot
+// product fails the test, so a NaN component gives <0, 0, 0>, and an
+// infinite one gives inf/inf = NaN in its own lane. `Distance` is the
+// double square root of the float `DistanceSquared`, rounded back to
+// float. The build compiles this file with floating-point contraction off
+// (build.rs), so no product below is fused into an FMA on a host that has
+// one; RyuJIT does not contract either. The engine has no builtin of its
+// own for any of the three.
+
+// `DPPS` with lanes 0-2 selected: every product rounded to float, then
+// `(x*x + y*y) + (z*z + 0)`. The `+ 0` cannot change a square, which is
+// never -0, so it is left out.
+float dot3_dpps(float x, float y, float z) {
+    float xx = x * x;
+    float yy = y * y;
+    float zz = z * z;
+    float low = xx + yy;
+    return low + zz;
+}
+
+int ll_vecmag(lua_State *L) {
+    // Phlox: `v.Length()`, `MathF.Sqrt` of the `DPPS` mask 0x71 dot
+    // product (Vector3.cs 194-204).
+    const float *v = luaL_checkvector(L, 1);
+    float length = std::sqrt(dot3_dpps(v[0], v[1], v[2]));
+    luaSL_pushfloat(L, length);
+    return 1;
+}
+
+int ll_vecnorm(lua_State *L) {
+    // Phlox: `Vector3.Normalize(in v)` (Vector3.cs 816-846), the SSE4.1
+    // path: the `DPPS` mask 0x7f dot product in every lane, `> 1e-6f`,
+    // then `Sse.Sqrt` and `Sse.Divide` lane by lane.
+    const float *v = luaL_checkvector(L, 1);
+    float x = v[0];
+    float y = v[1];
+    float z = v[2];
+    float dot = dot3_dpps(x, y, z);
+    if (dot > 1e-6f) {
+        float root = std::sqrt(dot);
+        lua_pushvector(L, x / root, y / root, z / root);
+    } else {
+        lua_pushvector(L, 0.0f, 0.0f, 0.0f);
+    }
+    return 1;
+}
+
+int ll_vecdist(lua_State *L) {
+    // Phlox: `Vector3.Distance(a, b)` = `(float)Math.Sqrt(DistanceSquared)`
+    // (Vector3.cs 717-730). `DistanceSquared` is plain C# float code, not
+    // `DPPS`: the three differences, then `x * x + y * y + z * z` left to
+    // right, every step rounded to float.
+    const float *a = luaL_checkvector(L, 1);
+    float ax = a[0];
+    float ay = a[1];
+    float az = a[2];
+    const float *b = luaL_checkvector(L, 2);
+    float x = ax - b[0];
+    float y = ay - b[1];
+    float z = az - b[2];
+    float xx = x * x;
+    float yy = y * y;
+    float zz = z * z;
+    float low = xx + yy;
+    float squared = low + zz;
+    luaSL_pushfloat(L, (float)std::sqrt((double)squared));
+    return 1;
+}
+
+void register_vector(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_vecmag, "VecMag");
+        lua_rawsetfield(L, -2, "VecMag");
+        lua_pushcfunction(L, ll_vecnorm, "VecNorm");
+        lua_rawsetfield(L, -2, "VecNorm");
+        lua_pushcfunction(L, ll_vecdist, "VecDist");
+        lua_rawsetfield(L, -2, "VecDist");
+    }
+    lua_pop(L, 1);
+}
+
+// The F1.3 family installs where the F1.2 family does (Q337): both builtin
+// tables, at the default-script run, the region start and the quanta
+// sessions.
+void populate_vector(IEnvironment &, lua_State *L) {
+    register_vector(L, "ll");
+    register_vector(L, "llcompat");
+}
+
 // A script run here sees the memory functions, the pure string functions of
-// P4.F1.7, the F1.2 family and the five JSON functions of P4.F2.6 and
-// P4.F2.7 too, so LSL `llGetMemoryLimit` and SLua `ll.GetMemoryLimit` work
-// beside `Say`, `GetRegionFPS` and `GetRegionTimeDilation`, and every JSON
-// function works beside them all. The pure string functions join on `ll` for
-// the LSL scripts and on `iw` for the SLua ones.
+// P4.F1.7, the F1.2 and F1.3 families and the five JSON functions of
+// P4.F2.6 and P4.F2.7 too, so LSL `llGetMemoryLimit` and SLua
+// `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
+// `GetRegionTimeDilation`, and every JSON function works beside them all.
+// The pure string functions join on `ll` for the LSL scripts and on `iw`
+// for the SLua ones.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -1701,6 +1804,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_intconv(environment, L);
+    populate_vector(environment, L);
     populate_json(L);
 }
 
@@ -2417,13 +2521,13 @@ void register_start_say(lua_State *L, const char *table) {
 
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the
-// F1.2 family and the five JSON functions of P4.F2.6 and P4.F2.7 — the same
-// bindings the default-script run installs beside the sleep. The region
-// start is the production path for a loaded prim's scripts
-// (ferroan_executor_region_open), and a script there calls the same
-// functions the default run does: the review's fault was a region start
-// calling llStringLength or iwReverseString faulting with "runtime error"
-// where the default run returned the pin's values, because this
+// F1.2 and F1.3 families and the five JSON functions of P4.F2.6 and
+// P4.F2.7 — the same bindings the default-script run installs beside the
+// sleep. The region start is the production path for a loaded prim's
+// scripts (ferroan_executor_region_open), and a script there calls the
+// same functions the default run does: the review's fault was a region
+// start calling llStringLength or iwReverseString faulting with "runtime
+// error" where the default run returned the pin's values, because this
 // environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
@@ -2432,6 +2536,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_intconv(environment, L);
+    populate_vector(environment, L);
     populate_json(L);
 }
 
@@ -3617,13 +3722,13 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions, the F1.2 family, the
+// A quanta script sees the memory functions, the F1.2 and F1.3 families, the
 // P4.F1.7 pure string bindings and the five JSON functions of P4.F2.6 and
 // P4.F2.7 (Q360, Q361) too: the scheduled scripts run the same fifteen
 // functions on `ll` and the four `iw` names the default script's
-// environment carries (populate_say), resolve `ll.Floor` and the other
-// three the same way (Q336), and resolve every JSON getter and setter the
-// same way. Both quanta entries (`ferroan_executor_run_quanta` and
+// environment carries (populate_say), resolve `ll.Floor`, `ll.VecMag` and
+// the rest the same way (Q336, Q337), and resolve every JSON getter and
+// setter the same way. Both quanta entries (`ferroan_executor_run_quanta` and
 // `ferroan_executor_quanta_open`, which the scheduled `begin_script`/
 // `resume_script` sessions build on) cover the scheduled entry from this
 // one install. The say functions stay out: the quanta host context is the
@@ -3631,6 +3736,7 @@ int capture_print(lua_State *L) {
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     populate_intconv(environment, L);
+    populate_vector(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
     register_pure(L, "ll");

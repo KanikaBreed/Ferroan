@@ -947,6 +947,7 @@ mod tests {
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
         let json = include_str!("../../../fixtures/script-oracle/json.txt");
         let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
         let json_list =
@@ -956,7 +957,7 @@ mod tests {
         assert_eq!(
             sha256_hex(
                 format!(
-                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{json}{json_get}{json_list}{json_set}"
+                    "{text}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{timers}{vec}{json}{json_get}{json_list}{json_set}"
                 )
                 .as_bytes()
             ),
