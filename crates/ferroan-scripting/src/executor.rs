@@ -1737,10 +1737,10 @@ unsafe extern "C" {
 
 // ---------------------------------------------------------------------------
 // The pure script functions' C entry (P4.F1.7, Q341). The bodies are the
-// safe functions in `functions.rs`; the shim (`executor.cpp`) marshals the
+// safe functions in `functions/strings.rs`; the shim (`executor.cpp`) marshals the
 // Lua values, calls [`ferroan_pure_call`], and pushes the result. This is
 // the D123 boundary: the foreign-pointer operations stay in the executor
-// module, and every function in `functions.rs` stays safe Rust.
+// module, and every function in `functions/strings.rs` stays safe Rust.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
@@ -2330,12 +2330,15 @@ seen = 1
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
             sha256(
-                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}")
-                    .as_bytes()
+                format!(
+                    "{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}{parse}"
+                )
+                .as_bytes()
             ),
             digest.trim()
         );
