@@ -701,7 +701,11 @@ impl Physics {
         self.share.body(false)
     }
 
-    /// Install the row-major terrain samples for one 256 m region on the owner thread.
+    /// Install the row-major terrain samples for one 256 m region on the owner
+    /// thread. A second call swaps the held field live: the previous terrain body
+    /// is removed and its shape handle released once the new body holds the new
+    /// shape, as Pin9's `SetTerrain` does when the terrain module re-fires on a
+    /// tainted edit (`JoltScene.cs` 3552-3615).
     pub fn set_scene_terrain(&self, heights: &[f32]) -> Result<(), NativeError> {
         let cells = crate::native::REGION_METRES.pow(2);
         if heights.len() != cells {
@@ -719,6 +723,27 @@ impl Physics {
         }
         let heights = heights.to_vec();
         self.with_scene(move |scene| scene.set_height_map(&heights))
+    }
+
+    /// The region water plane in metres for the same scene, as `SetWaterLevel`
+    /// (`JoltScene.cs` 3691-3695) pushes it to the backend's `SetWaterHeight`
+    /// (`JoltPhysicsBackend.cs` 4604-4609). A non-finite height is refused and
+    /// the stored height stays.
+    pub fn set_scene_water(&self, height: f32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_water_height(height))
+    }
+
+    /// The water plane height in metres the worker's scene stores: the backend's
+    /// `_waterHeight`, kept for buoyancy and queries.
+    pub fn scene_water_height(&self) -> Result<f32, NativeError> {
+        self.with_scene(|scene| Ok(scene.water_height()))
+    }
+
+    /// The bilinear terrain height at region XY from the field the worker's
+    /// scene retained when it cooked the heightfield, as `TerrainHeightAt`
+    /// (`JoltScene.cs` 195-210) reads it. A scene with no field reads 0.
+    pub fn scene_terrain_height_at(&self, x: f32, y: f32) -> Result<f32, NativeError> {
+        self.with_scene(move |scene| Ok(scene.terrain_height_at(x, y)))
     }
 
     /// Add a wood box to the same native scene that the frame heartbeat advances.

@@ -55,6 +55,14 @@ impl AppearanceHttp {
         }
     }
 
+    /// Handles that close every pool the asset side holds, including a store
+    /// `open` opened for a named section, after the service has moved into
+    /// its router. The avatar index is the caller's, opened and closed with
+    /// the avatar service.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        self.assets.closers()
+    }
+
     pub fn into_router(self) -> Router {
         Router::new()
             .route("/texture", any(bare))
