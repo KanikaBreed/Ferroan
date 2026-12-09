@@ -76,6 +76,13 @@ pub fn owner_role_of(group: Option<&GroupData>) -> Uuid {
 /// `GroupRules.PowersOf` (`GroupRules.cs` 161-175): the abilities of the roles
 /// held. The owners role answers every bit whatever its stored mask, and a role
 /// whose id is not among `roles` contributes nothing.
+///
+/// The owners-role test is `if (!ownerRoleID.IsZero() && r.RoleID == ownerRoleID)`
+/// at 168, and the guard is half of it: `OwnerRoleOf` (153-158) answers
+/// `UUID.Zero` for a row with no `OwnerRoleID` or one whose text is not an id,
+/// and a zero owner id must match no held role, or every member of such a group
+/// would answer `AllPowers`. `Uuid::is_nil` is the same byte comparison
+/// OpenMetaverse's `IsZero` makes, so the two agree on what zero is.
 pub fn powers_of(held: &[RoleMembershipData], roles: &[RoleData], owner_role_id: Uuid) -> u64 {
     let mut powers = 0u64;
     for entry in held {
@@ -213,6 +220,44 @@ mod tests {
             principal_id: "a".to_string(),
         }];
         assert_eq!(powers_of(&held, &roles, owner), ALL_POWERS);
+    }
+
+    /// The other half of `GroupRules.cs` 168: a group whose row names no
+    /// `OwnerRoleID`, or names one that is not an id, has a zero owners role,
+    /// and a zero owners role must match no held role. Without the guard such a
+    /// group's members holding its zero-valued Everyone role would answer
+    /// `AllPowers`, and `CanManageBans` would follow from that.
+    ///
+    /// No other test in this module holds a role whose id is nil, so dropping
+    /// the guard leaves all of them green; this one is the only thing that pins
+    /// the conjunct. The fixture cannot carry the case, because a group with no
+    /// `OwnerRoleID` would change every reply that lists groups and the
+    /// recorded bytes are the row's evidence.
+    #[test]
+    fn a_nil_owner_role_id_matches_no_held_role() {
+        let mut mask = std::collections::BTreeMap::new();
+        mask.insert("Powers".to_string(), "8".to_string());
+        let roles = vec![RoleData {
+            group_id: Uuid::nil(),
+            role_id: Uuid::nil(),
+            data: mask,
+        }];
+        let held = vec![RoleMembershipData {
+            group_id: Uuid::nil(),
+            role_id: Uuid::nil(),
+            principal_id: "a".to_string(),
+        }];
+        // A nil owner id matches the nil held role's mask and nothing else.
+        assert_eq!(powers_of(&held, &roles, Uuid::nil()), 8);
+        // The same held role against a real owner is still not the owners role.
+        assert_eq!(powers_of(&held, &roles, Uuid::from_u128(0x20)), 8);
+        // And the nil owner id does not turn a non-nil held role into an owner.
+        let other = RoleMembershipData {
+            group_id: Uuid::nil(),
+            role_id: Uuid::from_u128(0x20),
+            principal_id: "a".to_string(),
+        };
+        assert_eq!(powers_of(&[other], &roles, Uuid::nil()), 0);
     }
 
     /// A role the group does not have contributes nothing, and a mask that is
