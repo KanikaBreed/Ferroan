@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Seated linkset crossing on two C# regions. The rider sends `AgentRequestSit`
 //! and then the same group-position edit as the riderless crossing. The bot

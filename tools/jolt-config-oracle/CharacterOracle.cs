@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Compiles JoltCharacter's capsule, mass, jump latch, movement intent and
 // marker descriptor. The character is constructed against RecordingBackend, so

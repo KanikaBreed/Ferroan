@@ -30,7 +30,7 @@
 // (NumberStyles.Float, en-US) and Convert.FromBase64String, checked against
 // .NET 10 through the C# oracle. Contains no Aurora Viewer code.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The .NET and OpenMetaverse parsing rules the LLSD readers depend on.
 

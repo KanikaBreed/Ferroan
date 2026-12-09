@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Framing tests. The expected bytes come from the C# oracle fixtures
 //! (`fixtures/oracle`) and from the rules of `LLUDPServer.ZeroEncode`,
