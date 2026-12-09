@@ -1058,4 +1058,106 @@ mod tests {
         }
         assert_eq!(written, 10);
     }
+
+    /// Q73 self-review: a coalesced member whose offset does not parse is the
+    /// pinned `IndexOutOfRangeException` corner. C# reads the member into the
+    /// object list but not into `veclist`, and the per-object check
+    /// (`InventoryAccessModule.cs` 1183–1184) indexes past `veclist` before
+    /// any object or item changes: nothing is rezzed and nothing is deleted.
+    /// Ferroan answers the same nothing — `objects_to_rez` marks the document
+    /// `broken` at the member, and `plan_rez` returns before any check, so no
+    /// group, no alert, no bulk update, and the item stays. The one corner
+    /// that diverges — C#'s module-level refusal firing first sends the bulk
+    /// update where Ferroan stays silent — is in docs/found/Q73.md; this pins
+    /// Ferroan's side of it. The item is no-copy on purpose: were the plan to
+    /// run to its end, `consume` would answer true and the assertion would
+    /// catch it.
+    #[test]
+    fn a_broken_coalesced_member_rezzes_nothing_silently() {
+        use crate::xml::blank_part;
+        let member = |id: u128, name: &str| {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.name = name.into();
+            part.owner_id = Uuid::parse_str(REZZER).expect("rezzer");
+            part.shape.pcode = 9;
+            part.shape.scale = [0.5; 3];
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let mut xml = crate::to_coalesced_xml(&[member(0x71, "First"), member(0x72, "Second")])
+            .expect("the coalesced asset writes");
+        // The second member's offset stops being a number: the pin's
+        // `Convert.ToSingle` throws on it, and the member never reaches the
+        // list the per-object check indexes. `offsetx` is written only on the
+        // wrappers, so the last one is the second member's.
+        let marker = "offsetx=\"";
+        let at = xml.rfind(marker).expect("the second member's offset");
+        let start = at + marker.len();
+        let end = start + xml[start..].find('"').expect("the offset's close");
+        xml.replace_range(start..end, "not-a-number");
+
+        let objects = objects_to_rez(xml.as_bytes());
+        assert!(objects.broken, "the member's offset did not parse");
+        assert!(!objects.single, "a coalesced document");
+        assert_eq!(objects.groups.len(), 1, "the first member was read");
+        assert_eq!(
+            objects.offsets.len(),
+            1,
+            "the second member's offset is lost"
+        );
+
+        let rez = RezFromInventory {
+            item: RezItem {
+                id: Uuid::from_u128(0x51),
+                asset_id: Uuid::from_u128(0x52),
+                folder: Uuid::from_u128(0x53),
+                owner: Uuid::parse_str(REZZER).expect("rezzer"),
+                name: "Coalesced".into(),
+                description: String::new(),
+                current_permissions: PERM_ALL & !PERM_COPY,
+                base_permissions: PERM_ALL & !PERM_COPY,
+                next_permissions: PERM_MOVE,
+                everyone_permissions: 0,
+                group_permissions: 0,
+                flags: 0,
+                sale_type: 0,
+                sale_price: 0,
+            },
+            asset: RezAsset::Data(xml.into_bytes()),
+            ray_start: [128.0, 128.0, 40.0],
+            ray_end: [128.0, 128.0, 25.0],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            rez_selected: false,
+            group: Uuid::nil(),
+            propagate: true,
+            bypass: false,
+            region_name: "Fixture".into(),
+        };
+        let mut scene = FixtureScene {
+            rez: RezRay {
+                start: rez.ray_start,
+                end: rez.ray_end,
+                intersection: false,
+                target: false,
+                water: 0.0,
+            },
+            deny_at_or_above_x: None,
+            checks: Vec::new(),
+        };
+        let plan = plan_rez(&rez, &mut scene);
+        assert!(plan.groups.is_empty(), "nothing is rezzed");
+        assert!(
+            plan.agent_alert.is_none(),
+            "the handler throws, saying nothing"
+        );
+        assert!(plan.alert.is_none(), "no per-object refusal runs");
+        assert!(!plan.bulk_update, "no refusal puts the item back");
+        assert!(!plan.consume, "DoPostRezWhenFromItem never runs");
+        assert!(scene.checks.is_empty(), "the plan returns before any check");
+    }
 }
