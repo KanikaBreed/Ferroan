@@ -67,6 +67,14 @@
 //! is not still asleep. A sleep leaves the run queue and returns when the
 //! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
+//! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
+//! runs one conformance script on that thread through the shim's test-only
+//! host and records the script's last returned value (P4.28a1).
+//! The record is private: `ConformanceRun::passes` is the verdict, the
+//! comparison the pinned suite makes, which reads the value up to its first
+//! NUL byte, and `ConformanceRun::value` hands out the whole record for a
+//! probe. The default library carries neither the command nor the native
+//! entry, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! Refusals stand at the native boundary (Q255). A memory grow request past
@@ -112,6 +120,8 @@ mod tokenize;
 mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+#[cfg(feature = "conformance")]
+pub use executor::ConformanceRun;
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun,
     MEMORY_LIMIT_BYTES, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun,
