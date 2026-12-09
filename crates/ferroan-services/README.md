@@ -84,9 +84,15 @@ A repeated section name keeps the first section. Nini calls `Configs.Add` before
 
 C# loads the sets once per process, on `m_RootInstance`. This process loads them on every open. A second open leaves rows whose SHA1 still matches.
 
-The caps are `asset.loader-files` (10,000), `asset.loader-file-bytes` (2 MiB) and `asset.loader-total-bytes` (32 MiB). The library set at the pin is 455 files and about 13 MiB. The region library caps are a different loader.
+The caps are `asset.loader-files` (10,000), `asset.loader-file-bytes` (2 MiB) and `asset.loader-total-bytes` (32 MiB). The library set at the pin is 455 files and about 13 MiB. The asset sets are not the in-process library tree below: that loader reads `Libraries.xml`, and its caps are the `library.*` rows.
 
 `show_asset`, `dump_asset` and `delete_asset` return the connector's text, including the flag line, the five hex rows and the two spaces in the dump-already-exists message. Wiring them to the remote console is still pending.
+
+## Library tree loader
+
+Q28f moved the in-process Nini library loader, `src/library.rs`, here from `ferroan-region` unchanged, so `ferroan-robust` can load the tree Robust's login loads in process: C# reads `[LoginService] LibraryService` and constructs `LibraryService`, which reads `[LibraryService] LibraryName` (default `OpenSim Library`) and `DefaultLibrary` (default `inventory/Libraries.xml`) at `Source/OpenSim.Services.InventoryService/LibraryService.cs:90-94` and loads the control file and the folders and items files it names. `ferroan-region` re-exports the module as `ferroan_region::library` and its fetch caps read it as before; the login consumer is P1.13. No HTTP route serves the library. The reader is the strict port the region guide describes, under the `library.*` caps in [docs/LIMITS.md](../../docs/LIMITS.md).
+
+`tools/library-oracle` runs the pin's `LibraryService` over the shipped `AppData/inventory/Libraries.xml` and records `GetAllFolders` (LibraryService.cs:273) and `GetMultipleItems` (:304): the folder and item tree in the pin's order, a digest of that order-sensitive canonical form, and representative literal cases, in `fixtures/library/tree.json`. `cargo xtask library generate` writes the fixture, `cargo xtask library verify` re-runs the pin against it, and `cargo xtask library compare` runs the Rust tree against the pin's live answer folder by folder and item by item. `tests/library_tree.rs` holds both comparisons: `library_tree_replays_the_recorded_pin` replays the fixture against a pin checkout at the fixture's pin (skipping when no such checkout is present), and `library_tree_matches_the_oracle` runs gated behind the compare command. `CreationDate` is the one field the digest leaves out: `InventoryItemBase` initialises it to the wall clock at construction (InventoryItemBase.cs:391) and the loader does the same, so the two runs cannot agree on its value; both sides assert it is near their own clock instead.
 
 ## XAssetService
 

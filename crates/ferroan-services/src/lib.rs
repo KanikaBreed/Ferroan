@@ -28,6 +28,7 @@ pub mod estate;
 pub mod experience;
 pub mod griduser;
 pub mod groups;
+pub mod library;
 pub mod presence;
 mod request_query;
 
