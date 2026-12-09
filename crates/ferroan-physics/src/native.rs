@@ -12243,6 +12243,31 @@ mod tests {
         }
     }
 
+    /// The mass bits [`analytic-envelope.txt`] records for its one-metre dynamic
+    /// box, read out of the recording rather than written as a literal here. The
+    /// pin carries the same number: `JoltPrim.Mass` (1228–1236) reads a lone
+    /// physical part's `_backend.GetBodyMass(_body)`, and that record is the mass
+    /// the backend set at creation as volume × density
+    /// (`JoltPhysicsBackend.cs` 2520–2523), which does not touch the simulation.
+    fn recorded_dynamic_box_mass_bits() -> u32 {
+        let text = std::fs::read_to_string(fixture("jolt-record/analytic-envelope.txt"))
+            .expect("analytic envelope");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"shape") || words.get(1) != Some(&"box-dynamic") {
+                continue;
+            }
+            let bits = words
+                .iter()
+                .position(|word| *word == "mass")
+                .and_then(|at| words.get(at + 1))
+                .expect("the dynamic box line carries a mass")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded mass is hex");
+        }
+        panic!("analytic-envelope.txt carries no box-dynamic shape line");
+    }
+
     /// Q136 (P3.40b): the two branches [`toggle-cells.txt`] does not carry, so
     /// a wrong implementation there would still match the recording.
     ///
@@ -12253,9 +12278,11 @@ mod tests {
     /// toggle that supplies no material reads the entry's stored one and then
     /// the actor defaults `AddToPhysics` starts from (`SceneObjectPart.cs`
     /// 5072–5076). The mass that default weighs is the one number here that
-    /// tells it from an injected material: a one-metre box at the default
-    /// density is what the pin recorded for the same box, `41200000`
-    /// (`analytic-envelope.txt`, `box-dynamic`).
+    /// tells it from an injected material, and it is read out of
+    /// [`analytic-envelope.txt`]'s `box-dynamic` line rather than written as a
+    /// literal here: a one-metre box at the default density weighs what the pin
+    /// recorded for the same box, and the stored material at 2000 sim units is
+    /// twice that.
     #[test]
     fn the_toggle_refuses_a_welded_root_and_recooks_an_analytic_part() {
         let _hold = hold_jolt();
@@ -12387,10 +12414,11 @@ mod tests {
             .scene_prim_mass(8103)
             .expect("mass")
             .expect("placed");
+        let recorded = recorded_dynamic_box_mass_bits();
         assert_eq!(
             mass.to_bits(),
-            0x4120_0000,
-            "the pin recorded `41200000` for a one-metre dynamic box"
+            recorded,
+            "a one-metre box at the default density weighs what the pin recorded"
         );
 
         // And back: an analytic part is analytic in both states, as the pin's
@@ -12450,8 +12478,8 @@ mod tests {
                 .expect("mass")
                 .expect("placed")
                 .to_bits(),
-            0x41A0_0000,
-            "the entry's stored density, not the default: 2000 sim units weigh a cubic metre at 20 kg"
+            (f32::from_bits(recorded) * 2.0).to_bits(),
+            "the entry's stored density, not the default: 2000 sim units are twice the default, and the pin weighs volume x density (`JoltPrim.cs` 1322)"
         );
     }
 }

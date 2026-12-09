@@ -350,8 +350,11 @@ static partial class RecordOracle
     static void RequireCellsMass(List<string> snaps, string local, string phase)
     {
         string line = NeedMass(snaps, local, phase);
-        if (int.Parse(Field(line, "hulls"), CultureInfo.InvariantCulture) < 2)
-            throw new InvalidOperationException(phase + " did not cook cells " + line);
+        // A one-metre `ProfileHollow` 25000 box cooks to exactly four convex
+        // cells at this pin: `prim-cells.txt` records the same box, same size,
+        // as `hulls 4 volume 3FE80000F0000330 factor 3F800001`.
+        if (int.Parse(Field(line, "hulls"), CultureInfo.InvariantCulture) != 4)
+            throw new InvalidOperationException(phase + " did not cook four cells " + line);
         if (!FieldRest(line, "kind").StartsWith("hulls(prim x", StringComparison.Ordinal))
             throw new InvalidOperationException(phase + " kind was " + line);
         if (CellsVolume(line) <= 0d)
