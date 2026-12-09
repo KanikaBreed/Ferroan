@@ -2592,9 +2592,11 @@ impl RegionScene {
     /// (`SceneObjectPart.Density` 1000, modifier 1, buoyancy 0). A toggle to
     /// non-physical creates a static body: the backend gives a Static body no
     /// velocity, damping or gravity (`JoltPhysicsBackend.cs` `CreateBody`,
-    /// the movable-only branch), so the carried velocity is dropped, and the
-    /// entry stores no dynamics — the material a later toggle reads comes
-    /// from the caller, as `AddToPhysics` re-supplies it on every part.
+    /// the movable-only branch), so the carried velocity is dropped. The entry
+    /// keeps the part's material either way, as the pin's actor does —
+    /// `IsPhysical` touches no material field (`JoltPrim.cs` 585 and
+    /// 1291–1311) — so a later toggle that supplies none rebuilds at the
+    /// part's own material and not at the actor default.
     ///
     /// `dynamics` is the caller's read of the part's material; `None` lets
     /// those fallbacks choose. A welded root is not applied: its body is the
@@ -2810,7 +2812,17 @@ impl RegionScene {
                         held.weld = weld;
                         held.prim = ScenePrim {
                             physical,
-                            dynamics: if physical { Some(dynamics) } else { None },
+                            // The material lives on the part, as the pin's
+                            // does: `IsPhysical` touches no material field, so
+                            // an off toggle keeps the entry's and an on toggle
+                            // that supplies none rebuilds at the part's own
+                            // rather than at the actor default
+                            // (`JoltPrim.cs` 585 and 1291–1311).
+                            dynamics: if physical {
+                                Some(dynamics)
+                            } else {
+                                stored_prim.dynamics
+                            },
                             ..stored_prim
                         };
                         held.cook = CookFacts {
@@ -12623,6 +12635,38 @@ mod tests {
                 .to_bits(),
             (f32::from_bits(recorded) * 2.0).to_bits(),
             "the entry's stored density, not the default: 2000 sim units are twice the default, and the pin weighs volume x density (`JoltPrim.cs` 1322)"
+        );
+
+        // The material survives the toggle in both directions, as the pin's
+        // actor keeps it: `IsPhysical` touches no material field, so an off
+        // toggle leaves the entry's material and an on toggle that supplies
+        // none rebuilds at the part's own density and not at the default.
+        let off = physics
+            .set_scene_prim_physical(8104, false, None)
+            .expect("toggle");
+        assert!(off.applied, "the part with a stored material toggles back");
+        assert_eq!(off.state.expect("the new body reports").motion, 0, "static");
+        assert!(
+            physics.scene_prim_mass(8104).expect("mass").is_none(),
+            "a static body reads no mass"
+        );
+        let again = physics
+            .set_scene_prim_physical(8104, true, None)
+            .expect("toggle");
+        assert!(again.applied, "and back on");
+        assert_eq!(
+            again.state.expect("the new body reports").motion,
+            2,
+            "dynamic"
+        );
+        assert_eq!(
+            physics
+                .scene_prim_mass(8104)
+                .expect("mass")
+                .expect("the dynamic body reads a mass")
+                .to_bits(),
+            (f32::from_bits(recorded) * 2.0).to_bits(),
+            "the part's own density after an off toggle, which an entry that dropped it would answer at the default"
         );
     }
 }
