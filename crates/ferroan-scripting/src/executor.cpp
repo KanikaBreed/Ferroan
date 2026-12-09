@@ -106,6 +106,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using Luau::Executor::HandlerRunStatus;
@@ -3985,3 +3986,922 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
     }
 }
 #endif // FERROAN_CONFORMANCE
+
+
+// ── The permission-grant session (P4.12) ─────────────────────────────────
+//
+// The engine's half of the pin's grant flow for one script, from
+// Source/Phlox.ScriptEngine/LSLSystemAPI.cs at Pin10 7dbaf74dd6:
+// llGetPermissions reads the mask the item carries (3411-3418), llTakeControls
+// refuses with the pin's text on DEBUG_CHANNEL while the take-controls bit is
+// missing (3420-3429, ShoutError 658-663) and writes the Control record when
+// the bit is set (3439-3440), llRequestPermissions asks the host for the bit
+// (3324-3403) and revokes take-controls at request time when the granter is
+// another agent or the mask lacks the bit (3354-3357), and a zero agent or a
+// zero mask asks nothing (3345-3352, whose lifecycle half is the region's).
+// The host's answer applies as handleScriptAnswer applies it (3301-3322):
+// the grant is the answer masked to what was asked, PermsChange
+// notes the granter and the mask (3201-3221), NoteItemGrant notes the grant in
+// the script's state (1285-1296), and run_time_permissions runs with the
+// granted mask (3318-3320). The scene-side checks the pin makes around them -
+// the granter's presence and child-agent state, the controls registration, the
+// parcel check, implicit grants for sitters and attachments, the absent and
+// muted granter, the teleport-attachment cut, the zero-agent and zero-mask
+// lifecycle, and the instance lifecycle - belong to the region wiring that
+// carries the dialog packet; this session is the engine's half, and the
+// recording it is matched against (fixtures/script-oracle/permissions.txt)
+// runs the flow above with the granter present.
+
+namespace {
+
+// The pin's chat cut: MaxChatBytes 1024 (LSLSystemAPI.cs 1563), a character
+// the cut would split dropped whole (CapUtf8Bytes 1570-1582). The say log
+// keeps what the cut delivers, because the recording's said lines are those.
+constexpr size_t kPermsChatBytes = 1024;
+
+// One host-supplied key: present, at most FERROAN_PERMS_KEY_BYTES, and every
+// byte printable without a space, so the readout's lines keep one token per
+// field. The Rust wrapper checks the same before the command is sent; this is
+// the last line.
+bool key_ok(const char *key, size_t len) {
+    if (key == nullptr || len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i += 1) {
+        const unsigned char byte = static_cast<unsigned char>(key[i]);
+        if (byte < 0x21 || byte > 0x7e) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The log bounds. FERROAN_PERMS_SAYS and FERROAN_PERMS_EVENTS in the header;
+// the ids script.perms-says and script.perms-events in docs/LIMITS.md. The
+// pin caps no log: its chat throttle is time, and its queue caps are the
+// event queue's. These are the resource bounds of the session's observations.
+constexpr size_t kPermsSays = FERROAN_PERMS_SAYS;
+constexpr size_t kPermsEvents = FERROAN_PERMS_EVENTS;
+
+struct PermSay {
+    int32_t channel;
+    std::string text;
+};
+
+struct PermControl {
+    int32_t controls = 0;
+    int32_t accept = 0;
+    int32_t pass_on = 0;
+};
+
+// The per-session host context. SayRecord comes first and PermsRecord derives
+// from it: the region-clock bindings cast the host context to SayRecord*, and
+// for a derived single-inheritance object that cast stays the valid base
+// conversion it is for the say record. The base's owner, sim_fps,
+// time_dilation, off_thread and bad fields are the session's thread, the
+// region clock the open stored, and the two refusal flags.
+struct PermsRecord : SayRecord {
+    std::string task_id; // the prim UUID the pin's question carries
+    std::string owner_id; // llGetOwner's key
+    int32_t mask = 0; // the item's PermsMask
+    std::string granter; // the granter noted for the grant
+    int32_t requested = 0; // m_requestedPerms
+    bool question_pending = false;
+    bool question_asked = false;
+    bool has_control = false;
+    PermControl control;
+    std::vector<PermSay> says;
+    std::vector<std::pair<std::string, bool>> events; // name, ran
+    uint64_t posted = 0;
+    uint64_t dispatched = 0;
+    uint64_t dropped_says = 0;
+    uint64_t dropped_events = 0;
+    // The original byte length of each say the log cut at the pin's chat
+    // bound (kPermsChatBytes), in cut order. The readout reports them once
+    // on script.chat-bytes and drains them, as the drop counters do.
+    std::vector<uint64_t> cut_says;
+    int32_t take_controls_bit = 0; // PERMISSION_TAKE_CONTROLS
+    int32_t debug_channel = 0; // DEBUG_CHANNEL
+    // A run_time_permissions dispatch that did not finish inside its slices
+    // leaves the handler mid-run; the session refuses further answers, as
+    // nothing may be dispatched on top of an unfinished handler.
+    bool unfinished = false;
+};
+
+// One say the session log keeps. The text is the script's own, cut as the pin
+// cuts chat: the first kPermsChatBytes bytes, a character the cut would split
+// dropped whole (CapUtf8Bytes checks utf8[cut] and backs to the character's
+// start). A log at its bound drops the say and counts it; the readout reports
+// the count and drains it, so a drop is reported once. A cut say records its
+// original length; the readout reports it on script.chat-bytes and drains it,
+// so the cut is reported once.
+void log_perm_say(PermsRecord &record, int32_t channel, const char *text, size_t len) {
+    if (record.says.size() >= kPermsSays) {
+        record.dropped_says += 1;
+        return;
+    }
+    size_t cut = len;
+    if (cut > kPermsChatBytes) {
+        record.cut_says.push_back(static_cast<uint64_t>(len));
+        cut = kPermsChatBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut -= 1;
+        }
+    }
+    record.says.push_back(PermSay{channel, std::string(text, cut)});
+}
+
+void log_perm_event(PermsRecord &record, const char *name, bool ran) {
+    if (record.events.size() >= kPermsEvents) {
+        record.dropped_events += 1;
+        return;
+    }
+    record.events.emplace_back(name, ran);
+}
+
+// The session's record, as ll_say takes the say record's: the script, its
+// host context, the opening thread, and not a record already refused. A call
+// off the opening thread is refused, not recorded.
+PermsRecord *perms_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<PermsRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return nullptr;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
+        return nullptr;
+    }
+    return record;
+}
+
+// llGetOwner (LSLSystemAPI.cs 1793): the prim's owner, the key the host gave
+// the session. The engine's key push parses the canonical form into a compact
+// key, as any key value arrives at the script.
+int ll_get_owner(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    luaSL_pushuuidlstring(L, record->owner_id.data(), record->owner_id.size());
+    return 1;
+}
+
+// llGetPermissions (LSLSystemAPI.cs 3411-3418): the item's PermsMask. The
+// AutomaticLinkPermission term is the region's linked-prim state; the engine
+// reads the mask the session's grant carries. The push is the LSL integer the
+// memory functions push (see push_memory_int).
+int ll_get_permissions(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    return luaSL_pushnativeinteger(L, record->mask);
+}
+
+// The session's llSay (LSLSystemAPI.cs 1540-1545): the pin cuts the text as
+// chat is cut and the say reaches the scene's chat; the session log keeps
+// what the cut delivers. The default run's one-slot say record stays the
+// default run's.
+int ll_say_perm(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int is_integer = 0;
+    int channel = lua_tointegerx(L, 1, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr) {
+        record->bad = true;
+        return 0;
+    }
+    log_perm_say(*record, static_cast<int32_t>(channel), text, text_len);
+    return 0;
+}
+
+// A UUID is 16 bytes in every form the engine or the pin holds one: the
+// compressed key's own bytes and the parsed text's value alike.
+constexpr size_t kUuidBytes = 16;
+
+// The pin's UUID value of an agent text (LSLSystemAPI.cs 3326, the
+// UUID.TryParse): the agent gate's shapes - 32 hex digits or the canonical
+// 36 with dashes at 8, 13, 18 and 23 - reduced to the 16 bytes the parse
+// produces. Each digit takes either case: the pin compares UUID values, and
+// case is not part of the value. A dash anywhere else, any other character,
+// or a digit count other than 32 yields nothing - and the count is refused
+// as the digits come, before the index, because a dash-free 36-hex text
+// (an uncompressed key the engine's strict parse would not compress) runs
+// the count to 36 and the index would run past the array. The host's
+// granter text reaches the same parse unwrapped through granter_is_agent.
+// The scan stays inside the caller's measured bound, so a long value is
+// never read whole. With the count refused early, the acceptance is exactly
+// the gate's: a 36-length text passes only with its four dashes at the
+// canonical positions and 32 digits between them.
+bool uuid_parses(const char *text, size_t len, uint8_t out[kUuidBytes]) {
+    if (len != 32 && len != 36) {
+        return false;
+    }
+    uint8_t bytes[kUuidBytes] = {0};
+    size_t digit = 0;
+    for (size_t i = 0; i < len; i += 1) {
+        const char c = text[i];
+        if (c == '-') {
+            if (len != 36 || (i != 8 && i != 13 && i != 18 && i != 23)) {
+                return false;
+            }
+            continue;
+        }
+        uint8_t nibble;
+        if (c >= '0' && c <= '9') {
+            nibble = static_cast<uint8_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'a'));
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'A'));
+        } else {
+            return false;
+        }
+        if (digit >= 32) {
+            return false;
+        }
+        if (digit & 1) {
+            bytes[digit >> 1] |= nibble;
+        } else {
+            bytes[digit >> 1] = static_cast<uint8_t>(nibble << 4);
+        }
+        digit += 1;
+    }
+    if (digit != 32) {
+        return false;
+    }
+    memcpy(out, bytes, kUuidBytes);
+    return true;
+}
+
+// The gate reads the agent through the engine's own accessor: a key hands
+// back the bytes it holds, and a string is returned as it is - the engine's
+// note says the value "may actually be a valid UUID, we're just not sure"
+// and that it is "up to the consumer to check" (llsl.cpp luaSL_checkuuid).
+// A compressed key holds the engine's own parsed UUID - the engine only
+// builds one from a UUID string it parsed (luaSL_pushuuidlstring) - and
+// holds exactly its 16 bytes: the engine's own key tests read those same
+// bytes back (llsl.cpp's lsl_is_key_truthy memcmp's them against the null
+// UUID, and lsl_tostring_uuid asserts the length). The key lives on the
+// stack for the call, so the 16-byte read stays inside what the engine
+// itself reads, and those bytes are the pin's UUID value without a re-scan.
+// Every other form is checked: the VM converts a string argument to the
+// declared key parameter at the call, so a literal or a variable agent that
+// is not a UUID arrives as a key holding the script's own bytes, and the
+// pin gates those through UUID.TryParse on the string form
+// (LSLSystemAPI.cs 3325). The bytes are measured before they are scanned.
+// The accessor hands back NUL-terminated text and a key carries no public
+// length (lua_LSLUUID is a flag and the text), so the measure is a
+// read-only walk over bytes the script has already materialized: the
+// engine's memory account rejects any allocation past the script's limit,
+// so the walk cannot run away. The UUID scan and every stored copy stay
+// inside the key bound, and a value over the bound or of neither shape asks
+// nothing. A string value would carry its own length through lua_tolstring,
+// but the VM converts a string argument to the declared key parameter, so
+// this call site never sees one. `out` receives the pin's 16 UUID bytes,
+// and only when the parse takes the agent.
+bool agent_parses(lua_State *L, uint8_t out[kUuidBytes]) {
+    uint8_t type = luaSL_lsl_type(L, 1);
+    if (type != static_cast<uint8_t>(LSLIType::LST_KEY) &&
+        type != static_cast<uint8_t>(LSLIType::LST_STRING)) {
+        return false;
+    }
+    bool compressed = false;
+    const char *text = luaSL_checkuuid(L, 1, &compressed);
+    if (text == nullptr) {
+        return false;
+    }
+    if (type == static_cast<uint8_t>(LSLIType::LST_KEY) && compressed) {
+        memcpy(out, text, kUuidBytes);
+        return true;
+    }
+    size_t len = strlen(text);
+    if (len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
+        return false;
+    }
+    return uuid_parses(text, len, out);
+}
+
+// The pin's zero agent (LSLSystemAPI.cs 3345: agentID == UUID.Zero). A zero
+// UUID is zero in every form the gate takes - all 16 bytes zero, all 32
+// digits '0' - and the engine's own null-UUID test compares the same 16
+// bytes against zero (llsl.cpp's lsl_is_key_truthy).
+bool is_zero_uuid(const uint8_t bytes[kUuidBytes]) {
+    for (size_t i = 0; i < kUuidBytes; i += 1) {
+        if (bytes[i] != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The pin's request-time granter comparison (LSLSystemAPI.cs 3356:
+// item.PermsGranter != agentID), as UUID values. The session's granter is
+// the key text the host noted for the answer, already bounded and
+// printable; a session that noted no granter is the pin's UUID.Zero,
+// which no agent can be here - the zero branch returned above - so an
+// empty or unparseable granter text is a different agent, and the pin's
+// comparison calls it different the same way.
+bool granter_is_agent(const std::string &granter, const uint8_t agent[kUuidBytes]) {
+    uint8_t bytes[kUuidBytes];
+    return uuid_parses(granter.c_str(), granter.size(), bytes) &&
+           memcmp(bytes, agent, kUuidBytes) == 0;
+}
+
+// The pin's revoke at request time (LSLSystemAPI.cs 3354-3357): a request
+// whose granter is not the asking agent, or whose mask carries no
+// take-controls bit, ends that permission before any question goes out.
+// EndPermissions (3472-3501) forgets the Control record (3479-3485),
+// strips the revoked bit from the mask (3498) and clears the noted
+// granter when nothing is left (3499). The controls' release on the
+// avatar and the parcel check are the region's; the session's record is
+// the record.
+void revoke_take_controls(PermsRecord &record) {
+    record.has_control = false;
+    record.mask &= ~record.take_controls_bit;
+    if (record.mask == 0) {
+        record.granter.clear();
+    }
+}
+
+// llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
+// question. The pin validates the agent, hooks the agent's client and sends
+// the question with the prim's id and the mask asked; the answer path
+// (ferroan_executor_perms_answer) applies what comes back. A zero agent or a
+// zero mask asks nothing here: the pin's zero branch (agentID == UUID.Zero
+// || perm == 0, 3345-3352) ends every permission and posts
+// run_time_permissions 0 without asking, and that lifecycle branch belongs
+// to the region wiring row that carries the dialog packet; the recording
+// does not exercise it. A request from another agent, or one without the
+// take-controls bit, revokes that permission at request time (3354-3357),
+// before the question goes out.
+int ll_request_permissions(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int is_integer = 0;
+    int mask = lua_tointegerx(L, 2, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    uint8_t agent[kUuidBytes];
+    if (!agent_parses(L, agent) || mask == 0 || is_zero_uuid(agent)) {
+        return 0;
+    }
+    if (!granter_is_agent(record->granter, agent) ||
+        (mask & record->take_controls_bit) == 0) {
+        revoke_take_controls(*record);
+    }
+    // A second request replaces the first, as the pin re-hooks the client
+    // (ClearWaitingForScriptAnswer at 3392-3399) and keeps the new mask.
+    record->requested = static_cast<int32_t>(mask);
+    record->question_asked = true;
+    record->question_pending = true;
+    return 0;
+}
+
+// The pin's refusal text: ShoutError says "Script error: " plus the text
+// (LSLSystemAPI.cs 662), and llTakeControls shouts "llTakeControls:
+// PERMISSION_TAKE_CONTROLS not granted." (3427). The recording's said line
+// carries the two joined.
+const char kTakeControlsDenial[] =
+    "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
+
+// llTakeControls (LSLSystemAPI.cs 3420-3443): the mask check first. With the
+// take-controls bit missing the pin refuses and shouts its text on
+// DEBUG_CHANNEL (ShoutError 658-663, cut as chat is cut), and writes nothing.
+// With the bit set the call proceeds and writes the Control record
+// {controls, accept, pass_on} the recording reads (3439-3440). The pin's
+// granter-presence, child-agent, controls-registration and parcel checks are
+// the region's.
+int ll_take_controls(lua_State *L) {
+    PermsRecord *record = perms_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    int ok_one = 0;
+    int ok_two = 0;
+    int ok_three = 0;
+    int controls = lua_tointegerx(L, 1, &ok_one);
+    int accept = lua_tointegerx(L, 2, &ok_two);
+    int pass_on = lua_tointegerx(L, 3, &ok_three);
+    if (ok_one == 0 || ok_two == 0 || ok_three == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if ((record->mask & record->take_controls_bit) == 0) {
+        log_perm_say(*record, record->debug_channel, kTakeControlsDenial,
+                     sizeof(kTakeControlsDenial) - 1);
+        return 0;
+    }
+    record->has_control = true;
+    record->control = PermControl{static_cast<int32_t>(controls), static_cast<int32_t>(accept),
+                                  static_cast<int32_t>(pass_on)};
+    return 0;
+}
+
+void register_perms(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_say_perm, "Say");
+        lua_rawsetfield(L, -2, "Say");
+        lua_pushcfunction(L, ll_get_region_fps, "GetRegionFPS");
+        lua_rawsetfield(L, -2, "GetRegionFPS");
+        lua_pushcfunction(L, ll_get_region_time_dilation, "GetRegionTimeDilation");
+        lua_rawsetfield(L, -2, "GetRegionTimeDilation");
+        lua_pushcfunction(L, ll_get_owner, "GetOwner");
+        lua_rawsetfield(L, -2, "GetOwner");
+        lua_pushcfunction(L, ll_get_permissions, "GetPermissions");
+        lua_rawsetfield(L, -2, "GetPermissions");
+        lua_pushcfunction(L, ll_request_permissions, "RequestPermissions");
+        lua_rawsetfield(L, -2, "RequestPermissions");
+        lua_pushcfunction(L, ll_take_controls, "TakeControls");
+        lua_rawsetfield(L, -2, "TakeControls");
+    }
+    lua_pop(L, 1);
+}
+
+// A permission session sees the memory functions too, the same bindings the
+// default run installs, beside the say and the grant functions.
+void populate_perms(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
+    register_perms(L, "ll");
+    register_perms(L, "llcompat");
+}
+
+// The run_time_permissions argument: the pin posts the granted mask as the
+// event's one integer (LSLSystemAPI.cs 3318-3320). The push is the LSL
+// integer the memory functions push.
+void push_perm_mask(lua_State *L, void *ctx) {
+    int32_t mask = *static_cast<const int32_t *>(ctx);
+    luaSL_pushnativeinteger(L, mask);
+}
+
+// One live permission session. `record` is declared first so it outlives
+// `script`, which holds its address as the host context.
+struct PermsSession {
+    PermsRecord record;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+};
+
+// The pin's constants come from the engine's own builtins table - the same
+// builtins.txt the compiler folded the script against: PERMISSION_TAKE_CONTROLS
+// (SlConst.cs 218) and DEBUG_CHANNEL (SlConst.cs 77). A missing constant
+// refuses the session rather than guessing a value.
+bool read_perm_constants(PermsRecord &record, char *err, size_t err_cap) {
+    const Luau::SLConstant *take = Luau::luauSL_find_constant("PERMISSION_TAKE_CONTROLS");
+    const Luau::SLConstant *debug = Luau::luauSL_find_constant("DEBUG_CHANNEL");
+    if (take == nullptr || take->type != Luau::SLConstantType::Integer || debug == nullptr ||
+        debug->type != Luau::SLConstantType::Integer) {
+        write_cstr(err, err_cap, "the engine has no permission constant");
+        return false;
+    }
+    record.take_controls_bit = take->valueInteger;
+    record.debug_channel = debug->valueInteger;
+    return true;
+}
+
+// The open phase's drive: the staged main first, then state_entry, the same
+// slices the default run takes (run_compiled). The event log records what the
+// run did: the pin's tap logs each completed event as ran or dropped, and a
+// script with no state_entry handler has its event dropped
+// (PhloxExecutionScheduler.cs 1813, FindEventHandler null).
+int drive_state_entry(PermsSession &session, uint8_t *slices_hit, char *err, size_t err_cap) {
+    Script &script = *session.script;
+    PermsRecord &record = session.record;
+    RunResult result;
+    bool dispatched = false;
+    bool logged = false;
+    // The loop can break before the first slice runs - the pending-and-handled
+    // guard fails when no state_entry handler answers - so the post-loop reads
+    // of `result` run only under `ran`. The struct's default value is never
+    // relied on.
+    bool ran = false;
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
+        int event = Luau::LSLEvent::None;
+        if (!script.isHandlerActive()) {
+            const bool entry_pending =
+                (script.getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0;
+            const bool entry_handled =
+                (script.getEventHandlers() & Luau::LSLEventBit::StateEntry) != 0;
+            if (entry_pending && entry_handled) {
+                event = Luau::LSLEvent::StateEntry;
+                dispatched = true;
+            } else {
+                break;
+            }
+        }
+        RunWindow window(script, 1.0);
+        if (event != Luau::LSLEvent::None) {
+            result = script.callEventHandler(event, nullptr);
+        } else {
+            result = script.resumeEventHandler();
+        }
+        ran = true;
+        slices += 1;
+        if (result.status == HandlerRunStatus::Ok && dispatched && !logged) {
+            log_perm_event(record, "STATE_ENTRY", true);
+            logged = true;
+        }
+        if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
+            break;
+        }
+        if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
+            break;
+        }
+    }
+    if (!logged && (script.getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0) {
+        // Posted and never dispatched: the pin drops what no handler takes.
+        script.setCurrentEvents(script.getCurrentEvents() & ~Luau::LSLEventBit::StateEntry);
+        log_perm_event(record, "STATE_ENTRY", false);
+    }
+    if (ran) {
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script.getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (result.status != HandlerRunStatus::Ok) {
+            // The budget ran out when every slice's run window expired on a
+            // handler still mid-run; any other unfinished finish (a state
+            // change this session does not pump) is not the budget. The Rust
+            // side reports script.perms-slices on the flag.
+            if (slices_hit != nullptr) {
+                *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                               result.status == HandlerRunStatus::Preempted)
+                                  ? 1
+                                  : 0;
+            }
+            write_cstr(err, err_cap, "state_entry did not finish");
+            return 1;
+        }
+    }
+    if (record.off_thread) {
+        write_cstr(err, err_cap, "a permission call ran off the calling thread");
+        return 1;
+    }
+    if (record.bad) {
+        write_cstr(err, err_cap, "a permission call took a bad argument");
+        return 1;
+    }
+    return 0;
+}
+
+// The answer phase's dispatch: the pin posts run_time_permissions with the
+// item's mask (LSLSystemAPI.cs 3318-3320) and the scheduler runs it on its
+// next pass. An event no handler takes is dropped, as the pin drops it
+// (PhloxExecutionScheduler.cs 1813).
+int dispatch_run_time_permissions(PermsSession &session, int32_t mask, uint8_t *slices_hit,
+                                  char *err, size_t err_cap) {
+    Script &script = *session.script;
+    PermsRecord &record = session.record;
+    const uint64_t bit = Luau::LSLEventBit::RunTimePermissions;
+    if ((script.getEventHandlers() & bit) == 0) {
+        log_perm_event(record, "RUN_TIME_PERMISSIONS", false);
+        return 0;
+    }
+    script.setCurrentEvents(script.getCurrentEvents() | bit);
+    int32_t value = mask;
+    RunResult result;
+    bool logged = false;
+    int slices = 0;
+    for (int slice = 0; slice < FERROAN_PERMS_SLICES; slice += 1) {
+        RunWindow window(script, 1.0);
+        if (slice == 0) {
+            result = script.callEventHandler(Luau::LSLEvent::RunTimePermissions, push_perm_mask, &value);
+        } else {
+            result = script.resumeEventHandler();
+        }
+        slices += 1;
+        if (result.status == HandlerRunStatus::Ok) {
+            log_perm_event(record, "RUN_TIME_PERMISSIONS", true);
+            logged = true;
+            break;
+        }
+        if (result.status != HandlerRunStatus::Preempted) {
+            break;
+        }
+    }
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *fault = script.getFaultString().c_str();
+        if (fault == nullptr || fault[0] == '\0') {
+            fault = "script faulted";
+        }
+        write_cstr(err, err_cap, fault);
+        return 1;
+    }
+    if (result.status != HandlerRunStatus::Ok && result.status != HandlerRunStatus::NotRun) {
+        // The handler is mid-run - preempted past the slices, or a state
+        // change this session does not pump. Seal the session: a later answer
+        // must not dispatch on top of an unfinished handler. The budget ran
+        // out only when every slice's run window expired on the handler; the
+        // Rust side reports script.perms-slices on the flag.
+        record.unfinished = true;
+        if (slices_hit != nullptr) {
+            *slices_hit = (slices == FERROAN_PERMS_SLICES &&
+                           result.status == HandlerRunStatus::Preempted)
+                              ? 1
+                              : 0;
+        }
+        write_cstr(err, err_cap, "run_time_permissions did not finish");
+        return 1;
+    }
+    if (!logged) {
+        // The handler set says handled but no function answers: the pin drops
+        // what no handler takes.
+        log_perm_event(record, "RUN_TIME_PERMISSIONS", false);
+    }
+    return 0;
+}
+
+std::string hex_lower(const std::string &bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(bytes.size() * 2);
+    for (char c : bytes) {
+        out.push_back(digits[static_cast<unsigned char>(c) >> 4]);
+        out.push_back(digits[static_cast<unsigned char>(c) & 0x0F]);
+    }
+    return out;
+}
+
+} // namespace
+
+extern "C" FerroanPerms *ferroan_executor_perms_open(const uint8_t *source, size_t len,
+                                                     const char *task_id, size_t task_len,
+                                                     const char *owner_id, size_t owner_len,
+                                                     float sim_fps, float time_dilation, char *err,
+                                                     size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (!key_ok(task_id, task_len) || !key_ok(owner_id, owner_len)) {
+        write_cstr(err, err_cap, "a session key is missing, too long, or not printable");
+        return nullptr;
+    }
+    auto *session = new PermsSession();
+    try {
+        init_builtins();
+        const char *text = reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            delete session;
+            return nullptr;
+        }
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.bytes, out_len, header, bytecode_start) || !header.isLSL ||
+            header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header does not match the environment");
+            delete session;
+            return nullptr;
+        }
+        PermsRecord &record = session->record;
+        record.owner = std::this_thread::get_id();
+        record.sim_fps = sim_fps;
+        record.time_dilation = time_dilation;
+        record.task_id.assign(task_id, task_len);
+        record.owner_id.assign(owner_id, owner_len);
+        if (!read_perm_constants(record, err, err_cap)) {
+            delete session;
+            return nullptr;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_perms;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(true, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "perms";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script || !session->script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            delete session;
+            return nullptr;
+        }
+        if (drive_state_entry(*session, slices_hit, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        return reinterpret_cast<FerroanPerms *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+extern "C" int ferroan_executor_perms_answer(FerroanPerms *handle, const char *granter,
+                                             size_t granter_len, int32_t answer, char *err,
+                                             size_t err_cap, uint8_t *slices_hit) {
+    if (slices_hit != nullptr) {
+        *slices_hit = 0;
+    }
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing session");
+        return 1;
+    }
+    if (!key_ok(granter, granter_len)) {
+        write_cstr(err, err_cap, "the granter key is missing, too long, or not printable");
+        return 1;
+    }
+    auto *session = reinterpret_cast<PermsSession *>(handle);
+    PermsRecord &record = session->record;
+    if (std::this_thread::get_id() != record.owner) {
+        write_cstr(err, err_cap, "the session is answered off its thread");
+        return 1;
+    }
+    if (record.bad) {
+        write_cstr(err, err_cap, "a permission call took a bad argument");
+        return 1;
+    }
+    if (record.unfinished) {
+        write_cstr(err, err_cap, "the session's last run_time_permissions did not finish");
+        return 1;
+    }
+    if (!record.question_pending) {
+        // The pin's guard: an answer for a question no longer waiting is
+        // dropped (handleScriptAnswer, LSLSystemAPI.cs 3301-3322).
+        write_cstr(err, err_cap, "no question is pending");
+        return 1;
+    }
+    if (session->script == nullptr) {
+        write_cstr(err, err_cap, "the session has no script");
+        return 1;
+    }
+    try {
+        // handleScriptAnswer: a viewer can only grant what was asked
+        // (LSLSystemAPI.cs 3313). An answer without the take-controls bit
+        // ends the permission and forgets the Control record with it
+        // (3315-3316, EndPermissions 3455+).
+        int32_t granted = answer & record.requested;
+        if ((granted & record.take_controls_bit) == 0) {
+            record.has_control = false;
+        }
+        // PermsChange notes the granter and the mask (3201-3221);
+        // NoteItemGrant clears the noted grant when the mask is zero
+        // (1285-1296).
+        record.mask = granted;
+        record.granter = granted == 0 ? std::string() : std::string(granter, granter_len);
+        record.question_pending = false;
+        record.posted += 1;
+        int code = dispatch_run_time_permissions(*session, granted, slices_hit, err, err_cap);
+        record.dispatched += 1;
+        if (code != 0) {
+            return code;
+        }
+        if (record.off_thread) {
+            write_cstr(err, err_cap, "a permission call ran off the calling thread");
+            return 1;
+        }
+        if (record.bad) {
+            write_cstr(err, err_cap, "a permission call took a bad argument");
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out, size_t out_cap,
+                                              size_t *out_len, char *err, size_t err_cap) {
+    if (out_len != nullptr) {
+        *out_len = 0;
+    }
+    if (handle == nullptr || out_len == nullptr) {
+        write_cstr(err, err_cap, "missing readout record");
+        return 1;
+    }
+    auto *session = reinterpret_cast<PermsSession *>(handle);
+    PermsRecord &record = session->record;
+    // The readout reads the record and drains the cut entries and the drop
+    // counters, so it runs on the owning thread like the answer does; an
+    // off-thread read races the drain rather than failing, and the shim
+    // refuses it.
+    if (std::this_thread::get_id() != record.owner) {
+        write_cstr(err, err_cap, "the session is read off its thread");
+        return 1;
+    }
+    std::string log;
+    for (const auto &event : record.events) {
+        log += "event " + event.first + (event.second ? " ran" : " dropped") + "\n";
+    }
+    for (const auto &say : record.says) {
+        log += "said " + std::to_string(say.channel) + " " + hex_lower(say.text) + "\n";
+    }
+    if (record.question_asked) {
+        log += "question " + record.task_id + " " + std::to_string(record.requested) + "\n";
+    }
+    if (record.has_control) {
+        log += "controls " + std::to_string(record.control.controls) + " " +
+               std::to_string(record.control.accept) + " " + std::to_string(record.control.pass_on) + "\n";
+    }
+    if (!record.granter.empty()) {
+        log += "granter " + record.granter + "\n";
+    }
+    log += "mask " + std::to_string(record.mask) + "\n";
+    // The session dispatches run_time_permissions inside the answer, so
+    // nothing stays posted between the two counters: the queue reads 0, as
+    // the pin's queue reads 0 after the run (the recording's queue line).
+    // The counters would carry a pending event if a later row made the
+    // dispatch deferred; the recording has no mid-run queue line to check
+    // one against, so the field stays and the invariant is stated here.
+    log += "queue " + std::to_string(record.posted - record.dispatched) + "\n";
+    // The cut entries and the drop counters drain with the readout: what
+    // happened since the last readout, so a cut is reported once on
+    // script.chat-bytes and a drop once on script.perms-says or
+    // script.perms-events. A refused readout drains nothing, so the entries
+    // and the counts live for the next read that carries them.
+    for (const uint64_t observed : record.cut_says) {
+        log += "cut " + std::to_string(observed) + "\n";
+    }
+    log += "dropped-says " + std::to_string(record.dropped_says) + "\n";
+    log += "dropped-events " + std::to_string(record.dropped_events) + "\n";
+    if (out_len != nullptr) {
+        *out_len = log.size();
+    }
+    if (out == nullptr || log.size() > out_cap) {
+        write_cstr(err, err_cap, "observation record exceeds the buffer");
+        return 2;
+    }
+    if (!log.empty()) {
+        std::memcpy(out, log.data(), log.size());
+    }
+    record.cut_says.clear();
+    record.dropped_says = 0;
+    record.dropped_events = 0;
+    return 0;
+}
+
+extern "C" void ferroan_executor_perms_close(FerroanPerms *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    delete reinterpret_cast<PermsSession *>(handle);
+}
+

@@ -31,9 +31,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
-    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE,
+    SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
+    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS,
+    drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1839,6 +1841,37 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_perms_open(
+        source: *const u8,
+        len: usize,
+        task_id: *const c_char,
+        task_len: usize,
+        owner_id: *const c_char,
+        owner_len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        err: *mut c_char,
+        err_cap: usize,
+        slices_hit: *mut u8,
+    ) -> *mut FerroanPerms;
+    fn ferroan_executor_perms_answer(
+        session: *mut FerroanPerms,
+        granter: *const c_char,
+        granter_len: usize,
+        answer: i32,
+        err: *mut c_char,
+        err_cap: usize,
+        slices_hit: *mut u8,
+    ) -> c_int;
+    fn ferroan_executor_perms_readout(
+        session: *mut FerroanPerms,
+        out: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_perms_close(session: *mut FerroanPerms);
     fn ferroan_executor_memory_grow(
         source: *const u8,
         len: usize,
@@ -2203,6 +2236,11 @@ struct FerroanRegion {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+struct FerroanPerms {
+    _private: [u8; 0],
+}
+
 fn read_slice(
     status: i32,
     yield_due: i32,
@@ -2364,6 +2402,514 @@ impl Drop for QuantaSession {
         unsafe { ferroan_executor_quanta_close(self.raw) }
         self.raw = ptr::null_mut();
     }
+}
+
+/// Bytes one host-supplied key string may hold. `FERROAN_PERMS_KEY_BYTES` in
+/// `ferroan_executor.h` is the same number. The pin's keys are UUID text; a
+/// key holds no space or control byte, so the readout's lines keep one token
+/// per field.
+pub const PERMS_KEY_BYTES: usize = 64;
+
+/// Bytes one kept say's text may hold in a permission session's log: the
+/// pin's `MaxChatBytes` (`LSLSystemAPI.cs` 1563), the bound `CapChatBytes`
+/// applies when it cuts chat (`LSLSystemAPI.cs` 1570). `kPermsChatBytes` in
+/// `executor.cpp` is the same number. A say past it is cut, a character the
+/// cut would split dropped whole, and the cut reports on `script.chat-bytes`
+/// with the say's original length.
+pub const PERMS_CHAT_BYTES: u64 = 1024;
+
+/// Says one session's log keeps. `FERROAN_PERMS_SAYS` in
+/// `ferroan_executor.h` is the same number; the bound reports as
+/// `script.perms-says`.
+pub const PERMS_SAYS: u64 = 64;
+
+/// Events one session's log keeps. `FERROAN_PERMS_EVENTS` in
+/// `ferroan_executor.h` is the same number; the bound reports as
+/// `script.perms-events`.
+pub const PERMS_EVENTS: u64 = 64;
+
+/// Slices one `state_entry` or one `run_time_permissions` dispatch takes.
+/// `FERROAN_PERMS_SLICES` in `ferroan_executor.h` is the same number; the
+/// bound reports as `script.perms-slices` when the budget runs out, as
+/// `script.quanta-resumes` does for the quanta resumes. A handler that never
+/// returns cannot hold the script thread past one second per slice.
+pub const PERMS_SLICES: u64 = 8;
+
+/// The readout buffer one readout writes into. The session bounds the log:
+/// [`PERMS_SAYS`] says of at most the pin's 1024 chat bytes each (2048 hex
+/// digits and the line's other fields), at most [`PERMS_SAYS`] cut lines,
+/// [`PERMS_EVENTS`] event lines and the state lines, so the log stays inside
+/// this buffer and the overflow path is a defence, not a mode.
+const PERMS_READOUT_BYTES: usize = 192 * 1024;
+
+/// One permission-grant session's observations, as the run produced them.
+///
+/// The fields are the recording's categories (`fixtures/script-oracle/
+/// permissions.txt`): the events the run dispatched in order, with whether
+/// the handler ran; the says in order, the channel and the kept text; the
+/// question the run asked, the task id and the mask asked, kept after the
+/// answer; the Control record the proceeded [`llTakeControls`] wrote; the
+/// granter the engine noted for the grant; the mask the grant carries now;
+/// the events posted and not yet dispatched; the log drops the readout
+/// reported, since the last readout; and the original length of each say the
+/// log cut at the pin's chat bound since the last readout, which the
+/// recording has no line for because its says stay inside the bound.
+///
+/// [`llTakeControls`]: https://wiki.secondlife.com/wiki/LlTakeControls
+#[derive(Debug, Default, PartialEq)]
+pub struct PermsRun {
+    /// The events in dispatch order: the name and whether the handler ran.
+    pub events: Vec<(String, bool)>,
+    /// The says in order.
+    pub says: Vec<HostSay>,
+    /// The question the run asked: the task id and the mask asked.
+    pub question: Option<(String, i32)>,
+    /// The Control record: controls, accept and pass_on, as the call passed them.
+    pub controls: Option<(i32, i32, i32)>,
+    /// The granter the engine noted for the grant.
+    pub granter: Option<String>,
+    /// The mask the session's grant carries now.
+    pub mask: i32,
+    /// Events posted and not yet dispatched.
+    pub queue: usize,
+    /// Says the log dropped at [`PERMS_SAYS`] since the last readout.
+    pub dropped_says: u64,
+    /// Events the log dropped at [`PERMS_EVENTS`] since the last readout.
+    pub dropped_events: u64,
+    /// The original byte length of each say the log cut at
+    /// [`PERMS_CHAT_BYTES`] since the last readout, in cut order. Each entry
+    /// reports once, on `script.chat-bytes`, at the readout that carries it.
+    pub cut_says: Vec<u64>,
+}
+
+/// One host-supplied key string: at most [`PERMS_KEY_BYTES`], present, and
+/// every byte printable without a space. Checked before the command is sent,
+/// and again at the shim. A key past the bound is refused on
+/// `script.perms-key`; an empty or non-printable key is a validation error,
+/// not a bound hit.
+pub(crate) fn check_perms_key(key: &str) -> Result<(), ExecError> {
+    let len = u64::try_from(key.len()).unwrap_or(u64::MAX);
+    if len > PERMS_KEY_BYTES as u64 {
+        refuse(
+            SCRIPT_PERMS_KEY,
+            Kind::Hard,
+            PERMS_KEY_BYTES as u64,
+            len,
+            "script.perms",
+        );
+        return Err(ExecError::Engine(
+            "a permission session key is too long".to_owned(),
+        ));
+    }
+    if key.is_empty() {
+        return Err(ExecError::Engine(
+            "a permission session key is missing".to_owned(),
+        ));
+    }
+    if !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
+        return Err(ExecError::Engine(
+            "a permission session key holds a space or control".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// One live permission-grant session. The script thread is the only owner.
+pub(crate) struct PermsSession {
+    raw: *mut FerroanPerms,
+    _nosend: PhantomData<*const ()>,
+}
+
+impl PermsSession {
+    /// Compile one LSL source, run its `state_entry`, and read the run's
+    /// first observations. The script thread is the caller.
+    pub(crate) fn open(
+        source: &[u8],
+        task: &str,
+        owner: &str,
+        clock: crate::stats::RegionClock,
+    ) -> Result<(PermsSession, PermsRun), ExecError> {
+        bound_source(source)?;
+        check_perms_key(task)?;
+        check_perms_key(owner)?;
+        let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
+        // SAFETY:
+        // Ownership: the call allocates the one session handle; this value
+        // owns it until `Drop`, and nowhere else stores it. `source`, `task`
+        // and `owner` are borrowed for the call.
+        // Lifetime: the shim does not keep `source`, `task`, `owner` or `err`;
+        // it copies what it compiles and stores.
+        // Threading: the script thread is the caller and stays the caller of
+        // every later call on the handle; the shim refuses a call from
+        // another thread.
+        // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+        // `FERROAN_EXECUTOR_CHUNK_BYTES`. The keys are at most
+        // `PERMS_KEY_BYTES`, which is `FERROAN_PERMS_KEY_BYTES`. `err.len()`
+        // is the capacity the shim writes. `slices_hit` is this value's own
+        // byte, borrowed for the call.
+        let raw = unsafe {
+            ferroan_executor_perms_open(
+                source.as_ptr(),
+                source.len(),
+                task.as_ptr().cast::<c_char>(),
+                task.len(),
+                owner.as_ptr().cast::<c_char>(),
+                owner.len(),
+                clock.sim_fps,
+                clock.time_dilation,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+                &mut slices_hit,
+            )
+        };
+        if raw.is_null() {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        // The readout runs before the session value exists, so the failure
+        // arm's close is the one free and `Drop` never sees the handle.
+        let run = match Self::readout_raw(raw) {
+            Ok(run) => run,
+            Err(error) => {
+                // SAFETY:
+                // Ownership: `raw` is the handle just returned and the
+                // `PermsSession` value is not built, so this is the one free
+                // and `Drop` cannot free it again.
+                // Lifetime: none.
+                // Threading: the script thread owns the handle.
+                // Bounds: the call takes that one pointer.
+                unsafe { ferroan_executor_perms_close(raw) }
+                return Err(error);
+            }
+        };
+        let session = PermsSession {
+            raw,
+            _nosend: PhantomData,
+        };
+        Ok((session, run))
+    }
+
+    /// The host's answer to the pending question, then the run's
+    /// observations. The script thread is the caller.
+    pub(crate) fn answer(&mut self, granter: &str, answer: i32) -> Result<PermsRun, ExecError> {
+        check_perms_key(granter)?;
+        let mut err = [0u8; 512];
+        let mut slices_hit = 0u8;
+        // SAFETY:
+        // Ownership: `raw` is the handle `open` returned and this value still
+        // owns. The call does not free it. `granter` is borrowed for the call.
+        // Lifetime: the shim does not keep `granter` or `err`; it copies the
+        // key it notes.
+        // Threading: the script thread is the caller. The shim refuses a call
+        // from another thread.
+        // Bounds: `granter` is at most `PERMS_KEY_BYTES`, which is
+        // `FERROAN_PERMS_KEY_BYTES`. `err.len()` is the capacity the shim
+        // writes. `slices_hit` is this value's own byte, borrowed for the
+        // call.
+        let code = unsafe {
+            ferroan_executor_perms_answer(
+                self.raw,
+                granter.as_ptr().cast::<c_char>(),
+                granter.len(),
+                answer,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+                &mut slices_hit,
+            )
+        };
+        if code != 0 {
+            if slices_hit != 0 {
+                refuse(
+                    SCRIPT_PERMS_SLICES,
+                    Kind::Hard,
+                    PERMS_SLICES,
+                    PERMS_SLICES,
+                    "script.perms",
+                );
+            }
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        self.readout()
+    }
+
+    /// The run's observations so far. The readout drains the drop counters,
+    /// so each drop is reported once, here.
+    fn readout(&self) -> Result<PermsRun, ExecError> {
+        Self::readout_raw(self.raw)
+    }
+
+    /// The readout over one live handle. The caller guarantees `raw` is an
+    /// open session handle it owns: [`Self::open`] passes the handle it just
+    /// opened, before the session value exists, and [`Self::readout`] passes
+    /// the handle its value owns until `Drop`.
+    fn readout_raw(raw: *mut FerroanPerms) -> Result<PermsRun, ExecError> {
+        let mut buffer = vec![0u8; PERMS_READOUT_BYTES];
+        let mut out_len = 0usize;
+        let mut err = [0u8; 512];
+        // SAFETY:
+        // Ownership: `raw` is the open handle the caller owns, as documented
+        // on this function. The call writes the log into `buffer`, which is
+        // ours.
+        // Lifetime: the shim does not keep `buffer` or `err`.
+        // Threading: the script thread is the caller.
+        // Bounds: `buffer.len()` is the capacity the shim writes; `err.len()`
+        // is the capacity the shim writes, including the trailing NUL.
+        let code = unsafe {
+            ferroan_executor_perms_readout(
+                raw,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut out_len,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+            )
+        };
+        if code != 0 {
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        if out_len > buffer.len() {
+            return Err(ExecError::Engine(
+                "observation record exceeds the buffer".to_owned(),
+            ));
+        }
+        buffer.truncate(out_len);
+        let text = String::from_utf8(buffer)
+            .map_err(|_| ExecError::Engine("observation record is not utf-8".to_owned()))?;
+        let run = parse_perms_readout(&text)?;
+        for observed in &run.cut_says {
+            hit(&Hit {
+                id: SCRIPT_CHAT_BYTES,
+                kind: Kind::Hard,
+                configured: PERMS_CHAT_BYTES,
+                observed: *observed,
+                action: Action::Truncate,
+                route: "script perms",
+                agent_id: None,
+            });
+        }
+        if run.dropped_says > 0 {
+            drop_bound(
+                SCRIPT_PERMS_SAYS,
+                Kind::Hard,
+                PERMS_SAYS,
+                run.dropped_says,
+                "script perms",
+            );
+        }
+        if run.dropped_events > 0 {
+            drop_bound(
+                SCRIPT_PERMS_EVENTS,
+                Kind::Hard,
+                PERMS_EVENTS,
+                run.dropped_events,
+                "script perms",
+            );
+        }
+        Ok(run)
+    }
+}
+
+impl Drop for PermsSession {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `raw` is the handle `open` returned and this value still
+        // owns it. This is the one free. The pointer is cleared so a second
+        // drop does not free it.
+        // Lifetime: no borrow of the session outlives this call.
+        // Threading: drop runs on the thread that owns the value. The type is
+        // not `Send`, so the session is not freed from another thread.
+        // Bounds: the call takes that one pointer.
+        unsafe { ferroan_executor_perms_close(self.raw) }
+        self.raw = ptr::null_mut();
+    }
+}
+
+/// The readout's lines into [`PermsRun`]. The shim's format is fixed and the
+/// session bounds the log, so the parse is exact: every line is one of the
+/// known shapes with its field count, the state lines appear once each, the
+/// once-only lines appear at most once, and an unknown line, a number that
+/// does not parse or a hex field that is odd or not lower hex is an error,
+/// never a tolerated variation.
+fn parse_perms_readout(text: &str) -> Result<PermsRun, ExecError> {
+    fn unknown(line: &str) -> ExecError {
+        ExecError::Engine(format!(
+            "the observation record holds an unknown line: {line}"
+        ))
+    }
+
+    fn number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+        text: &str,
+        line: &str,
+    ) -> Result<T, ExecError> {
+        text.parse().map_err(|_| unknown(line))
+    }
+
+    let mut run = PermsRun::default();
+    let mut seen = [false; 4];
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let head = words.next().unwrap_or_default();
+        match head {
+            "event" => {
+                let name = words.next().unwrap_or_default();
+                let outcome = words.next().unwrap_or_default();
+                if words.next().is_some() || name.is_empty() {
+                    return Err(unknown(line));
+                }
+                let ran = match outcome {
+                    "ran" => true,
+                    "dropped" => false,
+                    _ => return Err(unknown(line)),
+                };
+                run.events.push((name.to_owned(), ran));
+            }
+            "said" => {
+                let channel = words.next().unwrap_or_default();
+                let hex = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.says.push(HostSay {
+                    channel: number(channel, line)?,
+                    message: unhex(hex)?,
+                });
+            }
+            "question" => {
+                if run.question.is_some() {
+                    return Err(unknown(line));
+                }
+                let task = words.next().unwrap_or_default();
+                let mask = words.next().unwrap_or_default();
+                if words.next().is_some() || task.is_empty() {
+                    return Err(unknown(line));
+                }
+                run.question = Some((task.to_owned(), number(mask, line)?));
+            }
+            "controls" => {
+                if run.controls.is_some() {
+                    return Err(unknown(line));
+                }
+                let controls = words.next().unwrap_or_default();
+                let accept = words.next().unwrap_or_default();
+                let pass_on = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.controls = Some((
+                    number(controls, line)?,
+                    number(accept, line)?,
+                    number(pass_on, line)?,
+                ));
+            }
+            "granter" => {
+                if run.granter.is_some() {
+                    return Err(unknown(line));
+                }
+                let granter = words.next().unwrap_or_default();
+                if words.next().is_some() || granter.is_empty() {
+                    return Err(unknown(line));
+                }
+                run.granter = Some(granter.to_owned());
+            }
+            "mask" => {
+                if seen[0] {
+                    return Err(unknown(line));
+                }
+                let mask = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.mask = number(mask, line)?;
+                seen[0] = true;
+            }
+            "queue" => {
+                if seen[1] {
+                    return Err(unknown(line));
+                }
+                let queue = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.queue = number(queue, line)?;
+                seen[1] = true;
+            }
+            "cut" => {
+                let observed = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.cut_says.push(number(observed, line)?);
+            }
+            "dropped-says" => {
+                if seen[2] {
+                    return Err(unknown(line));
+                }
+                let dropped = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.dropped_says = number(dropped, line)?;
+                seen[2] = true;
+            }
+            "dropped-events" => {
+                if seen[3] {
+                    return Err(unknown(line));
+                }
+                let dropped = words.next().unwrap_or_default();
+                if words.next().is_some() {
+                    return Err(unknown(line));
+                }
+                run.dropped_events = number(dropped, line)?;
+                seen[3] = true;
+            }
+            _ => return Err(unknown(line)),
+        }
+    }
+    if seen.iter().any(|found| !found) {
+        return Err(ExecError::Engine(
+            "the observation record is incomplete".to_owned(),
+        ));
+    }
+    Ok(run)
+}
+
+/// The lowercase hex field a said line carries: even length, every digit
+/// lower hex, and no other text folded through.
+fn unhex(hex: &str) -> Result<Vec<u8>, ExecError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(ExecError::Engine(
+            "the observation record holds an odd hex field".to_owned(),
+        ));
+    }
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index < bytes.len() {
+        let digit = |c: u8| -> Result<u8, ExecError> {
+            match c {
+                b'0'..=b'9' => Ok(c - b'0'),
+                b'a'..=b'f' => Ok(c - b'a' + 10),
+                _ => Err(ExecError::Engine(
+                    "the observation record holds a non-hex digit".to_owned(),
+                )),
+            }
+        };
+        out.push((digit(bytes[index])? << 4) | digit(bytes[index + 1])?);
+        index += 2;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

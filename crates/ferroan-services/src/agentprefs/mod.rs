@@ -44,7 +44,7 @@
 //! does not run those migrations.
 
 mod http;
-mod model;
+pub(crate) mod model;
 mod open;
 mod service;
 mod store;

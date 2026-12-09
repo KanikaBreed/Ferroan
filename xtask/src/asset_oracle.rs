@@ -80,6 +80,20 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
 };
 
+const ESTATE_SERVICE: PluginCross = PluginCross {
+    label: "estate-service",
+    artifacts: ".scratch/estate-experience-oracle/artifacts",
+    project: "tools/estate-experience-oracle/EstateExperienceOracle.csproj",
+    dll: "bin/EstateExperienceOracle/release/EstateExperienceOracle.dll",
+    oracle_env: "FERROAN_ESTATE_SERVICE_ORACLE",
+    ado_prefix: "FERROAN_ESTATE_ADO",
+};
+
+const EXPERIENCE_SERVICE: PluginCross = PluginCross {
+    label: "experience",
+    ..ESTATE_SERVICE
+};
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -253,6 +267,40 @@ pub fn agentprefs_cross() -> ExitCode {
         "agentprefs_plugins_cross_read",
         "FERROAN_AGENTPREFS_CROSS",
         true,
+    )
+}
+
+/// `GET` and `POST /estates` against Pin10 on SQLite, and on MySQL and PostgreSQL when their ADO strings are set.
+pub fn estate_service(writing: bool) -> ExitCode {
+    service_http(
+        &ESTATE_SERVICE,
+        writing,
+        &[
+            ("estate", "service.json", None),
+            (
+                "estate-mysql",
+                "service-mysql.json",
+                Some("FERROAN_ESTATE_ADO_MYSQL"),
+            ),
+            (
+                "estate-postgres",
+                "service-postgres.json",
+                Some("FERROAN_ESTATE_ADO_POSTGRES"),
+            ),
+        ],
+    )
+}
+
+/// `POST /experience` against Pin10 on MySQL, the only experience store the pin has.
+pub fn experience_service(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-mysql",
+            "service-mysql.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
     )
 }
 
