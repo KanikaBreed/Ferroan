@@ -49,16 +49,18 @@
 //!   case- and accent-insensitivity comes from the `Name` column's
 //!   `utf8mb3_general_ci` collation, so `CAFÉ` answers `cafe` and `OFF`
 //!   answers `off` where the SQLite store's ASCII-only `lower()` does not.
-//! * The reader answers by the column's MySQL type, not by a SQL cast of the
-//!   declared type. A `char(36)` column arrives as a `Guid`, which
+//! * The plugin's reader answers by the column's MySQL type, not by a SQL cast
+//!   of the declared type. A `char(36)` column arrives as a `Guid`, which
 //!   `DBGuid.FromDB` (`DBGuids.cs` 42-65) takes and `ToString()` writes as
 //!   lowercase dashed text, so an uppercase stored id answers lowercase; a
 //!   value that is not exactly 36 characters of dashed hex makes the
 //!   plugin's read throw `System.FormatException` and lose the whole row set.
 //!   An `int`, `int unsigned` and `bigint unsigned` column answer their own
 //!   decimal, so `Powers` keeps `18446744073709551615` where the SQLite
-//!   store's saturating `Int64` read answers `9223372036854775807`.
-//!   `docs/found/Q33b.md` records both.
+//!   store's saturating `Int64` read answers `9223372036854775807`. This port
+//!   reads every column through `CAST(col AS CHAR)`, which reproduces that
+//!   rendering for the other five kinds, and branches only on `Kind::Char36`,
+//!   because a `Guid` is not text. `docs/found/Q33b.md` records both.
 //! * `MySQLFramework.ExecuteNonQueryWithConnection` (`MySQLFramework.cs`
 //!   89-114) catches every exception, logs it and answers 0, so a write the
 //!   server refuses answers `false` instead of failing. This store reports
@@ -130,6 +132,13 @@ pub fn search_pattern(text: &str) -> String {
 /// `fixtures/db/mysql/schema.sql` carries. `MySqlConnector` maps each to a
 /// CLR type, and `DoQueryWithConnection` renders `Data` through
 /// `reader[col].ToString()` (`MySQLGenericTableHandler.cs` 267).
+///
+/// `cell` consults only [`Kind::Char36`]. The port reads every column through
+/// `CAST(col AS CHAR)`, which reproduces the plugin's rendering for the other
+/// five, so those variants record the migration's type and the reason each one
+/// differs from the SQLite store's read rather than selecting a decoder. The
+/// arms of [`kind`] are exhaustive over the eight tables' columns, which is
+/// also what makes `cell` refuse a column those tables do not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// `char(36)`: a `Guid`, written as lowercase dashed text.
