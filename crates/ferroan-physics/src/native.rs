@@ -2516,7 +2516,16 @@ impl RegionScene {
     /// child already in the list — it skips the add, sets `_linkRoot` again
     /// and marks the root again — so a repeated link before the drain is taken
     /// here too, and after it the scene refuses rather than rebuild the
-    /// compound that is already there.
+    /// compound that is already there. A part that is itself a linkset root is
+    /// refused too, which is this row's one deviation from Pin9: `link` takes it
+    /// (1993–1996) and `RebuildCompoundNow` then puts the root's *own* shape in
+    /// the new compound (2094–2118), so its compound and its own children stay
+    /// registered with no `HeldPrim` pointing at them, the counts stop seeing
+    /// them, and `linked_to` keeps naming a local that has left `prims` — a
+    /// state the engine can neither read nor release. Core forms flat linksets
+    /// (`child.link(root)` per child, 1991–1992) and no recording nests them, so
+    /// nothing depends on the outcome and the refusal is recorded in
+    /// [docs/found/Q142.md](../../../docs/found/Q142.md).
     pub(crate) fn link_prim(&mut self, child: u32, root: u32) -> bool {
         if child == root {
             return false;
@@ -2530,6 +2539,14 @@ impl RegionScene {
                 .get(&root)
                 .is_some_and(|held| held.weld.is_some());
         if !dynamic {
+            return false;
+        }
+        // A child that is itself a root of a linkset of its own.
+        let nested = self
+            .prims
+            .get(&child)
+            .is_some_and(|held| !held.compound.is_null() || !held.children.is_empty());
+        if nested {
             return false;
         }
         if let Some(held) = self.prims.get_mut(&child) {
@@ -9875,12 +9892,15 @@ mod tests {
     /// The refusals the membership and spin entry points make, and what each
     /// one leaves behind: a local the scene does not hold, a part linked to
     /// itself, a part or a root the scene holds without dynamics, a child
-    /// already welded, a delink of a part that is not a welded child, and a
-    /// spin that is not a number. `JoltPrim.RotationalVelocity`'s setter
-    /// refuses a value that is not a number and leaves the last one
-    /// (1594–1605), and `link` and `delink` take nothing when the part they
-    /// are given is not what they act on, so every part reads back exactly as
-    /// it did before the call.
+    /// already welded, a part that is itself a linkset root, a delink of a part
+    /// that is not a welded child, and a spin that is not a number.
+    /// `JoltPrim.RotationalVelocity`'s setter refuses a value that is not a
+    /// number and leaves the last one (1594–1605), and `link` and `delink` take
+    /// nothing when the part they are given is not what they act on, so every
+    /// part reads back exactly as it did before the call. The part the scene
+    /// holds without dynamics is also the one place the readout of a part with
+    /// no body record is pinned, against the mass the recording carries for the
+    /// simulator's default density.
     #[test]
     fn a_refused_link_delink_or_spin_leaves_the_part_as_it_was() {
         let _hold = hold_jolt();
@@ -9918,13 +9938,24 @@ mod tests {
                         part(500, 128.0, Some(dynamics())),
                         part(501, 130.0, Some(dynamics())),
                         part(502, 132.0, None),
+                        part(503, 134.0, Some(dynamics())),
                     ],
                 )
                 .expect("sync"),
-            3
+            4
         );
         let read = |local: u32| physics.scene_prim_state(local).expect("read");
         let before = (read(500), read(501), read(502));
+        // A part the scene holds without dynamics still has a static body, and
+        // reads the mass the recording pins for the simulator's default density:
+        // `linkset.txt` 11 carries density `447A0000` (1000) and mass
+        // `41200000` (10) for a one-metre cube, and `JoltPrim.PhysicalDensity`
+        // (1311) scales the default by `DensityScaleFactor`. Its body record was
+        // never given a mass, so `BodyMass` reads 0 and `Mass` is its own.
+        let still = read(502).expect("the part is in the scene");
+        assert!(still.body && !still.welded, "{still:?}");
+        assert!((still.mass - 10.0).abs() < 1e-3, "{still:?}");
+        assert_eq!(still.body_mass, 0.0, "{still:?}");
 
         // A self-link, a part and a root the scene does not hold, and a part
         // or a root the scene holds without dynamics.
@@ -9963,6 +9994,17 @@ mod tests {
         let welded = read(501);
         assert!(!physics.link_scene_prim(501, 500).expect("link"));
         assert_eq!(read(501), welded);
+        // A part that is itself the root of a linkset of its own is refused, and
+        // the scene is left exactly as it was: neither part reads differently and
+        // the two live counts do not move. Pin9 takes this link and orphans the
+        // root's compound and its children, because `RebuildCompoundNow` puts the
+        // child's own shape in the new compound (2094–2118) — the row's one
+        // deviation from the pin, recorded in docs/found/Q142.md.
+        let counts = physics.scene_counts().expect("counts");
+        let roots = (read(500), read(501));
+        assert!(!physics.link_scene_prim(500, 503).expect("link"));
+        assert_eq!((read(500), read(501)), roots);
+        assert_eq!(physics.scene_counts().expect("counts"), counts);
         // A spin that is not a number leaves a welded child's last one, and a
         // real one reaches it.
         assert!(
