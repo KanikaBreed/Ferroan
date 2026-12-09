@@ -707,4 +707,88 @@ mod tests {
         );
         assert_eq!(services.bodies("GETFOLDERFORTYPE").len(), 1);
     }
+
+    /// One admitted group with a pinned root uuid and owner.
+    fn root_group(root: u128, owner: u128) -> ferroan_scene::ObjectGroup {
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(root);
+        part.owner_id = Uuid::from_u128(owner);
+        part.name = format!("box {root}");
+        part.shape.pcode = 9;
+        ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// The worker's loop and the job's ordering: every job on the channel is
+    /// copied, in order, and a take queues its store rows only once the copy
+    /// ran (`InventoryDeQueueAndDelete` 123–146 — `DeleteSceneObject` follows
+    /// `CopyToInventory`, 131–135). A take-copy leaves the prims, so it queues
+    /// nothing.
+    #[tokio::test]
+    async fn the_worker_copies_every_job_and_queues_the_store_rows_once() {
+        let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
+        let (inventory, assets) = mock_clients(&base);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (backup_tx, mut backup_rx) = tokio::sync::mpsc::channel(4);
+        let worker = tokio::spawn(run(rx, inventory, assets, Some(backup_tx), true));
+        for index in 0..2u128 {
+            let root = root_group(500 + index, 1);
+            tx.send(TakeJob {
+                agent: Uuid::from_u128(1),
+                // The first job takes, the second copies.
+                take_copy: index == 1,
+                destination: Uuid::nil(),
+                groups: vec![root],
+            })
+            .await
+            .unwrap();
+        }
+        // The channel closes, the worker drains it and returns.
+        drop(tx);
+        worker.await.unwrap();
+
+        assert_eq!(services.bodies("ADDITEM").len(), 2);
+        assert_eq!(
+            services
+                .paths()
+                .iter()
+                .filter(|path| *path == "/assets/")
+                .count(),
+            2
+        );
+        // Each job queues its own rows, once, after its copy ran: the take's
+        // root and nothing of the take-copy's.
+        let queued = backup_rx.recv().await.expect("the take queued its rows");
+        assert_eq!(queued.batch.delete, vec![Uuid::from_u128(500)]);
+        assert!(queued.batch.save.is_empty());
+        assert!(!queued.finish);
+        assert!(backup_rx.try_recv().is_err(), "the take-copy queued none");
+    }
+
+    /// A bundle with no groups has no XML, and `copy_bundle` refuses rather
+    /// than store an empty asset; the job then stops before its store rows, as
+    /// the C# exception skips every `DeleteSceneObject` with it. The plan never
+    /// yields such a bundle — every group it bundles has its root part — so the
+    /// refusal is driven here directly.
+    #[tokio::test]
+    async fn a_bundle_with_no_groups_refuses_rather_than_store_an_empty_asset() {
+        let (base, services) = mock_services(MockMode::Normal, Uuid::from_u128(0x10)).await;
+        let (inventory, assets) = mock_clients(&base);
+        let mut bundle = bundle(1);
+        bundle.groups.clear();
+        assert!(
+            !copy_bundle(
+                &bundle,
+                Uuid::from_u128(1),
+                Uuid::nil(),
+                &inventory,
+                &assets
+            )
+            .await
+        );
+        assert!(services.paths().is_empty(), "nothing was stored or added");
+    }
 }
