@@ -588,10 +588,48 @@ async fn a_mute_list_read_past_the_byte_bound_is_refused() {
 
 /// Whether a limit id reported a refusal through ferroan-diag, the readout
 /// `docs/LIMITS.md` promises for every bound. The counter is process-wide and
-/// each of the two mute-list ids is crossed by exactly one test in this
-/// executable, so the id's presence is that test's own.
+/// each of the three ids this executable can report — `mutelist.rows`,
+/// `mutelist.row-bytes` and `http.query-bytes` — is crossed by exactly one test
+/// here, so the id's presence is that test's own.
 fn refused(id: &str) -> bool {
     ferroan_diag::metrics().contains(&format!(
         "ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}"
     ))
+}
+
+/// `http.query-bytes`: a request body past the cap is refused before the handler
+/// reads a field of it, on SQLite, which needs no container. The pin's handler
+/// has no cap and answers Failure for a body it cannot parse, so this bound is
+/// Ferroan's own and `docs/LIMITS.md` lists it. The status alone would not show
+/// the refusal, because a body the parser refuses also answers Failure, so the
+/// readout is checked too; raising the cap or dropping the refusal call turns
+/// this test red, and before it nothing in the workspace posted more than the
+/// cap to either route.
+#[tokio::test]
+async fn a_mute_list_body_past_the_query_limit_is_refused() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-mutelist-query-bytes");
+    let path = dir.path().join("MuteListStore.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/MuteListStore.db"),
+        &path,
+    )
+    .unwrap();
+    let connection = format!("Data Source={};Version=3;", path.display());
+    let http = MuteListHttp::open(&config("OpenSim.Data.SQLite.dll", &connection))
+        .await
+        .unwrap();
+    let closer = http.closer();
+    let body = "x".repeat(ferroan_http::MAX_QUERY_BYTES + 1);
+    let response = http
+        .into_router()
+        .oneshot(Request::post("/mutelist").body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    assert!(
+        refused(ferroan_diag::HTTP_QUERY_BYTES),
+        "http.query-bytes reported the refusal, and the handler did not read the body"
+    );
+    closer.close().await;
+    dir.assert_removed();
 }
