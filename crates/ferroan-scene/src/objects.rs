@@ -4473,14 +4473,8 @@ mod tests {
 
     #[tokio::test]
     async fn regionstore_missing_file_is_empty() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-regionstore-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-regionstore-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("Data Source={};Version=3", path.display());
         let groups = open_objects(
             &connection,

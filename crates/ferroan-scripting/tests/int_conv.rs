@@ -220,6 +220,8 @@ fn kill_recording() -> KillRecording {
 fn the_int_cases_match_the_phlox_recording() {
     let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
     let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+    let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+    let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
     let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
     let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
     let text = include_str!("../../../fixtures/script-oracle/int.txt");
@@ -228,7 +230,10 @@ fn the_int_cases_match_the_phlox_recording() {
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{reset}{permissions}{text}{int_kill}{list_edit}").as_bytes()
+            format!(
+                "{defaults}{flood}{strings}{overflow}{reset}{permissions}{text}{int_kill}{list_edit}"
+            )
+            .as_bytes()
         ),
         digest.trim(),
         "the digest does not cover the recordings"

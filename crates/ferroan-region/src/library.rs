@@ -2348,10 +2348,9 @@ mod tests {
 
     #[test]
     fn root_version_and_group_permissions_follow_the_nini_quirk() {
-        let dir = std::env::temp_dir().join(format!("ferroan-library-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = ferroan_testkit::TempDir::new("ferroan-library");
         fs::write(
-            dir.join("Libraries.xml"),
+            dir.path().join("Libraries.xml"),
             r#"<Nini>
   <Section Name="OpenSim Standard Library">
     <Key Name="RootVersion" Value="429"/>
@@ -2365,7 +2364,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            dir.join("folders.xml"),
+            dir.path().join("folders.xml"),
             r#"<Nini><Section Name="Texture Library">
     <Key Name="folderID" Value="00000112-000f-0000-0000-000100bba001"/>
     <Key Name="parentFolderID" Value="00000112-000f-0000-0000-000100bba000"/>
@@ -2375,7 +2374,7 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            dir.join("items.xml"),
+            dir.path().join("items.xml"),
             r#"<Nini>
   <Section Name="plain">
     <Key Name="inventoryID" Value="00000000-0000-2222-4444-100000001000"/>
@@ -2393,7 +2392,7 @@ mod tests {
 </Nini>"#,
         )
         .unwrap();
-        let library = Library::open(&dir.join("Libraries.xml"), "OpenSim Library").unwrap();
+        let library = Library::open(&dir.path().join("Libraries.xml"), "OpenSim Library").unwrap();
         assert_eq!(library.folder(library.root_id()).unwrap().version, 429);
         let folder = Uuid::parse_str("00000112-000f-0000-0000-000100bba001").unwrap();
         assert_eq!(library.child_folders(library.root_id()).len(), 1);
@@ -2411,7 +2410,6 @@ mod tests {
         assert_eq!(quirk.group_permissions, 123);
         assert_eq!(quirk.asset_id, quirk.id);
         assert!(quirk.creation_date > 1_700_000_000);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// F038: `<N` plus a truncated multi-byte character. The lenient scan

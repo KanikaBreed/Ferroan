@@ -9,25 +9,28 @@ use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-pub(super) struct CopiedStore(PathBuf);
+pub(super) struct CopiedStore(ferroan_testkit::TempDir);
 
 impl CopiedStore {
     pub(super) fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ferroan-avatar-http-{}", Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = ferroan_testkit::TempDir::new("ferroan-avatar-http");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-        std::fs::copy(fixtures.join("db/sqlite/Avatar.db"), dir.join("Avatar.db")).unwrap();
+        std::fs::copy(
+            fixtures.join("db/sqlite/Avatar.db"),
+            dir.path().join("Avatar.db"),
+        )
+        .unwrap();
         Self(dir)
     }
 
     pub(super) fn path(&self) -> PathBuf {
-        self.0.join("Avatar.db")
+        self.0.path().join("Avatar.db")
     }
-}
 
-impl Drop for CopiedStore {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+    /// Remove the folder and fail when it is still there. Call it after the
+    /// test has closed every pool on the copy (docs/TESTING.md).
+    pub(super) fn assert_removed(self) {
+        self.0.assert_removed();
     }
 }
 
@@ -60,7 +63,11 @@ async fn avatar_http_matches_pin8_server_replies() {
         "ConnectionString",
         &format!("Data Source={}", copy.path().display()),
     );
-    let router = AvatarHttp::open(&config).await.unwrap().into_router();
+    // The service opens a second pool on the copy; its closer closes it
+    // after the router has consumed the service.
+    let http = AvatarHttp::open(&config).await.unwrap();
+    let service_closer = http.closer();
+    let router = http.into_router();
     for case in cases {
         sqlx::query("DELETE FROM RefusedStore")
             .execute(db)
@@ -76,7 +83,9 @@ async fn avatar_http_matches_pin8_server_replies() {
         compare_reply(&router, &case).await;
     }
     drop(router);
+    service_closer.close().await;
     pool.close().await;
+    copy.assert_removed();
 }
 
 fn observations(file: &str, count: usize) -> Vec<Value> {
@@ -199,7 +208,8 @@ async fn oversized_stored_value_can_be_replaced_without_reading_it() {
     };
     assert!(service.set_avatar(id, &replacement).await.unwrap());
     assert_eq!(service.get_avatar(id).await.unwrap(), replacement);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
+    copy.assert_removed();
 }
 
 #[tokio::test]
@@ -227,5 +237,6 @@ async fn avatar_reset_recovers_a_principal_above_the_stored_row_limit() {
     ));
     assert!(service.reset_avatar(id).await.unwrap());
     assert_eq!(service.get_avatar(id).await.unwrap().avatar_type, 1);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
+    copy.assert_removed();
 }
