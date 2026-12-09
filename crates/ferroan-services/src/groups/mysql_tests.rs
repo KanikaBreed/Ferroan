@@ -631,19 +631,41 @@ async fn sqlite_pool(dir: &ferroan_testkit::TempDir) -> Pool {
 /// rows this store reads, over all eight `os_groups_*` tables.
 #[tokio::test]
 async fn mysql_groups_plugins_cross_read() {
-    let Ok(oracle) = std::env::var("FERROAN_GROUPS_ORACLE") else {
-        eprintln!("FERROAN_GROUPS_ORACLE is unset; the MySQL groups cross-read was not run");
-        return;
+    // `FERROAN_GROUPS_CROSS=1` is `cargo xtask groups cross mysql`'s, and that
+    // task sets the other three as well. Once it is set, a missing oracle,
+    // connection string or database is a failure and not a skip: `cargo test
+    // <filter>` exits 0 when no test matches the filter, and this test returns
+    // 0 when it skips, so a skip here would let the task report SUCCESS
+    // without comparing one row against the pinned `MySQLGroupsData`. Without
+    // the variable the cross-read is not being asked for and skips as before.
+    let cross = std::env::var("FERROAN_GROUPS_CROSS").ok().as_deref() == Some("1");
+    let oracle = match std::env::var("FERROAN_GROUPS_ORACLE") {
+        Ok(value) if !value.is_empty() => value,
+        _ if cross => {
+            panic!("FERROAN_GROUPS_CROSS is set but FERROAN_GROUPS_ORACLE is not")
+        }
+        _ => {
+            eprintln!("FERROAN_GROUPS_ORACLE is unset; the MySQL groups cross-read was not run");
+            return;
+        }
     };
-    if oracle.is_empty() || std::env::var("FERROAN_GROUPS_CROSS").ok().as_deref() != Some("1") {
-        eprintln!("FERROAN_GROUPS_CROSS is unset; the MySQL groups cross-read was not run");
-        return;
-    }
-    let Ok(ado) = std::env::var("FERROAN_GROUPS_ADO_MYSQL") else {
-        eprintln!("FERROAN_GROUPS_ADO_MYSQL is unset; the MySQL groups cross-read was not run");
-        return;
+    let ado = match std::env::var("FERROAN_GROUPS_ADO_MYSQL") {
+        Ok(value) if !value.is_empty() => value,
+        _ if cross => {
+            panic!("FERROAN_GROUPS_CROSS is set but FERROAN_GROUPS_ADO_MYSQL is not")
+        }
+        _ => {
+            eprintln!("FERROAN_GROUPS_ADO_MYSQL is unset; the MySQL groups cross-read was not run");
+            return;
+        }
     };
     let Some(store) = open_mysql().await else {
+        if cross {
+            panic!(
+                "FERROAN_GROUPS_CROSS is set but the MySQL database did not open at \
+                 os_groups_Store version 5"
+            );
+        }
         eprintln!("the MySQL database did not open; the MySQL groups cross-read was not run");
         return;
     };
