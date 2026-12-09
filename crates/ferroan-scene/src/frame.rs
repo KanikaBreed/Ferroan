@@ -93,9 +93,10 @@ use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
-use crate::entity_queue::FULL_UPDATE;
+use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
+use crate::link;
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -104,11 +105,11 @@ use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiven
 use crate::region_start::{RegionScriptItem, RegionScriptOutcome, decide, stored_item};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
-use crate::stored_scene::StoredScene;
+use crate::stored_scene::{LinkMember, StoredScene};
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
-use crate::{ObjectGroup, PhysicsScaleLimits, PrimScaleLimits, walk};
+use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
 /// `Constants.MinSimulationHeight`.
 const MIN_HEIGHT: f32 = -100.0;
@@ -1025,6 +1026,27 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<crate::PrimFlagEdit>,
     },
+    /// `ObjectLink`. The parent part, then the child parts in packet order.
+    ObjectLink {
+        agent: Uuid,
+        parent: u32,
+        children: Vec<u32>,
+    },
+    /// `ObjectDelink`. The requested part ids in packet order.
+    ObjectDelink {
+        agent: Uuid,
+        local_ids: Vec<u32>,
+    },
+    /// `ObjectDuplicate`. One post carries every block; `group_id` is the
+    /// packet's raw group, folded through the membership cache here as
+    /// `IsGroupMember` does in the client.
+    ObjectDuplicate {
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1655,6 +1677,23 @@ impl TerrainFrame {
         self.objects.set_physical_prims(enabled);
     }
 
+    /// `Scene.m_linksetCapacity`: `[Startup] LinksetPrims`, default 0
+    /// (`Scene.cs` 1048), as `RegionConfig` read it. The region calls this
+    /// once at startup, before logins; zero leaves the D42 hard cap as the
+    /// only bound a link runs into (Q71).
+    pub fn set_linkset_capacity(&self, capacity: u32) {
+        self.objects.set_linkset_capacity(capacity);
+    }
+
+    /// `Permissions.PropagatePermissions()` for a duplicate's inventory: the
+    /// region's resolved `propagate_permissions` value — the config key under
+    /// enforcement, false under bypass, true without the permissions module
+    /// (`Scene.Permissions.cs` 236–248). The region calls this once at
+    /// startup, before logins (Q71).
+    pub fn set_propagate_permissions(&self, propagate: bool) {
+        self.objects.set_propagate_permissions(propagate);
+    }
+
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
     /// The region calls this once at startup, before logins. Culling stays
     /// off while `SupportViewerObjectsCache` is on.
@@ -1873,6 +1912,43 @@ impl TerrainFrame {
         edits: Vec<crate::PrimFlagEdit>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::PrimPermissions { agent, edits })
+    }
+
+    /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_link(
+        &self,
+        agent: Uuid,
+        parent: u32,
+        children: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectLink {
+            agent,
+            parent,
+            children,
+        })
+    }
+
+    /// `ObjectDelink`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_delink(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDelink { agent, local_ids })
+    }
+
+    /// `ObjectDuplicate`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_duplicate(
+        &self,
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDuplicate {
+            agent,
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        })
     }
 
     pub fn has_map(&self) -> bool {
@@ -2603,6 +2679,19 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
         Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
         Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
+        Inbound::ObjectLink {
+            agent,
+            parent,
+            children,
+        } => scene.link_objects(agent, parent, &children),
+        Inbound::ObjectDelink { agent, local_ids } => scene.delink_objects(agent, &local_ids),
+        Inbound::ObjectDuplicate {
+            agent,
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => scene.duplicate_objects(agent, group_id, offset, flags, &local_ids),
     }
 }
 
@@ -4596,20 +4685,20 @@ impl Scene {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
-        let (selected, live) = self.objects.count_inputs();
+        let (selected, live, shadowed) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
                 position: prim.position,
                 owner: prim.owner,
                 group: prim.group,
-                parts: 1,
+                parts: prim.parts,
                 temporary: prim.temporary,
                 selected: prim.selected,
             })
             .collect();
         let posed = self.objects.posed_root_positions();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed)
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -5494,6 +5583,346 @@ impl Scene {
         }
     }
 
+    /// `HandleObjectLink` → `Scene.Inventory.LinkObjects`. The entry gates run
+    /// here: the parent part, `CanLinkObject` on its group root, the owners
+    /// collected from every listed child part before any permission check, and
+    /// `CanLinkObject` per child. The plan merges the groups and the commit
+    /// moves every part into the runtime linkset; no kill leaves the group —
+    /// C# sends none on link — and the linking client gets the root's
+    /// properties, the deeded refusal included. The physics-cancel alert stays
+    /// on the physics row (D147).
+    fn link_objects(&self, agent: Uuid, parent: u32, children: &[u32]) {
+        if self.objects.view(parent).is_none() {
+            return;
+        }
+        let Some(parent_root) = self.objects.root_local(parent) else {
+            return;
+        };
+        if !self.allows_by_id(agent, parent, ObjectAction::Link) {
+            return;
+        }
+        // The owners and the admitted children, in packet order. C# collects
+        // the owner of every listed part before any permission check.
+        let mut owners: Vec<Uuid> = Vec::new();
+        let mut allowed = 0usize;
+        let mut groups: Vec<Vec<ObjectPart>> = Vec::new();
+        for &child in children {
+            let Some(view) = self.objects.view(child) else {
+                continue;
+            };
+            let child_owner = view.part.owner_id;
+            if !owners.contains(&child_owner) {
+                owners.push(child_owner);
+            }
+            if !self.allows_by_id(agent, child, ObjectAction::Link) {
+                continue;
+            }
+            allowed += 1;
+            // The child's group, resolved once per root. C# collects per part
+            // and would merge a group twice; the plan dedupes
+            // (docs/found/Q71.md).
+            let Some(child_root) = self.objects.root_local(child) else {
+                continue;
+            };
+            if !groups
+                .iter()
+                .any(|group| group[0].local_id == child_root)
+                && let Some(parts) = self.live_group_parts(child_root)
+            {
+                groups.push(parts);
+            }
+        }
+        // Must be all one owner.
+        if owners.len() > 1 {
+            return;
+        }
+        // No permitted child part at all.
+        if allowed == 0 {
+            return;
+        }
+        let Some(parent_parts) = self.live_group_parts(parent_root) else {
+            return;
+        };
+        let clients = !self.viewers.is_empty();
+        let plan = link::plan_link(
+            parent_parts,
+            groups,
+            self.objects.linkset_capacity(),
+            clients,
+        );
+        // The merged group keeps the parent's inventory metadata; a refused
+        // child keeps the group object it came in with.
+        let meta = self.objects.group_meta(parent_root);
+        self.commit_parts(&plan.group.parts, &plan.group.schedules, meta);
+        for refused in &plan.refused {
+            let Some(refused_root) = refused.parts.first() else {
+                continue;
+            };
+            let refused_meta = self.objects.group_meta(refused_root.local_id);
+            self.commit_parts(&refused.parts, &refused.schedules, refused_meta);
+        }
+        self.offer_scheduled(&plan.group.parts, &plan.group.schedules);
+        for refused in &plan.refused {
+            self.offer_scheduled(&refused.parts, &refused.schedules);
+        }
+        // `root.SendPropertiesToClient` to the linking client.
+        self.offer_properties(agent, parent_root);
+    }
+
+    /// `HandleObjectDelink` → `Scene.Inventory.DelinkObjects`.
+    /// `CanDelinkObject` per requested part; the ids dedupe here, which the
+    /// C# `break` quirk would otherwise turn into a whole-loop abort
+    /// (docs/found/Q71.md). No kill and no properties leave the operation —
+    /// C# sends neither — and the physics actor work and the LINK events stay
+    /// on their rows (D147, scripts).
+    fn delink_objects(&self, agent: Uuid, local_ids: &[u32]) {
+        let mut inputs: Vec<link::DelinkInput> = Vec::new();
+        let mut seen: Vec<u32> = Vec::new();
+        for &local_id in local_ids {
+            if seen.contains(&local_id) {
+                continue;
+            }
+            let Some(view) = self.objects.view(local_id) else {
+                continue;
+            };
+            if !self.allows_by_id(agent, local_id, ObjectAction::Delink) {
+                continue;
+            }
+            let Some(root) = self.objects.root_local(local_id) else {
+                continue;
+            };
+            let Some(group) = self.live_group_parts(root) else {
+                continue;
+            };
+            seen.push(local_id);
+            inputs.push(link::DelinkInput {
+                part: view.part.as_ref().clone(),
+                group,
+            });
+        }
+        let clients = !self.viewers.is_empty();
+        let plans = link::plan_delink(&inputs, self.objects.linkset_capacity(), clients);
+        for plan in &plans {
+            // A remainder keeps the original group's inventory metadata; the
+            // new groups a delink made start without any.
+            let meta = if plan.carries_meta {
+                self.objects.group_meta(plan.parts[0].local_id)
+            } else {
+                (Uuid::nil(), None)
+            };
+            self.commit_parts(&plan.parts, &plan.schedules, meta);
+        }
+        for plan in &plans {
+            self.offer_scheduled(&plan.parts, &plan.schedules);
+        }
+    }
+
+    /// `HandleObjectDuplicate` → `Scene.DuplicateObject` →
+    /// `SceneGraph.DuplicateObject`. The packet's group folds through the
+    /// membership cache here, as `IsGroupMember` does in the client. Each
+    /// block runs `CanDuplicateObject` — Copy, Transfer when the agent is not
+    /// the owner, and `CanRezObject` at the source group's position — then the
+    /// copy commits beside the unchanged source and persists, as
+    /// `Copy(true)` attaches it to the backup. The group selection reaches
+    /// only the physics actors and the keyframe, both deferred (D147), but
+    /// `IsSelected` also holds a group back from the viewer cache, so the copy
+    /// takes the selection here. The region's object bound has no C#
+    /// counterpart: a refused duplicate copies nothing and reports through the
+    /// diagnostics (docs/found/Q71.md).
+    fn duplicate_objects(
+        &self,
+        agent: Uuid,
+        group_id: Uuid,
+        offset: [f32; 3],
+        flags: u32,
+        local_ids: &[u32],
+    ) {
+        let membership = self.login_groups(agent);
+        let rez_group = if membership.contains_key(&group_id) {
+            group_id
+        } else {
+            Uuid::nil()
+        };
+        let create_selected = flags & rez::CREATE_SELECTED != 0;
+        let clients = !self.viewers.is_empty();
+        let propagate = self.objects.propagate_permissions();
+        for &local_id in local_ids {
+            let Some(facts) = self.objects.describe(local_id) else {
+                continue;
+            };
+            // CanDuplicateObject reads the parcel at the source group's
+            // position; a missing parcel refuses, as `CanRezObject` does.
+            let Some((_, root)) = self.objects.parts_of(local_id) else {
+                continue;
+            };
+            let position = root.group_position;
+            let parcel = self
+                .parcels
+                .as_ref()
+                .and_then(|parcels| parcels.at_metres(position[0], position[1]));
+            if !self.allows_duplicate(agent, local_id, parcel) {
+                continue;
+            }
+            if !self.objects.room_for_rez() {
+                continue;
+            }
+            let Some(source) = self.live_group_parts(facts.root_local_id) else {
+                continue;
+            };
+            let plan = link::plan_duplicate(
+                &source,
+                offset,
+                agent,
+                rez_group,
+                create_selected,
+                propagate,
+                false,
+                &mut || Uuid::new_v4(),
+                &mut || self.local_ids.allocate(),
+                rez::unix_seconds(),
+                clients,
+            );
+            // The copy persists and inherits the source group's inventory
+            // metadata, as the memberwise clone leaves it (Q71).
+            let meta = self.objects.group_meta(facts.root_local_id);
+            self.commit_parts(&plan.parts, &plan.schedules, meta);
+            if plan.selected {
+                // `copy.IsSelected = createSelected`: the group flag the
+                // viewer cache reads. ferroan keeps selection per part, and
+                // `group_selected` reads the root.
+                self.objects.set_selected(plan.parts[0].local_id, true);
+            }
+            self.offer_scheduled(&plan.parts, &plan.schedules);
+        }
+    }
+
+    /// `CanLinkObject` and `CanDelinkObject`: the by-id actions take their
+    /// privileges from the administrator rule and the group services, and
+    /// check the modify mask on the addressed part's group.
+    fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| actor.allows(action, Some(target)))
+            .unwrap_or(false)
+    }
+
+    /// `CanDuplicateObject`: Copy, Transfer when the agent is not the owner,
+    /// and `CanRezObject` at the parcel the caller resolved.
+    fn allows_duplicate(
+        &self,
+        agent: Uuid,
+        local_id: u32,
+        parcel: Option<&crate::parcels::Parcel>,
+    ) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::Duplicate(parcel), Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// The live parts of one group, root first, with the text overlays baked
+    /// in: what `GetSceneObjectPart(id).ParentGroup.Parts` reads.
+    fn live_group_parts(&self, root: u32) -> Option<Vec<ObjectPart>> {
+        let ids = self.objects.group_local_ids(root)?;
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            let view = self.objects.view(id)?;
+            parts.push(self.objects.with_text(view.part).as_ref().clone());
+        }
+        if parts.first().map(|part| part.local_id) != Some(root) {
+            return None;
+        }
+        Some(parts)
+    }
+
+    /// Commit one planned group: the parts become the runtime structure with
+    /// their live blocks revised onto the planned state, the wire CRC carrying
+    /// the scheduled steps and the dispatcher word the schedules left.
+    fn commit_parts(
+        &self,
+        parts: &[ObjectPart],
+        schedules: &[link::PartPlan],
+        meta: (Uuid, Option<String>),
+    ) {
+        if parts.is_empty() {
+            return;
+        }
+        let root = parts[0].local_id;
+        let linkset = LinksetPermissions::from_parts(&parts[0], &parts[1..]);
+        let members: Vec<LinkMember> = parts
+            .iter()
+            .zip(schedules)
+            .filter_map(|(part, scheduled)| self.link_member(part, scheduled, &linkset, root))
+            .collect();
+        if members.len() < 2 {
+            let Some(member) = members.into_iter().next() else {
+                return;
+            };
+            self.objects.commit_solo(member, meta);
+            return;
+        }
+        self.objects.commit_link(members, meta);
+    }
+
+    /// One planned part as a commit member: the live block revised onto the
+    /// planned state, the CRC carrying the scheduled steps. A part whose block
+    /// could not be built keeps its stored error, as every other revise path
+    /// does.
+    fn link_member(
+        &self,
+        part: &ObjectPart,
+        scheduled: &link::PartPlan,
+        linkset: &LinksetPermissions,
+        root: u32,
+    ) -> Option<LinkMember> {
+        let view = self.objects.view(part.local_id)?;
+        let update = match view.update.as_ref() {
+            Ok(block) => block.revise_steps(part, linkset, root, scheduled.steps),
+            Err(err) => Err(crate::stored_scene::copy_update_error(err)),
+        };
+        Some(LinkMember {
+            part: part.clone(),
+            update: Arc::new(update),
+            flags: if scheduled.anim {
+                FULL_UPDATE_WITH_ANIM
+            } else {
+                FULL_UPDATE
+            },
+        })
+    }
+
+    /// The full updates the plans scheduled: every part whose update word is
+    /// not `None`, offered to every open viewer.
+    fn offer_scheduled(&self, parts: &[ObjectPart], schedules: &[link::PartPlan]) {
+        for (part, scheduled) in parts.iter().zip(schedules) {
+            if scheduled.sent {
+                self.offer_appearance(part.local_id, scheduled.anim);
+            }
+        }
+    }
+
     /// `GetRootAgentCount() == 0` for the persistence window.
     fn note_occupancy(&self) {
         let occupied = self
@@ -5829,10 +6258,10 @@ impl Scene {
         };
         let group = live.root.group_id;
         let membership = rights.groups.get(&group).map(|powers| (group, *powers));
-        let masks = LinksetPermissions::from_parts(live.root, live.children);
+        let masks = LinksetPermissions::from_parts(&live.root, &live.children);
         let target = ActionTarget {
-            root: live.root,
-            part: live.part,
+            root: &live.root,
+            part: &live.part,
             masks,
             attachment: false,
             deleted: false,

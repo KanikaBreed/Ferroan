@@ -1,0 +1,1673 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (HandleObjectLink, HandleObjectDelink, HandleObjectDuplicate)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (LinkObjects, DelinkObjects)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (LinkObjects, DelinkObjects, DuplicateObject, AddSceneObject)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (LinkToGroup, LinkPartsToGroup, LinkNonRootPart, DelinkFromGroup, Copy,
+//      CopyRootPart, CopyPart, SetOwner, AdjustChildPrimPermissions,
+//      ScheduleGroupForUpdate, ScheduleGroupForFullUpdate,
+//      ScheduleGroupForFullAnimUpdate)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.Inventory.cs
+//     (ApplyNextOwnerPermissions)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (UpdatePrimFlags, Copy, ResetIDs, TrimPermissions, ScheduleFullUpdate,
+//      ScheduleFullAnimUpdate, ScheduleUpdate, ClearUpdateSchedule,
+//      SendFullUpdateToAllClients, ClonePermissions, GetWorldPosition,
+//      GetWorldRotation, ApplyNextOwnerPermissions)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//     (ResetInventoryIDs, ChangeInventoryOwner)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (DuplicateObject, AddNewSceneObject, m_linksetCapacity)
+//   Source/OpenSim.Region.Framework/Scenes/LinksetData.cs
+//     (MergeLinksetData, Clear, LinksetDataAccountingDelta, LinksetDataOverLimit)
+//   Source/OpenSim.Framework/TaskInventoryItem.cs (ResetIDs)
+//   Source/OpenSim.Framework/IClientAPI.cs (PrimUpdateFlags)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Linking, unlinking and duplicating whole linksets — the plans the frame
+//! runs. [`plan_link`], [`plan_delink`] and [`plan_duplicate`] take the live
+//! parts the frame resolved, port the C# group operations, and return the
+//! parts every group ends as together with the wire-CRC steps and update-word
+//! bits each part's schedules leave.
+//!
+//! The schedules follow the C# exactly. A part-level schedule
+//! (`ScheduleFullUpdate`, `ScheduleFullAnimUpdate`, `ScheduleUpdate`) steps
+//! the wire CRC even with no clients connected, and only the update word waits
+//! for one; a group-level schedule skips both while `GetNumberOfClients()` is
+//! zero. `clients` is the frame's open viewer set standing in for that count.
+//!
+//! These operations move no physics actors, run no scripts and send no alerts:
+//! the complexity alert, `GiveDelinkedPartTheLinksetMotion`, the `LINK` and
+//! `OWNER` script events and the physics-actor reshaping stay on their rows
+//! (D147, scripts). The deeded-parent refusal, the sale reset that runs before
+//! the owner check, the absorbed root's lost phantom and volume-detect, the
+//! empty-remainder `break` in the delink re-link, the deduped double-merge and
+//! the unread region-info capacity override are recorded in
+//! docs/found/Q71.md.
+
+use std::collections::HashMap;
+
+use ferroan_diag::{Kind, REGION_LINKSET_PRIMS, refuse};
+use uuid::Uuid;
+
+use crate::objects::{MAX_LINKSET_PRIMS, ObjectPart};
+use crate::obb::{quat_mul, rotate_vec};
+use crate::prim_flags::{PrimFlagEdit, apply_group, apply_next_owner, update_prim_flags, volume_on};
+
+/// `PrimFlags.Physics`.
+const PHYSICS: u32 = 1;
+/// `PrimFlags.Phantom`.
+const PHANTOM: u32 = 0x400;
+/// `PrimFlags.TemporaryOnRez`.
+const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+/// `PrimUpdateFlags.FullUpdate`: every bit but `MaterialOvr` below
+/// `0x0100_0000`.
+const FULL: u32 = 0x00ff_ffff & !(1 << 1);
+/// `PrimUpdateFlags.Animations`.
+const ANIM: u32 = 1 << 24;
+/// `PrimUpdateFlags.MaterialOvr`.
+const MATERIAL_OVR: u32 = 1 << 1;
+/// The sale price `SceneGraph.LinkObjects` resets a collected root to.
+const SALE_RESET_PRICE: i32 = 10;
+
+/// One part's wire outcome: the `++PseudoCRC` count and the `UpdateFlag` word
+/// bits its schedules leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartPlan {
+    pub local_id: u32,
+    pub steps: u32,
+    /// The animations bit of the word: the offer is `FullUpdatewithAnim`.
+    pub anim: bool,
+    /// The word is not `None`, so `ProcessUpdateCheck` sends the part.
+    pub sent: bool,
+}
+
+/// One group an operation leaves behind: its parts, root first, the schedule
+/// plan of each, and whether the C# group object survives with its inventory
+/// metadata. A delink remainder keeps the original group's; a new group around
+/// a delinked part starts without any.
+#[derive(Clone, Debug)]
+pub struct GroupPlan {
+    pub parts: Vec<ObjectPart>,
+    pub schedules: Vec<PartPlan>,
+    pub carries_meta: bool,
+}
+
+/// What linking leaves behind: the merged parent group, and the collected
+/// children that did not merge — another owner, or the capacity bound — each
+/// surviving with its sale cleared and no schedules of its own.
+#[derive(Clone, Debug)]
+pub struct LinkPlan {
+    pub group: GroupPlan,
+    pub refused: Vec<GroupPlan>,
+}
+
+/// One requested part with the live state of its group, root first, as the
+/// frame resolved it.
+#[derive(Clone, Debug)]
+pub struct DelinkInput {
+    pub part: ObjectPart,
+    pub group: Vec<ObjectPart>,
+}
+
+/// What duplicating one source group leaves behind: the copy's parts, root
+/// first, their schedules, and the group's selection.
+#[derive(Clone, Debug)]
+pub struct DuplicatePlan {
+    pub parts: Vec<ObjectPart>,
+    pub schedules: Vec<PartPlan>,
+    /// `copy.IsSelected = createSelected`.
+    pub selected: bool,
+}
+
+/// The wire-CRC steps and update words the C# schedules leave on a group's
+/// parts, accumulated across one operation.
+#[derive(Default)]
+struct Sched {
+    /// Per part: the `++PseudoCRC` counts.
+    steps: HashMap<u32, u32>,
+    /// Per part: the `UpdateFlag` bits.
+    words: HashMap<u32, u32>,
+    /// `GetNumberOfClients() == 0`, from the frame's open viewers.
+    clients: bool,
+}
+
+impl Sched {
+    /// `SceneObjectPart.ScheduleFullUpdate` on each id: the CRC steps with no
+    /// clients connected; the `FullUpdate` word only with one.
+    fn schedule_full(&mut self, ids: &[u32]) {
+        for id in ids {
+            self.step(*id);
+            if self.clients {
+                self.word(*id, FULL);
+            }
+        }
+    }
+
+    /// `SceneObjectGroup.ScheduleGroupForFullUpdate`: the whole group skips
+    /// while no client is connected, then every part runs
+    /// `ScheduleFullUpdate`.
+    fn schedule_group_full(&mut self, parts: &[ObjectPart]) {
+        if !self.clients {
+            return;
+        }
+        let ids: Vec<u32> = parts.iter().map(|part| part.local_id).collect();
+        self.schedule_full(&ids);
+    }
+
+    /// `SceneObjectGroup.ScheduleGroupForFullAnimUpdate`, and the part-level
+    /// `ScheduleFullAnimUpdate` it runs: the whole group skips while no client
+    /// is connected; each part steps the CRC and takes the animations bit when
+    /// the part has animations and the root carries the mesh-flags entry.
+    fn schedule_group_full_anim(&mut self, parts: &[ObjectPart]) {
+        if !self.clients {
+            return;
+        }
+        let mesh = parts.first().is_some_and(mesh_entry);
+        for part in parts {
+            self.step(part.local_id);
+            let word = if part.animations.is_some() && mesh {
+                FULL | ANIM
+            } else {
+                FULL
+            };
+            self.word(part.local_id, word);
+        }
+    }
+
+    /// `SceneObjectGroup.ScheduleGroupForUpdate` with
+    /// `PrimUpdateFlags.FullUpdatewithAnimMatOvr`: the whole group skips while
+    /// no client is connected. Each part strips the animations bit without the
+    /// root mesh-flags entry or its own animations, and the material bit
+    /// without render materials, then steps the CRC and takes the word.
+    /// `FullUpdate` survives every strip, so the word is never `None`.
+    fn schedule_group_update(&mut self, parts: &[ObjectPart]) {
+        if !self.clients {
+            return;
+        }
+        let mesh = parts.first().is_some_and(mesh_entry);
+        for part in parts {
+            let mut word = FULL | ANIM | MATERIAL_OVR;
+            if !mesh || part.animations.is_none() {
+                word &= !ANIM;
+            }
+            if part.shape.materials.is_none() {
+                word &= !MATERIAL_OVR;
+            }
+            self.step(part.local_id);
+            self.word(part.local_id, word);
+        }
+    }
+
+    /// `SceneObjectPart.SendFullUpdateToAllClients`: the CRC steps and the
+    /// `FullUpdate` bits clear — the block already went out. A child whose
+    /// broadcast masks changed under `ClonePermissions` takes this instead of
+    /// a schedule.
+    fn direct_send(&mut self, id: u32) {
+        self.step(id);
+        let word = self.words.entry(id).or_insert(0);
+        *word &= !FULL;
+    }
+
+    /// `SceneObjectPart.ClearUpdateSchedule`: the word clears; the CRC does
+    /// not step.
+    fn clear_word(&mut self, id: u32) {
+        self.words.insert(id, 0);
+    }
+
+    /// A part whose flags `UpdatePrimFlags` changed takes `ScheduleFullUpdate`.
+    fn step_if_changed(&mut self, before: &ObjectPart, after: &ObjectPart) {
+        if before != after {
+            self.schedule_full(&[after.local_id]);
+        }
+    }
+
+    fn step(&mut self, id: u32) {
+        *self.steps.entry(id).or_insert(0) += 1;
+    }
+
+    fn word(&mut self, id: u32, bits: u32) {
+        *self.words.entry(id).or_insert(0) |= bits;
+    }
+
+    fn plans(&self, parts: &[ObjectPart]) -> Vec<PartPlan> {
+        parts
+            .iter()
+            .map(|part| {
+                let word = self.words.get(&part.local_id).copied().unwrap_or(0);
+                PartPlan {
+                    local_id: part.local_id,
+                    steps: self.steps.get(&part.local_id).copied().unwrap_or(0),
+                    anim: word & ANIM != 0,
+                    sent: word != 0,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Link the child groups into the parent, as `Scene.Inventory.LinkObjects`
+/// runs `SceneGraph.LinkObjects` after its gates. The frame resolves the
+/// parts, checks the permissions and the owners; `capacity` is the configured
+/// `[Startup] LinksetPrims` (0 for none) and `clients` stands in for
+/// `GetNumberOfClients()`.
+pub fn plan_link(
+    parent: Vec<ObjectPart>,
+    children: Vec<Vec<ObjectPart>>,
+    capacity: u32,
+    clients: bool,
+) -> LinkPlan {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let merged = link_merge(parent, children, capacity, &mut sched);
+    let group = GroupPlan {
+        schedules: sched.plans(&merged.group),
+        parts: merged.group,
+        // The merged C# group object survives with its inventory metadata.
+        carries_meta: true,
+    };
+    let refused = merged
+        .refused
+        .into_iter()
+        .map(|parts| GroupPlan {
+            schedules: sched.plans(&parts),
+            parts,
+            // A skipped child keeps the group object it came in with.
+            carries_meta: true,
+        })
+        .collect();
+    LinkPlan { group, refused }
+}
+
+/// `SceneGraph.LinkObjects` after its entry. The deeded refusal returns the
+/// parent with only its keyframe cleared and the children never collected; a
+/// collected child that does not merge comes back in `refused`, sale cleared.
+struct LinkMerge {
+    group: Vec<ObjectPart>,
+    refused: Vec<Vec<ObjectPart>>,
+    deeded: bool,
+}
+
+fn link_merge(
+    mut parent: Vec<ObjectPart>,
+    children: Vec<Vec<ObjectPart>>,
+    capacity: u32,
+    sched: &mut Sched,
+) -> LinkMerge {
+    if parent.is_empty() {
+        return LinkMerge {
+            group: parent,
+            refused: Vec::new(),
+            deeded: false,
+        };
+    }
+    // The parent root's keyframe stops and clears before anything else, the
+    // deeded refusal included.
+    parent[0].keyframe = None;
+    // Cowardly refusal: a deeded group root leaves before the lock, so the
+    // finally schedules never run and the children are never collected.
+    if parent[0].owner_id == parent[0].group_id {
+        return LinkMerge {
+            group: parent,
+            refused: Vec::new(),
+            deeded: true,
+        };
+    }
+    // Collect: the children's groups in listing order, the parent's own group
+    // skipped, every collected root leaving the sale. C# collects per part, so
+    // a group listed through two parts merges twice and the second
+    // `LinkToGroup` throws on the duplicate map key; Ferroan dedupes by root
+    // (docs/found/Q71.md).
+    let mut collected: Vec<Vec<ObjectPart>> = Vec::new();
+    for mut child in children {
+        if child.is_empty() || child[0].local_id == parent[0].local_id {
+            continue;
+        }
+        if collected
+            .iter()
+            .any(|group| group[0].local_id == child[0].local_id)
+        {
+            continue;
+        }
+        child[0].sale_type = 0;
+        child[0].sale_price = SALE_RESET_PRICE;
+        collected.push(child);
+    }
+    let mut refused = Vec::new();
+    for child in collected {
+        if parent[0].owner_id != child[0].owner_id {
+            // A child of another owner is skipped: the group survives with its
+            // sale cleared and no schedules of its own.
+            refused.push(child);
+            continue;
+        }
+        let cap = effective_capacity(capacity);
+        let would_be = (parent.len() + child.len()) as u64;
+        if would_be > cap {
+            // `LinkPartsToGroup`'s capacity refusal: the group survives the
+            // same way, and the bound reports through the diagnostics.
+            refuse(REGION_LINKSET_PRIMS, Kind::Hard, cap, would_be, "link");
+            refused.push(child);
+            continue;
+        }
+        merge_one(&mut parent, child, sched);
+    }
+    // The finally block runs whatever merged: the child-mask adjust and the
+    // group's anim update.
+    adjust_group(&mut parent, sched);
+    sched.schedule_group_full_anim(&parent);
+    LinkMerge {
+        group: parent,
+        refused,
+        deeded: false,
+    }
+}
+
+/// The bound `LinkPartsToGroup` checks: the configured `[Startup]
+/// LinksetPrims` when it is positive, and the D42 hard cap otherwise. C# reads
+/// no region-info override on this path (docs/found/Q71.md).
+fn effective_capacity(capacity: u32) -> u64 {
+    if capacity > 0 {
+        u64::from(capacity)
+    } else {
+        MAX_LINKSET_PRIMS
+    }
+}
+
+/// `LinkPartsToGroup`: absorb one collected child group into the merged list,
+/// root first. The capacity check ran before the call.
+fn merge_one(merged: &mut Vec<ObjectPart>, mut child: Vec<ObjectPart>, sched: &mut Sched) {
+    let parent_pos = merged[0].group_position;
+    let parent_rot = merged[0].rotation;
+    // The physics flags the merged group carries into the absorbed parts.
+    let grp_use_phys = merged[0].flags & PHYSICS != 0;
+    let grp_temporary = merged[0].flags & TEMPORARY_ON_REZ != 0;
+    let grp_phantom = merged[0].flags & PHANTOM != 0;
+    let grp_volume = volume_on(&merged[0]);
+
+    // LinksetData: the parent takes the child's store, and the child's clears.
+    crate::payloads::merge_linkset_data(&mut merged[0].linkset, &mut child[0].linkset);
+
+    // Remember where the child group thought it was.
+    let old_group_position = child[0].group_position;
+    let old_root_rotation = child[0].rotation;
+
+    // The absorbed root turns into the new root's frame: its offset and group
+    // position take the parent's, its rotation the conjugate product.
+    let mut absorbed = child[0].clone();
+    absorbed.offset = rotate_vec(sub(old_group_position, parent_pos), conj(parent_rot));
+    absorbed.parent_id = merged[0].local_id;
+    absorbed.group_position = parent_pos;
+    absorbed.rotation = quat_mul(conj(parent_rot), old_root_rotation);
+
+    // A solo root numbers 1 once its group holds more than one part. The
+    // `insert` branch of `LinkPartsToGroup` is not this path.
+    if merged[0].link_num == 0 {
+        merged[0].link_num = 1;
+    }
+    let mut link_num = merged.len() as i32 + 1;
+    absorbed.link_num = link_num;
+    link_num += 1;
+    merged.push(absorbed);
+    let index = merged.len() - 1;
+    align_absorbed_root(
+        &mut merged[index],
+        grp_use_phys,
+        grp_temporary,
+        grp_phantom,
+        grp_volume,
+        sched,
+    );
+
+    // The child's other parts, in link order, through `LinkNonRootPart`.
+    let mut others = child[1..].to_vec();
+    others.sort_by_key(|part| part.link_num);
+    for mut part in others {
+        if part.uuid == child[0].uuid {
+            // The absorbed root, already in the merged list.
+            continue;
+        }
+        // `LinkNonRootPart`: the part takes the old group's frame, then the
+        // new root's, keeping its world pose and taking its link number.
+        let new_pos = add(old_group_position, rotate_vec(part.offset, old_root_rotation));
+        part.group_position = new_pos;
+        part.offset = [0.0; 3];
+        let world_rot = quat_mul(old_root_rotation, part.rotation);
+        part.rotation = world_rot;
+        part.parent_id = merged[0].local_id;
+        part.link_num = link_num;
+        link_num += 1;
+        part.offset = rotate_vec(sub(new_pos, parent_pos), conj(parent_rot));
+        part.rotation = quat_mul(conj(parent_rot), world_rot);
+        merged.push(part);
+        let index = merged.len() - 1;
+        align_absorbed_child(
+            &mut merged[index],
+            grp_use_phys,
+            grp_temporary,
+            grp_phantom,
+            sched,
+        );
+    }
+
+    // `LinkPartsToGroup` ends with the child-mask adjust. The soft
+    // `UnlinkSceneObject` leaves the child's admitted entries for the commit
+    // to shadow; the physics reset, the bounds invalidation and
+    // `AttachToBackup` stay on their rows (D147, backup).
+    adjust_group(merged, sched);
+}
+
+/// `UpdatePrimFlags` on the absorbed root, as `LinkPartsToGroup` runs it
+/// twice: the first call aligns physics and temporary to the parent group and
+/// phantom and volume-detect to the parent or the part, the second aligns all
+/// four to the parent root. A call that changes anything schedules the part's
+/// full update. The absorbed phantom and volume-detect are lost when the
+/// parent does not carry them (docs/found/Q71.md).
+fn align_absorbed_root(
+    part: &mut ObjectPart,
+    grp_use_phys: bool,
+    grp_temporary: bool,
+    grp_phantom: bool,
+    grp_volume: bool,
+    sched: &mut Sched,
+) {
+    let before = part.clone();
+    update_prim_flags(
+        part,
+        grp_use_phys,
+        grp_temporary,
+        grp_phantom || before.flags & PHANTOM != 0,
+        volume_on(&before) || grp_volume,
+    );
+    sched.step_if_changed(&before, part);
+    let before = part.clone();
+    update_prim_flags(part, grp_use_phys, grp_temporary, grp_phantom, grp_volume);
+    sched.step_if_changed(&before, part);
+}
+
+/// `UpdatePrimFlags` on an absorbed non-root: `LinkPartsToGroup` runs it once,
+/// with physics and temporary from the parent group and phantom and
+/// volume-detect keeping the part's own, coupled the way `UpdatePrimFlags`
+/// couples them.
+fn align_absorbed_child(
+    part: &mut ObjectPart,
+    grp_use_phys: bool,
+    grp_temporary: bool,
+    grp_phantom: bool,
+    sched: &mut Sched,
+) {
+    let before = part.clone();
+    update_prim_flags(
+        part,
+        grp_use_phys,
+        grp_temporary,
+        grp_phantom || before.flags & PHANTOM != 0,
+        volume_on(&before),
+    );
+    sched.step_if_changed(&before, part);
+}
+
+/// `AdjustChildPrimPermissions(false)`: the child-mask adjust through the flag
+/// row's port. The root runs `ScheduleFullUpdate` whatever changed; a child
+/// whose broadcast masks changed runs `SendFullUpdateToAllClients` instead —
+/// its CRC steps and its `FullUpdate` bits clear, the block having gone out.
+fn adjust_group(parts: &mut [ObjectPart], sched: &mut Sched) {
+    if parts.is_empty() {
+        return;
+    }
+    let effect = apply_group(
+        parts,
+        &PrimFlagEdit::Adjust {
+            local_id: parts[0].local_id,
+        },
+    );
+    for (index, (id, steps)) in effect.crc_delta.iter().enumerate() {
+        if *steps == 0 {
+            continue;
+        }
+        if index == 0 {
+            sched.schedule_full(&[*id]);
+        } else {
+            sched.direct_send(*id);
+        }
+    }
+}
+
+/// Delink the requested parts, as `Scene.Inventory.DelinkObjects` runs
+/// `SceneGraph.DelinkObjects` after its permission gates. The frame resolves
+/// each part's group and dedupes the requested ids; a part listed twice
+/// delinks once, which the C# `break` quirk would otherwise turn into a
+/// whole-loop abort (docs/found/Q71.md). The result is one plan per group the
+/// operation leaves behind, in the C#'s commit order: the delinked children,
+/// then the re-linked or soloed remainders of each root, then each affected
+/// group's remainder.
+pub fn plan_delink(inputs: &[DelinkInput], capacity: u32, clients: bool) -> Vec<GroupPlan> {
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    // The working groups in first-listed order, deduped by root.
+    let mut working: Vec<(u32, Vec<ObjectPart>)> = Vec::new();
+    for input in inputs {
+        let Some(root_id) = input.group.first().map(|part| part.local_id) else {
+            continue;
+        };
+        if !working.iter().any(|(root, _)| *root == root_id) {
+            working.push((root_id, input.group.clone()));
+        }
+    }
+    let mut affected: Vec<u32> = Vec::new();
+    let mut child_parts: Vec<u32> = Vec::new();
+    let mut root_parts: Vec<u32> = Vec::new();
+    // The first loop classifies: a solo group skips whole, every other part
+    // marks its group affected, clears its keyframe, and takes the old root's
+    // last owner and rezzer when it is a child.
+    for input in inputs {
+        let Some(index) = input
+            .group
+            .first()
+            .and_then(|part| working.iter().position(|(root, _)| *root == part.local_id))
+        else {
+            continue;
+        };
+        let group = &mut working[index].1;
+        // A solo group skips: no affected mark, no keyframe clear, no
+        // schedules.
+        if group.len() == 1 {
+            continue;
+        }
+        let root_id = group[0].local_id;
+        if !affected.contains(&root_id) {
+            affected.push(root_id);
+        }
+        let Some(part_index) = group
+            .iter()
+            .position(|part| part.local_id == input.part.local_id)
+        else {
+            continue;
+        };
+        group[part_index].keyframe = None;
+        if group[part_index].link_num < 2 {
+            if !root_parts.contains(&group[part_index].local_id) {
+                root_parts.push(group[part_index].local_id);
+            }
+        } else {
+            group[part_index].last_owner_id = group[0].last_owner_id;
+            group[part_index].rezzer_id = group[0].rezzer_id;
+            if !child_parts.contains(&group[part_index].local_id) {
+                child_parts.push(group[part_index].local_id);
+            }
+        }
+    }
+
+    // Groups the operation leaves behind, materialised at the end when every
+    // schedule has run: `(parts, carries the group's metadata)`.
+    let mut out: Vec<(Vec<ObjectPart>, bool)> = Vec::new();
+
+    // The childParts loop: each child becomes the root of a new group.
+    for id in &child_parts {
+        let Some(index) = working_index(&working, *id) else {
+            continue;
+        };
+        let group = &mut working[index].1;
+        let Some(new_part) = delink_part(group, *id, &mut sched) else {
+            continue;
+        };
+        // The new group takes `HasGroupChanged` and the anim update.
+        sched.schedule_group_full_anim(std::slice::from_ref(&new_part));
+        out.push((vec![new_part], false));
+    }
+
+    // The rootParts loop: the root's group loses everything but the root, and
+    // the remainder either re-links or stays solo.
+    'roots: for id in &root_parts {
+        let Some(index) = working.iter().position(|(root, _)| root == id) else {
+            continue;
+        };
+        let group = &mut working[index].1;
+        // The new set: everything the group holds but the root.
+        let new_set: Vec<u32> = group
+            .iter()
+            .filter(|part| part.local_id != *id)
+            .map(|part| part.local_id)
+            .collect();
+        if new_set.is_empty() {
+            // The C# quirk: an empty remainder breaks the whole loop, leaving
+            // the remaining roots alone (docs/found/Q71.md).
+            break 'roots;
+        }
+        // `DelinkFromGroup(p, false)` on each: no LINK event, and the new
+        // group's schedule is the only one it takes here.
+        let mut states: Vec<ObjectPart> = Vec::new();
+        for part_id in &new_set {
+            if let Some(part) = delink_part(group, *part_id, &mut sched) {
+                states.push(part);
+            }
+        }
+        let Some(new_root) = states.first() else {
+            continue;
+        };
+        if states.len() > 1 {
+            // `ClearUpdateSchedule` on the parts after the new root, then the
+            // full re-link.
+            for part in &states[1..] {
+                sched.clear_word(part.local_id);
+            }
+            let children: Vec<Vec<ObjectPart>> = states[1..]
+                .iter()
+                .map(|part| vec![part.clone()])
+                .collect();
+            let merged = link_merge(
+                vec![new_root.clone()],
+                children,
+                capacity,
+                &mut sched,
+            );
+            if merged.deeded {
+                // The deeded refusal left before the collection: the new root
+                // and the rest survive as the solos the delink made, their
+                // words still cleared.
+                out.push((merged.group, false));
+                for part in &states[1..] {
+                    out.push((vec![part.clone()], false));
+                }
+            } else {
+                out.push((merged.group, false));
+                for parts in merged.refused {
+                    out.push((parts, false));
+                }
+            }
+        } else {
+            // The single remainder takes the LINK event (scripts deferred)
+            // and the anim update.
+            sched.schedule_group_full_anim(std::slice::from_ref(new_root));
+            out.push((vec![new_root.clone()], false));
+        }
+    }
+
+    // The affectedGroups loop: the child-mask adjust, the storage delete (the
+    // backup rewrite covers Ferroan's rows), the LINK event (scripts deferred)
+    // and the full update on what the group holds now.
+    for root_id in &affected {
+        let Some(index) = working.iter().position(|(root, _)| root == root_id) else {
+            continue;
+        };
+        let group = &mut working[index].1;
+        if group.is_empty() {
+            continue;
+        }
+        adjust_group(group, &mut sched);
+        sched.schedule_group_full(group);
+        out.push((group.clone(), true));
+    }
+
+    out.into_iter()
+        .map(|(parts, carries_meta)| GroupPlan {
+            schedules: sched.plans(&parts),
+            parts,
+            carries_meta,
+        })
+        .collect()
+}
+
+/// The working group that holds `id`, as its root or as a member.
+fn working_index(working: &[(u32, Vec<ObjectPart>)], id: u32) -> Option<usize> {
+    working
+        .iter()
+        .position(|(root, group)| *root == id || group.iter().any(|part| part.local_id == id))
+}
+
+/// `DelinkFromGroup`: take one part out of its group and make it the root of
+/// a new group at its world transform. The group's remaining parts renumber;
+/// the new part carries the old root's `Rezzed`. `AddNewSceneObject(group,
+/// true)` schedules the new group's update here; the physics actor removal,
+/// `GiveDelinkedPartTheLinksetMotion` and the LINK event stay on their rows
+/// (D147, scripts).
+fn delink_part(group: &mut Vec<ObjectPart>, part_id: u32, sched: &mut Sched) -> Option<ObjectPart> {
+    // The old root's `Rezzed` and its frame, both before the part leaves.
+    let rezzed = group.first()?.creation_date;
+    let root = group[0].clone();
+    let index = group.iter().position(|part| part.local_id == part_id)?;
+    let removed = group.remove(index);
+    let world_pos = world_position(&removed, &root);
+    let world_rot = world_rotation(&removed, &root);
+    if group.len() == 1 {
+        // A single part left numbers its root 0 again.
+        group[0].link_num = 0;
+    } else {
+        // The remaining parts close the gap the removal left.
+        for part in group.iter_mut() {
+            if part.link_num > removed.link_num {
+                part.link_num -= 1;
+            }
+        }
+    }
+    let mut new_part = removed;
+    new_part.parent_id = 0;
+    new_part.link_num = 0;
+    new_part.group_position = world_pos;
+    new_part.offset = [0.0; 3];
+    new_part.rotation = world_rot;
+    new_part.creation_date = rezzed;
+    // `AddNewSceneObject(newGroup, true)`: the new group's update schedule.
+    sched.schedule_group_update(std::slice::from_ref(&new_part));
+    Some(new_part)
+}
+
+/// What duplicating one source group leaves behind, as `Scene.DuplicateObject`
+/// runs `SceneGraph.DuplicateObject` after `CanDuplicateObject` admitted it.
+/// The frame resolves the source parts, checks the permission and the region
+/// bound, and folds the packet's group id through its membership cache.
+/// `propagate` is the configured `propagate_permissions` flag, `bypass` stands
+/// in for `Permissions.BypassPermissions()`, and the id generators hand out
+/// the `AllocateLocalId` and `UUID.Random` values in the C#'s order: the root's
+/// local id and uuid, then the root's item ids, then each non-root in link
+/// order. The copy persists: `Copy(true)` attaches it to the backup.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_duplicate(
+    source: &[ObjectPart],
+    offset: [f32; 3],
+    agent: Uuid,
+    group_id: Uuid,
+    create_selected: bool,
+    propagate: bool,
+    bypass: bool,
+    mut uuid: impl FnMut() -> Uuid,
+    mut local_id: impl FnMut() -> u32,
+    now: i32,
+    clients: bool,
+) -> DuplicatePlan {
+    if source.is_empty() {
+        return DuplicatePlan {
+            parts: Vec::new(),
+            schedules: Vec::new(),
+            selected: false,
+        };
+    }
+    let mut sched = Sched {
+        clients,
+        ..Sched::default()
+    };
+    let owner = source[0].owner_id;
+    let group_of = source[0].group_id;
+    // `CopyRootPart` first: the root's copy takes a fresh local id and uuid
+    // and the group's owner and group, its velocity zeroes, and its masks
+    // trim for a user-exposed copy.
+    let mut root = copy_part(&source[0], owner, group_of, &mut uuid, &mut local_id);
+    root.link_num = source[0].link_num;
+    root.velocity = [0.0; 3];
+    trim_permissions(&mut root);
+    // `partList.Sort` by LinkNum: the non-roots follow in link order, each
+    // taking the new root as its parent. The memberwise clone keeps the
+    // source root's `ParentID`, zero on a root, and every other transform,
+    // velocity, flag, sale and `Rezzed` value.
+    let mut sorted = source.to_vec();
+    sorted.sort_by_key(|part| part.link_num);
+    let mut parts = vec![root];
+    for part in &sorted {
+        if part.uuid == source[0].uuid {
+            continue;
+        }
+        let mut child = copy_part(part, owner, group_of, &mut uuid, &mut local_id);
+        child.link_num = part.link_num;
+        child.parent_id = parts[0].local_id;
+        parts.push(child);
+    }
+    // `SceneObjectGroup.Copy` ends with the group's update schedule, the first
+    // of the two the duplicate takes.
+    sched.schedule_group_update(&parts);
+    // `copy.AbsolutePosition += offset`: the root's group position moves; the
+    // children ride along through the root. The copy's root is rezzed now, by
+    // the duplicating agent.
+    parts[0].group_position = add(parts[0].group_position, offset);
+    parts[0].creation_date = now;
+    parts[0].rezzer_id = agent;
+    if owner != agent {
+        // `SetOwner`: every part takes the agent and the folded rez group,
+        // keeping the previous owner as the last owner when owner and group
+        // differ; the next-owner masks apply unless permissions are bypassed;
+        // and the root schedules its full update. `TriggerOwnerOrGroupChanged`
+        // stays with the script events.
+        for part in parts.iter_mut() {
+            if part.group_id != part.owner_id {
+                part.last_owner_id = part.owner_id;
+            }
+            part.owner_id = agent;
+            part.group_id = group_id;
+        }
+        if !bypass {
+            apply_next_owner(&mut parts);
+        }
+        sched.schedule_full(&[parts[0].local_id]);
+    }
+    if propagate && !bypass {
+        // `PropagatePermissions`: every item takes the agent, keeping the
+        // previous owner, and the next-owner masks apply per part. The OWNER
+        // script events stay with scripts.
+        for part in parts.iter_mut() {
+            change_inventory_owner(part, agent);
+            apply_next_owner(std::slice::from_mut(part));
+        }
+    }
+    // `SceneGraph.DuplicateObject` ends with the second schedule.
+    sched.schedule_group_update(&parts);
+    DuplicatePlan {
+        schedules: sched.plans(&parts),
+        parts,
+        selected: create_selected,
+    }
+}
+
+/// `SceneObjectPart.Copy` for one part: a fresh uuid and local id, the group's
+/// owner and group, the sale and transforms and velocities kept, a new
+/// inventory with fresh item ids, and a cloned linkset. The wire CRC lives in
+/// the update block the frame builds; C# seeds it with raw ticks there too.
+fn copy_part(
+    part: &ObjectPart,
+    owner: Uuid,
+    group: Uuid,
+    uuid: &mut impl FnMut() -> Uuid,
+    local_id: &mut impl FnMut() -> u32,
+) -> ObjectPart {
+    let mut dupe = part.clone();
+    // C# draws the part's uuid twice — once in `Copy` and once in `ResetIDs` —
+    // and only the second draw survives, so one draw stands in. The local id
+    // is allocated before `Copy` runs, as the C# argument evaluates first.
+    dupe.local_id = local_id();
+    dupe.uuid = uuid();
+    dupe.owner_id = owner;
+    dupe.group_id = group;
+    // `LastOwnerID`: the owner when owner and group differ, the source's
+    // otherwise. The selection clears on the copy; Ferroan keeps selection
+    // outside the part.
+    dupe.last_owner_id = if owner != group {
+        owner
+    } else {
+        part.last_owner_id
+    };
+    // The new inventory starts at serial 0, which Ferroan spells `None`.
+    dupe.inventory_serial = None;
+    reset_item_ids(&mut dupe, uuid);
+    dupe
+}
+
+/// `SceneObjectPartInventory.ResetInventoryIDs` through
+/// `TaskInventoryItem.ResetIDs`: every item takes a fresh id with the new part
+/// as its parent, and the inventory serial steps. The `OldItemID` and
+/// `LoadedItemID` shuffle Ferroan's item record does not keep.
+fn reset_item_ids(part: &mut ObjectPart, uuid: &mut impl FnMut() -> Uuid) {
+    if part.items.is_empty() {
+        return;
+    }
+    let part_id = part.uuid;
+    for item in &mut part.items {
+        item.item_id = uuid();
+        item.parent_part_id = part_id;
+        item.parent_id = part_id;
+    }
+    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0) + 1);
+}
+
+/// `SceneObjectPartInventory.ChangeInventoryOwner`: every item takes the new
+/// owner, keeping the previous one, and the inventory serial steps.
+fn change_inventory_owner(part: &mut ObjectPart, owner: Uuid) {
+    if part.items.is_empty() {
+        return;
+    }
+    for item in &mut part.items {
+        if owner != item.owner_id {
+            item.last_owner_id = item.owner_id;
+        }
+        item.owner_id = owner;
+    }
+    part.inventory_serial = Some(part.inventory_serial.unwrap_or(0) + 1);
+}
+
+/// `SceneObjectPart.TrimPermissions` on the copied root: the masks keep only
+/// what a user-exposed copy may carry.
+fn trim_permissions(part: &mut ObjectPart) {
+    use ferroan_types::{PERM_ALL, PERM_ALL_AND_EXPORT};
+    part.base_mask &= PERM_ALL_AND_EXPORT;
+    part.owner_mask &= PERM_ALL_AND_EXPORT;
+    part.group_mask &= PERM_ALL;
+    part.everyone_mask &= PERM_ALL_AND_EXPORT;
+    part.next_owner_mask &= PERM_ALL;
+}
+
+/// `SceneObjectPart.GetWorldPosition`: a root stands at its group position, a
+/// member at the root's group position plus its offset turned by the root's
+/// rotation.
+fn world_position(part: &ObjectPart, root: &ObjectPart) -> [f32; 3] {
+    if part.parent_id == 0 {
+        part.group_position
+    } else {
+        add(root.group_position, rotate_vec(part.offset, root.rotation))
+    }
+}
+
+/// `SceneObjectPart.GetWorldRotation`.
+fn world_rotation(part: &ObjectPart, root: &ObjectPart) -> [f32; 4] {
+    if part.parent_id == 0 {
+        part.rotation
+    } else {
+        quat_mul(root.rotation, part.rotation)
+    }
+}
+
+/// `Shape.MeshFlagEntry`: the group root decides whether a full update carries
+/// the animations bit.
+fn mesh_entry(root: &ObjectPart) -> bool {
+    crate::xml::shape_update_entries(&root.shape.extra_params).0
+}
+
+/// `Quaternion.Conjugate`.
+fn conj(rotation: [f32; 4]) -> [f32; 4] {
+    [-rotation[0], -rotation[1], -rotation[2], rotation[3]]
+}
+
+/// `Vector3 + Vector3`.
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// `Vector3 - Vector3`.
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blank part with a uuid and local id derived from `id`, owned by
+    /// `owner`, at the origin.
+    fn part(id: u32, owner: Uuid) -> ObjectPart {
+        let mut built = crate::xml::blank_part();
+        built.local_id = id;
+        built.uuid = Uuid::from_u128(u128::from(id) * 7919);
+        built.owner_id = owner;
+        built
+    }
+
+    fn owner() -> Uuid {
+        Uuid::from_u128(0xA11)
+    }
+
+    fn stranger() -> Uuid {
+        Uuid::from_u128(0xB22)
+    }
+
+    /// A group around `ids[0]`, every part at the origin, numbered the way
+    /// the C# leaves a live linkset: a solo root 0, a merged root 1 and the
+    /// parts after it 2 up. `DelinkObjects` reads `LinkNum < 2` as the root.
+    fn group(ids: &[u32], owner: Uuid) -> Vec<ObjectPart> {
+        ids.iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let mut built = part(*id, owner);
+                built.link_num = if ids.len() == 1 {
+                    0
+                } else if index == 0 {
+                    1
+                } else {
+                    index as i32 + 1
+                };
+                if index > 0 {
+                    built.parent_id = ids[0];
+                }
+                built
+            })
+            .collect()
+    }
+
+    /// 180 degrees around Z: exact in binary floating point, so the transform
+    /// round trips compare equal.
+    fn half_turn() -> [f32; 4] {
+        [0.0, 0.0, 1.0, 0.0]
+    }
+
+    fn idle_motion() -> crate::KeyframeMotion {
+        let frame = crate::Keyframe {
+            position: None,
+            rotation: None,
+            start_rotation: [0.0, 0.0, 0.0, 1.0],
+            time_ms: 0,
+            time_total: 0,
+            angular_velocity: [0.0; 3],
+            start_position: [0.0; 3],
+        };
+        crate::KeyframeMotion {
+            serialized_position: [0.0; 3],
+            base_position: [0.0; 3],
+            base_rotation: [0.0, 0.0, 0.0, 1.0],
+            current_frame: frame,
+            frames: Vec::new(),
+            keyframes: None,
+            mode: 0,
+            data: 0,
+            running: false,
+            iterations: 0,
+            skip_loops: 0,
+        }
+    }
+
+    fn steps_of<'a>(plans: &'a [PartPlan], id: u32) -> &'a PartPlan {
+        plans.iter().find(|plan| plan.local_id == id).expect("plan")
+    }
+
+    #[test]
+    fn an_absorbed_root_keeps_its_world_pose_and_takes_the_parent_frame() {
+        let parent = vec![part(1, owner())];
+        let mut child = group(&[2, 3], owner());
+        child[0].group_position = [10.0, 0.0, 0.0];
+        let plan = plan_link(parent, vec![child], 0, true);
+        assert_eq!(plan.refused.len(), 0);
+        assert_eq!(plan.group.parts.len(), 3);
+        let root = &plan.group.parts[0];
+        let absorbed = &plan.group.parts[1];
+        // The parent root numbers 1 once its group holds more than one part.
+        assert_eq!(root.link_num, 1);
+        assert_eq!(absorbed.link_num, 2);
+        assert_eq!(absorbed.parent_id, 1);
+        assert_eq!(absorbed.group_position, root.group_position);
+        // The world pose survives the move into the parent's frame.
+        assert_eq!(world_position(absorbed, root), [10.0, 0.0, 0.0]);
+        // The sale reset ran on the collected root.
+        assert_eq!(absorbed.sale_type, 0);
+        assert_eq!(absorbed.sale_price, SALE_RESET_PRICE);
+        // The finally schedules ran on both parts.
+        assert!(plan
+            .group
+            .schedules
+            .iter()
+            .all(|scheduled| scheduled.sent));
+    }
+
+    #[test]
+    fn a_child_part_keeps_its_world_pose_under_the_new_root() {
+        let parent = vec![part(1, owner())];
+        let mut child = group(&[2, 3], owner());
+        child[0].group_position = [10.0, 0.0, 0.0];
+        child[0].rotation = half_turn();
+        child[1].offset = [2.0, 0.0, 0.0];
+        child[1].rotation = half_turn();
+        let plan = plan_link(parent, vec![child], 0, true);
+        let parts = &plan.group.parts;
+        assert_eq!(parts.len(), 3);
+        let root = &parts[0];
+        let child_part = &parts[2];
+        assert_eq!(child_part.link_num, 3);
+        assert_eq!(child_part.parent_id, 1);
+        // The world pose the child held before the link survives: the old root
+        // turned the offset a half turn, so the part stands at [8, 0, 0] with
+        // the two half turns composed.
+        assert_eq!(world_position(child_part, root), [8.0, 0.0, 0.0]);
+        assert_eq!(
+            world_rotation(child_part, root),
+            quat_mul(half_turn(), half_turn())
+        );
+    }
+
+    #[test]
+    fn the_absorbed_phantom_is_lost_to_a_plain_parent() {
+        let parent = vec![part(1, owner())];
+        let mut child = group(&[2], owner());
+        child[0].flags |= PHANTOM;
+        let plan = plan_link(parent, vec![child], 0, true);
+        let absorbed = &plan.group.parts[1];
+        // The first `UpdatePrimFlags` keeps the phantom; the second aligns the
+        // part to the parent root and clears it (docs/found/Q71.md).
+        assert_eq!(absorbed.flags & PHANTOM, 0);
+        // One align call changed flags, and the finally's anim update ran.
+        assert_eq!(steps_of(&plan.group.schedules, 2).steps, 2);
+    }
+
+    #[test]
+    fn the_absorbed_phantom_survives_a_phantom_parent() {
+        let mut parent = vec![part(1, owner())];
+        parent[0].flags |= PHANTOM;
+        let mut child = group(&[2], owner());
+        child[0].flags |= PHANTOM;
+        let plan = plan_link(parent, vec![child], 0, true);
+        assert_ne!(plan.group.parts[1].flags & PHANTOM, 0);
+        // Neither align call changed anything: only the finally's anim update
+        // and the adjust's root schedule ran.
+        assert_eq!(steps_of(&plan.group.schedules, 2).steps, 1);
+    }
+
+    #[test]
+    fn a_deeded_parent_refuses_before_the_lock() {
+        let mut parent = vec![part(1, owner())];
+        parent[0].group_id = owner();
+        let child = group(&[2], owner());
+        let plan = plan_link(parent, vec![child], 0, true);
+        // The parent survives alone — its keyframe cleared, nothing collected,
+        // nothing scheduled — and the child group is not part of the plan at
+        // all: it keeps its sale and its state untouched in the store.
+        assert_eq!(plan.refused.len(), 0);
+        assert_eq!(plan.group.parts.len(), 1);
+        assert_eq!(plan.group.parts[0].local_id, 1);
+        assert!(plan
+            .group
+            .schedules
+            .iter()
+            .all(|scheduled| scheduled.steps == 0 && !scheduled.sent));
+    }
+
+    #[test]
+    fn a_child_of_another_owner_survives_with_its_sale_cleared() {
+        let parent = vec![part(1, owner())];
+        let mut mine = group(&[2], owner());
+        mine[0].sale_type = 3;
+        let theirs = group(&[3], stranger());
+        let plan = plan_link(parent, vec![mine, theirs], 0, true);
+        assert_eq!(plan.group.parts.len(), 2);
+        assert_eq!(plan.refused.len(), 1);
+        let refused = &plan.refused[0].parts[0];
+        assert_eq!(refused.local_id, 3);
+        assert_eq!(refused.sale_type, 0);
+        assert_eq!(refused.sale_price, SALE_RESET_PRICE);
+        // The refused group took no schedules of its own.
+        assert!(plan.refused[0].schedules.iter().all(|plan| plan.steps == 0));
+    }
+
+    #[test]
+    fn the_capacity_bound_refuses_the_child() {
+        let parent = vec![part(1, owner())];
+        let child = group(&[2, 3], owner());
+        // One parent plus a two-part child is three parts: over the bound of
+        // two.
+        let plan = plan_link(parent, vec![child], 2, true);
+        assert_eq!(plan.group.parts.len(), 1);
+        assert_eq!(plan.refused.len(), 1);
+        assert_eq!(plan.refused[0].parts.len(), 2);
+        assert_eq!(plan.refused[0].parts[0].sale_type, 0);
+        assert_eq!(plan.refused[0].parts[0].sale_price, SALE_RESET_PRICE);
+    }
+
+    #[test]
+    fn a_group_listed_through_two_parts_merges_once() {
+        let parent = vec![part(1, owner())];
+        let child = group(&[2, 3], owner());
+        // The C# collects the child group once per listed part; Ferroan dedupes
+        // by root, so the second listing changes nothing.
+        let plan = plan_link(parent, vec![child.clone(), child], 0, true);
+        assert_eq!(plan.group.parts.len(), 3);
+        assert_eq!(plan.refused.len(), 0);
+        let nums: Vec<i32> = plan.group.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(nums, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn a_keyframe_clears_on_the_parent_before_the_deeded_refusal() {
+        let mut parent = vec![part(1, owner())];
+        parent[0].keyframe = Some(idle_motion());
+        let child = group(&[2], owner());
+        let plan = plan_link(parent, vec![child], 0, true);
+        assert_eq!(plan.group.parts[0].keyframe, None);
+    }
+
+    #[test]
+    fn no_clients_steps_the_crc_but_leaves_the_word_clear() {
+        let parent = vec![part(1, owner())];
+        let child = group(&[2], owner());
+        let plan = plan_link(parent, vec![child], 0, false);
+        // The part-level schedules still step; only the words wait for a
+        // client.
+        assert!(plan
+            .group
+            .schedules
+            .iter()
+            .any(|scheduled| scheduled.steps > 0));
+        assert!(plan
+            .group
+            .schedules
+            .iter()
+            .all(|scheduled| !scheduled.sent && !scheduled.anim));
+    }
+
+    #[test]
+    fn delink_makes_a_solo_at_the_world_pose_with_the_old_rezzed() {
+        let mut root = part(1, owner());
+        root.group_position = [4.0, 0.0, 0.0];
+        root.creation_date = 111;
+        root.link_num = 1;
+        let mut child = part(2, owner());
+        child.parent_id = 1;
+        child.link_num = 2;
+        child.offset = [2.0, 0.0, 0.0];
+        child.creation_date = 222;
+        let inputs = vec![DelinkInput {
+            part: child.clone(),
+            group: vec![root, child],
+        }];
+        let plans = plan_delink(&inputs, 0, true);
+        // The delinked child becomes its own group.
+        let solo = plans
+            .iter()
+            .find(|plan| plan.parts.len() == 1 && !plan.carries_meta)
+            .expect("solo");
+        let new_part = &solo.parts[0];
+        assert_eq!(new_part.local_id, 2);
+        assert_eq!(new_part.group_position, [6.0, 0.0, 0.0]);
+        assert_eq!(new_part.offset, [0.0; 3]);
+        assert_eq!(new_part.parent_id, 0);
+        assert_eq!(new_part.link_num, 0);
+        // The new part carries the old root's `Rezzed`.
+        assert_eq!(new_part.creation_date, 111);
+        // The solo takes the new-group schedule and the anim update: two steps,
+        // sent, no animations bit without animations.
+        let plan = &solo.schedules[0];
+        assert_eq!(plan.steps, 2);
+        assert!(plan.sent && !plan.anim);
+        // The remainder is the original group, renumbered, with its metadata.
+        let remainder = plans
+            .iter()
+            .find(|plan| plan.carries_meta)
+            .expect("remainder");
+        assert_eq!(remainder.parts.len(), 1);
+        assert_eq!(remainder.parts[0].local_id, 1);
+        assert_eq!(remainder.parts[0].link_num, 0);
+    }
+
+    #[test]
+    fn delink_renumbering_closes_the_gap() {
+        let inputs = vec![DelinkInput {
+            part: part(3, owner()),
+            group: group(&[1, 2, 3, 4], owner()),
+        }];
+        let plans = plan_delink(&inputs, 0, true);
+        let solo = plans
+            .iter()
+            .find(|plan| plan.parts.len() == 1 && !plan.carries_meta)
+            .expect("solo");
+        assert_eq!(solo.parts[0].link_num, 0);
+        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        let nums: Vec<i32> = remainder.parts.iter().map(|part| part.link_num).collect();
+        // Part 4 drops from 4 to 3; the root keeps its number.
+        assert_eq!(nums, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn delink_of_a_solo_does_nothing() {
+        let inputs = vec![DelinkInput {
+            part: part(1, owner()),
+            group: group(&[1], owner()),
+        }];
+        let plans = plan_delink(&inputs, 0, true);
+        assert!(plans.is_empty());
+    }
+
+    #[test]
+    fn an_empty_remainder_breaks_the_root_loop() {
+        // Root and both children requested: the children delink first, then the
+        // root's remainder is empty and the C# `break` quirk leaves the loop.
+        let shared = group(&[1, 2, 3], owner());
+        let plans = plan_delink(
+            &[
+                DelinkInput {
+                    part: shared[1].clone(),
+                    group: shared.clone(),
+                },
+                DelinkInput {
+                    part: shared[2].clone(),
+                    group: shared.clone(),
+                },
+                DelinkInput {
+                    part: shared[0].clone(),
+                    group: shared,
+                },
+            ],
+            0,
+            true,
+        );
+        // The two children are solos; the root stays in the affected group,
+        // scheduled by the affected loop.
+        assert_eq!(plans.len(), 3);
+        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        assert_eq!(remainder.parts.len(), 1);
+        assert_eq!(remainder.parts[0].local_id, 1);
+        assert!(remainder.schedules.iter().all(|plan| plan.steps > 0));
+    }
+
+    #[test]
+    fn a_root_delink_relinks_the_remainder() {
+        // A three-part group, the root requested: the two children delink into
+        // solos, then re-link under the first, whose word was cleared.
+        let shared = group(&[1, 2, 3], owner());
+        let plans = plan_delink(
+            &[DelinkInput {
+                part: shared[0].clone(),
+                group: shared,
+            }],
+            0,
+            true,
+        );
+        let merged = plans
+            .iter()
+            .find(|plan| plan.parts.len() == 2)
+            .expect("relinked");
+        assert_eq!(merged.parts[0].local_id, 2);
+        let nums: Vec<i32> = merged.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(nums, vec![1, 2]);
+        // The re-linked parts take their words from the re-link finally.
+        assert!(merged.schedules.iter().all(|plan| plan.sent));
+        // The root's group survives as the affected remainder, solo.
+        let remainder = plans.iter().find(|plan| plan.carries_meta).expect("remainder");
+        assert_eq!(remainder.parts.len(), 1);
+        assert_eq!(remainder.parts[0].local_id, 1);
+    }
+
+    #[test]
+    fn a_child_takes_the_old_roots_last_owner_and_rezzer() {
+        let mut full = group(&[1, 2], owner());
+        full[0].last_owner_id = stranger();
+        full[0].rezzer_id = stranger();
+        full[1].last_owner_id = Uuid::nil();
+        full[1].rezzer_id = Uuid::nil();
+        let plans = plan_delink(
+            &[DelinkInput {
+                part: full[1].clone(),
+                group: full,
+            }],
+            0,
+            true,
+        );
+        let solo = plans
+            .iter()
+            .find(|plan| plan.parts.len() == 1 && !plan.carries_meta)
+            .expect("solo");
+        assert_eq!(solo.parts[0].last_owner_id, stranger());
+        assert_eq!(solo.parts[0].rezzer_id, stranger());
+    }
+
+    #[test]
+    fn a_duplicate_takes_fresh_ids_and_keeps_the_groups_owner() {
+        let mut source = group(&[5, 6], owner());
+        source[0].sale_type = 3;
+        source[0].sale_price = 250;
+        let mut next_uuid = 1000u128;
+        let mut next_id = 500u32;
+        let plan = plan_duplicate(
+            &source,
+            [1.0, 0.0, 0.0],
+            owner(),
+            Uuid::nil(),
+            false,
+            false,
+            false,
+            || {
+                next_uuid += 1;
+                Uuid::from_u128(next_uuid)
+            },
+            || {
+                next_id += 1;
+                next_id
+            },
+            777,
+            true,
+        );
+        assert_eq!(plan.parts.len(), 2);
+        let root = &plan.parts[0];
+        let child = &plan.parts[1];
+        // Fresh ids in the C#'s order: root local id, root uuid, child local
+        // id, child uuid.
+        assert_eq!(root.local_id, 501);
+        assert_eq!(child.local_id, 502);
+        assert_ne!(root.uuid, source[0].uuid);
+        assert_ne!(child.uuid, source[1].uuid);
+        // The offset moved the root; the children ride along.
+        assert_eq!(
+            root.group_position,
+            add(source[0].group_position, [1.0, 0.0, 0.0])
+        );
+        // The root is rezzed now by the duplicating agent; the child keeps its
+        // copy of the source values.
+        assert_eq!(root.creation_date, 777);
+        assert_eq!(root.rezzer_id, owner());
+        assert_eq!(child.rezzer_id, source[1].rezzer_id);
+        // The sale copied, not reset.
+        assert_eq!(root.sale_type, 3);
+        assert_eq!(root.sale_price, 250);
+        // The root's velocity zeroed; the child's copied.
+        assert_eq!(root.velocity, [0.0; 3]);
+        assert_eq!(child.velocity, source[1].velocity);
+        // The child took the new root as its parent and kept its link number.
+        assert_eq!(child.parent_id, root.local_id);
+        assert_eq!(child.link_num, source[1].link_num);
+        // The owner is the agent: no SetOwner, so both schedules are the two
+        // group updates.
+        assert!(plan.schedules.iter().all(|plan| plan.steps == 2 && plan.sent));
+    }
+
+    #[test]
+    fn a_duplicate_of_another_owners_object_reparents_and_trims() {
+        let mut source = group(&[5], owner());
+        source[0].base_mask = ferroan_types::PERM_ALL;
+        source[0].owner_mask = ferroan_types::PERM_ALL;
+        source[0].next_owner_mask = ferroan_types::PERM_COPY;
+        let rez_group = Uuid::from_u128(0x610);
+        let plan = plan_duplicate(
+            &source,
+            [0.0; 3],
+            stranger(),
+            rez_group,
+            false,
+            false,
+            false,
+            || Uuid::from_u128(1),
+            || 900,
+            1,
+            true,
+        );
+        let root = &plan.parts[0];
+        // The copy belongs to the duplicating agent and the folded rez group.
+        assert_eq!(root.owner_id, stranger());
+        assert_eq!(root.group_id, rez_group);
+        // Owner and group differ, so the last owner is the source's owner.
+        assert_eq!(root.last_owner_id, owner());
+        // The root's masks trimmed, then the next-owner masks applied: both the
+        // base and the owner mask keep only what the next-owner mask carries.
+        assert_eq!(root.base_mask, ferroan_types::PERM_COPY);
+        assert_eq!(root.owner_mask, ferroan_types::PERM_COPY);
+        // The root took the third schedule: SetOwner's full update.
+        assert_eq!(plan.schedules[0].steps, 3);
+    }
+
+    #[test]
+    fn a_duplicate_resets_item_ids_and_owners() {
+        let mut source = group(&[5], owner());
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(42);
+        item.parent_part_id = source[0].uuid;
+        item.parent_id = source[0].uuid;
+        item.owner_id = owner();
+        source[0].items = vec![item];
+        source[0].inventory_serial = Some(4);
+        let mut draws = 0u128;
+        let plan = plan_duplicate(
+            &source,
+            [0.0; 3],
+            owner(),
+            Uuid::nil(),
+            false,
+            false,
+            false,
+            || {
+                draws += 1;
+                Uuid::from_u128(9000 + draws)
+            },
+            || 901,
+            1,
+            true,
+        );
+        let root = &plan.parts[0];
+        // The root's uuid is the first draw; the item takes the second, with
+        // the new part as its parent.
+        assert_eq!(root.uuid, Uuid::from_u128(9001));
+        assert_eq!(root.items.len(), 1);
+        assert_eq!(root.items[0].item_id, Uuid::from_u128(9002));
+        assert_eq!(root.items[0].parent_part_id, root.uuid);
+        assert_eq!(root.items[0].parent_id, root.uuid);
+        // A fresh inventory: the serial restarts at one.
+        assert_eq!(root.inventory_serial, Some(1));
+        // The item kept its owner.
+        assert_eq!(root.items[0].owner_id, owner());
+        // The owner is the agent: no SetOwner, two steps.
+        assert_eq!(plan.schedules[0].steps, 2);
+        assert_eq!(plan.schedules[0].local_id, root.local_id);
+    }
+
+    #[test]
+    fn propagate_reowns_items_and_applies_next_owner_masks() {
+        let mut source = group(&[5], owner());
+        let mut item = crate::xml::blank_item(0);
+        item.item_id = Uuid::from_u128(42);
+        item.owner_id = owner();
+        source[0].items = vec![item];
+        source[0].inventory_serial = Some(4);
+        source[0].base_mask = ferroan_types::PERM_ALL;
+        source[0].next_owner_mask = ferroan_types::PERM_COPY;
+        let plan = plan_duplicate(
+            &source,
+            [0.0; 3],
+            stranger(),
+            Uuid::nil(),
+            false,
+            true,
+            false,
+            || Uuid::from_u128(7),
+            || 902,
+            1,
+            true,
+        );
+        let root = &plan.parts[0];
+        // The item took the agent and kept the previous owner.
+        assert_eq!(root.items[0].owner_id, stranger());
+        assert_eq!(root.items[0].last_owner_id, owner());
+        // The serial stepped once for the reset and once for the re-own.
+        assert_eq!(root.inventory_serial, Some(2));
+        // The next-owner masks applied twice over, idempotently: the base mask
+        // keeps only the next owner's carry plus export.
+        assert_eq!(
+            root.base_mask,
+            ferroan_types::PERM_ALL & (ferroan_types::PERM_COPY | ferroan_types::PERM_EXPORT)
+        );
+    }
+
+    #[test]
+    fn a_source_group_is_never_touched_by_a_duplicate() {
+        let mut source = group(&[5, 6], owner());
+        let before = source.clone();
+        let _ = plan_duplicate(
+            &source,
+            [3.0, 0.0, 0.0],
+            stranger(),
+            Uuid::nil(),
+            true,
+            false,
+            false,
+            || Uuid::from_u128(3),
+            || 903,
+            1,
+            true,
+        );
+        assert_eq!(source, before);
+    }
+
+    #[test]
+    fn linkset_data_merges_with_the_parent_winning() {
+        let entry = |key: &str, value: &str| crate::payloads::LinksetEntry {
+            key: key.to_owned(),
+            value: Some(value.to_owned()),
+            password: None,
+        };
+        let mut parent = Some(crate::payloads::LinksetData {
+            entries: Some(vec![entry("a", "parent")]),
+            bytes_used: 10,
+            bytes_free: crate::payloads::LINKSET_MAX - 10,
+        });
+        let mut child = Some(crate::payloads::LinksetData {
+            entries: Some(vec![entry("a", "child"), entry("b", "kid")]),
+            bytes_used: 20,
+            bytes_free: crate::payloads::LINKSET_MAX - 20,
+        });
+        crate::payloads::merge_linkset_data(&mut parent, &mut child);
+        let parent = parent.as_ref().expect("parent");
+        let entries = parent.entries.as_ref().expect("entries");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].value.as_deref(), Some("parent"));
+        assert_eq!(entries[1].key, "b");
+        // The child's store cleared.
+        let child = child.as_ref().expect("child store");
+        assert!(child.entries.is_none());
+        assert_eq!(child.bytes_used, 0);
+        assert_eq!(child.bytes_free, crate::payloads::LINKSET_MAX);
+    }
+
+    #[test]
+    fn an_empty_child_store_merges_nothing() {
+        let mut parent: Option<crate::payloads::LinksetData> = None;
+        let mut child = Some(crate::payloads::LinksetData {
+            entries: Some(Vec::new()),
+            bytes_used: 0,
+            bytes_free: crate::payloads::LINKSET_MAX,
+        });
+        crate::payloads::merge_linkset_data(&mut parent, &mut child);
+        assert!(parent.is_none());
+        // C# only reaches the merge with at least one entry; the empty store is
+        // left exactly as it was.
+        assert_eq!(child.as_ref().expect("child").entries, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_cloned_store_moves_to_a_parent_without_one() {
+        let mut parent: Option<crate::payloads::LinksetData> = None;
+        let mut child = Some(crate::payloads::LinksetData {
+            entries: Some(vec![crate::payloads::LinksetEntry {
+                key: "k".to_owned(),
+                value: Some("v".to_owned()),
+                password: None,
+            }]),
+            bytes_used: 8,
+            bytes_free: crate::payloads::LINKSET_MAX - 8,
+        });
+        crate::payloads::merge_linkset_data(&mut parent, &mut child);
+        let parent = parent.as_ref().expect("parent");
+        assert_eq!(parent.entries.as_ref().map(Vec::len), Some(1));
+        assert_eq!(parent.bytes_used, 8);
+        assert!(child.as_ref().expect("child").entries.is_none());
+    }
+}

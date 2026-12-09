@@ -338,7 +338,7 @@ fn apply_flags(
     update_extra_physics(part, extra, part.local_id == root_id);
 }
 
-fn update_prim_flags(
+pub(crate) fn update_prim_flags(
     part: &mut ObjectPart,
     use_physics: bool,
     set_temporary: bool,
@@ -367,7 +367,7 @@ fn update_prim_flags(
     set_flag(part, TEMPORARY_ON_REZ, set_temporary);
 }
 
-fn volume_on(part: &ObjectPart) -> bool {
+pub(crate) fn volume_on(part: &ObjectPart) -> bool {
     part.volume_detect || part.flags & VOLUME_DETECT != 0
 }
 
@@ -532,7 +532,7 @@ fn apply_god_inventory(part: &mut ObjectPart, perms: u32) {
 
 /// `SceneObjectPart.ApplyNextOwnerPermissions` and the inventory fold.
 /// `AggregateInnerPerms` does not change these masks.
-fn apply_next_owner(parts: &mut [ObjectPart]) {
+pub(crate) fn apply_next_owner(parts: &mut [ObjectPart]) {
     for part in parts {
         part.base_mask &= part.next_owner_mask | PERM_EXPORT;
         part.owner_mask &= part.next_owner_mask;

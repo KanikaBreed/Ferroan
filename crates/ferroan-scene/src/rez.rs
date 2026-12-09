@@ -335,7 +335,7 @@ pub(crate) fn build(
     }
 }
 
-fn unix_seconds() -> i32 {
+pub(crate) fn unix_seconds() -> i32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

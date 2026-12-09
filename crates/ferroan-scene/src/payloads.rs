@@ -128,7 +128,7 @@ static OBJECT_ANIMATION_SEQUENCE: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const KFM_MAX_FRAMES: i32 = 1 << 20;
 const KFM_MAX_BYTES: usize = 16 * 1024 * 1024;
-const LINKSET_MAX: i32 = 131_072;
+pub(crate) const LINKSET_MAX: i32 = 131_072;
 const SEEN_ALL: u8 = 63;
 
 /// Namespaces, then stores, then each store's own entries.
@@ -617,7 +617,7 @@ impl Vehicle {
 }
 
 impl LinksetEntry {
-    fn cost(&self) -> i32 {
+    pub(crate) fn cost(&self) -> i32 {
         if self.key.trim().is_empty() {
             return 0;
         }
@@ -630,6 +630,63 @@ impl LinksetEntry {
         }
         cost
     }
+}
+
+/// `LinksetData.MergeLinksetData` with the `Clone` and `Clear`
+/// `SceneObjectGroup.LinkPartsToGroup` runs around it (Q71): the parent's key
+/// wins, a blank key is skipped, an entry that does not fit stops the merge,
+/// and the child's store clears afterwards. A serialized empty store is
+/// `None`, which is how Ferroan keeps it.
+pub(crate) fn merge_linkset_data(
+    parent: &mut Option<LinksetData>,
+    child: &mut Option<LinksetData>,
+) {
+    let Some(child) = child else {
+        return;
+    };
+    // C# merges only when the child's store exists and holds at least one
+    // entry; an empty child store is left alone.
+    if child.entries.as_ref().is_none_or(Vec::is_empty) {
+        return;
+    }
+    let Some(target) = parent else {
+        // The parent has no store: the child's clones over, and clears.
+        *parent = Some(child.clone());
+        clear_linkset_data(child);
+        return;
+    };
+    let mut entries = child.entries.take().unwrap_or_default();
+    // The C# `SortedList` walks its keys in order.
+    entries.sort_by(|left, right| left.key.cmp(&right.key));
+    for entry in entries {
+        if entry.key.trim().is_empty() {
+            // "Shouldn't happen but we wont add invalid kvps."
+            continue;
+        }
+        if target.entries.as_ref().is_some_and(|kept| {
+            kept.iter().any(|existing| existing.key == entry.key)
+        }) {
+            // The parent's key wins.
+            continue;
+        }
+        if target.bytes_free <= 0 {
+            // `LinksetDataOverLimit`: the rest of the child's store does not
+            // fit and stays with the cleared child.
+            break;
+        }
+        let cost = entry.cost();
+        target.entries.get_or_insert_with(Vec::new).push(entry);
+        target.bytes_used = target.bytes_used.wrapping_add(cost);
+        target.bytes_free = LINKSET_MAX.wrapping_sub(target.bytes_used).max(0);
+    }
+    clear_linkset_data(child);
+}
+
+/// `LinksetData.Clear`: an empty store with the full budget.
+pub(crate) fn clear_linkset_data(data: &mut LinksetData) {
+    data.entries = None;
+    data.bytes_used = 0;
+    data.bytes_free = LINKSET_MAX;
 }
 
 enum VehicleRead {

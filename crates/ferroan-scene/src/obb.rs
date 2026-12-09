@@ -260,7 +260,7 @@ pub(crate) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 /// `Vector3 * Quaternion`.
-fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
+pub(crate) fn rotate_vec(v: [f32; 3], rot: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (rot[0], rot[1], rot[2], rot[3]);
     let x2 = x + x;
     let y2 = y + y;

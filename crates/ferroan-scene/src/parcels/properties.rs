@@ -240,12 +240,16 @@ pub(crate) struct LivePrim {
 }
 
 /// `PrimCountModule.Recount` over admitted groups and prims rezzed since startup.
+/// `shadowed` holds the roots of admitted groups the runtime set has taken
+/// over through a link or a delink; those groups count through the `live`
+/// records instead (Q71).
 pub(crate) fn prim_counts(
     map: &ParcelMap,
     groups: &[ObjectGroup],
     selected: &HashSet<u32>,
     live: &[LivePrim],
     posed: &HashMap<u32, [f32; 3]>,
+    shadowed: &HashSet<u32>,
 ) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
@@ -257,6 +261,9 @@ pub(crate) fn prim_counts(
         let Some(root) = group.parts.first() else {
             continue;
         };
+        if shadowed.contains(&root.local_id) {
+            continue;
+        }
         if root.flags & TEMPORARY_ON_REZ != 0 {
             continue;
         }
@@ -1216,7 +1223,7 @@ mod tests {
             placed(alice, Uuid::nil(), [1.0, 1.0, 0.0], 0, 0, 0),
             placed(alice, Uuid::nil(), [-1.0, 1.0, 0.0], 5, 0, 0),
         ];
-        let counts = prim_counts(&map, &groups, &HashSet::new(), &[], &HashMap::new());
+        let counts = prim_counts(&map, &groups, &HashSet::new(), &[], &HashMap::new(), &HashSet::new());
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
         assert_eq!(
@@ -1279,7 +1286,7 @@ mod tests {
                 selected: true,
             },
         ];
-        let counts = prim_counts(&map, &groups, &selected, &live, &HashMap::new());
+        let counts = prim_counts(&map, &groups, &selected, &live, &HashMap::new(), &HashSet::new());
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
             counts[&id],
