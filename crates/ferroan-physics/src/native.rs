@@ -784,14 +784,22 @@ struct CompoundParts {
 }
 
 impl CompoundParts {
-    /// The child index a sub-shape id carries in its low bits.
-    fn index(&self, sub_shape: u32) -> Option<usize> {
-        let mask = if self.bits >= 32 {
+    /// `CompoundIndexBits` as the mask a sub-shape id's child index sits under:
+    /// 32 or more takes every bit, as the pin's ternary does where it reads a
+    /// child's own user data and material (`RayCastBounded` 265–266) and where
+    /// it resolves a struck child (1792–1831, 2661–2690). One expression, so
+    /// the cast's filter and the child lookups cannot drift apart.
+    fn mask(&self) -> u32 {
+        if self.bits >= 32 {
             u32::MAX
         } else {
             (1u32 << self.bits) - 1
-        };
-        let index = (sub_shape & mask) as usize;
+        }
+    }
+
+    /// The child index a sub-shape id carries in its low bits.
+    fn index(&self, sub_shape: u32) -> Option<usize> {
+        let index = (sub_shape & self.mask()) as usize;
         (index < self.users.len()).then_some(index)
     }
 }
@@ -1301,11 +1309,7 @@ impl ContactLaw {
         };
         match welded.users.iter().position(|user| *user == part) {
             Some(at) => PartFilter::Child {
-                mask: if welded.bits >= 32 {
-                    u32::MAX
-                } else {
-                    (1u32 << welded.bits) - 1u32
-                },
+                mask: welded.mask(),
                 index: u32::try_from(at).unwrap_or(u32::MAX),
             },
             None => PartFilter::Absent,
