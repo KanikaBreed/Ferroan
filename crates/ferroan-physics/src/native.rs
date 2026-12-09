@@ -12348,7 +12348,9 @@ mod tests {
     /// A welded root is not toggled: its body is the compound, whose rebuild is
     /// P3.12b, and once the drain has welded it a child has left `prims` for
     /// its root's list (`RebuildCompoundNow`), so neither id recreates anything
-    /// and neither body moves. An analytic part re-cooks through the fast path, and a
+    /// and neither body moves; a `delink` then gives the part back with the
+    /// descriptor and the cook facts the weld kept, and it toggles from its own
+    /// box. An analytic part re-cooks through the fast path, and a
     /// toggle that supplies no material reads the entry's stored one and then
     /// the actor defaults `AddToPhysics` starts from (`SceneObjectPart.cs`
     /// 5072–5076). The mass that default weighs is the one number here that
@@ -12403,10 +12405,12 @@ mod tests {
         // The weld waits for the drain at the top of the next heartbeat, as
         // `link` waits for `DrainDirtyLinksets`: until then the child keeps the
         // body it was placed with and reads as a part of its own.
-        assert!(physics
-            .scene_prim_body_state(8102)
-            .expect("state")
-            .is_some());
+        assert!(
+            physics
+                .scene_prim_body_state(8102)
+                .expect("state")
+                .is_some()
+        );
         physics.heartbeat(f64::from(dt)).expect("heartbeat");
         // The drain has welded it: the child has left the table for the root's
         // compound, so its id places nothing and recreates nothing.
@@ -12441,6 +12445,55 @@ mod tests {
                 .set_scene_prim_physical(8102, true, None)
                 .expect("toggle")
                 .applied
+        );
+        // A `delink` gives the part back as a placed part, with the descriptor
+        // and the cook facts the weld kept: its own body at the pose the root
+        // carried it to, weighing its own box and no cells, and a toggle that
+        // re-cooks from the part rather than from the compound.
+        assert!(physics.delink_scene_prim(8102).expect("delink"));
+        let freed = physics
+            .scene_prim_body_state(8102)
+            .expect("state")
+            .expect("the delinked part is placed");
+        assert_eq!(freed.motion, 2, "the delinked part is dynamic");
+        assert_eq!(freed.layer, LAYER_DYNAMIC, "on the dynamic layer");
+        assert_ne!(
+            freed.handle, kept.handle,
+            "its own body, not the compound's"
+        );
+        assert_eq!(
+            freed.kind,
+            PrimCookKind::Analytic,
+            "its own box, which the weld never recooked"
+        );
+        assert_eq!(freed.hulls, 1, "one shape, not the compound's cells");
+        assert_eq!(
+            freed.mass_volume_bits, 0,
+            "an analytic part weighs no cells"
+        );
+        assert_eq!(
+            freed.mass_factor_bits,
+            1.0f32.to_bits(),
+            "the factor of no cells"
+        );
+        let actor = physics
+            .scene_prim_state(8102)
+            .expect("read")
+            .expect("the part is held");
+        assert!(actor.body && !actor.welded, "the part is a part again");
+        let off = physics
+            .set_scene_prim_physical(8102, false, None)
+            .expect("toggle");
+        assert!(
+            off.applied,
+            "a delinked part toggles from its own descriptor"
+        );
+        let static_leg = off.state.expect("the new body reports");
+        assert_eq!(static_leg.motion, 0, "static");
+        assert_eq!(static_leg.layer, LAYER_STATIC, "on the static layer");
+        assert!(
+            physics.scene_prim_mass(8102).expect("mass").is_none(),
+            "a static body reads no mass"
         );
 
         // An analytic part placed non-physical with no material: a static body
