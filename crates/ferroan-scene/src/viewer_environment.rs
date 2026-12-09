@@ -1048,6 +1048,16 @@ impl ViewerEnvironment {
         }
     }
 
+    /// The day-cycle frames this environment carries, water and sky together.
+    ///
+    /// `environment::MAX_ENVIRONMENT_FRAMES` bounds this before the notation
+    /// is built: a frame serializes to its full field map whatever the parsed
+    /// entry held, so the count, not the length of the document that produced
+    /// it, is what bounds the value this would write.
+    pub fn frame_count(&self) -> usize {
+        self.cycle.water_frames.len() + self.cycle.sky_frames.len()
+    }
+
     /// `ToOSD` plus `SerializeLLSDNotationFull`. Every value serializes: the
     /// C# day-cycle name is a plain field whose null the writer records as
     /// the empty string (the Pin10 fixture stores `'name':''` for the

@@ -63,10 +63,12 @@
 //! inserts on two connections (TB205). Ferroan runs those two statements in
 //! one transaction (D140), and the terrain writer already does the same, so
 //! a failed insert does not leave the row missing. A cell longer than
-//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`).
+//! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`), and a day
+//! cycle above [`MAX_ENVIRONMENT_FRAMES`] is refused before it is serialized
+//! (`region.environment-frames`).
 
 use ferroan_db::{Backend, Pool};
-use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES};
+use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
 use ferroan_llsd::Llsd;
 use thiserror::Error;
 use uuid::Uuid;
@@ -374,6 +376,21 @@ fn sort_altitudes(altitudes: &mut [f32; 3]) {
 /// MySQL `MEDIUMTEXT` holds at most this many bytes. Pin8 has no matching cap.
 pub const ENVIRONMENT_BYTES: usize = 16_777_215;
 
+/// The largest day cycle Ferroan serializes: water and sky frames together.
+///
+/// A frame is the one part of an environment document whose serialized size
+/// does not follow its input. `DayCycle.ToOSD` writes every frame's full
+/// `SkyData` or `WaterData` map whatever the parsed entry held, so a minimal
+/// `{'type':'sky'}` entry — 24 bytes of document, measured 2,143 bytes of
+/// notation at the pin's defaults — expands about ninetyfold, and the
+/// notation budget (`llsd.parsed-bytes`, an allowance of 16 bytes per input
+/// byte) still lets a document inside the 4 MiB `oar.settings-bytes` member
+/// cap carry enough of them to serialize past [`ENVIRONMENT_BYTES`]. Pin10
+/// has no cap: it builds the whole tree and notation first and lets the
+/// column refuse. Ferroan counts before building, and 2,048 frames keep the
+/// notation inside the byte cap with room for the tracks and the scalars.
+pub const MAX_ENVIRONMENT_FRAMES: usize = 2_048;
+
 /// A region-environment read or write failed.
 #[derive(Debug, Error)]
 pub enum EnvironmentError {
@@ -392,6 +409,20 @@ fn refuse_settings(observed: u64) {
         Kind::Hard,
         ENVIRONMENT_BYTES as u64,
         observed,
+        "region",
+    );
+}
+
+/// Report a day cycle above [`MAX_ENVIRONMENT_FRAMES`]. The refusal surfaces
+/// as [`EnvironmentError::TooLarge`], the same variant the byte cap uses: the
+/// value would not fit the column, and this is the bound that says so before
+/// the tree and the notation are built.
+fn refuse_frames(observed: usize) {
+    ferroan_diag::refuse(
+        REGION_ENVIRONMENT_FRAMES,
+        Kind::Hard,
+        MAX_ENVIRONMENT_FRAMES as u64,
+        observed as u64,
         "region",
     );
 }
@@ -549,8 +580,10 @@ pub struct StoreOnRegionOutcome {
 /// succeeded. A stored environment increments the counter first, writes the
 /// environment's `version` into it, and serializes to notation. No parsed
 /// state fails that serialization — the null day-cycle name records as the
-/// empty string (Pin10 fixture) — so the only failures `error` carries are
-/// store failures.
+/// empty string (Pin10 fixture). `error` carries a store failure, or the
+/// value being too large to store: [`MAX_ENVIRONMENT_FRAMES`] is checked
+/// before the tree and the notation exist, [`ENVIRONMENT_BYTES`] on the
+/// finished text. Pin10 checks only the second, after building both.
 pub async fn store_on_region(
     pool: &Pool,
     region: Uuid,
@@ -577,6 +610,20 @@ pub async fn store_on_region(
     // wrap rather than throw.
     let version = version.wrapping_add(1);
     environment.version = version;
+    // Refuse a day cycle Ferroan will not serialize before the tree and the
+    // notation exist. The counter keeps whatever it reached, as it does for a
+    // store that throws, and the refusal reports the frame bound rather than
+    // the byte one: the byte cap can only be reached after the build.
+    let frames = environment.frame_count();
+    if frames > MAX_ENVIRONMENT_FRAMES {
+        refuse_frames(frames);
+        return StoreOnRegionOutcome {
+            version,
+            stored: None,
+            removed: false,
+            error: Some(EnvironmentError::TooLarge),
+        };
+    }
     let text = environment.to_osd_string();
     match store_region_environment(pool, region, &text).await {
         Ok(()) => StoreOnRegionOutcome {
@@ -630,17 +677,19 @@ pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::{
-        ENVIRONMENT_BYTES, EnvironmentError, apply_region_environment, load_region_environment,
-        open_region_environment, remove_region_environment, store_region_environment,
+        ENVIRONMENT_BYTES, EnvironmentError, MAX_ENVIRONMENT_FRAMES, apply_region_environment,
+        load_region_environment, open_region_environment, remove_region_environment,
+        store_on_region, store_region_environment,
     };
     use ferroan_db::{Backend, Pool};
-    use ferroan_diag::REGION_ENVIRONMENT_BYTES;
+    use ferroan_diag::{REGION_ENVIRONMENT_BYTES, REGION_ENVIRONMENT_FRAMES};
     use uuid::Uuid;
 
     use crate::estate::open_estate_on;
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::settings::{SettingsSource, open_region_settings};
+    use crate::viewer_environment::ViewerEnvironment;
 
     const REGION: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0001);
 
@@ -780,6 +829,62 @@ mod tests {
         let pool = open(ObjectStoreKind::Sqlite, &connection).await;
         round_trip(&pool).await;
         pool.close().await;
+    }
+
+    /// An environment whose day cycle carries `frames` sky frames, built from
+    /// the document a member's `<Environment><data>` holds, so the count comes
+    /// through the real parse and not from a field assignment.
+    ///
+    /// The `pad` key is what makes the document parseable at that count: a
+    /// frame costs the notation budget (`llsd.parsed-bytes`) several times its
+    /// own length in document bytes, so on its own the budget stops a document
+    /// near 143 frames. A long string costs the budget about three per input
+    /// byte and buys the rest. This is the shape the measurement used.
+    fn framed_environment(frames: usize) -> ViewerEnvironment {
+        let mut doc = String::from("<? llsd/notation ?>{'pad':'");
+        doc.extend(std::iter::repeat_n('a', 64 * 1024));
+        doc.push_str("','day_cycle':{'name':'n','frames':{");
+        for index in 0..frames {
+            if index > 0 {
+                doc.push(',');
+            }
+            doc.push_str(&format!("'k{index}':{{'type':'sky'}}"));
+        }
+        doc.push_str("},'tracks':[[],[],[],[],[]]}}");
+        ViewerEnvironment::from_osd_string(&doc).expect("the document parses")
+    }
+
+    #[tokio::test]
+    async fn a_day_cycle_past_the_frame_cap_is_refused_before_it_is_serialized() {
+        let (_dir, connection) = scratch_store("frames");
+        let pool = open(ObjectStoreKind::Sqlite, &connection).await;
+        let before = crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse");
+
+        // At the cap the store writes, and the counter starts where C# does.
+        let mut at_cap = framed_environment(MAX_ENVIRONMENT_FRAMES);
+        let outcome = store_on_region(&pool, REGION, Some(&mut at_cap), -1).await;
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.version, 0);
+        assert!(outcome.stored.is_some());
+        assert!(!outcome.removed);
+        assert_eq!(count(&pool, REGION).await, 1);
+
+        // One past the cap: refused with the frame id, the row untouched, and
+        // the counter kept at what it reached, as for a store that throws.
+        remove_region_environment(&pool, REGION).await.unwrap();
+        assert_eq!(count(&pool, REGION).await, 0);
+        let mut over = framed_environment(MAX_ENVIRONMENT_FRAMES + 1);
+        assert_eq!(over.frame_count(), MAX_ENVIRONMENT_FRAMES + 1);
+        let outcome = store_on_region(&pool, REGION, Some(&mut over), 7).await;
+        assert!(matches!(outcome.error, Some(EnvironmentError::TooLarge)));
+        assert!(outcome.stored.is_none());
+        assert!(!outcome.removed);
+        assert_eq!(outcome.version, 8);
+        assert_eq!(count(&pool, REGION).await, 0);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_ENVIRONMENT_FRAMES, "refuse"),
+            before + 1
+        );
     }
 
     #[tokio::test]
