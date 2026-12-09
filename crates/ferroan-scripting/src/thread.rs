@@ -1454,7 +1454,8 @@ impl ScriptThread {
     /// and `Allow_` lines are each function's own row. A thread that never
     /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
     /// does. Commands run in order, so a script started after this returns
-    /// sees it.
+    /// sees it. The region frame (`ferroan-scene`) calls this with the gate
+    /// read from the region ini as soon as it starts the thread.
     pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
         let denial = match gate.check() {
             Ok(()) => None,

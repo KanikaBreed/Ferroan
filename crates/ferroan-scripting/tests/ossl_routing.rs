@@ -659,7 +659,8 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
 /// widening to a float), return types that do not fit, a missing argument,
 /// the `osMatchString` and `iwMatchString` pair, a made-up name, a
 /// YEngine-only name and a name with the prefix cut. Each body compiles on
-/// Ferroan exactly when it compiled on Phlox.
+/// Ferroan exactly when it compiled on Phlox, and each refusal is the pinned
+/// compiler's parse error on the body's own line.
 #[test]
 fn the_compile_cases_match_the_phlox_recording() {
     let recording = recording();
@@ -695,12 +696,26 @@ fn the_compile_cases_match_the_phlox_recording() {
             false,
             sink,
         );
-        assert_eq!(
-            result.is_ok(),
-            *compiled,
-            "{name}: Phlox {} it, Ferroan answered {result:?}",
-            if *compiled { "compiled" } else { "refused" }
-        );
+        if *compiled {
+            assert!(
+                result.is_ok(),
+                "{name}: Phlox compiled it, Ferroan answered {result:?}"
+            );
+        } else {
+            // The refusal must be the pinned compiler's own, on the case's
+            // line (line 5 of the wrapper above), so that no other refusal —
+            // a full queue, a memory fault, a stopped thread — can stand in
+            // for Phlox's verdict.
+            let refused = matches!(
+                &result,
+                Err(ScheduleError::Engine(message))
+                    if message.starts_with(": Parse Errors:\nLine 5: ")
+            );
+            assert!(
+                refused,
+                "{name}: Phlox refused it, Ferroan did not refuse it at compile time: {result:?}"
+            );
+        }
     }
     worker.stop().unwrap();
 }

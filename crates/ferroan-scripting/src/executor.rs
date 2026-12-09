@@ -412,16 +412,6 @@ fn faulted_says(
     read_says(&says[..says_len.min(says.len())]).unwrap_or_default()
 }
 
-/// Open one fresh region start of a loaded prim's LSL item through the shim
-/// and keep it.
-///
-/// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
-/// start). `run` false is the parcel-paused start: the source is compiled and
-/// the queued events reported, and nothing runs. The script thread is the
-/// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
-/// through the reference asset text conversion ([`asset_text`]) before it is
-/// compiled. A first drive that faults reports the says it made before the
-/// fault with it ([`RegionFault`]), and a kill reports itself as one.
 /// The longest OSSL gate denial the shim takes, in bytes. Keep this equal to
 /// `FERROAN_EXECUTOR_OSSL_DENIAL_BYTES` in `src/ferroan_executor.h`. The
 /// gate's master-switch text is a fixed sentence and an optional `(OWNER)`
@@ -451,6 +441,16 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+/// Open one fresh region start of a loaded prim's LSL item through the shim
+/// and keep it.
+///
+/// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
+/// start). `run` false is the parcel-paused start: the source is compiled and
+/// the queued events reported, and nothing runs. The script thread is the
+/// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
+/// through the reference asset text conversion ([`asset_text`]) before it is
+/// compiled. A first drive that faults reports the says it made before the
+/// fault with it ([`RegionFault`]), and a kill reports itself as one.
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
