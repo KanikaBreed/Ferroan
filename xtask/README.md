@@ -4,7 +4,7 @@ Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `ca
 
 ## Tasks
 
-Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `take`, `griduser cross`, `avatar cross`, `groups cross sqlite` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
 
 ## Oracles
 
@@ -12,7 +12,7 @@ The oracles build task-owned clones of the `docs/REFERENCES.md` pins under `.scr
 
 ## Service comparisons
 
-`griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture.
+`griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `groups cross sqlite` reads both directions over the eight `os_groups_Store` tables with the pinned Groups plugin, including a search text with `%`, `_` and a quote, raw rows whose declared integer columns hold REAL, out-of-range, empty and non-numeric text, and does not start a server. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture.
 
 ## Live runs
 
