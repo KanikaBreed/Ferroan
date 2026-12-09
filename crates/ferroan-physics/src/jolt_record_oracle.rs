@@ -302,6 +302,15 @@ fn drop_recording_keeps_the_pinned_structure() {
     // beats, so its watch log is empty and its removal is the handles.
     assert_eq!(count("hit "), 56);
     assert_eq!(count("watch "), 9);
+    // The watch lines per case as well as in total: a line that vanishes from
+    // one case or moves to another leaves the total standing, and the empty
+    // linkroot log is a fact of its own — the weightless linkset reports
+    // nothing touching in the four beats, and its removal is witnessed by the
+    // handles alone. A regeneration that starts giving it watch lines, or that
+    // trades one case's lines for another's, has to fail here.
+    assert_eq!(count("watch lone "), 4);
+    assert_eq!(count("watch link "), 5);
+    assert_eq!(count("watch linkroot "), 0);
     assert!(
         resize_cells
             .lines()
