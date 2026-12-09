@@ -1,0 +1,2323 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Behaviour of `MySQLGroupsData` and of its port.
+//!
+//! The MySQL tests run when `FERROAN_MYSQL_URL` names a database the
+//! `os_groups_Store` version 5 migration has produced; otherwise each prints
+//! the reason and passes. The cross-read runs when
+//! `cargo xtask groups cross mysql` sets `FERROAN_GROUPS_CROSS`,
+//! `FERROAN_GROUPS_ORACLE`, `FERROAN_GROUPS_ADO_MYSQL` and `FERROAN_MYSQL_URL`;
+//! the pinned plugin reads the rows this store wrote, then writes rows this
+//! store reads. Every literal below is the pin's, probed through
+//! `tools/groups-oracle` at Pin10 `7dbaf74dd6`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chrono::NaiveDateTime;
+use ferroan_db::{Backend, Pool};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::model::{
+    BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
+    RoleMembershipData,
+};
+use super::mysql::MysqlGroupsStore;
+use super::store::StoreError;
+
+const G1: &str = "00000000-0000-4000-8000-000000000001";
+const G2: &str = "00000000-0000-4000-8000-000000000002";
+const G3: &str = "00000000-0000-4000-8000-000000000003";
+const G4: &str = "00000000-0000-4000-8000-000000000004";
+const MISSING: &str = "00000000-0000-4000-8000-000000009999";
+const SIGNIA: &str = "11111111-1111-4111-8111-111111111111";
+const FOUNDER: &str = "22222222-2222-4222-8222-222222222222";
+const OWNER_ROLE: &str = "33333333-3333-4333-8333-333333333333";
+const SELECTED: &str = "44444444-4444-4444-8444-444444444444";
+const ACCESS: &str = "55555555-5555-4555-8555-555555555555";
+const R1: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0001";
+const R2: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0002";
+const R3: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0003";
+const INV1: &str = "00000000-0000-4000-8000-000000003001";
+const INV2: &str = "00000000-0000-4000-8000-000000003002";
+const INV3: &str = "00000000-0000-4000-8000-000000003003";
+const INV4: &str = "00000000-0000-4000-8000-000000003004";
+const NOT1: &str = "00000000-0000-4000-8000-000000005001";
+const NOT2: &str = "00000000-0000-4000-8000-000000005002";
+const NOT3: &str = "00000000-0000-4000-8000-000000005003";
+const NOT4: &str = "00000000-0000-4000-8000-000000005004";
+const AGENT: &str = "agent@grid.test";
+const OTHER: &str = "other@grid.test";
+const BANNED: &str = "banned@grid.test";
+const BANNED2: &str = "banned2@grid.test";
+
+fn uuid(text: &str) -> Uuid {
+    Uuid::parse_str(text).expect("a literal id")
+}
+
+fn data_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect()
+}
+
+/// A group whose every `char(36)` column holds a dashed guid. That is the only
+/// shape the pinned reader can answer: MySqlConnector reads a `char(36)` as a
+/// `Guid` and throws `System.FormatException` on anything else, which takes the
+/// whole row set with it (`docs/found/Q33b.md`).
+fn group(group_id: &str, name: &str, show_in_list: &str) -> GroupData {
+    GroupData {
+        group_id: uuid(group_id),
+        data: data_map(&[
+            ("Location", ""),
+            ("Name", name),
+            ("Charter", "the charter"),
+            ("InsigniaID", SIGNIA),
+            ("FounderID", FOUNDER),
+            ("MembershipFee", "300"),
+            ("OpenEnrollment", ""),
+            ("ShowInList", show_in_list),
+            ("AllowPublish", "0"),
+            ("MaturePublish", "0"),
+            ("OwnerRoleID", OWNER_ROLE),
+        ]),
+    }
+}
+
+fn member(group_id: &str, principal_id: &str) -> MembershipData {
+    MembershipData {
+        group_id: uuid(group_id),
+        principal_id: principal_id.to_string(),
+        data: data_map(&[
+            ("SelectedRoleID", SELECTED),
+            ("Contribution", "0"),
+            ("ListInProfile", "1"),
+            ("AcceptNotices", "1"),
+            ("AccessToken", ACCESS),
+        ]),
+    }
+}
+
+fn role(group_id: &str, role_id: &str, powers: &str) -> RoleData {
+    RoleData {
+        group_id: uuid(group_id),
+        role_id: uuid(role_id),
+        data: data_map(&[
+            ("Name", "the role"),
+            ("Description", "d"),
+            ("Title", "t"),
+            ("Powers", powers),
+        ]),
+    }
+}
+
+fn role_member(group_id: &str, role_id: &str, principal_id: &str) -> RoleMembershipData {
+    RoleMembershipData {
+        group_id: uuid(group_id),
+        role_id: uuid(role_id),
+        principal_id: principal_id.to_string(),
+    }
+}
+
+fn invitation(invite_id: &str, group_id: &str, stamp: &str) -> InvitationData {
+    let mut data = data_map(&[("TMStamp", stamp)]);
+    if stamp.is_empty() {
+        // An invite whose `Data` carries no `TMStamp` leaves the column's
+        // `CURRENT_TIMESTAMP` default in place (migration version 3).
+        data = BTreeMap::new();
+    }
+    InvitationData {
+        invite_id: uuid(invite_id),
+        group_id: uuid(group_id),
+        role_id: uuid(OWNER_ROLE),
+        principal_id: OTHER.to_string(),
+        data,
+    }
+}
+
+fn notice(group_id: &str, notice_id: &str, tmstamp: &str) -> NoticeData {
+    NoticeData {
+        group_id: uuid(group_id),
+        notice_id: uuid(notice_id),
+        data: data_map(&[
+            ("TMStamp", tmstamp),
+            ("FromName", "from"),
+            ("Subject", "subject"),
+            ("Message", "message"),
+            ("HasAttachment", "0"),
+            ("AttachmentType", "0"),
+            ("AttachmentName", ""),
+            ("AttachmentItemID", SIGNIA),
+            ("AttachmentOwnerID", "owner"),
+        ]),
+    }
+}
+
+fn ban(group_id: &str, principal_id: &str, ban_time: &str) -> BanData {
+    BanData {
+        group_id: uuid(group_id),
+        principal_id: principal_id.to_string(),
+        data: data_map(&[("BanTime", ban_time)]),
+    }
+}
+
+/// A MySQL store, or `None` when `FERROAN_MYSQL_URL` is unset or does not name
+/// a database at version 5, with the reason printed.
+async fn open_mysql() -> Option<MysqlGroupsStore> {
+    let Ok(url) = std::env::var("FERROAN_MYSQL_URL") else {
+        eprintln!("FERROAN_MYSQL_URL is unset; the MySQL groups store was not run");
+        return None;
+    };
+    let pool = match Pool::connect_sqlx_url(&url).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            eprintln!(
+                "FERROAN_MYSQL_URL did not open; the MySQL groups store was not run: {error}"
+            );
+            return None;
+        }
+    };
+    if pool.backend() != Backend::Mysql {
+        eprintln!("FERROAN_MYSQL_URL is not a MySQL url; the MySQL groups store was not run");
+        return None;
+    }
+    if let Err(error) = pool.require_stores(&["os_groups_Store"]).await {
+        eprintln!(
+            "the database is not at os_groups_Store version 5; the MySQL groups store was not run: {error}"
+        );
+        return None;
+    }
+    match MysqlGroupsStore::open(pool) {
+        Ok(store) => Some(store),
+        Err(error) => {
+            eprintln!("the MySQL groups store did not open: {error}");
+            None
+        }
+    }
+}
+
+/// The eight tables round trip: what this store writes, it reads back with the
+/// renderings the pinned plugin answers. Each assertion names the column and
+/// the literal, so a rendering that drifts fails here.
+#[tokio::test]
+async fn mysql_groups_store_round_trip() {
+    let Some(store) = open_mysql().await else {
+        return;
+    };
+    store.wipe().await.expect("wipe");
+
+    assert!(
+        store
+            .store_group(&group(G1, "Round Trip", "1"))
+            .await
+            .expect("store group")
+    );
+    let read = store
+        .retrieve_group(uuid(G1))
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(read, group(G1, "Round Trip", "1"));
+
+    // `Name` is utf8mb3_general_ci, so the lookup is case-insensitive where
+    // the SQLite store's BINARY comparison is not.
+    let cased = store
+        .retrieve_group_by_name("rOuNd TrIp")
+        .await
+        .expect("cased name")
+        .expect("cased row");
+    assert_eq!(cased.group_id, uuid(G1), "a cased name answered");
+
+    assert!(
+        store
+            .store_group(&group(G2, "Hidden", "0"))
+            .await
+            .expect("store group 2")
+    );
+    // `Location = ''` counts the listed and the unlisted alike.
+    assert_eq!(store.groups_count().await.expect("count"), 2);
+
+    let found = store.retrieve_groups("round").await.expect("search");
+    assert_eq!(found.len(), 1, "search answered {found:?}");
+    assert_eq!(found[0].group_id, uuid(G1));
+    let none = store.retrieve_groups("hidden").await.expect("search 2");
+    assert!(none.is_empty(), "an unlisted group answered {none:?}");
+    // The empty pattern is `Get("ShowInList=1")`, so it answers the listed
+    // groups only: `G2` is unlisted and `groups_count` counts it, but the
+    // search does not. The two statements answer different sets, and the
+    // cross-read compares each of them against the plugin.
+    let every = store.retrieve_groups("").await.expect("search 3");
+    assert_eq!(
+        every.iter().map(|row| row.group_id).collect::<Vec<_>>(),
+        vec![uuid(G1)],
+        "an empty pattern answered {every:?}"
+    );
+
+    assert!(
+        store
+            .store_member(&member(G1, AGENT))
+            .await
+            .expect("store member")
+    );
+    assert_eq!(
+        store
+            .retrieve_member(uuid(G1), AGENT)
+            .await
+            .expect("member")
+            .expect("row"),
+        member(G1, AGENT)
+    );
+    assert_eq!(store.member_count(uuid(G1)).await.expect("member count"), 1);
+    // `PrincipalID` is varchar, so its comparison is case-insensitive too, and
+    // the value it answers keeps the stored spelling.
+    let cased_member = store
+        .retrieve_member(uuid(G1), "AGENT@GRID.TEST")
+        .await
+        .expect("cased principal")
+        .expect("cased member");
+    assert_eq!(cased_member.principal_id, AGENT);
+
+    assert!(
+        store
+            .store_role(&role(G1, R1, "18446744073709551615"))
+            .await
+            .expect("store role")
+    );
+    let read_role = store
+        .retrieve_role(uuid(G1), uuid(R1))
+        .await
+        .expect("role")
+        .expect("row");
+    // `bigint unsigned` answers its own decimal; the SQLite store's saturating
+    // `Int64` read answers 9223372036854775807 for the same value.
+    assert_eq!(read_role.data["Powers"], "18446744073709551615");
+
+    assert!(
+        store
+            .store_role_member(&role_member(G1, R1, AGENT))
+            .await
+            .expect("store role member")
+    );
+    assert_eq!(store.role_count(uuid(G1)).await.expect("role count"), 1);
+    assert_eq!(
+        store
+            .retrieve_roles_members(uuid(G1))
+            .await
+            .expect("role members")
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .role_member_count(uuid(G1), uuid(R1))
+            .await
+            .expect("role member count"),
+        1
+    );
+
+    let principal = PrincipalData {
+        principal_id: AGENT.to_string(),
+        active_group_id: uuid(G1),
+    };
+    assert!(
+        store
+            .store_principal(&principal)
+            .await
+            .expect("store principal")
+    );
+    assert_eq!(
+        store
+            .retrieve_principal(AGENT)
+            .await
+            .expect("principal")
+            .expect("row"),
+        principal
+    );
+
+    assert!(
+        store
+            .store_invitation(&invitation(INV1, G2, "2020-01-01 00:00:00"))
+            .await
+            .expect("store invitation")
+    );
+    let read_invite = store
+        .retrieve_invitation(uuid(INV1))
+        .await
+        .expect("invitation")
+        .expect("row");
+    // The plugin answers this column through the current culture; the store
+    // answers the stored text and the cross-read compares the instants.
+    assert_eq!(read_invite.data["TMStamp"], "2020-01-01 00:00:00");
+
+    assert!(
+        store
+            .store_notice(&notice(G1, NOT1, "4294967295"))
+            .await
+            .expect("store notice")
+    );
+    let read_notice = store
+        .retrieve_notice(uuid(NOT1))
+        .await
+        .expect("notice")
+        .expect("row");
+    // `int unsigned` answers its own decimal, up to 4294967295.
+    assert_eq!(read_notice.data["TMStamp"], "4294967295");
+
+    assert!(
+        store
+            .store_ban(&ban(G1, BANNED, "2147483647"))
+            .await
+            .expect("store ban")
+    );
+    assert_eq!(
+        store
+            .retrieve_ban(uuid(G1), BANNED)
+            .await
+            .expect("ban")
+            .expect("row"),
+        ban(G1, BANNED, "2147483647")
+    );
+
+    // The two combination lookups answer null, as the plugin's `TODO` does.
+    assert!(
+        store
+            .retrieve_principal_group_membership(AGENT, uuid(G1))
+            .await
+            .expect("pgm")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_principal_group_memberships(AGENT)
+            .await
+            .expect("pgms")
+            .is_none()
+    );
+
+    // A missing id answers none, and a batch of none answers an empty array
+    // without a statement.
+    assert!(
+        store
+            .retrieve_group(uuid(MISSING))
+            .await
+            .expect("missing")
+            .is_none()
+    );
+    assert!(
+        store
+            .retrieve_groups_by_id(&[])
+            .await
+            .expect("empty batch")
+            .is_empty()
+    );
+    let batch = store
+        .retrieve_groups_by_id(&[uuid(G1), uuid(G1), uuid(MISSING), uuid(G2)])
+        .await
+        .expect("batch");
+    assert_eq!(batch.len(), 2, "batch answered {batch:?}");
+
+    // Every delete answers whether the statement removed a row
+    // (`MySQLGenericTableHandler.cs` 372, `ExecuteNonQuery(cmd) > 0`), so a
+    // second delete of the same row and a delete of a row that is not there
+    // both answer false. Each method is asked twice for this.
+    assert!(
+        store
+            .delete_ban(uuid(G1), BANNED)
+            .await
+            .expect("delete ban")
+    );
+    assert!(
+        !store
+            .delete_ban(uuid(G1), BANNED)
+            .await
+            .expect("delete ban again"),
+        "a second ban delete answered true"
+    );
+    assert!(
+        !store
+            .delete_ban(uuid(MISSING), BANNED)
+            .await
+            .expect("delete a missing ban"),
+        "a delete of a missing row answered true"
+    );
+    assert!(
+        store
+            .delete_notice(uuid(NOT1))
+            .await
+            .expect("delete notice")
+    );
+    assert!(
+        !store
+            .delete_notice(uuid(NOT1))
+            .await
+            .expect("delete notice again"),
+        "a second notice delete answered true"
+    );
+    assert!(
+        store
+            .delete_invite(uuid(INV1))
+            .await
+            .expect("delete invite")
+    );
+    assert!(
+        !store
+            .delete_invite(uuid(INV1))
+            .await
+            .expect("delete invite again"),
+        "a second invite delete answered true"
+    );
+    assert!(
+        store
+            .delete_principal(AGENT)
+            .await
+            .expect("delete principal")
+    );
+    assert!(
+        !store
+            .delete_principal(AGENT)
+            .await
+            .expect("delete principal again"),
+        "a second principal delete answered true"
+    );
+    // A second membership of the same group, so `DeleteMemberAllRoles` has a
+    // row of its own to remove.
+    assert!(
+        store
+            .store_role_member(&role_member(G1, R1, OTHER))
+            .await
+            .expect("store a second role member")
+    );
+    assert!(
+        store
+            .delete_member_all_roles(uuid(G1), OTHER)
+            .await
+            .expect("delete member all roles")
+    );
+    assert!(
+        !store
+            .delete_member_all_roles(uuid(G1), OTHER)
+            .await
+            .expect("delete member all roles again"),
+        "a second member-all-roles delete answered true"
+    );
+    assert!(
+        store
+            .delete_role_member(&role_member(G1, R1, AGENT))
+            .await
+            .expect("delete role member")
+    );
+    assert!(
+        !store
+            .delete_role_member(&role_member(G1, R1, AGENT))
+            .await
+            .expect("delete role member again"),
+        "a second role-member delete answered true"
+    );
+    assert!(
+        store
+            .delete_role(uuid(G1), uuid(R1))
+            .await
+            .expect("delete role")
+    );
+    assert!(
+        !store
+            .delete_role(uuid(G1), uuid(R1))
+            .await
+            .expect("delete role again"),
+        "a second role delete answered true"
+    );
+    assert!(
+        store
+            .delete_member(uuid(G1), AGENT)
+            .await
+            .expect("delete member")
+    );
+    assert!(
+        !store
+            .delete_member(uuid(G1), AGENT)
+            .await
+            .expect("delete member again"),
+        "a second member delete answered true"
+    );
+    assert!(store.delete_group(uuid(G2)).await.expect("delete group"));
+    assert!(
+        !store
+            .delete_group(uuid(G2))
+            .await
+            .expect("delete group again"),
+        "a second group delete answered true"
+    );
+    assert!(
+        !store
+            .delete_group(uuid(MISSING))
+            .await
+            .expect("delete a missing group"),
+        "a delete of a missing group answered true"
+    );
+    // What is left is the one group and nothing else.
+    assert_eq!(store.groups_count().await.expect("count"), 1);
+    assert!(
+        store
+            .retrieve_members(uuid(G1))
+            .await
+            .expect("members")
+            .is_empty()
+    );
+    assert!(
+        store
+            .retrieve_roles(uuid(G1))
+            .await
+            .expect("roles")
+            .is_empty()
+    );
+
+    store.wipe().await.expect("wipe");
+    store.close().await;
+}
+
+/// A realm that is not one identifier is refused before the pool is looked
+/// at, and a pool that is not MySQL is refused: `MySQLGroupsData` speaks
+/// MySQL only, and the SQLite store of `store.rs` is P1.10a's. Both refusals
+/// run on a SQLite pool, so they need no database.
+#[tokio::test]
+async fn mysql_groups_store_refuses_a_bad_realm_and_a_other_backend() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-groups-mysql");
+    for realm in ["", "os groups", "a;b", "a`b", "os--groups", &"A".repeat(65)] {
+        let error = match MysqlGroupsStore::new(sqlite_pool(&dir).await, realm) {
+            Ok(_) => panic!("realm {realm:?} was accepted"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, StoreError::Realm),
+            "realm {realm:?} answered {error:?}"
+        );
+    }
+    let error = match MysqlGroupsStore::new(sqlite_pool(&dir).await, "os_groups") {
+        Ok(_) => panic!("a sqlite pool was accepted"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Backend("mysql")),
+        "a sqlite pool answered {error:?}"
+    );
+}
+
+/// A pool over a copy of `fixtures/db/sqlite/os_groups_Store.db`. The refusals
+/// above never reach a statement, so the version-2 fixture only has to open;
+/// `open_sqlite_file` checks it against `expected.rs`, which is the point.
+async fn sqlite_pool(dir: &ferroan_testkit::TempDir) -> Pool {
+    let path = dir.path().join("os_groups_Store.db");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/os_groups_Store.db"),
+        &path,
+    )
+    .expect("copy fixture");
+    ferroan_db::open_sqlite_file(&path, &["os_groups_Store"])
+        .await
+        .expect("sqlite pool")
+}
+
+// ------------------------------------------------------------------ the cross-read
+
+/// The pinned `MySQLGroupsData` reads the rows this store wrote, then writes
+/// rows this store reads, over all eight `os_groups_*` tables.
+#[tokio::test]
+async fn mysql_groups_plugins_cross_read() {
+    let Ok(oracle) = std::env::var("FERROAN_GROUPS_ORACLE") else {
+        eprintln!("FERROAN_GROUPS_ORACLE is unset; the MySQL groups cross-read was not run");
+        return;
+    };
+    if oracle.is_empty() || std::env::var("FERROAN_GROUPS_CROSS").ok().as_deref() != Some("1") {
+        eprintln!("FERROAN_GROUPS_CROSS is unset; the MySQL groups cross-read was not run");
+        return;
+    }
+    let Ok(ado) = std::env::var("FERROAN_GROUPS_ADO_MYSQL") else {
+        eprintln!("FERROAN_GROUPS_ADO_MYSQL is unset; the MySQL groups cross-read was not run");
+        return;
+    };
+    let Some(store) = open_mysql().await else {
+        eprintln!("the MySQL database did not open; the MySQL groups cross-read was not run");
+        return;
+    };
+
+    store.wipe().await.expect("wipe");
+    let base = write_base(&store).await;
+
+    // Phase 1: the pinned plugin reads every table's rows this store wrote.
+    store.close().await;
+    cross_csharp_reads_rust(&oracle, &ado, &base);
+
+    // Phase 2: the plugin writes; this store reads what it wrote.
+    let store = open_mysql().await.expect("reopen");
+    cross_csharp_writes(&oracle, &ado, &store).await;
+
+    // Phase 3: the search answers the same rows on both sides, over the
+    // characters TB52's fix bound and escaped.
+    cross_search(&oracle, &ado, &store).await;
+
+    // Phase 4: the batch boundary at GroupsBatch.Size, both directions.
+    cross_batch(&oracle, &ado, &store).await;
+
+    // Phase 5: deletes on both sides leave the same rows.
+    cross_deletes(&oracle, &ado, &store).await;
+
+    // Phase 6: both delete-old windows, run on both sides.
+    cross_delete_old(&oracle, &ado, &store).await;
+
+    // Phase 7: the integer columns answer the plugin's own decimals.
+    cross_integer_columns(&oracle, &ado, &store).await;
+
+    // Phase 8: where the plugin throws or swallows a refusal, this store
+    // refuses, and the row is untouched afterwards.
+    cross_refusals(&oracle, &ado, &store).await;
+
+    store.wipe().await.expect("wipe");
+    store.close().await;
+}
+
+/// What Rust wrote in phase 1.
+struct Base {
+    groups: Vec<GroupData>,
+    members: Vec<MembershipData>,
+    roles: Vec<RoleData>,
+    role_members: Vec<RoleMembershipData>,
+    principals: Vec<PrincipalData>,
+    invitations: Vec<InvitationData>,
+    notices: Vec<NoticeData>,
+    bans: Vec<BanData>,
+}
+
+async fn write_base(store: &MysqlGroupsStore) -> Base {
+    // The names carry the characters the search has to escape, the case and
+    // accent folds the collation makes, and a backslash the `!` escape leaves
+    // literal.
+    let groups = vec![
+        group(G1, "50%_off deal", "1"),
+        group(G2, "Bang! Here", "1"),
+        group(G3, "CAFÉ group", "1"),
+        group(G4, "back\\slash", "1"),
+    ];
+    for item in &groups {
+        assert!(store.store_group(item).await.expect("store group"));
+    }
+    let members = vec![member(G1, AGENT)];
+    for item in &members {
+        assert!(store.store_member(item).await.expect("store member"));
+    }
+
+    let roles = vec![
+        role(G1, R1, "0"),
+        role(G1, R2, "9223372036854775808"),
+        role(G2, R3, "18446744073709551615"),
+    ];
+    for item in &roles {
+        assert!(store.store_role(item).await.expect("store role"));
+    }
+
+    let role_members = vec![
+        role_member(G1, R1, AGENT),
+        role_member(G1, R2, OTHER),
+        role_member(G2, R3, OTHER),
+    ];
+    for item in &role_members {
+        assert!(
+            store
+                .store_role_member(item)
+                .await
+                .expect("store role member")
+        );
+    }
+
+    let principals = vec![
+        PrincipalData {
+            principal_id: AGENT.to_string(),
+            active_group_id: uuid(G1),
+        },
+        PrincipalData {
+            principal_id: OTHER.to_string(),
+            active_group_id: uuid(G2),
+        },
+    ];
+    for item in &principals {
+        assert!(store.store_principal(item).await.expect("store principal"));
+    }
+
+    // One invite stamped in 2020 and one left to the column's default, so
+    // `DeleteOldInvites` keeps only the second.
+    let invitations = vec![
+        invitation(INV1, G3, "2020-01-01 00:00:00"),
+        invitation(INV2, G4, ""),
+    ];
+    for item in &invitations {
+        assert!(
+            store
+                .store_invitation(item)
+                .await
+                .expect("store invitation")
+        );
+    }
+
+    let notices = vec![
+        notice(G1, NOT1, "1700000000"),
+        notice(G2, NOT2, "2000000000"),
+    ];
+    for item in &notices {
+        assert!(store.store_notice(item).await.expect("store notice"));
+    }
+
+    let bans = vec![ban(G1, BANNED, "2147483647"), ban(G2, BANNED2, "0")];
+    for item in &bans {
+        assert!(store.store_ban(item).await.expect("store ban"));
+    }
+
+    Base {
+        groups,
+        members,
+        roles,
+        role_members,
+        principals,
+        invitations,
+        notices,
+        bans,
+    }
+}
+
+/// Phase 1: the plugin reads the rows Rust wrote.
+fn cross_csharp_reads_rust(oracle: &str, ado: &str, base: &Base) {
+    for expected in &base.groups {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-group",
+            json!({"group_id": expected.group_id.to_string()}),
+        );
+        assert_eq!(parse_group(&got, "group"), Some(expected.clone()));
+    }
+    let got = csharp(oracle, ado, "retrieve-group", json!({"group_id": MISSING}));
+    assert!(got["group"].is_null(), "a missing group answered {got}");
+
+    // The name lookup folds case and accents, because `Name` is
+    // utf8mb3_general_ci. The SQLite store's BINARY comparison answers none of
+    // these but the exact spelling.
+    for name in [
+        "50%_OFF DEAL",
+        "50%_off deal",
+        "bANG! hERE",
+        "café GROUP",
+        "CAFE group",
+        "BACK\\SLASH",
+    ] {
+        let got = csharp(oracle, ado, "retrieve-group-name", json!({"name": name}));
+        assert!(
+            parse_group(&got, "group").is_some(),
+            "the name {name:?} answered {got}"
+        );
+    }
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-group-name",
+        json!({"name": "no such group"}),
+    );
+    assert!(got["group"].is_null(), "an absent name answered {got}");
+
+    let got = csharp(oracle, ado, "groups-count", json!({}));
+    assert_eq!(got["count"], 4, "groups-count answered {got}");
+
+    for expected in &base.members {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-member",
+            json!({
+                "group_id": expected.group_id.to_string(),
+                "principal_id": expected.principal_id
+            }),
+        );
+        assert_eq!(parse_member(&got, "member"), Some(expected.clone()));
+    }
+    // `PrincipalID` is varchar in latin1, so its comparison folds case too.
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-member",
+        json!({"group_id": G1, "principal_id": "AGENT@GRID.TEST"}),
+    );
+    assert!(!got["member"].is_null(), "a cased principal answered {got}");
+    let got = csharp(oracle, ado, "retrieve-members", json!({"group_id": G1}));
+    assert_eq!(parse_members(&got, "members"), base.members);
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-memberships",
+        json!({"principal_id": AGENT}),
+    );
+    assert_eq!(parse_members(&got, "memberships"), base.members);
+    let got = csharp(oracle, ado, "member-count", json!({"group_id": G1}));
+    assert_eq!(got["count"], 1, "member-count answered {got}");
+
+    for expected in &base.roles {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-role",
+            json!({
+                "group_id": expected.group_id.to_string(),
+                "role_id": expected.role_id.to_string()
+            }),
+        );
+        assert_eq!(parse_role(&got, "role"), Some(expected.clone()));
+    }
+    let got = csharp(oracle, ado, "retrieve-roles", json!({"group_id": G1}));
+    assert_eq!(
+        parse_roles(&got, "roles"),
+        vec![base.roles[0].clone(), base.roles[1].clone()]
+    );
+    let got = csharp(oracle, ado, "role-count", json!({"group_id": G1}));
+    assert_eq!(got["count"], 2, "role-count answered {got}");
+
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-roles-members",
+        json!({"group_id": G1}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        vec![base.role_members[0].clone(), base.role_members[1].clone()]
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-role-members",
+        json!({"group_id": G2, "role_id": R3.to_string()}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        vec![base.role_members[2].clone()]
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-member-roles",
+        json!({"group_id": G1, "principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        vec![base.role_members[0].clone()]
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-role-member",
+        json!({"group_id": G1, "role_id": R1.to_string(), "principal_id": AGENT}),
+    );
+    assert_eq!(
+        parse_role_member(&got, "role"),
+        Some(base.role_members[0].clone())
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "role-member-count",
+        json!({"group_id": G1, "role_id": R1.to_string()}),
+    );
+    assert_eq!(got["count"], 1, "role-member-count answered {got}");
+
+    for expected in &base.principals {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-principal",
+            json!({"principal_id": expected.principal_id}),
+        );
+        assert_eq!(parse_principal(&got, "principal"), Some(expected.clone()));
+    }
+
+    for expected in &base.invitations {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-invitation",
+            json!({"invite_id": expected.invite_id.to_string()}),
+        );
+        let found = parse_invitation(&got, "invitation")
+            .unwrap_or_else(|| panic!("the invite {} answered {got}", expected.invite_id));
+        assert_eq!(found.invite_id, expected.invite_id);
+        assert_eq!(found.group_id, expected.group_id);
+        assert_eq!(found.role_id, expected.role_id);
+        assert_eq!(found.principal_id, expected.principal_id);
+        if expected.data.is_empty() {
+            // The column's default; both sides answer their own rendering of
+            // the same instant, which the comparison below checks.
+            assert!(
+                !found.data["TMStamp"].is_empty(),
+                "the default stamp answered nothing"
+            );
+            continue;
+        }
+        assert_eq!(
+            instant(&found.data["TMStamp"]),
+            instant(&expected.data["TMStamp"]),
+            "the invite stamp answered {} and {}",
+            found.data["TMStamp"],
+            expected.data["TMStamp"]
+        );
+    }
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-invitation-of",
+        json!({"group_id": G3, "principal_id": OTHER}),
+    );
+    assert!(
+        !got["invitation"].is_null(),
+        "the group and principal invite answered {got}"
+    );
+
+    for expected in &base.notices {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-notice",
+            json!({"notice_id": expected.notice_id.to_string()}),
+        );
+        assert_eq!(parse_notice(&got, "notice"), Some(expected.clone()));
+    }
+    let got = csharp(oracle, ado, "retrieve-notices", json!({"group_id": G1}));
+    assert_eq!(
+        parse_notices(&got, "notices"),
+        vec![base.notices[0].clone()]
+    );
+
+    for expected in &base.bans {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-bans",
+            json!({"group_id": expected.group_id.to_string()}),
+        );
+        assert!(
+            parse_bans(&got, "bans").contains(expected),
+            "the ban {expected:?} answered {got}"
+        );
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-ban",
+            json!({
+                "group_id": expected.group_id.to_string(),
+                "principal_id": expected.principal_id
+            }),
+        );
+        assert_eq!(parse_ban(&got, "ban"), Some(expected.clone()));
+    }
+
+    // The two combination lookups answer null, as the plugin's `TODO` does.
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-group-membership",
+        json!({"principal_id": AGENT, "group_id": G1}),
+    );
+    assert!(got["membership"].is_null(), "the membership answered {got}");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-group-memberships",
+        json!({"principal_id": AGENT}),
+    );
+    assert!(
+        got["memberships"].is_null(),
+        "the memberships answered {got}"
+    );
+}
+
+/// Phase 2: the plugin writes; this store reads what it wrote. Each row the
+/// plugin stores is compared field by field, so a value the plugin normalises
+/// and this store does not fails here.
+async fn cross_csharp_writes(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    let written = group("00000000-0000-4000-8000-000000004001", "Plugin Group", "1");
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": written.group_id.to_string(), "data": written.data}),
+    );
+    assert_eq!(stored["stored"], true, "store-group answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_group(uuid("00000000-0000-4000-8000-000000004001"))
+            .await
+            .expect("read"),
+        Some(written)
+    );
+
+    // The plugin writes `UUID.ToString()`, so an uppercase id in the request is
+    // stored lowercase and both sides answer the same id. The `char(36)` `Data`
+    // columns answer the lowercase dashed form of the `Guid` too.
+    let upper = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({
+            "group_id": "AAAAAAAA-BBBB-4CCC-8DDD-EEEEFFFF0002",
+            "data": {
+                "Location": "", "Name": "Upper Spelling", "Charter": "c",
+                "InsigniaID": "AAAAAAAA-BBBB-4CCC-8DDD-EEEEFFFF0011",
+                "FounderID": FOUNDER, "MembershipFee": "1", "OpenEnrollment": "",
+                "ShowInList": "1", "AllowPublish": "0", "MaturePublish": "0",
+                "OwnerRoleID": "AAAAAAAA-BBBB-4CCC-8DDD-EEEEFFFF0012"
+            }
+        }),
+    );
+    assert_eq!(upper["stored"], true, "store-group answered {upper}");
+    let read = store
+        .retrieve_group(uuid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0002"))
+        .await
+        .expect("read upper")
+        .expect("the upper row");
+    assert_eq!(read.group_id, uuid("aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0002"));
+    assert_eq!(
+        read.data["InsigniaID"],
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0011"
+    );
+    assert_eq!(
+        read.data["OwnerRoleID"],
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0012"
+    );
+    let plugin = csharp(
+        oracle,
+        ado,
+        "retrieve-group",
+        json!({"group_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeffff0002"}),
+    );
+    assert_eq!(parse_group(&plugin, "group"), Some(read));
+
+    let member = member("00000000-0000-4000-8000-000000004001", "plugin@grid.test");
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-member",
+        json!({
+            "group_id": member.group_id.to_string(),
+            "principal_id": member.principal_id,
+            "data": member.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-member answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_member(member.group_id, "plugin@grid.test")
+            .await
+            .expect("read member"),
+        Some(member)
+    );
+
+    let role = role(
+        "00000000-0000-4000-8000-000000004001",
+        R2,
+        "9223372036854775807",
+    );
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-role",
+        json!({
+            "group_id": role.group_id.to_string(),
+            "role_id": role.role_id.to_string(),
+            "data": role.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-role answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_role(role.group_id, role.role_id)
+            .await
+            .expect("read role"),
+        Some(role)
+    );
+
+    let role_member = role_member(
+        "00000000-0000-4000-8000-000000004001",
+        R2,
+        "plugin@grid.test",
+    );
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-role-member",
+        json!({
+            "group_id": role_member.group_id.to_string(),
+            "role_id": role_member.role_id.to_string(),
+            "principal_id": role_member.principal_id
+        }),
+    );
+    assert_eq!(
+        stored["stored"], true,
+        "store-role-member answered {stored}"
+    );
+    assert_eq!(
+        store
+            .retrieve_role_member(
+                role_member.group_id,
+                role_member.role_id,
+                "plugin@grid.test"
+            )
+            .await
+            .expect("read role member"),
+        Some(role_member)
+    );
+
+    let principal = PrincipalData {
+        principal_id: "plugin@grid.test".to_string(),
+        active_group_id: uuid("00000000-0000-4000-8000-000000004001"),
+    };
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-principal",
+        json!({"principal_id": principal.principal_id, "active_group_id": principal.active_group_id.to_string()}),
+    );
+    assert_eq!(stored["stored"], true, "store-principal answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_principal("plugin@grid.test")
+            .await
+            .expect("read principal"),
+        Some(principal)
+    );
+
+    let notice = notice("00000000-0000-4000-8000-000000004001", R1, "1800000000");
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-notice",
+        json!({
+            "group_id": notice.group_id.to_string(),
+            "notice_id": notice.notice_id.to_string(),
+            "data": notice.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-notice answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_notice(notice.notice_id)
+            .await
+            .expect("read notice"),
+        Some(notice)
+    );
+
+    let ban = ban(
+        "00000000-0000-4000-8000-000000004001",
+        "pluginban@grid.test",
+        "1700000000",
+    );
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-ban",
+        json!({
+            "group_id": ban.group_id.to_string(),
+            "principal_id": ban.principal_id,
+            "data": ban.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-ban answered {stored}");
+    assert_eq!(
+        store
+            .retrieve_ban(ban.group_id, "pluginban@grid.test")
+            .await
+            .expect("read ban"),
+        Some(ban)
+    );
+}
+
+/// Phase 3: the search answers the same rows on both sides. The patterns are
+/// the characters TB52's fix bound and escaped (`SqlLike.Escape` is `!`, where
+/// the SQLite and PostgreSQL stores use `\`), the case and accent folds the
+/// `utf8mb3_general_ci` collation makes, and a text that would end a statement
+/// if it reached the SQL text.
+async fn cross_search(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    const PATTERNS: [&str; 24] = [
+        "",
+        "%",
+        "_",
+        "!",
+        "\\",
+        "50%",
+        "50%_off",
+        "off",
+        "OFF",
+        "Off",
+        "bang!",
+        "bang",
+        "CAFÉ",
+        "cafe",
+        "café",
+        "CAFE",
+        "back\\slash",
+        "back\\\\slash",
+        "slash",
+        "%_!\\",
+        "x' OR '1'='1",
+        "' OR '1'='1",
+        "nope",
+        "%%",
+    ];
+    for pattern in PATTERNS {
+        let expected = store
+            .retrieve_groups(pattern)
+            .await
+            .unwrap_or_else(|error| panic!("the search for {pattern:?} failed: {error}"));
+        let got = csharp(oracle, ado, "retrieve-groups", json!({"pattern": pattern}));
+        let plugin = parse_groups(&got, "groups");
+        assert_eq!(
+            plugin, expected,
+            "the search for {pattern:?} answered {plugin:?} and {:?}",
+            expected
+        );
+    }
+    // The bound text never reaches the statement. A pattern that is a whole
+    // `WHERE` clause answers nothing on either side, while the unlisted group
+    // stays out of every one of them; an implementation that put the text in
+    // the statement would answer all four rows here.
+    for pattern in ["' OR '1'='1", "x' OR '1'='1", "%' OR 1=1 -- "] {
+        let expected = store
+            .retrieve_groups(pattern)
+            .await
+            .unwrap_or_else(|error| panic!("the search for {pattern:?} failed: {error}"));
+        assert!(
+            expected.is_empty(),
+            "the search for {pattern:?} answered {expected:?}"
+        );
+        let got = csharp(oracle, ado, "retrieve-groups", json!({"pattern": pattern}));
+        assert!(
+            parse_groups(&got, "groups").is_empty(),
+            "the plugin answered the injected search {pattern:?}: {got}"
+        );
+    }
+}
+
+/// Phase 4: the batch boundary at `GroupsBatch.Size`, both directions, with a
+/// duplicate so the deduplication is observable.
+async fn cross_batch(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // 504 entries, 503 distinct: 498 ids that exist nowhere, then the missing
+    // one, then the four stored groups and a repeat of the first. The ids are
+    // in first-occurrence order, so `Distinct` keeps that order and
+    // `Chunk(GroupsBatch.Size)` (500) splits it into 500 and 3: the first
+    // statement carries `G1` and finds it, the second carries `G2`, `G3` and
+    // `G4` and finds them. A batch that collapsed the duplicate, or that ran
+    // one statement, answers a different set here.
+    let mut batch: Vec<Uuid> = Vec::with_capacity(504);
+    for index in 0..498u32 {
+        batch.push(uuid(&format!("00000000-0000-4000-9000-{:012}", index)));
+    }
+    batch.push(uuid(MISSING));
+    batch.push(uuid(G1));
+    batch.push(uuid(G2));
+    batch.push(uuid(G3));
+    batch.push(uuid(G4));
+    batch.push(uuid(G1));
+    assert_eq!(batch.len(), 504);
+    let distinct: std::collections::BTreeSet<Uuid> = batch.iter().copied().collect();
+    assert_eq!(distinct.len(), 503, "the batch was not distinct as planned");
+
+    let expected = store
+        .retrieve_groups_by_id(&batch)
+        .await
+        .expect("the rust batch");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": batch.iter().map(Uuid::to_string).collect::<Vec<_>>()}),
+    );
+    let mut plugin = parse_groups(&got, "groups");
+    let mut rust = expected;
+    plugin.sort_by_key(|row| row.group_id);
+    rust.sort_by_key(|row| row.group_id);
+    assert_eq!(plugin, rust, "the batch answered different groups");
+    let found: Vec<Uuid> = rust.iter().map(|row| row.group_id).collect();
+    assert_eq!(
+        found,
+        vec![uuid(G1), uuid(G2), uuid(G3), uuid(G4)],
+        "the batch answered {found:?}"
+    );
+
+    let expected_roles = store
+        .retrieve_roles_of_groups(&batch)
+        .await
+        .expect("the rust roles");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-roles-of-groups",
+        json!({"group_ids": batch.iter().map(Uuid::to_string).collect::<Vec<_>>()}),
+    );
+    let mut plugin_roles = parse_roles(&got, "roles");
+    let mut rust_roles = expected_roles;
+    for rows in [&mut plugin_roles, &mut rust_roles] {
+        rows.sort_by_key(|row| (row.group_id, row.role_id));
+    }
+    assert_eq!(plugin_roles, rust_roles, "the role batch differed");
+    assert_eq!(
+        rust_roles.len(),
+        3,
+        "the role batch answered {rust_roles:?}"
+    );
+
+    let empty = csharp(
+        oracle,
+        ado,
+        "retrieve-groups-by-id",
+        json!({"group_ids": []}),
+    );
+    assert_eq!(
+        empty["groups"],
+        json!([]),
+        "an empty batch answered {empty}"
+    );
+    assert!(
+        store
+            .retrieve_groups_by_id(&[])
+            .await
+            .expect("the empty rust batch")
+            .is_empty()
+    );
+
+    // `RetrievePrincipalRoles` reads one table, so both sides answer it whole.
+    let expected = store
+        .retrieve_principal_roles(OTHER)
+        .await
+        .expect("the rust principal roles");
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal-roles",
+        json!({"principal_id": OTHER}),
+    );
+    let mut plugin = parse_role_members(&got, "roles");
+    let mut rust = expected;
+    for rows in [&mut plugin, &mut rust] {
+        rows.sort_by_key(|row| (row.group_id, row.role_id));
+    }
+    assert_eq!(plugin, rust, "the principal roles differed");
+}
+
+/// Phase 5: deletes on both sides leave the same rows.
+async fn cross_deletes(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // The plugin deletes what Rust wrote.
+    let deleted = csharp(
+        oracle,
+        ado,
+        "delete-group",
+        json!({"group_id": G4.to_string()}),
+    );
+    assert_eq!(deleted["deleted"], true, "delete-group answered {deleted}");
+    assert!(
+        store
+            .retrieve_group(uuid(G4))
+            .await
+            .expect("read")
+            .is_none(),
+        "the deleted group is still there"
+    );
+    let again = csharp(
+        oracle,
+        ado,
+        "delete-group",
+        json!({"group_id": G4.to_string()}),
+    );
+    assert_eq!(again["deleted"], false, "a second delete answered {again}");
+
+    // Rust deletes what the plugin wrote.
+    assert!(
+        store
+            .delete_member(uuid(G1), AGENT)
+            .await
+            .expect("delete member")
+    );
+    let got = csharp(oracle, ado, "retrieve-members", json!({"group_id": G1}));
+    assert_eq!(parse_members(&got, "members"), Vec::<MembershipData>::new());
+
+    assert!(
+        store
+            .delete_role_member(&role_member(G1, R2, OTHER))
+            .await
+            .expect("delete role member")
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-member-roles",
+        json!({"group_id": G1, "principal_id": OTHER}),
+    );
+    assert_eq!(
+        parse_role_members(&got, "roles"),
+        Vec::<RoleMembershipData>::new()
+    );
+
+    assert!(
+        store
+            .delete_role(uuid(G1), uuid(R1))
+            .await
+            .expect("delete role")
+    );
+    assert!(
+        store
+            .delete_principal(OTHER)
+            .await
+            .expect("delete principal")
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-principal",
+        json!({"principal_id": OTHER}),
+    );
+    assert!(
+        got["principal"].is_null(),
+        "the deleted principal answered {got}"
+    );
+
+    assert!(
+        store
+            .delete_member_all_roles(uuid(G2), OTHER)
+            .await
+            .expect("delete member all roles")
+    );
+    assert!(
+        store
+            .delete_ban(uuid(G2), BANNED2)
+            .await
+            .expect("delete ban")
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-bans",
+        json!({"group_id": G2.to_string()}),
+    );
+    assert_eq!(parse_bans(&got, "bans"), Vec::<BanData>::new());
+
+    assert!(
+        store
+            .delete_invite(uuid(INV1))
+            .await
+            .expect("delete invite")
+    );
+    assert!(
+        store
+            .delete_notice(uuid(NOT1))
+            .await
+            .expect("delete notice")
+    );
+
+    // What is left answers the same on both sides.
+    let got = csharp(oracle, ado, "groups-count", json!({}));
+    let rust = store.groups_count().await.expect("count");
+    assert_eq!(got["count"].as_i64(), Some(rust), "groups-count differed");
+}
+
+/// Phase 6: both delete-old windows, run on both sides. The invite's `TMStamp`
+/// is a `timestamp`, which the plugin answers through the current culture, so
+/// the comparison is of the instants.
+async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    let fresh_invite = invitation(INV3, G1, "");
+    assert!(
+        store
+            .store_invitation(&fresh_invite)
+            .await
+            .expect("store fresh invite")
+    );
+    let fresh_notice = notice(G1, NOT3, "2000000000");
+    assert!(
+        store
+            .store_notice(&fresh_notice)
+            .await
+            .expect("store fresh notice")
+    );
+
+    // The plugin's window first: it removes the 2020 invite and the
+    // 1700000000 notice, and keeps the two fresh rows.
+    csharp(oracle, ado, "delete-old-invites", json!({}));
+    csharp(oracle, ado, "delete-old-notices", json!({}));
+    assert!(
+        store
+            .retrieve_invitation(fresh_invite.invite_id)
+            .await
+            .expect("read invite")
+            .is_some(),
+        "the fresh invite did not survive the plugin's window"
+    );
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV1))
+            .await
+            .expect("read old invite")
+            .is_none(),
+        "the old invite survived the plugin's window"
+    );
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT1))
+            .await
+            .expect("read old notice")
+            .is_none(),
+        "the old notice survived the plugin's window"
+    );
+    assert!(
+        store
+            .retrieve_notice(fresh_notice.notice_id)
+            .await
+            .expect("read fresh notice")
+            .is_some()
+    );
+
+    // Then Rust's own window over rows the plugin wrote.
+    let plugin_invite = invitation(INV4, G2, "2019-06-01 00:00:00");
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-invitation",
+        json!({
+            "invite_id": plugin_invite.invite_id.to_string(),
+            "group_id": plugin_invite.group_id.to_string(),
+            "role_id": plugin_invite.role_id.to_string(),
+            "principal_id": plugin_invite.principal_id,
+            "data": plugin_invite.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-invitation answered {stored}");
+    let plugin_notice = notice(G2, NOT4, "1600000000");
+    let stored = csharp(
+        oracle,
+        ado,
+        "store-notice",
+        json!({
+            "group_id": plugin_notice.group_id.to_string(),
+            "notice_id": plugin_notice.notice_id.to_string(),
+            "data": plugin_notice.data
+        }),
+    );
+    assert_eq!(stored["stored"], true, "store-notice answered {stored}");
+
+    store
+        .delete_old_invites()
+        .await
+        .expect("rust delete old invites");
+    store
+        .delete_old_notices()
+        .await
+        .expect("rust delete old notices");
+    assert!(
+        store
+            .retrieve_invitation(plugin_invite.invite_id)
+            .await
+            .expect("read")
+            .is_none(),
+        "the plugin's old invite survived Rust's window"
+    );
+    assert!(
+        store
+            .retrieve_notice(plugin_notice.notice_id)
+            .await
+            .expect("read")
+            .is_none(),
+        "the plugin's old notice survived Rust's window"
+    );
+    // The fresh rows are still there after both windows.
+    assert!(
+        store
+            .retrieve_invitation(fresh_invite.invite_id)
+            .await
+            .expect("read")
+            .is_some()
+    );
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-notice",
+        json!({"notice_id": fresh_notice.notice_id.to_string()}),
+    );
+    assert!(
+        !got["notice"].is_null(),
+        "the plugin's fresh notice is gone: {got}"
+    );
+}
+
+/// Phase 7: the integer columns answer the plugin's own decimals. The literals
+/// are the pin's, probed through `tools/groups-oracle`: a MySQL column bounds
+/// its own type, so the `Int32` wrap and the `Int64` saturation the SQLite
+/// store answers cannot arise here, and text that is not a number is refused
+/// rather than read as its numeric prefix.
+async fn cross_integer_columns(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // `Powers`, a `bigint unsigned`: the SQLite store's saturating `Int64`
+    // read answers 9223372036854775807 for the last two.
+    const POWERS: [(&str, &str); 4] = [
+        ("0", "0"),
+        ("9223372036854775807", "9223372036854775807"),
+        ("9223372036854775808", "9223372036854775808"),
+        ("18446744073709551615", "18446744073709551615"),
+    ];
+    for (index, (written, expected)) in POWERS.iter().enumerate() {
+        let group_id = format!("00000000-0000-4000-8000-00000000800{index}");
+        let role_id = format!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaa00800{index}");
+        let row = role(&group_id, &role_id, written);
+        assert!(
+            store
+                .store_role(&row)
+                .await
+                .unwrap_or_else(|error| panic!("Powers {written} was refused: {error}")),
+            "Powers {written} was not stored"
+        );
+        let read = store
+            .retrieve_role(uuid(&group_id), uuid(&role_id))
+            .await
+            .expect("read role")
+            .expect("the role");
+        assert_eq!(read.data["Powers"], *expected, "Powers {written}");
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-role",
+            json!({"group_id": group_id, "role_id": role_id}),
+        );
+        let plugin = parse_role(&got, "role").expect("the plugin's role");
+        assert_eq!(
+            plugin.data["Powers"], *expected,
+            "the plugin's Powers {written}"
+        );
+    }
+
+    // `MembershipFee`, an `int`: MySQL rounds a decimal half away from zero,
+    // where the SQLite store's integer read truncated toward zero.
+    const FEES: [(&str, &str); 6] = [
+        ("300", "300"),
+        ("-1", "-1"),
+        ("2147483647", "2147483647"),
+        ("-21483648", "-21483648"),
+        ("1.5", "2"),
+        ("-1.5", "-2"),
+    ];
+    for (index, (written, expected)) in FEES.iter().enumerate() {
+        let group_id = format!("00000000-0000-4000-8000-00000000810{index}");
+        let mut row = group(&group_id, &format!("fee{index}"), "1");
+        row.data
+            .insert("MembershipFee".to_string(), written.to_string());
+        assert!(
+            store
+                .store_group(&row)
+                .await
+                .unwrap_or_else(|error| panic!("MembershipFee {written} was refused: {error}")),
+            "MembershipFee {written} was not stored"
+        );
+        let read = store
+            .retrieve_group(uuid(&group_id))
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(
+            read.data["MembershipFee"], *expected,
+            "MembershipFee {written}"
+        );
+        let got = csharp(oracle, ado, "retrieve-group", json!({"group_id": group_id}));
+        let plugin = parse_group(&got, "group").expect("the plugin's group");
+        assert_eq!(
+            plugin.data["MembershipFee"], *expected,
+            "the plugin's MembershipFee {written}"
+        );
+    }
+
+    // A notice `TMStamp` is `int unsigned`, so it answers up to 4294967295.
+    const STAMPS: [(&str, &str); 2] = [("0", "0"), ("4294967295", "4294967295")];
+    for (index, (written, expected)) in STAMPS.iter().enumerate() {
+        let notice_id = format!("00000000-0000-4000-8000-00000000820{index}");
+        let row = notice(G1, &notice_id, written);
+        assert!(
+            store
+                .store_notice(&row)
+                .await
+                .unwrap_or_else(|error| panic!("TMStamp {written} was refused: {error}")),
+            "TMStamp {written} was not stored"
+        );
+        let read = store
+            .retrieve_notice(uuid(&notice_id))
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(read.data["TMStamp"], *expected, "TMStamp {written}");
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-notice",
+            json!({"notice_id": notice_id}),
+        );
+        let plugin = parse_notice(&got, "notice").expect("the plugin's notice");
+        assert_eq!(
+            plugin.data["TMStamp"], *expected,
+            "the plugin's TMStamp {written}"
+        );
+    }
+}
+
+/// Phase 8: where the plugin throws or swallows a refusal, this store refuses,
+/// and the row is untouched afterwards. Each case names the C# answer and the
+/// Rust one, because the two differ by design
+/// (`docs/found/Q33b.md`, `docs/TRANQUILLITY_BUGS.md`).
+async fn cross_refusals(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // A `Data` key that is not a column of the table. The plugin's statement
+    // names an unknown column, `ExecuteNonQuery` swallows the error and answers
+    // false; this store refuses before the statement.
+    let mut unknown = group(G1, "50%_off deal", "1");
+    unknown.data.insert("Bogus".to_string(), "1".to_string());
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": unknown.group_id.to_string(), "data": unknown.data}),
+    );
+    assert_eq!(plugin["stored"], false, "the unknown key answered {plugin}");
+    let error = match store.store_group(&unknown).await {
+        Ok(stored) => panic!("the unknown key was stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Column(ref key) if key == "Bogus"),
+        "the unknown key answered {error:?}"
+    );
+
+    // A `Data` key naming a declared column. `GroupID` is the one declared
+    // field of `GroupData`, so the plugin adds the parameter name twice and
+    // MySqlConnector throws `ArgumentException`, which escapes the call; this
+    // store refuses it as a column outside `data_columns`.
+    let plugin = csharp_status(
+        oracle,
+        ado,
+        "store-group",
+        json!({
+            "group_id": G1,
+            "data": {
+                "Charter": "c",
+                "GroupID": "99999999-9999-4999-8999-999999999999"
+            }
+        }),
+    );
+    assert!(
+        !plugin.status.success(),
+        "the declared-column key was accepted: {}",
+        plugin.stdout
+    );
+    assert!(
+        plugin.stderr.contains("already been defined"),
+        "the declared-column key failed differently: {}",
+        scrub(&plugin.stderr)
+    );
+    let mut declared = group(G1, "50%_off deal", "1");
+    declared.data.insert(
+        "GroupID".to_string(),
+        "99999999-9999-4999-8999-999999999999".to_string(),
+    );
+    let error = match store.store_group(&declared).await {
+        Ok(stored) => panic!("the declared-column key was stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Column(ref key) if key == "GroupID"),
+        "the declared-column key answered {error:?}"
+    );
+    // The addressed row is untouched on both sides.
+    let intact = store
+        .retrieve_group(uuid(G1))
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(intact.data["Name"], "50%_off deal");
+    let plugin = csharp(oracle, ado, "retrieve-group", json!({"group_id": G1}));
+    assert_eq!(
+        parse_group(&plugin, "group").expect("row").data["Name"],
+        "50%_off deal"
+    );
+
+    // Two `Data` keys that differ only in case. MySqlConnector compares
+    // parameter names case-insensitively, so the plugin throws the same
+    // `ArgumentException` as the declared-column key; this store's `data_columns`
+    // match exactly, so `NAME` is a column outside them and is refused as one.
+    let mut cased = group(G3, "CAFÉ group", "1");
+    cased.data.insert("NAME".to_string(), "upper".to_string());
+    let plugin = csharp_status(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": G3, "data": {"Name": "casekey", "NAME": "upper"}}),
+    );
+    assert!(
+        !plugin.status.success(),
+        "the cased keys were accepted: {}",
+        plugin.stdout
+    );
+    assert!(
+        plugin.stderr.contains("already been defined"),
+        "the cased keys failed differently: {}",
+        scrub(&plugin.stderr)
+    );
+    let error = match store.store_group(&cased).await {
+        Ok(stored) => panic!("the cased keys were stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Column(ref key) if key == "NAME"),
+        "the cased keys answered {error:?}"
+    );
+
+    // `Charter` and `Message` are `text NOT NULL` with no default, so a write
+    // that omits them is refused by MySQL. The plugin swallows that and answers
+    // false; this store reports it.
+    let mut bare = group(G3, "CAFÉ group", "1");
+    bare.data.remove("Charter");
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": bare.group_id.to_string(), "data": bare.data}),
+    );
+    assert_eq!(
+        plugin["stored"], false,
+        "the missing Charter answered {plugin}"
+    );
+    let error = match store.store_group(&bare).await {
+        Ok(stored) => panic!("the missing Charter was stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Db(_)),
+        "the missing Charter answered {error:?}"
+    );
+
+    // A value the column's own type cannot hold. MySQL refuses it in strict
+    // mode; the plugin swallows that and answers false.
+    let mut over = group(G3, "CAFÉ group", "1");
+    over.data
+        .insert("MembershipFee".to_string(), "3000000000".to_string());
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": over.group_id.to_string(), "data": over.data}),
+    );
+    assert_eq!(
+        plugin["stored"], false,
+        "the out-of-range fee answered {plugin}"
+    );
+    let error = match store.store_group(&over).await {
+        Ok(stored) => panic!("the out-of-range fee was stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Db(_)),
+        "the out-of-range fee answered {error:?}"
+    );
+    // Text that is not a number at all: MySQL refuses it, where the SQLite
+    // store's reader answered the numeric prefix `12`.
+    let mut text = group(G3, "CAFÉ group", "1");
+    text.data
+        .insert("MembershipFee".to_string(), "12abc".to_string());
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": text.group_id.to_string(), "data": text.data}),
+    );
+    assert_eq!(plugin["stored"], false, "12abc answered {plugin}");
+    assert!(matches!(
+        store.store_group(&text).await,
+        Err(StoreError::Db(_))
+    ));
+    // A negative `Powers` cannot reach a `bigint unsigned` column.
+    let negative = role(G3, R3, "-1");
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-role",
+        json!({
+            "group_id": negative.group_id.to_string(),
+            "role_id": negative.role_id.to_string(),
+            "data": negative.data
+        }),
+    );
+    assert_eq!(
+        plugin["stored"], false,
+        "the negative Powers answered {plugin}"
+    );
+    assert!(matches!(
+        store.store_role(&negative).await,
+        Err(StoreError::Db(_))
+    ));
+
+    // A `char(36)` column that is not a `Guid`. The plugin's reader throws
+    // `FormatException` and the whole read fails; this store answers the text.
+    let mut empty = group(G3, "CAFÉ group", "1");
+    empty.data.insert("InsigniaID".to_string(), String::new());
+    assert!(
+        store
+            .store_group(&empty)
+            .await
+            .expect("store the empty insignia")
+    );
+    let plugin = csharp_status(oracle, ado, "retrieve-group", json!({"group_id": G3}));
+    assert!(
+        !plugin.status.success(),
+        "an empty char(36) was read: {}",
+        plugin.stdout
+    );
+    assert!(
+        plugin
+            .stderr
+            .contains("Could not parse CHAR(36) value as Guid"),
+        "an empty char(36) failed differently: {}",
+        scrub(&plugin.stderr)
+    );
+    let read = store
+        .retrieve_group(uuid(G3))
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(read.data["InsigniaID"], "");
+
+    // A compact 32-hex id in a `char(36)` column is not a `Guid` either.
+    let mut compact = group(G3, "CAFÉ group", "1");
+    compact.data.insert(
+        "InsigniaID".to_string(),
+        "11111111111141118111111111111111".to_string(),
+    );
+    assert!(
+        store
+            .store_group(&compact)
+            .await
+            .expect("store the compact insignia")
+    );
+    let plugin = csharp_status(oracle, ado, "retrieve-group", json!({"group_id": G3}));
+    assert!(
+        !plugin.status.success(),
+        "a compact char(36) was read: {}",
+        plugin.stdout
+    );
+    let read = store
+        .retrieve_group(uuid(G3))
+        .await
+        .expect("read")
+        .expect("row");
+    assert_eq!(read.data["InsigniaID"], "11111111111141118111111111111111");
+
+    // A four-byte character cannot reach a utf8mb3 column. The plugin swallows
+    // MySQL's refusal and answers false; this store reports it.
+    let wide = group(G4, "emoji \u{1F98A}", "1");
+    let plugin = csharp(
+        oracle,
+        ado,
+        "store-group",
+        json!({"group_id": wide.group_id.to_string(), "data": wide.data}),
+    );
+    assert_eq!(
+        plugin["stored"], false,
+        "the four-byte name answered {plugin}"
+    );
+    let error = match store.store_group(&wide).await {
+        Ok(stored) => panic!("the four-byte name was stored: {stored}"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, StoreError::Db(_)),
+        "the four-byte name answered {error:?}"
+    );
+}
+
+// ------------------------------------------------------------- oracle plumbing
+
+struct CommandOutput {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+fn csharp(oracle: &str, ado: &str, op: &str, body: Value) -> Value {
+    let output = csharp_status(oracle, ado, op, body);
+    assert!(
+        output.status.success(),
+        "csharp {op} failed: {}",
+        scrub(&output.stderr)
+    );
+    parse_json(&output.stdout)
+}
+
+fn csharp_status(oracle: &str, ado: &str, op: &str, body: Value) -> CommandOutput {
+    let mut child = std::process::Command::new("dotnet")
+        .arg(oracle)
+        .arg(op)
+        .env("DOTNET_NOLOGO", "1")
+        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+        .env("MSBUILDDISABLENODEREUSE", "1")
+        // The invite's `TMStamp` renders through the current culture; the
+        // invariant culture keeps the comparison deterministic anywhere.
+        .env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+        // The oracle drives `MySQLGroupsData`, not the SQLite store it
+        // defaults to.
+        .env("FERROAN_GROUPS_BACKEND", "mysql")
+        .env("FERROAN_GROUPS_ADO", ado)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("dotnet");
+    serde_json::to_writer(child.stdin.as_mut().expect("stdin"), &body).expect("json");
+    let output = child.wait_with_output().expect("wait");
+    CommandOutput {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+fn parse_json(stdout: &str) -> Value {
+    let line = stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    serde_json::from_str(line).unwrap_or_else(|error| panic!("json {error}: {}", scrub(stdout)))
+}
+
+/// The connection string's password never reaches a log line.
+fn scrub(text: &str) -> String {
+    let mut result = String::new();
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(at) = lower.find("password") else {
+            result.push_str(rest);
+            break;
+        };
+        result.push_str(&rest[..at + "password".len()]);
+        rest = &rest[at + "password".len()..];
+        let trimmed = rest.trim_start();
+        result.push_str(&rest[..rest.len() - trimmed.len()]);
+        rest = trimmed;
+        if let Some(stripped) = rest.strip_prefix('=') {
+            result.push_str("=redacted");
+            let end = stripped
+                .find(|ch: char| ch == ';' || ch.is_whitespace())
+                .unwrap_or(stripped.len());
+            rest = &stripped[end..];
+        }
+    }
+    result
+}
+
+/// The invite's `TMStamp`: the plugin answers it through the current culture
+/// (`01/01/2020 00:00:00` on the invariant culture) and this store answers the
+/// stored `2020-01-01 00:00:00`. Both name the same instant.
+fn instant(text: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(text.trim(), "%m/%d/%Y %H:%M:%S"))
+        .ok()
+}
+
+fn parse_data(node: &Value) -> BTreeMap<String, String> {
+    node.as_object()
+        .unwrap_or_else(|| panic!("data is an object: {node}"))
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value
+                    .as_str()
+                    .unwrap_or_else(|| panic!("data value {key} is text: {value}"))
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+fn group_of(row: &Value) -> Option<GroupData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(GroupData {
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn parse_group(node: &Value, key: &str) -> Option<GroupData> {
+    group_of(&node[key])
+}
+
+fn parse_groups(value: &Value, key: &str) -> Vec<GroupData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(group_of)
+        .collect()
+}
+
+fn member_of(row: &Value) -> Option<MembershipData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(MembershipData {
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        principal_id: row["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn parse_member(node: &Value, key: &str) -> Option<MembershipData> {
+    member_of(&node[key])
+}
+
+fn parse_members(value: &Value, key: &str) -> Vec<MembershipData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(member_of)
+        .collect()
+}
+
+fn ban_of(row: &Value) -> Option<BanData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(BanData {
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        principal_id: row["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn parse_ban(node: &Value, key: &str) -> Option<BanData> {
+    ban_of(&node[key])
+}
+
+fn parse_bans(value: &Value, key: &str) -> Vec<BanData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(ban_of)
+        .collect()
+}
+
+fn role_of(row: &Value) -> Option<RoleData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(RoleData {
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        role_id: uuid(row["role_id"].as_str().expect("role_id")),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn parse_role(node: &Value, key: &str) -> Option<RoleData> {
+    role_of(&node[key])
+}
+
+fn parse_roles(value: &Value, key: &str) -> Vec<RoleData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(role_of)
+        .collect()
+}
+
+fn role_member_of(row: &Value) -> Option<RoleMembershipData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(role_member(
+        row["group_id"].as_str().expect("group_id"),
+        row["role_id"].as_str().expect("role_id"),
+        row["principal_id"].as_str().expect("principal_id"),
+    ))
+}
+
+fn parse_role_member(node: &Value, key: &str) -> Option<RoleMembershipData> {
+    role_member_of(&node[key])
+}
+
+fn parse_role_members(value: &Value, key: &str) -> Vec<RoleMembershipData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(role_member_of)
+        .collect()
+}
+
+fn parse_principal(node: &Value, key: &str) -> Option<PrincipalData> {
+    let row = &node[key];
+    if row.is_null() {
+        return None;
+    }
+    Some(PrincipalData {
+        principal_id: row["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
+        active_group_id: uuid(row["active_group_id"].as_str().expect("active_group_id")),
+    })
+}
+
+fn parse_invitation(node: &Value, key: &str) -> Option<InvitationData> {
+    let row = &node[key];
+    if row.is_null() {
+        return None;
+    }
+    Some(InvitationData {
+        invite_id: uuid(row["invite_id"].as_str().expect("invite_id")),
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        role_id: uuid(row["role_id"].as_str().expect("role_id")),
+        principal_id: row["principal_id"]
+            .as_str()
+            .expect("principal_id")
+            .to_string(),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn notice_of(row: &Value) -> Option<NoticeData> {
+    if row.is_null() {
+        return None;
+    }
+    Some(NoticeData {
+        group_id: uuid(row["group_id"].as_str().expect("group_id")),
+        notice_id: uuid(row["notice_id"].as_str().expect("notice_id")),
+        data: parse_data(&row["data"]),
+    })
+}
+
+fn parse_notice(node: &Value, key: &str) -> Option<NoticeData> {
+    notice_of(&node[key])
+}
+
+fn parse_notices(value: &Value, key: &str) -> Vec<NoticeData> {
+    value[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key} is an array: {value}"))
+        .iter()
+        .filter_map(notice_of)
+        .collect()
+}
