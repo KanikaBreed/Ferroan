@@ -36,7 +36,7 @@
 //     (CreateDefaultParcel)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! SQLite backup of one region's prims and its default parcel.
 //!
@@ -1111,17 +1111,9 @@ mod tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist")
     }
 
-    async fn open_copy(name: &str) -> (std::path::PathBuf, ferroan_db::Pool) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-persist-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store.db");
+    async fn open_copy(name: &str) -> (ferroan_testkit::TempDir, ferroan_db::Pool) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-persist-{name}"));
+        let path = dir.path().join("store.db");
         std::fs::copy(fixture_dir().join("seeded.db"), &path).unwrap();
         let connection = format!("Data Source={};Version=3", path.display());
         let pool =
@@ -1146,7 +1138,7 @@ mod tests {
         stamp_backup_copy(group, || BACKUP_COPY_TICKS);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1164,7 +1156,6 @@ mod tests {
         assert_eq!(reloaded[0].parts[1].pseudo_crc, stamped);
         let dump = column_dump(&pool).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(dump, expected);
     }
 
@@ -1187,7 +1178,7 @@ mod tests {
         assert_eq!(step, 2);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
-        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let connection = format!("Data Source={}/store.db;Version=3", dir.path().display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
@@ -1200,7 +1191,6 @@ mod tests {
                 .unwrap();
         let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             reloaded[0].parts[0].pseudo_crc,
             Some(backup_copy_crc(first))
@@ -1214,7 +1204,7 @@ mod tests {
 
     #[tokio::test]
     async fn sopanims_stays_null_and_a_departed_part_remains() {
-        let (dir, pool) = open_copy("rows").await;
+        let (_dir, pool) = open_copy("rows").await;
         let region = Uuid::parse_str(REGION).unwrap();
         let sqlite = pool.sqlite().unwrap();
         let before: Option<Vec<u8>> = sqlx::query_scalar("SELECT sopanims FROM prims LIMIT 1")
@@ -1263,7 +1253,6 @@ mod tests {
             .unwrap();
         assert_eq!(root_left, 1);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn forced_policy() -> BackupPolicy {
@@ -1338,7 +1327,7 @@ mod tests {
         assert!(scene.take_pending_deletes().is_empty());
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(prepared.batch.delete.is_empty());
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1347,7 +1336,6 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -1381,7 +1369,7 @@ mod tests {
         let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(!prepared.batch.delete.contains(&uuid));
         assert_eq!(prepared.batch.save[0].parts[0].name, "edited root");
-        let stored = reopen_batch(&dir, &prepared.batch).await;
+        let stored = reopen_batch(dir.path(), &prepared.batch).await;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].parts.len(), 2);
         assert!(
@@ -1396,6 +1384,5 @@ mod tests {
                 .iter()
                 .all(|part| part.flags & 0x2000_0000 == 0)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Creates SQLite databases by running Tranquillity's Migration.Update.
 // The SQL stays in the reference checkout. This program only calls it.

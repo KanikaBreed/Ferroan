@@ -38,5 +38,8 @@ uuid = { version = "1.27.0", features = ["v4"] }
 ferroan-region = { path = "../crates/ferroan-region" }
 ferroan-services = { path = "../crates/ferroan-services" }
 
+[dev-dependencies]
+ferroan-testkit = { path = "../crates/ferroan-testkit" }
+
 [lints]
 workspace = true

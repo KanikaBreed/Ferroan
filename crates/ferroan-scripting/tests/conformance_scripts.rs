@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! P4.28a1, P4.28a2, P4.28a3 and P4.28a4: the conformance cases of the
 //! Phase 4 plan's conformance paragraph, run as shipped on Ferroan's
@@ -153,7 +153,11 @@ fn runs_ok(name: &str, case: ConformanceCase) {
         .unwrap_or_else(|error| {
             panic!("{name} did not pass: {error}");
         });
-    assert_eq!(run.result, b"OK", "{name} did not return OK");
+    assert!(
+        run.passes(),
+        "{name} did not return OK, recorded {:?}",
+        run.value()
+    );
     worker.stop().unwrap();
 }
 
@@ -276,7 +280,8 @@ fn the_default_configuration_has_no_coroutine_finally() {
         )
         .expect("the coroutine table probe runs");
     assert_eq!(
-        probe.result, b"nil",
+        probe.value(),
+        b"nil",
         "the default configuration must not carry the finally table"
     );
     worker.stop().unwrap();
@@ -367,12 +372,12 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
         )
         .expect("the gcinfo probe runs");
     assert!(
-        !run.result.is_empty(),
+        !run.value().is_empty(),
         "gcinfo() returned no value: the Executor's per-script function \
          reports the running script's memory, so an empty record means it \
          did not find one"
     );
-    let text = std::str::from_utf8(&run.result).expect("the recorded value is utf-8");
+    let text = std::str::from_utf8(run.value()).expect("the recorded value is utf-8");
     let kib: f64 = text.trim().parse().expect("gcinfo() returned a number");
     assert!(
         kib > 0.0,
@@ -414,7 +419,7 @@ fn the_record_is_the_last_returned_value() {
             ConformanceCase::Value,
         )
         .expect("the two-value chunk runs");
-    assert_eq!(run.result, b"NO", "the first value must not win");
+    assert_eq!(run.value(), b"NO", "the first value must not win");
     let run = worker
         .run_conformance(
             b"return \"NO\", \"OK\"\n",
@@ -422,7 +427,7 @@ fn the_record_is_the_last_returned_value() {
             ConformanceCase::Value,
         )
         .expect("the reversed chunk runs");
-    assert_eq!(run.result, b"OK", "the last value must win");
+    assert_eq!(run.value(), b"OK", "the last value must win");
     worker.stop().unwrap();
 }
 
@@ -565,7 +570,7 @@ fn a_nonterminating_script_is_cut_off_on_its_bound() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
         .expect("the thread runs after the cutoff");
-    assert_eq!(run.result, b"OK");
+    assert_eq!(run.value(), b"OK");
     worker.stop().unwrap();
 }
 
@@ -655,7 +660,7 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
         .expect("the thread runs after the refusals");
-    assert_eq!(run.result, b"OK");
+    assert_eq!(run.value(), b"OK");
     worker.stop().unwrap();
 }
 
@@ -712,7 +717,7 @@ fn a_script_above_the_memory_bound_before_resuming_is_refused() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
         .expect("the thread runs after the refusal");
-    assert_eq!(run.result, b"OK");
+    assert_eq!(run.value(), b"OK");
     worker.stop().unwrap();
 }
 
@@ -773,7 +778,7 @@ fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
             ConformanceCase::Lyieldable,
         )
         .expect("the in-range sum runs");
-    assert_eq!(run.result, b"15");
+    assert_eq!(run.value(), b"15");
     worker.stop().unwrap();
 }
 
@@ -844,7 +849,7 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
             ConformanceCase::Lyieldable,
         )
         .expect("the in-range recursion runs");
-    assert_eq!(run.result, b"55");
+    assert_eq!(run.value(), b"55");
     let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
     assert_eq!(
         hits,
@@ -906,7 +911,7 @@ fn nested_recursive_chains_are_refused_before_the_stack_faults() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Lyieldable)
         .expect("the thread runs after the nested refusal");
-    assert_eq!(run.result, b"OK");
+    assert_eq!(run.value(), b"OK");
     worker.stop().unwrap();
 }
 
@@ -929,7 +934,7 @@ fn sequential_in_limit_chains_all_complete() {
             ConformanceCase::Lyieldable,
         )
         .expect("the second in-limit chain is not refused for the first's levels");
-    assert_eq!(run.result, b"55");
+    assert_eq!(run.value(), b"55");
     worker.stop().unwrap();
 }
 
@@ -954,7 +959,7 @@ fn recursion_nested_inside_the_budget_completes() {
             ConformanceCase::Lyieldable,
         )
         .expect("the nested chains inside the budget complete");
-    assert_eq!(run.result, b"10 2");
+    assert_eq!(run.value(), b"10 2");
     worker.stop().unwrap();
 }
 
@@ -976,7 +981,7 @@ fn voluntary_breaks_beyond_the_old_cap_still_complete() {
     let run = worker
         .run_conformance(source.as_bytes(), "breaks.lua", ConformanceCase::LLEvents)
         .expect("twelve voluntary breaks must complete");
-    assert_eq!(run.result, b"OK");
+    assert_eq!(run.value(), b"OK");
     worker.stop().unwrap();
 }
 
@@ -1002,7 +1007,7 @@ fn the_integer_helper_refuses_unrepresentable_values() {
             .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
         let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
-        assert_eq!(run.result, want_bytes, "probe {expr}");
+        assert_eq!(run.value(), want_bytes, "probe {expr}");
     }
     // The helper's result keeps the exact 64-bit value. `tostring` on an
     // integer prints it exactly, so these rows prove the cast kept the
@@ -1026,7 +1031,217 @@ fn the_integer_helper_refuses_unrepresentable_values() {
         let run = worker
             .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
-        assert_eq!(run.result, want.as_bytes(), "the value check {expr}");
+        assert_eq!(run.value(), want.as_bytes(), "the value check {expr}");
+    }
+    worker.stop().unwrap();
+}
+
+/// Runs `source`, which must be refused on `script.conformance-result`, and
+/// asserts the refusal names the cap and moves that id's readout by exactly
+/// one. The reads sit under the series guard, so no other test's refusal of
+/// the same id can land between them; every test in this file that triggers
+/// that refusal goes through here.
+fn refused_once(worker: &mut ScriptThread, source: &[u8], why: &str) {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
+    let error = worker
+        .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
+        .expect_err(why);
+    let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
+    let text = error.to_string();
+    assert!(
+        text.contains("record cap"),
+        "the refusal names the cap: {text}"
+    );
+    assert_eq!(
+        after,
+        before + 1,
+        "this call's own refusal left exactly one readout on {SCRIPT_CONFORMANCE_RESULT}: \
+         {before} -> {after}"
+    );
+}
+
+/// The pinned compare builds its `std::string` from the `const char*` the VM
+/// hands back, so it reads the value up to the first NUL byte. A last value
+/// carrying an embedded NUL therefore passes on the bytes before it, while
+/// the record keeps every byte.
+#[test]
+fn an_embedded_nul_compares_as_the_bytes_before_it() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            b"return \"NO\", \"OK\" .. string.char(0) .. \"NO\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect("the embedded-NUL chunk runs");
+    // The record is the value the chunk returned, whole.
+    assert_eq!(run.value(), b"OK\0NO", "the record keeps every byte");
+    // The pinned compare reads it up to the NUL, so the case passes.
+    assert!(run.passes(), "the pinned compare reads up to the first NUL");
+    // The bytes after the NUL take no part in the verdict.
+    assert!(!run.matches(b"NO"), "the bytes past the NUL do not win");
+    // The same shape the wrong way round fails, which is what makes the pass
+    // above a real compare and not a truncation that always wins.
+    let reversed = worker
+        .run_conformance(
+            b"return \"NO\", \"NO\" .. string.char(0) .. \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect("the reversed chunk runs");
+    assert!(!reversed.passes(), "the reversed chunk must not pass");
+    // A NUL at the front reads as nothing at all.
+    let leading = worker
+        .run_conformance(
+            b"return string.char(0) .. \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect("the leading-NUL chunk runs");
+    assert_eq!(leading.value(), b"\0OK", "the record keeps the leading NUL");
+    assert!(!leading.passes(), "a leading NUL reads as nothing");
+    assert!(
+        leading.matches(b""),
+        "a leading NUL reads as the empty string"
+    );
+    // A value with no NUL compares whole, as the four pinned cases do.
+    let plain = worker
+        .run_conformance(
+            b"return \"OK\"\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect("the plain chunk runs");
+    assert!(plain.passes(), "a plain value compares whole");
+    worker.stop().unwrap();
+}
+
+/// The cap bounds the full value, not the bytes the pinned compare reads: a
+/// value whose prefix is short and whose whole length is past the cap is
+/// still refused before the copy, with its readout.
+#[test]
+fn the_cap_still_bounds_the_full_value() {
+    let mut worker = ScriptThread::start().unwrap();
+    refused_once(
+        &mut worker,
+        b"return \"OK\" .. string.char(0) .. string.rep(\"x\", 5000)\n",
+        "the 5,004-byte value is past the 4,096-byte cap",
+    );
+    worker.stop().unwrap();
+}
+
+/// The cap boundary itself: a 4,096-byte value is at the cap and is recorded
+/// whole with no refusal, and one byte more is refused before the copy with
+/// exactly one readout.
+#[test]
+fn the_cap_boundary_accepts_4096_and_refuses_4097() {
+    let mut worker = ScriptThread::start().unwrap();
+    {
+        let _series = refusal_series()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
+        let at = worker
+            .run_conformance(
+                b"return string.rep(\"x\", 4096)\n",
+                "verdict-probe.lua",
+                ConformanceCase::Value,
+            )
+            .expect("the 4,096-byte result is at the cap, not past it");
+        let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
+        assert_eq!(at.value().len(), 4096, "the cap holds a 4,096-byte result");
+        assert!(
+            at.value().iter().all(|byte| *byte == b'x'),
+            "the record is the whole 4,096 bytes"
+        );
+        assert_eq!(after, before, "a value at the cap is not refused");
+    }
+    refused_once(
+        &mut worker,
+        b"return string.rep(\"x\", 4097)\n",
+        "the 4,097-byte result is past the 4,096-byte cap",
+    );
+    worker.stop().unwrap();
+}
+
+/// The pinned suite requires a returned value (`REQUIRE(lua_gettop(L))`,
+/// 342) that is a string or a number (`REQUIRE(lua_isstring(L, -1))`, 343)
+/// before it compares. A chunk that returns nothing, or whose last value is
+/// a table, a boolean or nil, fails the case; a number is converted the way
+/// `lua_tolstring` converts it and compared as that text.
+#[test]
+fn a_missing_or_non_string_last_value_fails() {
+    let mut worker = ScriptThread::start().unwrap();
+    for source in [
+        &b"return\n"[..],
+        b"local x = 1\n",
+        b"return \"OK\", {}\n",
+        b"return \"OK\", true\n",
+        b"return \"OK\", nil\n",
+    ] {
+        let run = worker
+            .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
+            .unwrap_or_else(|error| {
+                panic!("{} did not run: {error}", String::from_utf8_lossy(source))
+            });
+        assert_eq!(run.value(), b"", "{}", String::from_utf8_lossy(source));
+        assert!(!run.passes(), "{}", String::from_utf8_lossy(source));
+    }
+    let number = worker
+        .run_conformance(
+            b"return \"OK\", 42\n",
+            "verdict-probe.lua",
+            ConformanceCase::Value,
+        )
+        .expect("the number chunk runs");
+    assert_eq!(number.value(), b"42", "a number reads as its text");
+    assert!(!number.passes(), "a number never reads as OK");
+    worker.stop().unwrap();
+}
+
+/// The pinned verdict, row for row. Each row is a chunk, the bytes the pinned
+/// VM leaves as its last value (`None` where `REQUIRE(lua_gettop)` or
+/// `REQUIRE(lua_isstring)` fails first), and whether lines 342-344 pass it.
+/// The rows are the output of a probe that resumes each chunk on the pinned
+/// SLua VM at `a02d459a` and applies those three lines verbatim
+/// (docs/found/Q288.md, "Third review round"); Ferroan's host must record the
+/// same bytes and give the same verdict.
+#[test]
+fn the_verdict_matches_the_pinned_vm_row_for_row() {
+    type Row = (&'static [u8], Option<&'static [u8]>, bool);
+    let rows: &[Row] = &[
+        (
+            b"return \"NO\", \"OK\" .. string.char(0) .. \"NO\"\n",
+            Some(b"OK\0NO"),
+            true,
+        ),
+        (
+            b"return \"NO\", \"NO\" .. string.char(0) .. \"OK\"\n",
+            Some(b"NO\0OK"),
+            false,
+        ),
+        (b"return string.char(0) .. \"OK\"\n", Some(b"\0OK"), false),
+        (b"return \"OK\"\n", Some(b"OK"), true),
+        (b"return \"NO\", \"OK\"\n", Some(b"OK"), true),
+        (b"return \"OK\", \"NO\"\n", Some(b"NO"), false),
+        (b"return\n", None, false),
+        (b"local x = 1\n", None, false),
+        (b"return \"OK\", {}\n", None, false),
+        (b"return \"OK\", true\n", None, false),
+        (b"return \"OK\", nil\n", None, false),
+        (b"return \"OK\", 42\n", Some(b"42"), false),
+    ];
+    let mut worker = ScriptThread::start().unwrap();
+    for (source, bytes, pass) in rows {
+        let label = String::from_utf8_lossy(source);
+        let run = worker
+            .run_conformance(source, "verdict-probe.lua", ConformanceCase::Value)
+            .unwrap_or_else(|error| panic!("{label} did not run: {error}"));
+        assert_eq!(run.value(), bytes.unwrap_or(b""), "record of {label}");
+        assert_eq!(run.passes(), *pass, "verdict of {label}");
     }
     worker.stop().unwrap();
 }

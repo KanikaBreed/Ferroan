@@ -34,7 +34,7 @@
 // GetGroupRecord was read again at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Those files match c401bceecd outside the Jolt module.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Group memberships for the region's parcel overlay.
 //!
@@ -908,32 +908,26 @@ mod tests {
     }
 
     struct Scratch {
-        dir: std::path::PathBuf,
+        dir: ferroan_testkit::TempDir,
     }
 
     impl Scratch {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("ferroan-q86-{}", Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
-            Self { dir }
+            Self {
+                dir: ferroan_testkit::TempDir::new("ferroan-q86"),
+            }
         }
 
         fn groups(&self, name: &str) -> std::path::PathBuf {
-            let dest = self.dir.join(name);
+            let dest = self.dir.path().join(name);
             std::fs::copy(fixture("db/sqlite/os_groups_Store.db"), &dest).unwrap();
             dest
         }
 
         fn land(&self) -> std::path::PathBuf {
-            let dest = self.dir.join("OpenSim.db");
+            let dest = self.dir.path().join("OpenSim.db");
             std::fs::copy(fixture("regionstore/objects.db"), &dest).unwrap();
             dest
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
         }
     }
 
@@ -974,7 +968,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     fn captured_map(xml: &str) -> BTreeMap<Uuid, u64> {
@@ -1229,8 +1223,8 @@ mod tests {
         let source = GroupsClient::from_config(&config).unwrap();
         assert!(source.memberships(Uuid::nil()).await.unwrap().is_empty());
 
-        let missing =
-            std::env::temp_dir().join(format!("ferroan-q86-missing-{}.db", Uuid::new_v4()));
+        let missing_dir = ferroan_testkit::TempDir::new("ferroan-q86-missing");
+        let missing = missing_dir.path().join("missing.db");
         let client = GroupsClient::from_config(&local_ini(&connection(&missing))).unwrap();
         assert!(matches!(
             client.memberships(Uuid::nil()).await,
@@ -1486,7 +1480,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         drop(role_id);
         let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
         assert!(matches!(

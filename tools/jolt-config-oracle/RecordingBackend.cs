@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Records the character descriptor and the calls JoltCharacter makes while the
 // file oracle compiles it. Analytic box, sphere and cylinder constructors are

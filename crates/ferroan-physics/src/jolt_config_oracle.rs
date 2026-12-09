@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Compares [`crate::load`] with the field bits and warnings
 //! `tools/jolt-config-oracle` wrote from the pinned `JoltConfig.FromConfig`.
@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use ferroan_config::{Config, RegionLoad};
 
@@ -139,10 +138,8 @@ fn jolt_config_matches_the_csharp_reader() {
         let heartbeat = f32::from_bits(
             u32::from_str_radix(parsed.heartbeat.trim(), 16).expect("heartbeat bits"),
         );
-        let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
-        let loaded = tracing::subscriber::with_default(store.clone(), || load(&config, heartbeat));
-        let logged = store.0.lock().unwrap().clone();
-        assert_case(id, &config, &loaded, &parsed, &logged);
+        let loaded = load(&config, heartbeat);
+        assert_case(id, &config, &loaded, &parsed);
     }
     if !skipped.is_empty() {
         eprintln!(
@@ -152,7 +149,7 @@ fn jolt_config_matches_the_csharp_reader() {
     }
 }
 
-fn assert_case(id: &str, config: &Config, loaded: &JoltLoad, parsed: &Parsed, logged: &[String]) {
+fn assert_case(id: &str, config: &Config, loaded: &JoltLoad, parsed: &Parsed) {
     assert_eq!(
         format!("{:08X}", loaded.heartbeat_seconds.to_bits()),
         parsed.heartbeat,
@@ -211,17 +208,11 @@ fn assert_case(id: &str, config: &Config, loaded: &JoltLoad, parsed: &Parsed, lo
         assert_eq!(payload, &field_payload(&loaded.config, name), "{id} {name}");
     }
     let mut expected_logs = Vec::new();
-    if let Some(warning) = &loaded.engine_warning {
-        expected_logs.push(warning.clone());
-    }
-    expected_logs.extend(loaded.warnings.iter().cloned());
-    if let Some(warning) = &loaded.test_commands_warning {
-        expected_logs.push(warning.clone());
-    }
-    if let Some(warning) = &loaded.step_warning {
-        expected_logs.push(warning.clone());
-    }
-    assert_eq!(logged, expected_logs, "{id} log");
+    expected_logs.extend(loaded.engine_warning.as_deref());
+    expected_logs.extend(loaded.warnings.iter().map(String::as_str));
+    expected_logs.extend(loaded.test_commands_warning.as_deref());
+    expected_logs.extend(loaded.step_warning.as_deref());
+    assert_eq!(loaded.logged_warnings(), expected_logs, "{id} log");
 }
 
 fn field_payload(config: &JoltConfig, name: &str) -> String {
@@ -475,43 +466,4 @@ fn reference_root() -> Option<PathBuf> {
     let path = PathBuf::from(home).join("Git/reference/OpenSim-Tranquillity/Source");
     path.is_dir()
         .then_some(path.parent().unwrap().parent().unwrap().to_path_buf())
-}
-
-#[derive(Clone)]
-struct WarnStore(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for WarnStore {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() == tracing::Level::WARN
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        let mut message = String::new();
-        event.record(&mut Message(&mut message));
-        if let Ok(mut guard) = self.0.lock() {
-            guard.push(message);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
-struct Message<'a>(&'a mut String);
-
-impl tracing::field::Visit for Message<'_> {
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "message" {
-            self.0.push_str(value);
-        }
-    }
-
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.0.push_str(&format!("{value:?}"));
-        }
-    }
 }

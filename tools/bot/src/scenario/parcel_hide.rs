@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `parcel-hide`: the owner stands on the west half and the second account
 //! on the east half. The east parcel has `SeeAVs` off, so the west viewer

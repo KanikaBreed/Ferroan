@@ -11,7 +11,7 @@
 //   the result fields 426-433)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -114,6 +114,14 @@ pub fn build_candidates(rings: &PrimRings) -> Vec<CellCandidate> {
 #[must_use]
 pub fn fine_candidate(rings: &PrimRings) -> Option<CellCandidate> {
     split(rings).map(|item| item.fine)
+}
+
+/// `CheckRings` (`PrimHullCells.cs` 224-235): what is wrong with the rings,
+/// or `None` when they are a profile swept along a path. `Build` reads it
+/// before any cook, and its text is the failure a refused set records.
+#[must_use]
+pub fn rings_problem(rings: &PrimRings) -> Option<&'static str> {
+    check_rings(rings)
 }
 
 /// Points of each cell, in layer order, duplicates dropped.

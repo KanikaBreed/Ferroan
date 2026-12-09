@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Arguments for `cargo xtask live`.
 //!
@@ -1124,11 +1124,11 @@ mod tests {
             })
         ));
         assert!(matches!(
-            parse(&["login-fixtures", "/tmp/capture"]),
+            parse(&["login-fixtures", "capture"]),
             Ok(Command::Fixture {
                 kind: Fixture::Login,
                 path
-            }) if path == "/tmp/capture"
+            }) if path == "capture"
         ));
     }
 

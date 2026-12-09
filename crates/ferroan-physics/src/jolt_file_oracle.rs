@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Checks the structure of `fixtures/jolt-file`, the pinned
 //! `JoltScene.NoteDilationSample` record. [`crate::DilationWindow`] replays
@@ -22,7 +22,8 @@
 //! with a square hole and a hollow torus. `sculpt` samples an asymmetric map,
 //! a 64×64 stride, a resized torus, mirror, invert and a missing image. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
-//! `vehicle_params` replays that fixture. It names the console compile;
+//! `vehicle_params` replays that fixture. It names the vehicle step;
+//! `step_oracle` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled compile;
 //! `physics_enabled` replays that fixture. `targets` calls
 //! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
@@ -145,6 +146,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "cells"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
+    assert!(manifest.lines().any(|line| line == "vehicle-step"));
     assert!(manifest.lines().any(|line| line == "console"));
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
     assert!(manifest.lines().any(|line| line == "sculpt"));

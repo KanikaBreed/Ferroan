@@ -1,11 +1,10 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Cross-read `AgentPrefs` with the pinned plugins.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
@@ -13,7 +12,6 @@ use uuid::Uuid;
 use super::model::AgentPrefs;
 use super::store::AgentPrefsStore;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
 static MYSQL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static POSTGRES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -38,7 +36,7 @@ async fn agentprefs_plugins_cross_read() {
         eprintln!("FERROAN_AGENTPREFS_CROSS is unset; agent preferences cross-read was not run");
         return;
     }
-    let (store, path) = open_sqlite().await;
+    let (_dir, store, path) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
     cross_one(store, &oracle, "sqlite", &ado, Some(path)).await;
 
@@ -181,19 +179,22 @@ fn row(
     ])
 }
 
-async fn open_sqlite() -> (AgentPrefsStore, std::path::PathBuf) {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "ferroan-agentprefs-cross-{}-{n}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool and removes the folder only after the
+// database handles are closed.
+async fn open_sqlite() -> (
+    ferroan_testkit::TempDir,
+    AgentPrefsStore,
+    std::path::PathBuf,
+) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-cross");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
     let store = open_sqlite_at(&path).await;
-    (store, path)
+    (dir, store, path)
 }
 
 async fn open_sqlite_at(path: &std::path::Path) -> AgentPrefsStore {

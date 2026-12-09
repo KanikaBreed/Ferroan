@@ -41,7 +41,7 @@
 // (SceneGraph.cs) at the same revision, under the OpenSimulator BSD notice
 // kept in src/stats.rs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The script thread.
 //!
@@ -107,19 +107,21 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_THREAD_MAILBOX, hit, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS,
+    SCRIPT_REGION_HELD, SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
+    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
-    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
+    MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
+    RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script, run_script_says, run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
+use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -157,12 +159,30 @@ const _: () = assert!(REGION_HELD <= RUN_QUEUE && REGION_HELD <= SLEEP_HEAP);
 #[derive(Debug, Clone, PartialEq)]
 pub enum RegionNote {
     /// The `llSay` messages the drive made, in order. Each say is handed
-    /// over once.
+    /// over once. The pin's kill shout rides here too, as the say it is:
+    /// one chat message on [`DEBUG_CHANNEL`], not on channel 0.
     Says(Vec<HostSay>),
     /// A drive the scheduler ran faulted or the engine refused it. The
     /// session closed with it and is no longer held.
     Fault(String),
+    /// The script was killed by an unhandled error, as the pin's
+    /// `TerminateWithError` kills it (`PhloxExecutionScheduler.cs`
+    /// 3452-3476): the session closed with this note and the item is no
+    /// longer held, the pin's shout has already gone over as a
+    /// [`RegionNote::Says`] on [`DEBUG_CHANNEL`], and `message` is the
+    /// engine's error message the pin carries in the shout, its
+    /// `e.Message` (Q336).
+    Killed {
+        /// The engine's error message, the pin's `e.Message`.
+        message: String,
+    },
 }
+
+/// The chat channel the pin routes script error shouts on
+/// (`SlConst.cs` 77, `ShoutError` `LSLSystemAPI.cs` 658-662). A viewer
+/// routes it to the script-error window; the region's chat delivery
+/// carries it once that delivery knows the channel.
+pub const DEBUG_CHANNEL: i32 = 2147483647;
 
 /// Where a held region-start session's notes go: every drive's says, and a
 /// fault the scheduler met. It runs on the script thread, including inside
@@ -170,6 +190,14 @@ pub enum RegionNote {
 /// it must not wait on the caller or on the region frame: hand the note to
 /// a bounded queue and return.
 pub type RegionSink = Box<dyn FnMut(RegionNote) + Send>;
+
+/// Permission-grant sessions the thread keeps (P4.12).
+///
+/// Pin10 caps no per-thread session count; its scripts are region objects.
+/// Each session keeps a native instance between its question and its answer,
+/// so Ferroan refuses the 65th open, the same count as [`RUN_QUEUE`], and a
+/// close frees the slot. The bound reports as `script.perms-sessions`.
+pub const PERMS_SESSIONS: usize = 64;
 
 /// `Stopwatch.Frequency` for the elapsed time measured on this thread. The
 /// worker reads nanoseconds, and the script-stats fixture uses this frequency.
@@ -259,11 +287,18 @@ enum Command {
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
     },
+    /// Like `Script`, but records every say the run made.
+    ScriptSays {
+        source: Receiver<Vec<u8>>,
+        lsl: bool,
+        reply: Sender<Result<HostScriptRun, ExecError>>,
+    },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
     /// `sink` takes every drive's says.
     RegionStart {
         item: Uuid,
+        asset: Uuid,
         source: Receiver<Vec<u8>>,
         change: i32,
         run: bool,
@@ -275,7 +310,15 @@ enum Command {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
     },
+    /// Run one LSL script with its snapshot globals written in. The source
+    /// and the encoded globals arrive together, after the queue accepts them.
+    Snapshot {
+        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    },
     Grow {
+        /// The grow request the boundary operation admits or refuses.
+        requested: u64,
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryGrow, ExecError>>,
     },
@@ -330,6 +373,30 @@ enum Command {
         id: u64,
         reply: Sender<Result<QuantaSlice, ScheduleError>>,
     },
+    /// Open one permission-grant session (P4.12): run the source's
+    /// `state_entry`, keep the script, and return the run's first
+    /// observations. The task and owner keys are checked before the command
+    /// is sent; the source is copied only after the queue accepts the request.
+    PermsOpen {
+        id: u64,
+        source: Receiver<Vec<u8>>,
+        task: String,
+        owner: String,
+        reply: Sender<Result<PermsRun, ScheduleError>>,
+    },
+    /// The host's answer to a session's pending question, and the run's
+    /// observations after it.
+    PermsAnswer {
+        id: u64,
+        granter: String,
+        answer: i32,
+        reply: Sender<Result<PermsRun, ScheduleError>>,
+    },
+    /// Close one session. The reply is whether it was open.
+    PermsClose {
+        id: u64,
+        reply: Sender<bool>,
+    },
     /// Run the default script's `state_entry` and keep `id` counted.
     Rez {
         id: u64,
@@ -381,6 +448,8 @@ pub enum ScheduleError {
     Run,
     /// The thread already holds [`REGION_HELD`] loaded prim scripts.
     Held,
+    /// The thread already holds [`PERMS_SESSIONS`] permission-grant sessions.
+    Perms,
     /// The command channel already holds [`COMMAND_QUEUE`] requests.
     Backlog,
     /// The script is still on the sleep heap, or it is waiting after a timer,
@@ -406,6 +475,10 @@ impl fmt::Display for ScheduleError {
             Self::Held => write!(
                 f,
                 "script thread already holds {REGION_HELD} loaded scripts"
+            ),
+            Self::Perms => write!(
+                f,
+                "script thread holds {PERMS_SESSIONS} permission sessions"
             ),
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
@@ -627,6 +700,9 @@ struct RegionHeld {
     session: RegionSession,
     held_id: u64,
     paused: bool,
+    /// The script asset's UUID, the one the pin's kill shout carries
+    /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
+    asset: Uuid,
     sink: RegionSink,
     state: RegionStart,
 }
@@ -695,6 +771,24 @@ fn report_slice_cap() {
     });
 }
 
+/// The pin's kill shout: `TerminateWithError` speaks
+/// `Script {asset} encountered a problem and was stopped: {message}`
+/// (`PhloxExecutionScheduler.cs` 3475), and `ShoutError` prefixes
+/// `Script error: ` and sends it on [`DEBUG_CHANNEL`]
+/// (`LSLSystemAPI.cs` 658-662). The pin cuts a shout as it cuts chat
+/// (`CapChatBytes`, 1024 bytes, `LSLSystemAPI.cs` 1563); the kill text is
+/// the engine's fixed message beside one key and stays far under the cap,
+/// so the shout is not cut (Q336).
+fn kill_shout(asset: Uuid, message: &str) -> HostSay {
+    HostSay {
+        channel: DEBUG_CHANNEL,
+        message: format!(
+            "Script error: Script {asset} encountered a problem and was stopped: {message}"
+        )
+        .into_bytes(),
+    }
+}
+
 /// One drive of the held session `held_id`, the scheduler's timeslice. A
 /// paused session is not driven. The drive's says go to the sink once, and
 /// the session goes where the drive left it. A sleep's deadline is taken
@@ -705,7 +799,9 @@ fn report_slice_cap() {
 /// the script asked for however long the drives before it ran. A drive
 /// that faults or that the engine refuses hands the says it made before
 /// the fault to the sink, then the reason, closes the session and leaves
-/// the map, as a faulted start leaves nothing held.
+/// the map, as a faulted start leaves nothing held. A drive whose fault is
+/// the pin's `TerminateWithError` kill hands the pin's shout over as the
+/// say it is, then [`RegionNote::Killed`], in the pin's order (Q336).
 fn drive_held(
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
@@ -745,7 +841,17 @@ fn drive_held(
                 if !fault.says.is_empty() {
                     (gone.sink)(RegionNote::Says(fault.says));
                 }
-                (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+                if fault.killed {
+                    // The pin's order: the script's own says ran first,
+                    // then TerminateWithError's shout on DEBUG_CHANNEL,
+                    // and the script is stopped with the engine's message
+                    // (Q336).
+                    let message = fault.error.to_string();
+                    (gone.sink)(RegionNote::Says(vec![kill_shout(gone.asset, &message)]));
+                    (gone.sink)(RegionNote::Killed { message });
+                } else {
+                    (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+                }
             }
         }
     }
@@ -941,6 +1047,84 @@ impl ScriptThread {
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
+    /// Run one LSL script on this thread with its snapshot globals written in.
+    ///
+    /// The staged main initializes the globals, the shim writes each entry of
+    /// `blob` into the global it names, then `state_entry` runs and the say it
+    /// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+    /// Both lengths are checked before the buffers are copied onto that
+    /// thread, and the copies wait until the command queue accepts the request.
+    pub fn run_snapshot_script(
+        &self,
+        source: &[u8],
+        blob: &[u8],
+    ) -> Result<(HostSay, ThreadId), ExecError> {
+        let source_len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if source_len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                source_len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+        if blob_len > SNAPSHOT_BYTES {
+            refuse(
+                SCRIPT_SNAPSHOT_BYTES,
+                Kind::Hard,
+                SNAPSHOT_BYTES,
+                blob_len,
+                "script.snapshot",
+            );
+            return Err(ExecError::Snapshot);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::Snapshot {
+            body: body_rx,
+            reply: reply_tx,
+        })?;
+        body_tx
+            .send((source.to_vec(), blob.to_vec()))
+            .map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
+    /// Run one default script on this thread and record every `ll.Say` line.
+    ///
+    /// Like [`Self::run_script`], but a say loop is not cut off at the first
+    /// line: the run keeps every say up to [`crate::executor::SAY_LIST_COUNT`]
+    /// lines and [`crate::executor::SAY_LIST_BYTES`] message bytes, and a
+    /// script that faults keeps the says it made before the fault with the
+    /// fault text. The length is checked before the source is copied onto
+    /// that thread. The copy waits until the command queue accepts the
+    /// request. This call delivers nothing to the host.
+    pub fn run_script_says(&self, source: &[u8], lsl: bool) -> Result<HostScriptRun, ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::ScriptSays {
+            source: body_rx,
+            lsl,
+            reply: reply_tx,
+        })?;
+        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
     fn drive(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1072,11 +1256,25 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread. The source is a fixture
-    /// measurement input from `fixtures/script-memory`, not external text;
-    /// see [`Self::submit_source`] for why a source cannot stall the thread.
-    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
-        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    /// Run the resize source on this thread for a grow request of `requested`
+    /// bytes.
+    ///
+    /// The request is refused here, before a slot is taken and before the
+    /// source is copied, when it is past [`MEMORY_LIMIT_BYTES`][crate::MEMORY_LIMIT_BYTES].
+    /// The request then rides on to the boundary operation, which refuses it
+    /// again before the native memory call, so the native call only ever runs
+    /// for an admitted request.
+    ///
+    /// The source is a fixture measurement input from `fixtures/script-memory`,
+    /// not external text; see [`Self::submit_source`] for why a source cannot
+    /// stall the thread.
+    pub fn memory_grow(&self, requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        admit_memory_grow(requested)?;
+        self.submit_source(source, move |source, reply| Command::Grow {
+            requested,
+            source,
+            reply,
+        })
     }
 
     /// Run the host-function source on this thread. The source is a fixture
@@ -1266,6 +1464,83 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
+    /// Open one permission-grant session (P4.12): compile `source`, run its
+    /// `state_entry`, and keep the script for the answer.
+    ///
+    /// `task` is the prim UUID the pin's question carries and `owner` the
+    /// prim's owner key `llGetOwner` returns; both are host-supplied, checked
+    /// for length and shape before the command is sent. The source is copied
+    /// only after the command queue accepts the request. The run's first
+    /// observations come back with the open. A session counts toward
+    /// [`PERMS_SESSIONS`], and [`Self::answer_permissions`] answers its
+    /// pending question.
+    pub fn open_permissions(
+        &self,
+        id: u64,
+        source: &[u8],
+        task: &str,
+        owner: &str,
+    ) -> Result<PermsRun, ScheduleError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ScheduleError::Chunk);
+        }
+        executor::check_perms_key(task).map_err(from_exec)?;
+        executor::check_perms_key(owner).map_err(from_exec)?;
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::PermsOpen {
+            id,
+            source: body_rx,
+            task: task.to_owned(),
+            owner: owner.to_owned(),
+            reply,
+        })?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The host's answer to one session's pending question: the granter key
+    /// the answering client carries, and the mask the viewer allowed. The
+    /// grant is the answer masked to what was asked, the granter is noted,
+    /// and `run_time_permissions` runs with the granted mask. The run's
+    /// observations come back with the answer. Fails when no question is
+    /// pending, as the pin's answer path drops an answer for a question no
+    /// longer waiting.
+    pub fn answer_permissions(
+        &self,
+        id: u64,
+        granter: &str,
+        answer: i32,
+    ) -> Result<PermsRun, ScheduleError> {
+        executor::check_perms_key(granter).map_err(from_exec)?;
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PermsAnswer {
+            id,
+            granter: granter.to_owned(),
+            answer,
+            reply,
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Close one session and free its slot. The reply is whether it was open.
+    /// A session the thread keeps when it stops is closed there.
+    pub fn close_permissions(&self, id: u64) -> Result<bool, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PermsClose { id, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
     /// Rez one default script: run its `state_entry` on this thread, then
     /// keep `id` counted in `ActiveScripts` until [`Self::derez`].
     ///
@@ -1313,6 +1588,11 @@ impl ScriptThread {
     /// starting with this one's, and a fault a later drive meets; it runs on
     /// the script thread, so it must not wait on the caller.
     ///
+    /// `asset` is the script asset's UUID, `TaskInventoryItem.AssetID`. The
+    /// engine does not read it; a kill speaks it in the pin's shout, which
+    /// carries `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475,
+    /// Q336).
+    ///
     /// The started instance is kept by `item` until the thread stops or the
     /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
     /// `ActiveScripts` does not count it. The length is checked before the
@@ -1323,6 +1603,7 @@ impl ScriptThread {
     pub fn region_start(
         &self,
         item: Uuid,
+        asset: Uuid,
         source: &[u8],
         change: i32,
         run: bool,
@@ -1343,6 +1624,7 @@ impl ScriptThread {
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::RegionStart {
             item,
+            asset,
             source: body_rx,
             change,
             run,
@@ -1516,6 +1798,28 @@ fn timed_run(account: &mut ScriptAccount, source: &[u8], lsl: bool) -> Result<Ho
     Ok(say)
 }
 
+/// One dispatched recorded run. Only a run that finished counts for time
+/// and one event. A run that faulted partway and a source the engine
+/// refuses count neither, the same as [`timed_run`] counts a refused
+/// source.
+fn timed_run_says(
+    account: &mut ScriptAccount,
+    source: &[u8],
+    lsl: bool,
+) -> Result<HostScriptRun, ExecError> {
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let started = Instant::now();
+    let run = run_script_says(source, lsl, clock)?;
+    if run.fault.is_none() {
+        let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+        account.note_event(ticks);
+    }
+    Ok(run)
+}
+
 fn stopped() -> ExecError {
     ExecError::Engine("script thread stopped".to_owned())
 }
@@ -1631,6 +1935,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         waiting: Vec::new(),
     };
     let mut sessions = HashMap::new();
+    let mut perms_sessions: HashMap<u64, executor::PermsSession> = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
     let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
     let mut next_held = 1u64;
@@ -1705,8 +2010,16 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send(result);
             }
+            Command::ScriptSays { source, lsl, reply } => {
+                let result = match source.recv() {
+                    Ok(source) => timed_run_says(&mut account, &source, lsl),
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
+            }
             Command::RegionStart {
                 item,
+                asset,
                 source,
                 change,
                 run,
@@ -1752,6 +2065,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                             session,
                                             held_id,
                                             paused: !run,
+                                            asset,
                                             sink,
                                             state: state.clone(),
                                         },
@@ -1761,9 +2075,18 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 Err(fault) => {
                                     // The says the first drive made before
                                     // the fault are handed on once, then
-                                    // the fault is the start's answer.
+                                    // the fault is the start's answer. A
+                                    // kill hands the pin's shout over as
+                                    // the say it is and then
+                                    // RegionNote::Killed, in the pin's
+                                    // order (Q336).
                                     if !fault.says.is_empty() {
                                         sink(RegionNote::Says(fault.says));
+                                    }
+                                    if fault.killed {
+                                        let message = fault.error.to_string();
+                                        sink(RegionNote::Says(vec![kill_shout(asset, &message)]));
+                                        sink(RegionNote::Killed { message });
                                     }
                                     Err(from_exec(fault.error))
                                 }
@@ -1777,6 +2100,20 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::Snapshot { body, reply } => {
+                let id = std::thread::current().id();
+                let result = match body.recv() {
+                    Ok((source, blob)) => {
+                        let clock = RegionClock {
+                            sim_fps: account.region_fps(),
+                            time_dilation: account.region_time_dilation(),
+                        };
+                        run_snapshot_script(&source, &blob, clock).map(|say| (say, id))
+                    }
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
             }
             Command::Rez {
                 id,
@@ -1851,9 +2188,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
-            Command::Grow { source, reply } => {
+            Command::Grow {
+                requested,
+                source,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => memory_grow(&source),
+                    Ok(source) => memory_grow(requested, &source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -1991,6 +2332,73 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 }
                 let _ = reply.send(step);
             }
+            Command::PermsOpen {
+                id,
+                source,
+                task,
+                owner,
+                reply,
+            } => {
+                // Take the body first so a refused open still accepts the
+                // copy the caller made after the command queue admitted it.
+                let body = source.recv();
+                note(&ran);
+                if perms_sessions.contains_key(&id) {
+                    let _ = reply.send(Err(ScheduleError::Engine(
+                        "script is already open".to_owned(),
+                    )));
+                    continue;
+                }
+                if perms_sessions.len() >= PERMS_SESSIONS {
+                    refuse(
+                        SCRIPT_PERMS_SESSIONS,
+                        Kind::Hard,
+                        count(PERMS_SESSIONS),
+                        count(perms_sessions.len()).saturating_add(1),
+                        "script perms",
+                    );
+                    let _ = reply.send(Err(ScheduleError::Perms));
+                    continue;
+                }
+                let source = match body {
+                    Ok(source) => source,
+                    Err(_) => {
+                        let _ = reply.send(Err(ScheduleError::Closed));
+                        continue;
+                    }
+                };
+                let clock = RegionClock {
+                    sim_fps: account.region_fps(),
+                    time_dilation: account.region_time_dilation(),
+                };
+                match executor::PermsSession::open(&source, &task, &owner, clock) {
+                    Ok((session, run)) => {
+                        perms_sessions.insert(id, session);
+                        let _ = reply.send(Ok(run));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(from_exec(error)));
+                    }
+                }
+            }
+            Command::PermsAnswer {
+                id,
+                granter,
+                answer,
+                reply,
+            } => {
+                note(&ran);
+                let step = match perms_sessions.get_mut(&id) {
+                    Some(session) => session.answer(&granter, answer).map_err(from_exec),
+                    None => Err(ScheduleError::Engine("script is not open".to_owned())),
+                };
+                let _ = reply.send(step);
+            }
+            Command::PermsClose { id, reply } => {
+                note(&ran);
+                let existed = perms_sessions.remove(&id).is_some();
+                let _ = reply.send(existed);
+            }
             #[cfg(test)]
             Command::Hold { entered, release } => {
                 let _ = entered.send(());
@@ -2056,6 +2464,92 @@ mod tests {
         assert!(matches!(error, ScheduleError::Chunk));
     }
 
+    /// The scheduled-script environment installs the P4.F1.7 bindings too
+    /// (the review's fault: a scheduled call to `iw.SubStringIndex`
+    /// faulted because the quanta environment omitted the registration the
+    /// default script's run carries). Both scheduled entries reach them —
+    /// the one-shot run and the kept session — and so does the region
+    /// start, the production path for a loaded prim's scripts (the second
+    /// review's fault: `populate_start` omitted the registration, and a
+    /// region start calling the bindings faulted with "runtime error").
+    #[test]
+    fn a_scheduled_script_calls_the_string_bindings() {
+        // The capture takes strings only, so every result is tostring'ed:
+        // a missing binding would fault the concat or tostring on nil.
+        let source = b"print(tostring(iw.SubStringIndex(\"a\", \"a\", 0, 1)))\n\
+                       print(tostring(ll.ToUpper(\"ab\")))\n\
+                       print(tostring(iw.ReverseString(\"ab\")))\n\
+                       print(tostring(iw.Char2Int(\"A\", 0)))\n\
+                       print(tostring(iw.Int2Char(65)))\n";
+        let want = "0\nAB\nba\n65\nA";
+        let mut thread = ScriptThread::start().unwrap();
+        // An `Ok` return is the run finished (the engine resumes a
+        // preempted first window to completion); the prints are the proof
+        // the bindings ran.
+        let run = thread.run_quanta(source, 0.001, 0.005).unwrap();
+        assert_eq!(run.printed, want, "the one-shot scheduled run");
+        let mut slice = thread.begin_script(1, source, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while slice.status == 1 && steps < 8 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(slice.status, 0, "{}", slice.printed);
+        assert_eq!(slice.printed, want, "the kept scheduled session");
+        // The region-start environment carries the same bindings, and the
+        // values are the pin's: `llStringLength` counts UTF-16 code units
+        // (`LSLSystemAPI.cs` 15568, `str?.Length`), so the astral character
+        // is 2 — the engine's own table counts code points — and
+        // `iwReverseString` reverses the units (15788-15792). The probe the
+        // review ran through `region_start` faulted with "runtime error"
+        // before the registration; a wrong body would say 1 or fault.
+        // The third say is a lone high surrogate, and the outbox carries
+        // the pin's bytes for it: `iwInt2Char(55296)` leaves the engine as
+        // the three-byte lone-surrogate encoding, and the say record
+        // converts it to the one U+FFFD .NET's UTF-8 encoder writes — the
+        // byte the strings recording's `i2c.surro` say pins. Without the
+        // conversion the consumer's lossy read would expand the encoding
+        // into three U+FFFDs, and the scene chat would carry them where
+        // the pin carries one.
+        const REGION_START_STRINGS: &[u8] = b"default {\
+            state_entry() {\
+                llSay(0, (string)llStringLength(\"\xF0\x9F\x98\x80\"));\
+                llSay(0, iwReverseString(\"ab\"));\
+                llSay(0, iwInt2Char(55296));\
+            }\
+        }";
+        let start = thread
+            .region_start(
+                item(341),
+                asset(341),
+                REGION_START_STRINGS,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.finished, "the region start ran to its end");
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"2".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"ba".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"\xEF\xBF\xBD".to_vec(),
+                },
+            ],
+            "the region-start script called the string bindings"
+        );
+        thread.stop().unwrap();
+    }
+
     // The region-start sources are test literals. The expected event shape is
     // the fixture `fixtures/region-start/start.txt`, checked below.
     const REGION_START_BOTH: &[u8] = b"default {\
@@ -2073,6 +2567,13 @@ mod tests {
     /// item id, so every test that holds a session uses its own id.
     fn item(id: u128) -> Uuid {
         Uuid::from_u128(id)
+    }
+
+    /// One region-start test asset id, apart from every test item id. The
+    /// engine does not read it; a kill test names the asset its recording
+    /// shouts (Q336).
+    fn asset(id: u128) -> Uuid {
+        Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + id)
     }
 
     /// The longest a test waits for the scheduler loop to hand over a note.
@@ -2106,6 +2607,7 @@ mod tests {
             match notes.recv_timeout(NOTE_WAIT) {
                 Ok(RegionNote::Says(more)) => says.extend(more),
                 Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
                 Err(error) => panic!("only {} says arrived: {error}", says.len()),
             }
         }
@@ -2141,6 +2643,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(1),
+                asset(1),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2176,6 +2679,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(2),
+                asset(2),
                 REGION_START_ENTRY_ONLY,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2198,6 +2702,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(3),
+                asset(3),
                 REGION_START_WITH_REZ,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2217,6 +2722,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(4),
+                asset(4),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2240,6 +2746,7 @@ mod tests {
         let error = thread
             .region_start(
                 item(5),
+                asset(5),
                 b"this is not LSL",
                 executor::CHANGED_REGION_START,
                 true,
@@ -2253,6 +2760,7 @@ mod tests {
         let paused = thread
             .region_start(
                 item(6),
+                asset(6),
                 b"this is not LSL",
                 executor::CHANGED_REGION_START,
                 false,
@@ -2271,6 +2779,7 @@ mod tests {
         let error = thread
             .region_start(
                 item(7),
+                asset(7),
                 &source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2291,6 +2800,7 @@ mod tests {
         thread
             .region_start(
                 item(8),
+                asset(8),
                 REGION_START_ENTRY_ONLY,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2302,6 +2812,7 @@ mod tests {
         assert!(kept.unwrap().finished);
         let again = thread.region_start(
             item(8),
+            asset(8),
             REGION_START_ENTRY_ONLY,
             executor::CHANGED_REGION_START,
             true,
@@ -2333,6 +2844,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(9),
+                asset(9),
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2375,7 +2887,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(10), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(10),
+                asset(10),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
         assert!(!start.finished, "the sleep parks the start");
@@ -2404,7 +2923,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(13), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(13),
+                asset(13),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         assert!(start.ran_state_entry);
         assert!(!start.ran_changed, "the changed handler is asleep");
@@ -2430,7 +2956,14 @@ mod tests {
         }";
         let (sink, notes) = channel_sink();
         let start = thread
-            .region_start(item(14), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(14),
+                asset(14),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
         // a window overrun three times its quanta, and the engine then adds
@@ -2465,6 +2998,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(15),
+                asset(15),
                 REGION_START_BOTH,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2479,6 +3013,7 @@ mod tests {
         thread
             .region_start(
                 item(16),
+                asset(16),
                 busy,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2505,7 +3040,14 @@ mod tests {
             b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(17), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(17),
+                asset(17),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
         assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
@@ -2524,7 +3066,14 @@ mod tests {
         let source = b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         thread
-            .region_start(item(18), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(18),
+                asset(18),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
             RegionNote::Says(says) => assert_eq!(says, vec![say(0, b"before")]),
@@ -2545,7 +3094,14 @@ mod tests {
         let source = b"recurse() { recurse(); } default { state_entry() { llSay(0, \"before\"); recurse(); } }";
         let (sink, notes) = channel_sink();
         let error = thread
-            .region_start(item(19), source, executor::CHANGED_REGION_START, true, sink)
+            .region_start(
+                item(19),
+                asset(19),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -2595,6 +3151,7 @@ mod tests {
                 session: slow_session,
                 held_id: 1,
                 paused: false,
+                asset: asset(40),
                 sink: slow_sink,
                 state: slow_state,
             },
@@ -2605,6 +3162,7 @@ mod tests {
                 session,
                 held_id: 2,
                 paused: false,
+                asset: asset(41),
                 sink,
                 state,
             },
@@ -2643,6 +3201,7 @@ mod tests {
         let error = thread
             .region_start(
                 item(11),
+                asset(11),
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2665,6 +3224,7 @@ mod tests {
             thread
                 .region_start(
                     item(1_000 + id),
+                    asset(1_000 + id),
                     source,
                     executor::CHANGED_REGION_START,
                     false,
@@ -2675,6 +3235,7 @@ mod tests {
         let error = thread
             .region_start(
                 item(2_000),
+                asset(2_000),
                 source,
                 executor::CHANGED_REGION_START,
                 false,
@@ -2697,6 +3258,7 @@ mod tests {
         let start = thread
             .region_start(
                 item(12),
+                asset(12),
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -2874,7 +3436,11 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
+        // Admitted request; the overlong source is what the boundary refuses.
+        assert!(matches!(
+            worker.memory_grow(crate::MEMORY_LIMIT_BYTES, &huge),
+            Err(ExecError::Chunk)
+        ));
 
         drop(release_tx);
         assert!(
@@ -2973,7 +3539,7 @@ mod tests {
                 Err(other) => panic!("the thread runs after the refusal: {other:?}"),
             }
         };
-        assert_eq!(run.result, b"OK");
+        assert_eq!(run.value(), b"OK");
     }
 
     #[test]
@@ -2989,6 +3555,37 @@ mod tests {
             }
             other => panic!("expected the engine refusal, got {other:?}"),
         }
+    }
+
+    /// Q255 first-pass review fix: the boundary operation enforces the
+    /// request itself. The public entry refuses an oversize request before a
+    /// slot or a copy, so this test puts the request on the command path
+    /// directly — the way [`Command::Grow`] carries it — and requires the
+    /// boundary operation to refuse it on the script thread, before the
+    /// native call. The `ExecError::Memory` variant is produced only by
+    /// `admit_memory_grow`, so if the boundary operation dropped its
+    /// admission check the pin's probe would run and reply `Ok`, failing
+    /// this test. The grow source is the pin's resize probe from
+    /// `fixtures/script-memory`, written by `tools/memory-oracle` at the pin;
+    /// the refusal itself is the boundary this row adds, with no C#
+    /// counterpart.
+    #[test]
+    fn the_boundary_operation_refuses_an_oversize_request_that_skipped_the_entry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        // Bypass `ScriptThread::memory_grow`'s entry refusal and send the
+        // oversize request the way the command path carries it.
+        let error = thread
+            .submit_source(grow_src, |source, reply| Command::Grow {
+                requested: u64::MAX,
+                source,
+                reply,
+            })
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The refusal happened on the script thread, at the boundary.
+        assert_eq!(thread.ran_on(), thread.id());
+        thread.stop().unwrap();
     }
 
     #[test]
