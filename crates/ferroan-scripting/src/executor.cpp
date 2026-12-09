@@ -2594,6 +2594,12 @@ struct Utf16Walk {
 // SlConst.cs 77: the channel the pin's ShoutError speaks on.
 constexpr int32_t kDebugChannel = 2147483647;
 
+// The pin's MaxChatBytes (LSLSystemAPI.cs 1563): the one chat bound the
+// shout text takes, and the clip the shout's own native copies respect
+// below, so no full copy of a script-controlled string is ever made before
+// the cap is applied.
+constexpr size_t kChatBytesMax = 1024;
+
 // LSLSystemAPI.cs 1563 and 1573-1582: CapChatBytes cuts to MaxChatBytes =
 // 1024 UTF-8 bytes; a multibyte character the cut would split is dropped
 // whole. The C# runs on a .NET string (a character-count fast path, then
@@ -2601,7 +2607,7 @@ constexpr int32_t kDebugChannel = 2147483647;
 // string the pin can hold, so the length check subsumes the fast path and
 // the cut walk reads the same bytes at the same indices.
 std::string cap_chat_bytes(const std::string &text) {
-    const size_t max = 1024;
+    const size_t max = kChatBytesMax;
     if (text.size() <= max) {
         return text;
     }
@@ -2883,7 +2889,16 @@ int ll_compute_hash(lua_State *L) {
     } else if (algo_is(algo, algo_len, "md5_sha1")) {
         md5_sha1 = true;
     } else {
-        host_shout(L, "llComputeHash: unsupported algorithm '" + std::string(algo, algo_len) + "'");
+        // The algorithm name is a script string the VM heap accounts, but
+        // the shout text is native and the cap truncates it to 1024 bytes
+        // anyway: the copy is clipped to the cap before it is made. Every
+        // byte the truncated shout can carry sits below the clip point
+        // (the prefix is tens of bytes and the clip is the cap), so the cut
+        // cases and every shorter name answer exactly what the unclipped
+        // text would — the recording's two over-long algorithm cases pin
+        // that — and no full copy of an unbounded name is ever made.
+        const size_t clip = algo_len < kChatBytesMax ? algo_len : kChatBytesMax;
+        host_shout(L, "llComputeHash: unsupported algorithm '" + std::string(algo, clip) + "'");
         lua_pushlstring(L, "", 0);
         return 1;
     }
@@ -2933,7 +2948,10 @@ int ll_hmac(lua_State *L) {
     } else if (algo_is(algo, algo_len, "sha512")) {
         algo_digest = Digest::Sha512;
     } else {
-        host_shout(L, "llHMAC: unsupported algorithm '" + std::string(algo, algo_len) + "'");
+        // As in llComputeHash: the name is clipped to the chat cap before
+        // the native copy, so no unbounded copy precedes the truncation.
+        const size_t clip = algo_len < kChatBytesMax ? algo_len : kChatBytesMax;
+        host_shout(L, "llHMAC: unsupported algorithm '" + std::string(algo, clip) + "'");
         lua_pushlstring(L, "", 0);
         return 1;
     }
