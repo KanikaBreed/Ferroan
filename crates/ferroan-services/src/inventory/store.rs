@@ -59,6 +59,8 @@
 //! does. The integer columns have INTEGER affinity, so SQLite converts the
 //! text on the way in and the stored row holds an integer.
 
+use std::collections::HashSet;
+
 use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::sqlite::{SqlitePool, SqliteRow};
@@ -76,6 +78,20 @@ pub const MAX_ROWS: usize = 100_000;
 
 /// Text bytes kept per read (`inventory.row-bytes`).
 pub const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
+
+/// The column every read carries for the row bound: the bytes of the row's own
+/// text, measured by SQLite, which `read_rows` checks before it decodes any of
+/// it. `crates/ferroan-services/src/avatar/store.rs` bounds its read the same
+/// way, with a `CASE WHEN` around each column.
+const TEXT_BYTES: &str = "ferroan_text_bytes";
+
+/// The item text `item_bytes` counts.
+const ITEM_TEXT: &str = "coalesce(length(CAST(`inventoryName` AS BLOB)), 0) \
+     + coalesce(length(CAST(`inventoryDescription` AS BLOB)), 0) \
+     + coalesce(length(CAST(`creatorID` AS BLOB)), 0)";
+
+/// The folder text `folder_bytes` counts.
+const FOLDER_TEXT: &str = "coalesce(length(CAST(`folderName` AS BLOB)), 0)";
 
 /// `AssetType.Gesture`, the asset type `GetActiveGestures` binds.
 pub const GESTURE_ASSET_TYPE: i32 = 21;
@@ -166,7 +182,7 @@ impl InventoryStore {
             return Ok(Vec::new());
         };
         let pool = self.sqlite()?;
-        let sql = format!("SELECT * FROM {FOLDERS} WHERE {}", where_sql(&columns));
+        let sql = select(FOLDERS, FOLDER_TEXT, &where_sql(&columns));
         read_rows(pool, &sql, vals, decode_folder, folder_bytes).await
     }
 
@@ -176,7 +192,7 @@ impl InventoryStore {
             return Ok(Vec::new());
         };
         let pool = self.sqlite()?;
-        let sql = format!("SELECT * FROM {ITEMS} WHERE {}", where_sql(&columns));
+        let sql = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
         read_rows(pool, &sql, vals, decode_item, item_bytes).await
     }
 
@@ -295,8 +311,8 @@ impl InventoryStore {
             return Ok(false);
         };
         let pool = self.sqlite()?;
-        let select = format!("SELECT * FROM {ITEMS} WHERE {}", where_sql(&columns));
-        let found = read_rows(pool, &select, vals, decode_item, item_bytes).await?;
+        let statement = select(ITEMS, ITEM_TEXT, &where_sql(&columns));
+        let found = read_rows(pool, &statement, vals, decode_item, item_bytes).await?;
         if found.is_empty() {
             return Ok(false);
         }
@@ -304,14 +320,15 @@ impl InventoryStore {
         if !write(pool, &sql, vals).await? {
             return Ok(false);
         }
-        let mut seen: Vec<Uuid> = Vec::with_capacity(found.len());
+        // A set, as the pin's `HashSet<UUID>` is: a linear scan over the
+        // parents found so far is quadratic in the rows one delete matches,
+        // and the row bound allows 100,000 of them.
+        let mut seen: HashSet<Uuid> = HashSet::new();
         for item in &found {
-            let parent = item.parent_folder_id;
-            if seen.contains(&parent) {
+            if !seen.insert(item.parent_folder_id) {
                 continue;
             }
-            seen.push(parent);
-            let parent = parent.to_string();
+            let parent = item.parent_folder_id.to_string();
             self.increment_folder_version(pool, &parent).await?;
         }
         Ok(true)
@@ -326,8 +343,8 @@ impl InventoryStore {
     /// nothing.
     pub async fn move_item(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let select = format!("SELECT * FROM {ITEMS} WHERE `inventoryID` = ?");
-        let found = read_rows(pool, &select, &[id], decode_item, item_bytes).await?;
+        let statement = select(ITEMS, ITEM_TEXT, "`inventoryID` = ?");
+        let found = read_rows(pool, &statement, &[id], decode_item, item_bytes).await?;
         let Some(old) = found.first().map(|item| item.parent_folder_id.to_string()) else {
             return Ok(false);
         };
@@ -340,8 +357,8 @@ impl InventoryStore {
     /// Adds one to the old and to the new parent, as `MoveItem` does.
     pub async fn move_folder(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
         let pool = self.sqlite()?;
-        let select = format!("SELECT * FROM {FOLDERS} WHERE `folderID` = ?");
-        let found = read_rows(pool, &select, &[id], decode_folder, folder_bytes).await?;
+        let statement = select(FOLDERS, FOLDER_TEXT, "`folderID` = ?");
+        let found = read_rows(pool, &statement, &[id], decode_folder, folder_bytes).await?;
         let Some(old) = found
             .first()
             .map(|folder| folder.parent_folder_id.to_string())
@@ -360,8 +377,10 @@ impl InventoryStore {
     /// another principal.
     pub async fn get_active_gestures(&self, principal_id: Uuid) -> Result<Vec<Item>, StoreError> {
         let pool = self.sqlite()?;
-        let sql = format!(
-            "SELECT * FROM {ITEMS} WHERE `avatarID` = ? AND `assetType` = ? AND `flags` = ?"
+        let sql = select(
+            ITEMS,
+            ITEM_TEXT,
+            "`avatarID` = ? AND `assetType` = ? AND `flags` = ?",
         );
         let principal = principal_id.to_string();
         let asset_type = GESTURE_ASSET_TYPE.to_string();
@@ -502,6 +521,14 @@ fn plan(
     Ok(Some(resolved))
 }
 
+/// `select *` plus the one text total the row bound measures, so a row whose
+/// own text passes `MAX_ROW_BYTES` is refused before the driver materialises
+/// a single character of it. The extra column is read by name and ignored by
+/// the decoders, and the rows and the values are the ones the pin reads.
+fn select(table: &'static str, text: &'static str, terms: &str) -> String {
+    format!("SELECT *, {text} AS {TEXT_BYTES} FROM {table} WHERE {terms}")
+}
+
 fn where_sql(columns: &[&str]) -> String {
     columns
         .iter()
@@ -538,6 +565,21 @@ async fn read_rows<T>(
                 ferroan_diag::Kind::Hard,
                 MAX_ROWS as u64,
                 (MAX_ROWS + 1) as u64,
+                ROUTE,
+            );
+            return Err(StoreError::Limit);
+        }
+        // The row's own text, measured by SQLite, before the driver is asked
+        // for a single character of it: one cell past the bound is refused
+        // without being copied. The running total below still bounds what the
+        // read keeps across rows.
+        let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
+        if declared > MAX_ROW_BYTES as i64 {
+            ferroan_diag::refuse(
+                ferroan_diag::INVENTORY_ROW_BYTES,
+                ferroan_diag::Kind::Hard,
+                MAX_ROW_BYTES as u64,
+                u64::try_from(declared).unwrap_or(u64::MAX),
                 ROUTE,
             );
             return Err(StoreError::Limit);

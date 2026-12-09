@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::model::{Folder, Item};
-use super::store::{InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS, StoreError};
+use super::store::{
+    GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS, StoreError,
+};
 
 const AGENT: &str = "11111111-1111-4111-8111-111111111111";
 /// An identifier with letters in it, so case is observable.
@@ -1273,6 +1275,74 @@ async fn inventory_plugins_cross_read() {
         )["permissions"],
         json!(0)
     );
+
+    // The two cuts and the gesture constant, bound to the plugin itself rather
+    // than to the test that names them: Rust stores the text the plugin cuts
+    // and reports, and both reach the database with the same bytes.
+    assert_eq!(
+        csharp(&oracle, &ado, "gesture-asset-type", &json!({}))["asset_type"],
+        json!(GESTURE_ASSET_TYPE),
+        "the asset type the gesture query binds is the pin's own enum"
+    );
+    let cut_store = fixture.store().await;
+    let cut_folder = "77777777-4444-4444-8444-444444444444";
+    let split = format!("{}{STAR}tail", filled('x', 63));
+    assert!(
+        cut_store
+            .store_folder(&folder(cut_folder, &split, 0, MISSING))
+            .await
+            .expect("store the folder Rust cuts")
+    );
+    assert_eq!(
+        csharp(
+            &oracle,
+            &ado,
+            "cut",
+            &json!({"text": split, "kind": "substring-64"})
+        )["cut_utf8_hex"],
+        json!(hex(&one_folder(&cut_store, "folderID", cut_folder)
+            .await
+            .folder_name)),
+        "the pin's Substring and Rust's folder cut store the same bytes"
+    );
+
+    let cut_item = "88888888-4444-4444-8444-444444444444";
+    let mut cut_row = item(cut_item, ROOT);
+    cut_row.inventory_name = format!("{}{STAR}", filled('n', 63));
+    cut_row.inventory_description = format!("{}{STAR}", filled('d', 127));
+    assert!(
+        cut_store
+            .store_item(&cut_row)
+            .await
+            .expect("store the item Rust cuts")
+    );
+    let cut = one_item(&cut_store, "inventoryID", cut_item).await;
+    for (kind, text, stored, units) in [
+        (
+            "truncate-64",
+            cut_row.inventory_name.clone(),
+            cut.inventory_name.clone(),
+            63,
+        ),
+        (
+            "truncate-128",
+            cut_row.inventory_description,
+            cut.inventory_description,
+            127,
+        ),
+    ] {
+        assert_eq!(
+            stored.encode_utf16().count(),
+            units,
+            "the {kind} cut leaves {units} units"
+        );
+        assert_eq!(
+            csharp(&oracle, &ado, "cut", &json!({"text": text, "kind": kind}))["cut_utf8_hex"],
+            json!(hex(&stored)),
+            "the pin's {kind} and Rust's item cut store the same bytes"
+        );
+    }
+    cut_store.close().await;
 }
 
 /// The UTF-8 bytes of `text` in upper-case hex, the spelling the oracle
