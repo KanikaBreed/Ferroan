@@ -7609,6 +7609,63 @@ mod tests {
         assert_eq!(physics.scene_character_states().expect("states").len(), 2);
     }
 
+    /// The ground-is-terrain flag: the pin reports false with no ground
+    /// record (4091-4092: `groundRec != null && …`). An airborne character in
+    /// a scene with no terrain yet has the invalid ground id, which equals the
+    /// scene's unset `terrain_body` — comparing the two alone would call the
+    /// missing terrain its own ground. The true half is the recordings' own
+    /// terrain states.
+    #[test]
+    fn ground_is_terrain_stays_false_without_terrain() {
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            scene.add_character(&desc).expect("character");
+            let states = scene.character_states().expect("states");
+            assert_eq!(states.len(), 1);
+            assert_eq!(states[0].ground, 0, "the invalid ground id has no handle");
+            assert!(
+                !states[0].ground_is_terrain,
+                "no terrain yet: the invalid ground id is not the terrain"
+            );
+            Ok(())
+        });
+    }
+
+    /// The removed-body note carries the pin's guard (2243:
+    /// `if (_characterList.Count > 0)`): prim churn before the first character
+    /// grows no set — otherwise unbounded with no limit id — and the invalid
+    /// id is never noted. The with-a-character half is the removed-ground
+    /// test's: its guard fires only on a note that landed.
+    #[test]
+    fn removed_bodies_are_not_noted_before_the_first_character() {
+        run_scene(|scene| {
+            scene.note_removed_body(7);
+            assert!(
+                scene.removed_ids.is_empty(),
+                "no character yet: the note is dropped"
+            );
+            scene.note_removed_body(super::INVALID_BODY);
+            assert!(
+                scene.removed_ids.is_empty(),
+                "the invalid id is never noted"
+            );
+            Ok(())
+        });
+    }
+
     /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns the
     /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582);
     /// `CreateCharacter` keeps the character and counts the refusal

@@ -503,7 +503,11 @@ impl RegionScene {
                     linear_velocity: entry.moved_velocity,
                     asked_velocity: entry.step_velocity,
                     ground: self.handles.get(&ground).copied().unwrap_or(0),
-                    ground_is_terrain: ground == self.terrain_body,
+                    // The pin reports false with no ground record (4091-4092:
+                    // `groundRec != null && …`); an airborne character's ground
+                    // id is the invalid body, which equals an unset `terrain_body`
+                    // in a scene with no terrain yet.
+                    ground_is_terrain: ground != INVALID_BODY && ground == self.terrain_body,
                     supported,
                     sliding: ground_state == JPH_GroundState_OnSteepGround,
                     ground_normal: arr3(normal),
@@ -784,9 +788,13 @@ impl RegionScene {
     }
 
     /// The bodies removed since the last character phase, for the ground
-    /// guard's membership test (4112).
+    /// guard's membership test (4112). The pin adds only while characters
+    /// exist (2243: `if (_characterList.Count > 0)`); without that guard, prim
+    /// churn before the first avatar grows the set without bound and no limit
+    /// id, and the set stays within the 256-character scene once characters do
+    /// exist.
     pub(crate) fn note_removed_body(&mut self, id: u32) {
-        if id != INVALID_BODY {
+        if !self.characters.is_empty() && id != INVALID_BODY {
             self.removed_ids.insert(id);
         }
     }
