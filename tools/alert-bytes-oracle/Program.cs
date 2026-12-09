@@ -65,12 +65,16 @@ using (var writer = new StreamWriter(
            File.Open(path, FileMode.Create, FileAccess.Write, FileShare.Read),
            new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
 {
-    writer.WriteLine($"env openmetaverse={version}");
+    // Explicit LF rather than WriteLine: Environment.NewLine is CRLF on Windows,
+    // which a fixture regenerated there would carry into every line the client's
+    // helper compares against the Unix-only env-line prefix. The jolt recorders
+    // normalize their output the same way.
+    writer.Write($"env openmetaverse={version}\n");
     foreach ((string name, string input) in cases)
     {
         byte[] bytes = Utils.StringToBytes(input, 255);
         string outHex = bytes.Length == 0 ? "-" : Convert.ToHexString(bytes);
-        writer.WriteLine($"case {name} in={Convert.ToHexString(Encoding.UTF8.GetBytes(input))} out={outHex}");
+        writer.Write($"case {name} in={Convert.ToHexString(Encoding.UTF8.GetBytes(input))} out={outHex}\n");
     }
 }
 Console.WriteLine($"wrote {path}: {cases.Length} cases, openmetaverse {version}");
