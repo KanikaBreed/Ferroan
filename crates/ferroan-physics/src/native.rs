@@ -2462,16 +2462,6 @@ impl RegionScene {
                 two_sided: self.settings.two_sided_meshes,
             }
         };
-        // SAFETY:
-        // Ownership: an analytic cook creates one shape and retains nothing
-        // else; the reference returned here is the caller's to destroy, as
-        // `place_prim` and `recook_prim` destroy it.
-        // Lifetime: the half extents are copied from the stack and are finite
-        // and positive, checked by the callers before this runs.
-        // Threading: the caller is the physics thread holding `system_lock`,
-        // outside `Update2`, as every other cook here is.
-        // Bounds: a cylinder's clamped radius is positive, and a box's convex
-        // radius is clamped inside the half extent.
         let Some(kind) = kind else {
             let ScenePrimShape::Profile(profile) = prim.shape else {
                 return Err(NativeError::Cook);
@@ -2480,6 +2470,18 @@ impl RegionScene {
                 Some((shape, cost)) => (shape, cost.mass_volume, cost.count),
                 // `CookPrimShape` 1271–1275: the bounding box, one hull and no
                 // mass volume.
+                // SAFETY:
+                // Ownership: an analytic cook creates one shape and retains
+                // nothing else, so the reference returned is the caller's one
+                // reference: `place_prim` and `recook_prim` each destroy it,
+                // and a body that is not created leaves it owned here.
+                // Lifetime: the half extents are copied out of `prim` onto the
+                // stack, and `bodies` and `system` live until `Drop`.
+                // Threading: the caller is the physics thread holding
+                // `system_lock`, outside `Update2`, as every other cook here is.
+                // Bounds: the size is finite and positive — every caller checks
+                // it before this runs — so the half extents and the clamped
+                // convex radius are too.
                 None => (
                     unsafe { cook_analytic(AnalyticKind::Box, size) }?.0,
                     None,
@@ -2487,6 +2489,15 @@ impl RegionScene {
                 ),
             });
         };
+        // SAFETY:
+        // Ownership: as the branch above — one analytic cook, one reference the
+        // caller destroys, and nothing retained.
+        // Lifetime: the half extents are stack copies, and `system` lives until
+        // `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the size is finite and positive, checked by every caller, so
+        // a cylinder's clamped radius is positive and a box's convex radius
+        // stays inside the half extent.
         Ok((unsafe { cook_analytic(kind, size) }?.0, None, 1))
     }
 

@@ -3910,7 +3910,7 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
                     old.iter()
                         .zip(&prims)
                         .filter(|(was, now)| was.shape != now.shape)
-                        .map(|(_, now)| now.clone()),
+                        .map(|(_, now)| *now),
                 );
                 scene.physics_placed.insert(root, prims);
                 continue;
@@ -3927,7 +3927,9 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     {
         log::error!("ferroan-scene: physics materials: {error}");
     }
-    if !recook.is_empty() && let Err(error) = physics.recook_scene_prims(recook) {
+    if !recook.is_empty()
+        && let Err(error) = physics.recook_scene_prims(recook)
+    {
         log::error!("ferroan-scene: physics re-cook: {error}");
     }
     if remove.is_empty() && place.is_empty() {
