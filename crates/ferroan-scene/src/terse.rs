@@ -657,6 +657,33 @@ impl ViewerFeed {
         runtime.viewer_cache = settings.viewer_cache;
     }
 
+    /// `m_viewerHandShakeFlags` (`HandlerRegionHandshakeReply`,
+    /// `LLClientView.cs` 9311–9323): the region's `RegionInfo.Flags` while the
+    /// region object cache is on, and 0 when it is off. Bit value 2 is the
+    /// viewer's empty cache, which `CheckGroupsInView` reads at 5947.
+    pub(crate) fn set_handshake_flags(&self, flags: u32) {
+        self.cull().handshake = flags;
+    }
+
+    /// `m_viewerHandShakeFlags` as this viewer holds it. `CheckGroupsInView`
+    /// clears bit 2 once (5962), so a test reads it back.
+    #[cfg(test)]
+    pub(crate) fn handshake_flags(&self) -> u32 {
+        self.cull().handshake
+    }
+
+    /// `LLClientView.GroupsInView` as this viewer holds it (5923): the root
+    /// local ids the last `CheckGroupsInView` found inside the range, sorted.
+    /// The fixture replay compares the set with the recording, because a set
+    /// Ferroan left populated hides a missing kill as a group the range still
+    /// covers.
+    #[cfg(test)]
+    pub(crate) fn in_view_roots(&self) -> Vec<u32> {
+        let mut roots: Vec<u32> = self.groups_in_view().iter().copied().collect();
+        roots.sort_unstable();
+        roots
+    }
+
     /// The agent whose priorities a re-entry uses. Attach stores it.
     pub(crate) fn set_viewer(&self, agent: Uuid) {
         self.cull().agent_id = agent;
@@ -693,6 +720,8 @@ impl ViewerFeed {
     /// After the budget loop and `SendKillObject`. Groups collected while
     /// dequeuing are marked in view and each part is queued `CancelKill`,
     /// in link order, with this viewer's looker (`LLClientView.cs` 5796–5807).
+    /// A cachable group's parts also carry `UpdateProbe` when the viewer cache
+    /// is on (5802–5803).
     pub fn finish_update_pass(&self) {
         let pass = *self.pass_cull();
         if !pass.enabled {
@@ -711,14 +740,21 @@ impl ViewerFeed {
         let mut queued = false;
         let roots: Vec<u32> = std::mem::take(&mut needs.order);
         needs.seen.clear();
+        let now = self.objects.now_ticks();
         for root in roots {
             view.insert(root);
             let Some(group) = self.objects.cull_group(root) else {
                 continue;
             };
+            // `viewerCache && grp.IsViewerCachable` (LLClientView.cs 5802–5803).
+            let flags = if pass.viewer_cache && self.objects.viewer_cachable(root, now) {
+                CANCEL_KILL | UPDATE_PROBE
+            } else {
+                CANCEL_KILL
+            };
             for member in &group.members {
                 let priority = best_avatar_responsiveness(&looker, &member_entity(&group, member));
-                queued |= queue.enqueue(priority, member.local_id, CANCEL_KILL);
+                queued |= queue.enqueue(priority, member.local_id, flags);
             }
         }
         needs.seen.clear();
@@ -730,10 +766,11 @@ impl ViewerFeed {
         }
     }
 
-    /// `CheckGroupsInView` (`LLClientView.cs` 5857–5973) after `Reprioritize`.
+    /// `CheckGroupsInView` (`LLClientView.cs` 5856–5972) after `Reprioritize`.
     /// A root that leaves is a queued `Kill` only. A root that enters is a
-    /// `CancelKill` full update per part, unless the viewer cache would send
-    /// a probe. Sitting avatars and crossing hides are not represented.
+    /// `CancelKill` per part, and with `sendProbes` a cachable group's parts
+    /// also carry `UpdateProbe` (5945–5969). Sitting avatars and crossing
+    /// hides are not represented.
     pub(crate) fn check_groups_in_view(
         &self,
         viewer: &PriorityViewer,
@@ -754,17 +791,18 @@ impl ViewerFeed {
         }
         let position = viewer.position.unwrap_or([0.0; 3]);
         let range = draw + distance + 16.0;
-        // `sendProbes`: cache on and handshake bit value 2 clear.
-        // Q207 sends `CancelKill | UpdateProbe` here and lifts the startup
-        // warning. Until that wiring, culling stays off while the cache is on,
-        // so this branch does not run.
+        // `sendProbes` (LLClientView.cs 5947): the region cache is on and the
+        // viewer's `m_viewerHandShakeFlags` has the empty-cache bit (value 2)
+        // clear. The reply stores those flags (`HandlerRegionHandshakeReply`,
+        // 9311–9323).
         let send_probes = viewer_cache && (handshake & 2) == 0;
         let objects = Arc::clone(&self.objects);
         let board = self.board.clone();
+        let now = objects.now_ticks();
         let current = self.groups_in_view().clone();
         let mut next = HashSet::new();
         let mut kills = Vec::new();
-        let mut fulls = Vec::new();
+        let mut entering = Vec::new();
         let mut child_drops = Vec::new();
         // The queue stays unlocked for the walk. Bounds were cached at admission.
         for group in objects.cull_groups() {
@@ -775,11 +813,15 @@ impl ViewerFeed {
             let inside = !culling::outside(group.center, position, group.radius, range);
             if inside {
                 next.insert(group.root_local_id);
-                if !was && !send_probes {
+                if !was {
+                    // `GroupsNeedFullUpdate.Add(grp)` and
+                    // `NewGroupsInView.Add(grp)` (5914–5916). The probe or the
+                    // full update is decided once below (5945–5969), not here.
+                    let probe = send_probes && objects.viewer_cachable(group.root_local_id, now);
                     for member in &group.members {
                         let priority =
                             best_avatar_responsiveness(viewer, &member_entity(&group, member));
-                        fulls.push((priority, member.local_id));
+                        entering.push((priority, member.local_id, probe));
                     }
                 }
             } else if was {
@@ -819,11 +861,18 @@ impl ViewerFeed {
             if !child_drops.is_empty() {
                 queue.remove(&child_drops);
             }
-            for &(priority, local_id) in &fulls {
-                queue.enqueue(priority, local_id, CANCEL_KILL);
+            for &(priority, local_id, probe) in &entering {
+                // 5953–5957 with `sendProbes`, 5963–5967 without it.
+                let flags = if probe {
+                    CANCEL_KILL | UPDATE_PROBE
+                } else {
+                    CANCEL_KILL
+                };
+                queue.enqueue(priority, local_id, flags);
             }
-            queued_any = !kills.is_empty() || !fulls.is_empty();
-            clear_handshake = !fulls.is_empty() && !send_probes;
+            queued_any = !kills.is_empty() || !entering.is_empty();
+            // 5962: the next re-entry sends probes once the bit is clear.
+            clear_handshake = !entering.is_empty() && !send_probes;
         }
         if !child_drops.is_empty() {
             self.drop_properties(&child_drops);
@@ -1021,7 +1070,7 @@ impl ViewerFeed {
             let flags = if probes
                 && self
                     .objects
-                    .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+                    .viewer_cachable(local_id, self.objects.now_ticks())
             {
                 crate::entity_queue::UPDATE_PROBE
             } else {
@@ -1172,7 +1221,7 @@ impl ViewerFeed {
                     cachable: pass.viewer_cache
                         && self
                             .objects
-                            .viewer_cachable(queued.local_id, crate::viewer_cache::utc_ticks()),
+                            .viewer_cachable(queued.local_id, self.objects.now_ticks()),
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root
@@ -1274,9 +1323,10 @@ fn member_entity(group: &CullGroup, member: &CullMember) -> PriorityEntity {
 ///
 /// True when this dequeued update must not be delivered. A group that is
 /// inside and not yet in view is collected. `finish_update_pass` marks it in
-/// view and queues `CancelKill` after the pass. A cache probe is dropped:
-/// Q207 sends `CancelKill | UpdateProbe` and lifts the warning. Culling stays
-/// off while the cache is on, so this branch does not run.
+/// view and queues `CancelKill`, plus `UpdateProbe` for a cachable group,
+/// after the pass (5795–5807). A probe of a group inside the range still
+/// reaches the viewer: 5175 adds the group to `GroupsNeedFullUpdate` only
+/// when the cache is off or the update is not a probe.
 fn cull_dequeued(
     objects: &StoredScene,
     pass: &PassCull,
@@ -1301,7 +1351,9 @@ fn cull_dequeued(
         return true;
     }
     if pass.viewer_cache && queued.flags & UPDATE_PROBE != 0 {
-        return true;
+        // 5175 falls through: the probe is delivered, and the group is not
+        // marked as needing a full update.
+        return false;
     }
     needs.push(span.root_local_id);
     true
