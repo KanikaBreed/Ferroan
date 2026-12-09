@@ -9,6 +9,8 @@
 //! instead of listing the sets, so a new set is covered the moment its files
 //! land. Each set's own replay test reads its recording and digest too.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::fs;
 use std::path::Path;
 
