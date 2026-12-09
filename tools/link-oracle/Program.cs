@@ -367,13 +367,18 @@ public static class Program
 
     /// <summary>
     /// One case: a fresh world from the setup, the operation from the input,
-    /// and the recording around it.
+    /// and the recording around it. The world description comes first: the
+    /// setup's LinksetData is the live part's store (World.Add shares the
+    /// object), and the link merge moves the child's entries over and clears
+    /// its store, so a description taken after the run would lose the preset.
+    /// Every other field reads the immutable spec or the unmutated uuid.
     /// </summary>
     static JsonObject Case(WorldSetup setup, JsonObject input)
     {
         var world = new World(setup);
+        var description = DescribeWorld(setup, world);
         var row = world.Record(input);
-        row["world"] = DescribeWorld(setup, world);
+        row["world"] = description;
         return row;
     }
 

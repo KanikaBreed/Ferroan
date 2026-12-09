@@ -4817,7 +4817,13 @@
               "animations": false,
               "sale_type": 0,
               "sale_price": 0,
-              "linkset_data": []
+              "linkset_data": [
+                {
+                  "key": "note",
+                  "value": "hello",
+                  "protected": false
+                }
+              ]
             }
           ]
         }
