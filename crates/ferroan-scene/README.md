@@ -98,6 +98,10 @@ At startup the region takes its heightmap from `ferroan-scene`'s store module as
 
 A stored height blob shorter than eight bytes is `TerrainError::Damaged` before the clipped read (TB88, D72). Pin9 logs that blob and returns. Initial terrain and a RAW32 member allocate their cell buffer only after `terrain.edge`. A parcel bitmap is read with the map width from `ParcelMap::empty`, which uses that same edge, or with the legacy stride of 64 when the clipped bitmap is 512 bytes. An OAR parcel bitmap is refused at `oar.parcel-bitmap-bytes` before `Grid::from_bytes`. Object XML spells a finite float from ASCII digits of that value. One character reference in an OAR document returns, including at the end of the buffer.
 
+## Region settings
+
+`settings.rs` reads one `regionsettings` row and its spawn points on the same three databases. `store_region_settings` writes them the way Pin10's `StoreRegionSettings` does: the row and all of the region's spawn points in one transaction. The writer stores what the C# properties hold, not what the struct retains: the inert sun properties store their getter constants, a zero classic texture stores the shipped default, and the elevation, water and limit setters clamp as `Utils.Clamp` does. Startup does not call the writer; the OAR load rows do, where `RegionSettings.Save()` calls it.
+
 ## Environment
 
 `environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one.
