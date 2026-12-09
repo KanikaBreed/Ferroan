@@ -2255,6 +2255,76 @@ async fn inventory_plugins_cross_read_postgres() {
         );
     }
     cut_store.close().await;
+
+    // A move whose id is not UUID text answers false and writes nothing, as the
+    // pin's `UUID.TryParse` does before either write (`PGSQLXInventoryData.cs`
+    // 132-135 and 247-251). The braced spelling is the case that tells the
+    // pinned parse apart from `Uuid::parse_str`: a brace makes it 38 characters,
+    // which the pinned parse refuses and `Uuid::parse_str` accepts, so a store
+    // that parsed with the latter would move the row here.
+    let guard_store = pg_store(&url).await;
+    let guard_item = "55555555-4444-4444-8444-444444444447";
+    let guard_folder = "66666666-4444-4444-8444-444444444448";
+    assert!(
+        guard_store
+            .store_item(&item(guard_item, ROOT))
+            .await
+            .expect("store the guarded item")
+    );
+    assert!(
+        guard_store
+            .store_folder(&folder(guard_folder, "Guarded", 0, ROOT))
+            .await
+            .expect("store the guarded folder")
+    );
+    let braced_item = format!("{{{guard_item}}}");
+    let braced_folder = format!("{{{guard_folder}}}");
+    assert!(
+        !guard_store
+            .move_item(guard_item, &braced_item)
+            .await
+            .expect("the braced new parent answers")
+    );
+    assert!(
+        !guard_store
+            .move_item(&braced_item, ROOT)
+            .await
+            .expect("the braced id answers")
+    );
+    assert!(
+        !guard_store
+            .move_folder(guard_folder, &braced_folder)
+            .await
+            .expect("the braced folder parent answers")
+    );
+    assert!(
+        !guard_store
+            .move_folder(&braced_folder, ROOT)
+            .await
+            .expect("the braced folder id answers")
+    );
+    assert!(
+        !guard_store
+            .move_item("not-a-uuid", ROOT)
+            .await
+            .expect("the unparseable id answers")
+    );
+    // Nothing moved: the first refusal above would have set the item's parent to
+    // the item's own identifier had the braced spelling parsed, so both rows
+    // still sitting under ROOT is what the pinned parse leaves behind.
+    assert_eq!(
+        one_item_pg(&guard_store, "inventoryID", guard_item)
+            .await
+            .parent_folder_id,
+        uuid(ROOT)
+    );
+    assert_eq!(
+        one_folder_pg(&guard_store, "folderID", guard_folder)
+            .await
+            .parent_folder_id,
+        uuid(ROOT)
+    );
+    guard_store.close().await;
 }
 
 /// The three values the PostgreSQL cross-read needs, or `None` with the reason
