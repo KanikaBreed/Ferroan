@@ -242,25 +242,51 @@ fn db_guid(row: &MySqlRow, column: &str) -> Result<Uuid, RegionStoreError> {
 /// The two id cells read through `DBGuid.FromDB` (233–234): [`db_guid`] for
 /// the `varchar(36)` `uuid`, [`identifier`] for the `char(36)` `ScopeID`.
 fn decode(row: &MySqlRow) -> Result<Arc<RegionData>, RegionStoreError> {
+    // The structural cells come first, so the running total below starts from
+    // the same terms `validate` sums — the region name, the constant 72 and
+    // both id strings — and a refusal mid-loop reports that formula's total
+    // at the point it passes the bound.
+    let region_name = text(row, "regionName")?.unwrap_or_default();
+    let region_id = db_guid(row, "uuid")?;
+    let scope_id = identifier(row, "ScopeID")?;
+    let loc_x = number(row, "locX")?;
+    let loc_y = number(row, "locY")?;
+    let size_x = number(row, "sizeX")?;
+    let size_y = number(row, "sizeY")?;
+    let mut charged = region_name
+        .len()
+        .saturating_add(72)
+        .saturating_add(region_id.to_string().len())
+        .saturating_add(scope_id.to_string().len());
+
+    // Every cell is charged as it arrives and the read stops the moment the
+    // running total passes the bound — before the copy is inserted and before
+    // the next cell is read.
     let mut data = BTreeMap::new();
     for name in COLUMNS {
         if STRUCTURAL.contains(&name) {
             continue;
         }
-        data.insert(name.to_owned(), text(row, name)?);
+        let value = text(row, name)?;
+        charged = charged
+            .saturating_add(name.len())
+            .saturating_add(value.as_ref().map_or(0, String::len));
+        check(REGIONS_ROW_BYTES, MAX_ROW_BYTES, charged)?;
+        data.insert(name.to_owned(), value);
     }
     let region = Arc::new(RegionData::new(
-        db_guid(row, "uuid")?,
-        identifier(row, "ScopeID")?,
-        text(row, "regionName")?.unwrap_or_default(),
-        number(row, "locX")?,
-        number(row, "locY")?,
-        number(row, "sizeX")?,
-        number(row, "sizeY")?,
+        region_id,
+        scope_id,
+        region_name,
+        loc_x,
+        loc_y,
+        size_x,
+        size_y,
         data,
     ));
     // A row from the server is outside input like any other, so the field and
-    // byte bounds a store enforces are enforced on the way back too.
+    // byte bounds a store enforces are enforced on the way back too; the
+    // loop above is the early refusal, this stays the aggregate check.
     region.validate()?;
     Ok(region)
 }
