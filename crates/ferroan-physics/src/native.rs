@@ -7698,7 +7698,8 @@ mod tests {
                     convex: tokens[at("convex")] == "1",
                     // The material and rotation the recording read back from
                     // the harness's own actor after its add (`JoltPrim.cs`
-                    // 1292, 1382, 1392, 1436); buoyancy 1 is asserted above.
+                    // 1292, 1382, 1392, 1436; the Orientation property at
+                    // 1066); buoyancy 1 is asserted above.
                     dynamics: Some(PrimDynamics {
                         density: real("density"),
                         gravity_modifier: real("gravity"),

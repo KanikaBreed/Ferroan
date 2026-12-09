@@ -13,9 +13,11 @@
 // (JoltPrim.cs 369-424, 1285-1450). Each shape line also carries the
 // material and rotation read back from the actor itself — density,
 // friction, restitution, gravity modifier and quaternion (JoltPrim.cs
-// 1292, 1382, 1392, 1436) — so a replay reads what the harness gave each
-// part, not literals of its own. The rays are synchronous backend
-// RayCastAll casts on the Static|Dynamic filter, each over a span of three:
+// 1292, 1382, 1392, 1436; the Orientation property at 1066 returns the
+// _orientation the constructor stored at 228) — so a replay reads what
+// the harness gave each part, not literals of its own. The rays are
+// synchronous backend RayCastAll casts on the Static|Dynamic filter,
+// each over a span of three:
 // one from the side, one down the middle and one down 0.4 m east of the
 // middle, plus one down each corner 0.3 m off the middle. Each cut box also
 // gets one down its notch, the triangular wedge ProfileBegin 9375 removes
@@ -150,9 +152,11 @@ static partial class RecordOracle
                             new Vector3(CellSize), rotation, true, false, cell.ShapeType, cell.Local));
                     actor.Buoyancy = 1f;
                     // The material and rotation the actor holds after its add,
-                    // read back from it (JoltPrim.cs 1292, 1382, 1392, 1436),
-                    // so the replay reads what the harness gave each part.
-                    materials.Add($"density {F((float)Member(actor, "Density"))} friction {F((float)Member(actor, "Friction"))} restitution {F((float)Member(actor, "Restitution"))} gravity {F((float)Member(actor, "GravModifier"))} rot {F(rotation.X)} {F(rotation.Y)} {F(rotation.Z)} {F(rotation.W)}");
+                    // read back from it (JoltPrim.cs 1292, 1382, 1392, 1436;
+                    // Orientation at 1066), so the replay reads what the
+                    // harness gave each part.
+                    Quaternion held = (Quaternion)Member(actor, "Orientation");
+                    materials.Add($"density {F((float)Member(actor, "Density"))} friction {F((float)Member(actor, "Friction"))} restitution {F((float)Member(actor, "Restitution"))} gravity {F((float)Member(actor, "GravModifier"))} rot {F(held.X)} {F(held.Y)} {F(held.Z)} {F(held.W)}");
                     // The mass bits the cook left on the actor (JoltPrim.cs
                     // 421-424): the hull count, the real volume, the factor
                     // over the cooked shape's own, and the kind, whose cell
