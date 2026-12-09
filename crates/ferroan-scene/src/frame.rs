@@ -6960,6 +6960,9 @@ mod tests {
             match notes.recv_timeout(Duration::from_secs(20)).unwrap() {
                 ferroan_scripting::RegionNote::Says(says) => said.extend(says),
                 ferroan_scripting::RegionNote::Fault(fault) => panic!("{fault}"),
+                ferroan_scripting::RegionNote::Killed { message } => {
+                    panic!("the script was killed: {message}")
+                }
             }
         }
         assert_eq!(
