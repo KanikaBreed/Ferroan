@@ -2790,17 +2790,22 @@ mod tests {
     }
 
     /// The bound's other side: a piece at exactly [`executor::LANE_ANSWER_BYTES`]
-    /// is not refused, so the cap is `>` and not `>=`, and
-    /// `script.lane-answer-bytes` does not move. The answer then reaches the
-    /// engine, which is where it stops: 131072 bytes is the script's whole
+    /// is not refused, so the cap is `>` and not `>=`. The answer then reaches
+    /// the engine, which is where it stops: 131072 bytes is the script's whole
     /// memory budget, so the engine refuses the value with its own "not enough
-    /// memory". That refusal is the engine's bound and not this one — what it
-    /// proves here is that the shim stored the answer instead of refusing it,
-    /// which is the difference `>` and `>=` make.
+    /// memory". That refusal is the engine's bound and not this one — what the
+    /// two texts together prove is that the shim stored the answer instead of
+    /// refusing it, which is the difference `>` and `>=` make.
+    ///
+    /// The test reads the fault text and not the counter, because the counter
+    /// is process-global and the three refusal probes share this limit id: in a
+    /// parallel run another probe's hit lands between this test's two reads, so
+    /// an exact count is not observable from one test. That is why the refusal
+    /// probes assert a delta and this one asserts the text, which only its own
+    /// answer can produce.
     #[test]
     fn a_lane_answer_at_the_byte_cap_is_not_refused() {
         use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
-        let before = limit_hits("script.lane-answer-bytes", "refuse");
         let mut thread = ScriptThread::start().unwrap();
         let value = vec![b'x'; executor::LANE_ANSWER_BYTES as usize];
         thread
@@ -2864,11 +2869,6 @@ mod tests {
         assert!(
             answered,
             "the session must answer within the wait, got {answered}"
-        );
-        assert_eq!(
-            limit_hits("script.lane-answer-bytes", "refuse"),
-            before,
-            "a piece at the cap must not report on script.lane-answer-bytes"
         );
         thread.stop().unwrap();
     }
