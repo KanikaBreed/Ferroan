@@ -35,6 +35,10 @@
 // It also writes linkset.txt: a two-part linkset through the deferred weld,
 // its unequal densities and turned child, the mass-weighted centre, the
 // spinning-child delink and the shape counts (LinksetOracle.cs).
+// It also writes linkset-cyl.txt: the same walk over two uncut cylinders, the
+// one analytic shape the pin cooks with a non-identity axis correction, so the
+// rotation and centre of mass a part's correction turns are compared
+// (LinksetCylOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -184,6 +188,7 @@ static partial class RecordOracle
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
+        manifest.Append("linkset-cyl").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -261,6 +266,9 @@ static partial class RecordOracle
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
+        string linksetCyl = LinksetCylText();
+        RejectMachinePaths(linksetCyl, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cyl.txt"), linksetCyl);
     }
 
 
