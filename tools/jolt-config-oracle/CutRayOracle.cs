@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The P3.7a cut box cast through JoltScene.RaycastWorld on the stock rate-0
 // harness: the cast channel's hit and miss for a prim the analytic fast path

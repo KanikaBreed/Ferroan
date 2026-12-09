@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Local-grid HTTP evidence probe. Expectations are checked against the pinned
 //! C# handlers; the capture proxy records actual HTTP bytes and poll timing.

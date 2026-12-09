@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Body codec tests against the libopenmetaverse oracle fixtures
 //! (`fixtures/oracle`, written by `tools/reference-oracle` at the pinned

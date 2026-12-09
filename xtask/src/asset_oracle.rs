@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Build and run `tools/asset-oracle` against the pinned Tranquillity checkout.
 //! Build output goes under `.scratch/`, never into the checkout.
@@ -78,6 +78,29 @@ const AGENTPREFS_CROSS: PluginCross = PluginCross {
     dll: "bin/AgentPrefsOracle/release/AgentPrefsOracle.dll",
     oracle_env: "FERROAN_AGENTPREFS_ORACLE",
     ado_prefix: "FERROAN_AGENTPREFS_ADO",
+};
+
+const ESTATE_SERVICE: PluginCross = PluginCross {
+    label: "estate-service",
+    artifacts: ".scratch/estate-experience-oracle/artifacts",
+    project: "tools/estate-experience-oracle/EstateExperienceOracle.csproj",
+    dll: "bin/EstateExperienceOracle/release/EstateExperienceOracle.dll",
+    oracle_env: "FERROAN_ESTATE_SERVICE_ORACLE",
+    ado_prefix: "FERROAN_ESTATE_ADO",
+};
+
+const EXPERIENCE_SERVICE: PluginCross = PluginCross {
+    label: "experience",
+    ..ESTATE_SERVICE
+};
+
+const GROUPS_CROSS: PluginCross = PluginCross {
+    label: "groups",
+    artifacts: ".scratch/groups-oracle/artifacts",
+    project: "tools/groups-oracle/GroupsOracle.csproj",
+    dll: "bin/GroupsOracle/release/GroupsOracle.dll",
+    oracle_env: "FERROAN_GROUPS_ORACLE",
+    ado_prefix: "FERROAN_GROUPS_ADO",
 };
 
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
@@ -253,6 +276,52 @@ pub fn agentprefs_cross() -> ExitCode {
         "agentprefs_plugins_cross_read",
         "FERROAN_AGENTPREFS_CROSS",
         true,
+    )
+}
+
+/// `GET` and `POST /estates` against Pin10 on SQLite, and on MySQL and PostgreSQL when their ADO strings are set.
+pub fn estate_service(writing: bool) -> ExitCode {
+    service_http(
+        &ESTATE_SERVICE,
+        writing,
+        &[
+            ("estate", "service.json", None),
+            (
+                "estate-mysql",
+                "service-mysql.json",
+                Some("FERROAN_ESTATE_ADO_MYSQL"),
+            ),
+            (
+                "estate-postgres",
+                "service-postgres.json",
+                Some("FERROAN_ESTATE_ADO_POSTGRES"),
+            ),
+        ],
+    )
+}
+
+/// `POST /experience` against Pin10 on MySQL, the only experience store the pin has.
+pub fn experience_service(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-mysql",
+            "service-mysql.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
+/// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
+/// No MySQL, no PostgreSQL, no HTTP and no live harness.
+pub fn groups_cross_sqlite() -> ExitCode {
+    run_plugin_cross(
+        &GROUPS_CROSS,
+        "groups_plugins_cross_read",
+        "FERROAN_GROUPS_CROSS",
+        false,
     )
 }
 

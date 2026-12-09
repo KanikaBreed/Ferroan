@@ -34,7 +34,7 @@
 // That file matches c401bceecd outside the Jolt module.
 // The per-circuit bound, the cache bound and the reply bound are new Rust.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Avatar names for `UUIDNameRequest`.
 //!

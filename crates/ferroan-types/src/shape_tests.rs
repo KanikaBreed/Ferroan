@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Expected bytes and floats were produced by libopenmetaverse
 //! a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b `Primitive.Pack*` / `Unpack*` on

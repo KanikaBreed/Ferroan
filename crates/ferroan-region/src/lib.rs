@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A region registered with C# Robust; login remains a grid service.
 
@@ -11,7 +11,6 @@ pub mod caps_policy;
 pub mod child_drive;
 pub mod children;
 pub mod config;
-pub mod control_plane;
 pub mod email;
 pub mod fetch_caps;
 pub mod grid;
@@ -34,4 +33,5 @@ pub mod simulation_client;
 pub mod source_hop;
 pub mod staff;
 pub mod status;
+pub mod take_drive;
 pub mod viewer_bakes;

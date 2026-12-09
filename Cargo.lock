@@ -387,6 +387,7 @@ dependencies = [
  "glam",
  "md-5",
  "reqwest",
+ "serde_json",
  "thiserror",
  "tokio",
  "uuid",
@@ -469,6 +470,7 @@ name = "ferroan-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "ferroan-config",
  "ferroan-diag",
  "ferroan-llsd",
  "indexmap",

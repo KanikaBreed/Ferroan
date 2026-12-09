@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The `terrain` and `bakedterrain` rows for one region, and the startup
 //! that writes them when the store has no heightmap.
