@@ -1221,6 +1221,17 @@ mod tests {
     }
 
     #[test]
+    fn the_child_landing_exactly_at_the_capacity_merges() {
+        let parent = vec![part(1, owner())];
+        let child = group(&[2, 3], owner());
+        // One parent plus a two-part child is three parts: exactly at the
+        // bound of three. The refusal reads `>`, so the child merges.
+        let plan = plan_link(parent, vec![child], 3, true);
+        assert_eq!(plan.group.parts.len(), 3);
+        assert!(plan.refused.is_empty());
+    }
+
+    #[test]
     fn a_group_listed_through_two_parts_merges_once() {
         let parent = vec![part(1, owner())];
         let child = group(&[2, 3], owner());

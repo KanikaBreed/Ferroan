@@ -15257,6 +15257,49 @@ mod tests {
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
     }
 
+    /// A refused child link reports through the diagnostics as the bound
+    /// asks: the `region.linkset-prims` refusal counter steps, and the child
+    /// stays solo beside the untouched parent (Q71).
+    #[test]
+    fn a_refused_link_reports_the_linkset_bound() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(98);
+        let parent = link_part(41, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+
+        // Two solo parts: a capacity of one leaves no room for the pair.
+        frame.objects.set_linkset_capacity(1);
+        let before = crate::parcels::limit_hits("region.linkset-prims", "refuse");
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+
+        let refused = crate::parcels::limit_hits("region.linkset-prims", "refuse");
+        assert!(refused > before);
+        // The child stays solo: it never merged into the parent.
+        let (_, root) = frame.objects.parts_of(child_id).expect("child survives");
+        assert_eq!(root.local_id, child_id);
+    }
+
     /// The parcel tally follows the merge: the two admitted solos count in
     /// their parcel while the shadow set is empty, and after the link the
     /// shadowed admitted groups count nothing and the runtime linkset counts
