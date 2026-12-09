@@ -648,7 +648,9 @@ async fn increment_folder_version(pool: &PgPool, folder_id: Uuid) -> Result<(), 
     Ok(())
 }
 
-/// The six cells of one `inventoryfolders` row, in the table's column order.
+/// The six cells of one `inventoryfolders` row, in the `FOLDER_COLUMNS` order:
+/// the C# DTO's field order, which is this schema's for neither table. See the
+/// module documentation.
 fn folder_cells(folder: &Folder) -> [(&'static str, Cell); 6] {
     [
         (
@@ -663,7 +665,9 @@ fn folder_cells(folder: &Folder) -> [(&'static str, Cell); 6] {
     ]
 }
 
-/// The 21 cells of one `inventoryitems` row, in the table's column order.
+/// The 21 cells of one `inventoryitems` row, in the `ITEM_COLUMNS` order: the
+/// C# DTO's field order, which is not the order this schema declares the table
+/// in. See the module documentation.
 fn item_cells(item: &Item) -> [(&'static str, Cell); 21] {
     [
         ("assetID", Cell::Id(item.asset_id)),
