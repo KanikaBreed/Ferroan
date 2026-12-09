@@ -29,6 +29,9 @@
 // It also writes hull-cells.txt: the hull and mesh cook volume bits of the
 // box, cut box and hollow box cells the cells fixture names, one unit-cube
 // mesh, and a two-hull linkset compound (HullCellsOracle.cs).
+// It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
+// JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
+// (CutRayOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -176,6 +179,7 @@ static partial class RecordOracle
         manifest.Append("camera-tip").Append('\n');
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
+        manifest.Append("cut-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -247,6 +251,9 @@ static partial class RecordOracle
         string hullCells = HullCellsText();
         RejectMachinePaths(hullCells, reference);
         File.WriteAllText(Path.Combine(directory, "hull-cells.txt"), hullCells);
+        string cutRay = CutRayText();
+        RejectMachinePaths(cutRay, reference);
+        File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
     }
 
 
