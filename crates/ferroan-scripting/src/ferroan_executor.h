@@ -97,8 +97,10 @@ int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, size_t len,
  * the library, reads the asset through the library header codec, and runs
  * state_entry or the top-level chunk. On success writes the channel and the
  * say bytes. The source is not read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES. Returns 2 when the say does not fit in
- * message_cap; *message_len is still the full length. sim_fps and
+ * FERROAN_EXECUTOR_CHUNK_BYTES. Returns 3 when the compiler refused the
+ * source, 2 when the say does not fit in message_cap (*message_len is still
+ * the full length), and 1 when the run failed or an argument was missing:
+ * the compile failure is told from the run failure. sim_fps and
  * time_dilation are what GetRegionFPS and GetRegionTimeDilation return.
  */
 int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
@@ -133,13 +135,13 @@ typedef struct FerroanRegion FerroanRegion;
  * *ran_kinds array — the capacity crosses the boundary the way says_cap and
  * err_cap do — and leaves as how many of the drive's completed events were
  * written into it, at most FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event
- * codes above) and never more than the array's length, in order.
- * Null on a
+ * codes above) and never more than the array's length, in order. Null on a
  * compile error or a fault (text in err); *killed is 1 when the fault is
  * the script being killed by an unhandled error, as the pin's
  * TerminateWithError kills it, and err then carries the engine's message
- * (Q336). The source is not read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES.
+ * (Q336); *compile_refused is 1 only when the compiler refused the source,
+ * so the compile phase is told from a fault after it. The source is not
+ * read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -150,7 +152,8 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             int *ran_changed, float *sleep, int *finished,
                                             int *killed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
-                                            int *ran_kinds, char *err, size_t err_cap);
+                                            int *ran_kinds, int *compile_refused,
+                                            char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler

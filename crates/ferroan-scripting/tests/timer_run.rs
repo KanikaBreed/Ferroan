@@ -32,8 +32,8 @@
 use std::sync::mpsc::{self, Receiver};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, MIN_TIMER_INTERVAL_SECONDS, RegionNote, RegionSink, RunState,
-    ScriptThread, SessionState,
+    CHANGED_REGION_START, EngineLayout, MIN_TIMER_INTERVAL_SECONDS, RegionNote, RegionSink,
+    RunState, ScriptThread, SessionState, StartRouting,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -59,6 +59,19 @@ const T0: u64 = 5_000;
 const CHANNEL: i32 = 7;
 const DRIVER: &[u8] = b"tester";
 const DRIVER_KEY: [u8; 16] = [0x74; 16];
+
+/// The routing these starts carry: no stored choice, on a region with the
+/// shipped ini's layout (Phlox the default, both engines loaded). The
+/// recording's script carries no `//YEngine:` header, so the routing never
+/// decides anything here — it is the region's engine layout the pin's
+/// `SceneObjectPartInventory.CreateScriptInstance` start resolves against.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -316,6 +329,7 @@ impl Run {
                 CHANGED_REGION_START,
                 true,
                 sink,
+                routing(),
             )
             .unwrap();
         let mut run = Run {
