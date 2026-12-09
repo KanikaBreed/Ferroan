@@ -2410,6 +2410,24 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The largest `observed` `ferroan-diag` has logged for one limit id, 0 when
+    /// it has not been hit. Unlike [`limit_hits`], which reads a counter and is
+    /// therefore immune to the shared process, this reads a ring line, and it is
+    /// for the one id whose claim is the readout's *unit* rather than its
+    /// occurrence. The maximum keeps a parallel run's line from deciding it:
+    /// every line this id produces carries the same unit.
+    fn limit_observed(id: &str) -> u64 {
+        let marker = format!("limit {id} ");
+        ferroan_diag::render()
+            .lines()
+            .filter(|line| line.contains(marker.as_str()))
+            .filter_map(|line| line.split("observed=").nth(1))
+            .filter_map(|rest| rest.split(' ').next())
+            .filter_map(|text| text.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// The held record once the scheduler loop has finished the start.
     fn wait_finished(thread: &ScriptThread, id: Uuid) -> RegionStart {
         let until = Instant::now() + NOTE_WAIT;
@@ -2665,6 +2683,17 @@ mod tests {
         assert!(
             limit_hits("script.lane-join", "drop") > before,
             "the abandoned worker must report on script.lane-join"
+        );
+        // The bound is a wait, so the readout must carry the wait that crossed
+        // it and not the headcount it abandoned: `configured=5000 observed=1`
+        // pairs a millisecond budget with a count and reads as nowhere near the
+        // limit. `regex.match-timeout`'s row publishes the same convention.
+        let budget =
+            u64::try_from(LANE_JOIN_WAIT.as_millis()).expect("the budget is a count of ms");
+        let observed = limit_observed("script.lane-join");
+        assert!(
+            observed >= budget,
+            "the join reported observed={observed} against a {budget} ms budget: the readout must carry the wait that crossed the bound, not the count of workers it abandoned"
         );
     }
 

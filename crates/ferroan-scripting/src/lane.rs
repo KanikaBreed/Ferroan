@@ -744,7 +744,8 @@ impl LaneCore {
         let workers = std::mem::take(&mut *lane_lock(&self.workers));
         // One budget for the whole join, as the pin gives its own thread join
         // one 5000 ms rather than a fresh wait per thread.
-        let until = Instant::now() + LANE_JOIN_WAIT;
+        let started = Instant::now();
+        let until = started + LANE_JOIN_WAIT;
         let mut abandoned = 0usize;
         for worker in &workers {
             match worker.exited.try_recv() {
@@ -765,11 +766,18 @@ impl LaneCore {
         // signalled: dropping a `JoinHandle` detaches its thread rather than
         // leaking it, and that thread exits by itself once its body returns.
         if abandoned > 0 {
+            // The bound is a wait, so the readout carries the wait that crossed
+            // it and not the count of workers it abandoned: `configured=5000
+            // observed=2` pairs a millisecond budget with a headcount and reads
+            // as nowhere near the limit. The elapsed wait is the quantity that
+            // reached the bound, in the bound's unit, as `regex.match-timeout`
+            // reports its own.
+            let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             drop_bound(
                 SCRIPT_LANE_JOIN,
                 Kind::Hard,
                 u64::try_from(LANE_JOIN_WAIT.as_millis()).unwrap_or(u64::MAX),
-                abandoned as u64,
+                waited,
                 "lane stop",
             );
         }
