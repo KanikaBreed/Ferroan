@@ -14925,6 +14925,90 @@ mod tests {
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
     }
 
+    /// The parcel tally follows the merge: the two admitted solos count in
+    /// their parcel while the shadow set is empty, and after the link the
+    /// shadowed admitted groups count nothing and the runtime linkset counts
+    /// once at its root with its member count. Four would be the double count
+    /// the shadow skip prevents; one the member count the runtime tally would
+    /// miss (Q71).
+    #[test]
+    fn the_parcel_tally_counts_a_runtime_linkset_once() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(94);
+        let root = link_part(41, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(42, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The test parcel covers the region, so the request box lands on it.
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 118.0,
+                        south: 126.0,
+                        east: 134.0,
+                        north: 130.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+
+        // Both admitted solos count while nothing is shadowed.
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+
+        // The merged group counts once at its root with its two prims.
+        let after = ask();
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
     /// A stranger holding transferable copy duplicates into their own object:
     /// `SetOwner` re-owns the copy and keeps the source owner as the last
     /// owner, the folded rez group stays nil, and the next-owner masks apply.
