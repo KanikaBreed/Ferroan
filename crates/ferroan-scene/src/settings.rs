@@ -261,6 +261,7 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
 /// as they stand, with no `Scene.Init` terrain fill. A C# readback instance
 /// reads a row this way; the OAR settings fixture comparison uses it to
 /// check what a load wrote.
+#[cfg(test)]
 pub(crate) async fn read_stored_settings(
     pool: &Pool,
     region: Uuid,

@@ -275,20 +275,18 @@ pub async fn load_oar_settings(
     if abort.is_none() {
         let mut scenes: Vec<Uuid> = Vec::new();
         for entry in &report.entries {
-            if let Some(scene) = entry.scene_id {
-                if !scenes.contains(&scene) {
-                    scenes.push(scene);
-                }
+            if let Some(scene) = entry.scene_id && !scenes.contains(&scene) {
+                scenes.push(scene);
             }
         }
         for scene in scenes {
             // The caller seeds a live scene for every scene the walk can
             // match; a missing entry cannot occur.
-            if let Some(live) = state.scenes.get_mut(&scene) {
-                if live.settings.telehub_object != Uuid::nil() {
-                    live.settings.telehub_object = Uuid::nil();
-                    live.settings.spawn_points.clear();
-                }
+            if let Some(live) = state.scenes.get_mut(&scene)
+                && live.settings.telehub_object != Uuid::nil()
+            {
+                live.settings.telehub_object = Uuid::nil();
+                live.settings.spawn_points.clear();
             }
         }
     }
@@ -2267,12 +2265,11 @@ mod tests {
     /// fields where both models agree; the copy list itself always writes a
     /// real id, which both models carry.
     fn fold_loaded_creation_id(value: &mut Value) {
-        if let Some(object) = value.as_object_mut() {
-            if let Some(field) = object.get_mut("loadedCreationId") {
-                if field.is_null() {
-                    *field = json!("");
-                }
-            }
+        if let Some(object) = value.as_object_mut()
+            && let Some(field) = object.get_mut("loadedCreationId")
+            && field.is_null()
+        {
+            *field = json!("");
         }
     }
 
@@ -2359,8 +2356,10 @@ mod tests {
                 estate_seed = Some(estate);
             }
 
-            let mut state = OarSettings::default();
-            state.merge = case["merge"].as_bool().unwrap();
+            let mut state = OarSettings {
+                merge: case["merge"].as_bool().unwrap(),
+                ..OarSettings::default()
+            };
             state.scenes.insert(
                 region,
                 OarSceneSettings {
@@ -2512,7 +2511,7 @@ mod tests {
                 .outcomes
                 .iter()
                 .filter_map(|outcome| outcome.environment.as_ref())
-                .last();
+                .next_back();
             match (post["environmentRow"].as_str(), last_environment) {
                 (Some(text), Some(environment)) => {
                     assert_eq!(
