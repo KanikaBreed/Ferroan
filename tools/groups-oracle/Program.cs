@@ -29,9 +29,24 @@ if (ado.Length == 0)
 
 try
 {
-    string text = Console.In.ReadToEnd();
-    if (text.Length > MaxPayload)
+    // The bound gates the copy: read at most MaxPayload + 1 bytes from the
+    // stream, so an oversized payload is refused before the whole string
+    // exists, and the bound is bytes, not characters.
+    byte[] buffer = new byte[MaxPayload + 1];
+    int read = 0;
+    using (var input = Console.OpenStandardInput())
+    {
+        while (read < buffer.Length)
+        {
+            int n = input.Read(buffer, read, buffer.Length - read);
+            if (n <= 0)
+                break;
+            read += n;
+        }
+    }
+    if (read > MaxPayload)
         throw new InvalidOperationException("json is larger than 1 MiB");
+    string text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
     JsonNode body = JsonNode.Parse(text) ?? throw new InvalidOperationException("empty json");
     IGroupsData plugin = new OpenSim.Data.SQLite.SQLiteGroupsData(ado, realm);
     switch (args[0])
