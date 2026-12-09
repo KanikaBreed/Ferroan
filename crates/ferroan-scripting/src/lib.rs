@@ -116,6 +116,7 @@ mod object;
 mod ossl_gate;
 mod permissions;
 mod slots;
+mod snapshot;
 mod stats;
 mod thread;
 mod tokenize;
@@ -140,6 +141,7 @@ pub use ossl_gate::{
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
 };
 pub use slots::{GlobalArray, assign_global_slots};
+pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
