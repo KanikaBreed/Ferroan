@@ -52,4 +52,6 @@ User accounts use the same shape:
 
 `DefaultAssetLoader = OpenSim.Framework.AssetLoader.Filesystem.dll` with `AssetLoaderArgs` set to an `AssetSets.xml` path seeds that library before the listener opens. Matching SHA1 bytes are left in place. An empty `DefaultAssetLoader` loads nothing, and `AssetLoaderEnabled = false` skips the load. The harness serve copy leaves the loader off after the seed. Point a region's `[AssetService] AssetServerURI` at `http://127.0.0.1:<port>`. HTTPS and `AuthType = BasicHttpAuthentication` refuse to start.
 
+The in-process inventory library is `ferroan_services::library` (Q28f moved the loader here from `ferroan-region`, unchanged). C# Robust's login loads `[LoginService] LibraryService` in process, and the service reads `[LibraryService] LibraryName` and `DefaultLibrary` (`LibraryService.cs:90-94`); this process can load the same tree for that login, and P1.13 is its consumer. No route serves the library, and `cargo xtask library compare` checks the tree against the pin's `GetAllFolders` and `GetMultipleItems`.
+
 The [Linux live workflow](../../.github/workflows/live.yml) points a C# region at this program during the asset comparison and persistent asset checks. The maintainer's Firestorm G0 evidence is recorded in [TASKS.md](../../TASKS.md). An Aurora viewer check is still pending.

@@ -23,6 +23,7 @@ pub mod auth;
 pub mod avatar;
 pub mod bakes;
 pub mod griduser;
+pub mod library;
 pub mod presence;
 
 #[cfg(test)]

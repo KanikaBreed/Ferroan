@@ -19,7 +19,11 @@ pub mod groups;
 pub mod instant_message;
 pub mod inventory;
 pub mod land_properties;
-pub mod library;
+// Q28f moved the library loader to `ferroan-services`, unchanged, so
+// `ferroan-robust` can load the same in-process tree the way Robust's login
+// loads `[LoginService] LibraryService`. The region re-exports it; the fetch
+// caps keep reading `crate::library`.
+pub use ferroan_services::library;
 pub mod lsl_http;
 pub mod names;
 pub mod objects;
