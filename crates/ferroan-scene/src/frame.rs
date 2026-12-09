@@ -2512,6 +2512,15 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.cache_empty = flags & CACHE_EMPTY != 0;
+                // `HandlerRegionHandshakeReply` (`LLClientView.cs`
+                // 9311–9323): the viewer keeps the region's flags only while
+                // the region object cache is on, and reads 0 otherwise.
+                let handshake = if scene.interest.viewer_cache {
+                    flags
+                } else {
+                    0
+                };
+                viewer.link.feed.set_handshake_flags(handshake);
                 viewer.initial.handshake_reply();
             }
         }
@@ -6196,8 +6205,10 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod cache_states;
     mod probes;
     mod stored_arrival;
+    mod viewer_cache_fixture;
     use std::time::Duration;
 
     use super::*;
