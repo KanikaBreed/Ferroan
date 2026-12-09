@@ -108,11 +108,124 @@ static class Program
             ["max_bytes"] = 6000000,
             ["wearables"] = wearables,
             ["cached"] = cached,
+            ["set_appearance"] = SetAppearance(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
             ["json_rpc_root"] = JsonRpcRootCases()
         };
     }
+
+    /// <summary>
+    /// The `AgentSetAppearance` bake of Q52: the entry a viewer's bake pass
+    /// sends, the pinned `AvatarAppearance.SetTextureEntries` conversion of
+    /// it, and `GetBakesBytes` of the result, plus the two datagrams
+    /// `AgentSetAppearancePacket` encodes to. Ferroan replays
+    /// `packet_hex` and `packet_bare_hex` through its circuit and pins its
+    /// conversion and its default entry against `incoming_hex` and
+    /// `bakes_hex`. Face 8 carries a repeat the conversion drops — it copies
+    /// the `TextureID` only — so the recorded wire entry and the recorded
+    /// conversion are different bytes and a pass-through would match neither.
+    /// Applying the entry a second time pins the unchanged appearance's
+    /// `changed` as well.
+    /// </summary>
+    static JsonObject SetAppearance()
+    {
+        UUID def = AppearanceManager.DEFAULT_AVATAR_TEXTURE;
+        string[] bakedText =
+        {
+            "aaaaaaaa-0000-4000-8000-000000000008",
+            "aaaaaaaa-0000-4000-8000-000000000009",
+            "aaaaaaaa-0000-4000-8000-00000000000a",
+            "aaaaaaaa-0000-4000-8000-00000000000b"
+        };
+        var baked = bakedText.Select(UUID.Parse).ToArray();
+
+        // The entry the viewer's bake pass sends: the default entry with
+        // faces 8..=11 carrying the baked ids, as CreateFace and TextureID
+        // build it, face 8 with a repeat on top, and its wire bytes.
+        var incoming = new Primitive.TextureEntry(def);
+        for (int i = 0; i < baked.Length; i++)
+        {
+            var face = incoming.CreateFace((uint)(8 + i));
+            face.TextureID = baked[i];
+            if (i == 0)
+                face.RepeatU = 2.5f;
+        }
+        byte[] wire = incoming.GetBytes();
+
+        // The packet a viewer puts on the wire for it, and the same packet
+        // with an empty texture entry: a size and slider change with no bake.
+        var packet = new AgentSetAppearancePacket();
+        // The sequences differ: a viewer numbers its reliable packets, and a
+        // circuit reads a repeated sequence as a resend to drop.
+        packet.Header.Sequence = 1;
+        packet.AgentData.AgentID = Agent;
+        packet.AgentData.SessionID = Session;
+        packet.AgentData.SerialNum = 1;
+        packet.AgentData.Size = new Vector3(0.45f, 0.6f, 1.95f);
+        packet.VisualParam = Params();
+        packet.WearableData = Wearables(baked);
+        packet.ObjectData.TextureEntry = wire;
+        string packetHex = OnWire(packet);
+
+        var bare = new AgentSetAppearancePacket();
+        bare.Header.Sequence = 2;
+        bare.AgentData.AgentID = Agent;
+        bare.AgentData.SessionID = Session;
+        bare.AgentData.SerialNum = 1;
+        bare.AgentData.Size = new Vector3(0.45f, 0.6f, 1.95f);
+        bare.VisualParam = Params();
+        bare.WearableData = Wearables(baked);
+        bare.ObjectData.TextureEntry = new byte[0];
+        string bareHex = OnWire(bare);
+
+        // The pinned decision code: a default appearance takes the entry the
+        // way AvatarFactoryModule.SetAppearance does, and the stored bytes
+        // are GetBakesBytes of the result.
+        var appearance = new AvatarAppearance();
+        bool changed = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        string bakes = Hex(appearance.Texture.GetBakesBytes());
+        bool changedAgain = appearance.SetTextureEntries(new Primitive.TextureEntry(wire, 0, wire.Length));
+        string bakesAgain = Hex(appearance.Texture.GetBakesBytes());
+
+        var faces = new JsonArray();
+        for (int i = 0; i < baked.Length; i++)
+        {
+            var face = new JsonObject { ["index"] = 8 + i, ["id"] = baked[i].ToString() };
+            if (i == 0)
+                face["repeat_u"] = 2.5f;
+            faces.Add(face);
+        }
+        return new JsonObject
+        {
+            ["default_hex"] = Hex(new Primitive.TextureEntry(def).GetBytes()),
+            ["incoming_hex"] = Hex(wire),
+            ["baked_faces"] = faces,
+            ["packet_hex"] = packetHex,
+            ["packet_bare_hex"] = bareHex,
+            ["size"] = new JsonArray { 0.45f, 0.6f, 1.95f },
+            ["visual_params"] = new JsonArray { 9, 8, 7 },
+            ["changed"] = changed,
+            ["changed_again"] = changedAgain,
+            ["bakes_hex"] = bakes,
+            ["bakes_hex_again"] = bakesAgain
+        };
+    }
+
+    static AgentSetAppearancePacket.VisualParamBlock[] Params() => new[]
+    {
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 9 },
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 8 },
+        new AgentSetAppearancePacket.VisualParamBlock { ParamValue = 7 }
+    };
+
+    static AgentSetAppearancePacket.WearableDataBlock[] Wearables(UUID[] baked) => baked
+        .Select((id, i) => new AgentSetAppearancePacket.WearableDataBlock
+        {
+            CacheID = id,
+            TextureIndex = (byte)(8 + i)
+        })
+        .ToArray();
 
     /// <summary>
     /// POSTs with `Content-Type: application/json-rpc` to `/` on a started
