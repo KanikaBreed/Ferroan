@@ -429,9 +429,11 @@ mod tests {
     /// passes.
     #[tokio::test]
     async fn a_refused_or_resultless_write_is_a_save_error() {
-        let mut stub = Stub::default();
-        stub.refuse = vec![uuid::Uuid::from_u128(REFUSED).to_string()];
-        stub.resultless = vec![uuid::Uuid::from_u128(RESULTLESS).to_string()];
+        let stub = Stub {
+            refuse: vec![uuid::Uuid::from_u128(REFUSED).to_string()],
+            resultless: vec![uuid::Uuid::from_u128(RESULTLESS).to_string()],
+            ..Default::default()
+        };
         let (uri, _stub, task) = spawn_stub(stub).await;
         let job = |agent: u128| AppearanceSave {
             agent: uuid::Uuid::from_u128(agent),
@@ -455,9 +457,11 @@ mod tests {
     /// `SetAppearance` result and continues.
     #[tokio::test]
     async fn the_worker_keeps_draining_after_a_failed_read_or_write() {
-        let mut stub = Stub::default();
-        stub.unreadable = vec![uuid::Uuid::from_u128(UNREADABLE).to_string()];
-        stub.refuse = vec![uuid::Uuid::from_u128(REFUSED).to_string()];
+        let stub = Stub {
+            unreadable: vec![uuid::Uuid::from_u128(UNREADABLE).to_string()],
+            refuse: vec![uuid::Uuid::from_u128(REFUSED).to_string()],
+            ..Default::default()
+        };
         let (uri, stub, task) = spawn_stub(stub).await;
         let job = |agent: u128| AppearanceSave {
             agent: uuid::Uuid::from_u128(agent),
