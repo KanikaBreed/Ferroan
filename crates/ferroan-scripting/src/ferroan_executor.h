@@ -252,6 +252,24 @@ int ferroan_executor_saved_save(FerroanSaved *saved, uint8_t *out, size_t cap, s
 void ferroan_executor_saved_close(FerroanSaved *saved);
 
 /*
+ * Like ferroan_executor_run_script, but records every say in order, up to
+ * the two caps passed here. Each say is written into out as a
+ * little-endian int32 channel, a little-endian uint32 byte length, then the
+ * message bytes. *says is the count and *out_len the bytes written. The
+ * recorded says are written even when the script faulted or a cap stopped
+ * it. Returns 0 finished, 1 the script or a say failed (text in err),
+ * 2 the buffer is too small (*out_len is the size it needs), 3 a say
+ * passed the line cap, 4 a say passed the byte cap. Under 3 and 4 *say_over
+ * is the value that crossed: the line count including the say past the line
+ * cap, or the message-byte total including the say past the byte cap. The
+ * source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ */
+int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
+                                     float sim_fps, float time_dilation, size_t say_count_cap, size_t say_bytes_cap,
+                                     uint8_t *out, size_t out_cap, size_t *out_len, size_t *says, uint64_t *say_over,
+                                     char *err, size_t err_cap);
+
+/*
  * Runs one Luau source to completion. The clock does not advance.
  * Writes grew, kept, used and the VM limit. Does not call lua_gc or
  * luaSL_may_interrupt. The source is not read when len is above
@@ -326,6 +344,31 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 
 /* Frees the script. A null pointer does nothing. */
 void ferroan_executor_quanta_close(FerroanQuanta *script);
+
+/*
+ * Runs one conformance script (P4.28a1) on the Executor host: the source is
+ * compiled with luau_compile_asset, the image is built, the script is
+ * instantiated and its staged main runs under the Resident policy. The
+ * test-only part of the shim registers integer, collectgarbage, give_uuid and
+ * give_quaternion, and the environment carries the constant globals and the
+ * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
+ * The script's last return value is recorded when it is a string or a
+ * number, as the pinned suite checks the last value on the stack. Its bytes
+ * are written into result only when they fit result_cap; *result_len is the
+ * full length, and the return is 2 when the value does not fit, in which
+ * case nothing was written into result. Returns 0 when the script completed,
+ * and 1 when it faulted, did not finish, or the source or environment was
+ * refused, with the text in err when err is non-null and err_cap is at least
+ * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * This entry exists only under the crate's `conformance` feature (the build
+ * defines FERROAN_CONFORMANCE for it); the default library has neither this
+ * declaration nor the implementation.
+ */
+#ifdef FERROAN_CONFORMANCE
+int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+                                 size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+#endif
 
 #ifdef __cplusplus
 }

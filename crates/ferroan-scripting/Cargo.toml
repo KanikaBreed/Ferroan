@@ -8,6 +8,13 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# Test-only conformance host (P4.28a1). Off by default: the native entry
+# point ferroan_executor_conformance and the ScriptThread::run_conformance
+# command are the test-only part of the shim, and an ordinary library
+# consumer must not reach them. The crate's own conformance tests and
+# `cargo xtask check` enable this feature; the build script defines
+# FERROAN_CONFORMANCE for the shim only when it is on.
+conformance = []
 # Test-only golden-fixture harness (P4.27a). Off by default: `SavedThread`
 # and the shim's saved entries restore and run a saved thread on the
 # calling thread, and an ordinary library consumer must not reach them
@@ -26,6 +33,7 @@ uuid = "1.27.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }
+ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 

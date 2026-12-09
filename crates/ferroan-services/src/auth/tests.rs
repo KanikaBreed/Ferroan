@@ -29,26 +29,33 @@ fn principal() -> Uuid {
     Uuid::parse_str(PRINCIPAL).unwrap()
 }
 
-fn scratch_auth() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ferroan-auth-{}-{}",
-        std::process::id(),
-        Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AuthStore.db");
+fn scratch_auth() -> (std::path::PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-auth");
+    let path = dir.path().join("AuthStore.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AuthStore.db");
     std::fs::copy(&source, &path).unwrap();
-    path
+    (path, dir)
 }
 
-async fn sqlite_store() -> AuthStore {
-    let path = scratch_auth();
+// The guard is the first element of the tuple: tests destructure it first,
+// and locals drop in reverse declaration order, so the guard outlives the
+// store and its connection pool. The last element is a second handle to the
+// same pool: the tests run their body under `ferroan_testkit::caught` and
+// then close this handle with a real await, so the close runs on the failing
+// path too and no database handle is open when the temp-dir guard removes
+// the folder (docs/TESTING.md).
+async fn sqlite_store() -> (
+    ferroan_testkit::TempDir,
+    AuthStore,
+    sqlx::sqlite::SqlitePool,
+) {
+    let (path, dir) = scratch_auth();
     let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"])
         .await
         .unwrap();
-    AuthStore::new(pool, "auth").unwrap()
+    let closer = pool.sqlite().unwrap().clone();
+    (dir, AuthStore::new(pool, "auth").unwrap(), closer)
 }
 
 fn password_service(store: AuthStore) -> AuthService {
@@ -79,181 +86,215 @@ async fn call(app: Router, uri: &str, body: &str) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn password_round_trip_matches_the_login_hash() {
-    let service = password_service(sqlite_store().await);
-    let id = principal();
-    assert!(service.set_password(id, "harness-secret").await.unwrap());
-    let row = service.get(id).await.unwrap().unwrap();
-    let presented = hash::md5_text("harness-secret");
-    assert_eq!(
-        hash::presented_hash(&presented, &row.password_salt),
-        row.password_hash
-    );
-    let token = service.authenticate(id, &presented, 30).await.unwrap();
-    assert!(Uuid::parse_str(&token).is_ok());
-    assert!(service.verify(id, &token, 30).await.unwrap());
-    assert!(service.release(id, &token).await.unwrap());
-    assert!(!service.verify(id, &token, 30).await.unwrap());
-    assert!(
-        service
-            .authenticate(id, "00000000000000000000000000000000", 30)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let (dir, store, closer) = sqlite_store().await;
+    // The body runs under `ferroan_testkit::caught`: a failed assertion is
+    // caught at the poll boundary instead of unwinding through the test, so
+    // the pool close below runs with the test's runtime still able to drive
+    // sqlx's connection-return tasks — a close driven without the runtime
+    // waits forever for a permit only those tasks release. The test is
+    // re-failed with the body's panic after the teardown (docs/TESTING.md).
+    let outcome = ferroan_testkit::caught(async move {
+        let service = password_service(store);
+        let id = principal();
+        assert!(service.set_password(id, "harness-secret").await.unwrap());
+        let row = service.get(id).await.unwrap().unwrap();
+        let presented = hash::md5_text("harness-secret");
+        assert_eq!(
+            hash::presented_hash(&presented, &row.password_salt),
+            row.password_hash
+        );
+        let token = service.authenticate(id, &presented, 30).await.unwrap();
+        assert!(Uuid::parse_str(&token).is_ok());
+        assert!(service.verify(id, &token, 30).await.unwrap());
+        assert!(service.release(id, &token).await.unwrap());
+        assert!(!service.verify(id, &token, 30).await.unwrap());
+        assert!(
+            service
+                .authenticate(id, "00000000000000000000000000000000", 30)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+    // Close the pool whether the body passed or panicked: the await lets the
+    // runtime run the connection-return tasks, and the close waits for them.
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
 async fn set_data_item_writes_one_known_column() {
-    let store = sqlite_store().await;
-    let id = principal();
-    store
-        .store(&AuthRow {
-            principal_id: id,
-            password_hash: hash::stored_hash("harness-secret", SALT),
-            password_salt: SALT.to_string(),
-            web_login_key: ZERO_KEY.to_string(),
-            account_type: "UserAccount".to_string(),
-        })
-        .await
-        .unwrap();
-    assert!(
+    let (dir, store, closer) = sqlite_store().await;
+    let outcome = ferroan_testkit::caught(async move {
+        let id = principal();
         store
-            .set_data_item(id, "webLoginKey", WEB_KEY)
+            .store(&AuthRow {
+                principal_id: id,
+                password_hash: hash::stored_hash("harness-secret", SALT),
+                password_salt: SALT.to_string(),
+                web_login_key: ZERO_KEY.to_string(),
+                account_type: "UserAccount".to_string(),
+            })
             .await
-            .unwrap()
-    );
-    assert!(!store.set_data_item(id, "not-a-column", "x").await.unwrap());
-    let row = store.get(id).await.unwrap().unwrap();
-    assert_eq!(row.web_login_key, WEB_KEY);
+            .unwrap();
+        assert!(
+            store
+                .set_data_item(id, "webLoginKey", WEB_KEY)
+                .await
+                .unwrap()
+        );
+        assert!(!store.set_data_item(id, "not-a-column", "x").await.unwrap());
+        let row = store.get(id).await.unwrap().unwrap();
+        assert_eq!(row.web_login_key, WEB_KEY);
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
 async fn http_plain_methods_and_authorization_match_the_captured_documents() {
-    let app = http(password_service(sqlite_store().await));
-    let set = format!("METHOD=setpassword&PRINCIPAL={PRINCIPAL}&PASSWORD=harness-secret");
-    let (status, body) = call(app.clone(), "/auth/plain", &set).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<Result>Success</Result>"));
-    assert!(!body.contains("harness-secret"));
-    let stored = hash::stored_hash("harness-secret", SALT);
-    let info = format!(
-        "METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=UserAccount&PasswordHash={stored}&PasswordSalt={SALT}&WebLoginKey={WEB_KEY}"
-    );
-    let (_, body) = call(app.clone(), "/auth/plain", &info).await;
-    assert!(body.contains("<Result>Success</Result>"));
-    let (_, got) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
-    )
-    .await;
-    assert!(got.contains(&format!("<PrincipalID>{PRINCIPAL}</PrincipalID>")));
-    assert!(got.contains(&format!("<PasswordHash>{stored}</PasswordHash>")));
-    assert!(got.contains(&format!("<PasswordSalt>{SALT}</PasswordSalt>")));
-    assert!(got.contains(&format!("<WebLoginKey>{WEB_KEY}</WebLoginKey>")));
-    assert!(got.find("<PrincipalID>").unwrap() < got.find("<AccountType>").unwrap());
-    assert!(got.find("<AccountType>").unwrap() < got.find("<PasswordHash>").unwrap());
-    let presented = hash::md5_text("harness-secret");
-    let (_, authed) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}"),
-    )
-    .await;
-    assert!(authed.contains("<Token>"));
-    let (status, _) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}&LIFETIME=nope"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let (status, body) = call(app.clone(), "/auth/crypt", "ignored").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
-    let (status, body) = call(app.clone(), "/auth", "").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/plain")
-                .header("X-SecondLife-Shard", "OpenSim")
-                .body(Body::from(format!(
-                    "METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD=00000000000000000000000000000000"
-                )))
-                .unwrap(),
+    let (dir, store, closer) = sqlite_store().await;
+    let outcome = ferroan_testkit::caught(async move {
+        let app = http(password_service(store));
+        let set = format!("METHOD=setpassword&PRINCIPAL={PRINCIPAL}&PASSWORD=harness-secret");
+        let (status, body) = call(app.clone(), "/auth/plain", &set).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("<Result>Success</Result>"));
+        assert!(!body.contains("harness-secret"));
+        let stored = hash::stored_hash("harness-secret", SALT);
+        let info = format!(
+            "METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=UserAccount&PasswordHash={stored}&PasswordSalt={SALT}&WebLoginKey={WEB_KEY}"
+        );
+        let (_, body) = call(app.clone(), "/auth/plain", &info).await;
+        assert!(body.contains("<Result>Success</Result>"));
+        let (_, got) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        response
-            .headers()
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-        Some("text/plain")
-    );
-    let bytes = axum::body::to_bytes(response.into_body(), MAX_QUERY_BYTES)
-        .await
-        .unwrap();
-    assert!(bytes.is_empty());
+        .await;
+        assert!(got.contains(&format!("<PrincipalID>{PRINCIPAL}</PrincipalID>")));
+        assert!(got.contains(&format!("<PasswordHash>{stored}</PasswordHash>")));
+        assert!(got.contains(&format!("<PasswordSalt>{SALT}</PasswordSalt>")));
+        assert!(got.contains(&format!("<WebLoginKey>{WEB_KEY}</WebLoginKey>")));
+        assert!(got.find("<PrincipalID>").unwrap() < got.find("<AccountType>").unwrap());
+        assert!(got.find("<AccountType>").unwrap() < got.find("<PasswordHash>").unwrap());
+        let presented = hash::md5_text("harness-secret");
+        let (_, authed) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}"),
+        )
+        .await;
+        assert!(authed.contains("<Token>"));
+        let (status, _) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}&LIFETIME=nope"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, body) = call(app.clone(), "/auth/crypt", "ignored").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        let (status, body) = call(app.clone(), "/auth", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/plain")
+                    .header("X-SecondLife-Shard", "OpenSim")
+                    .body(Body::from(format!(
+                        "METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD=00000000000000000000000000000000"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_QUERY_BYTES)
+            .await
+            .unwrap();
+        assert!(bytes.is_empty());
 
-    let authz = authorization_router();
-    let request = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<AuthorizationRequest xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n  <ID>11111111-1111-1111-1111-111111111111</ID>\n  <FirstName>Test</FirstName>\n  <SurName>User</SurName>\n  <Email>a@b.invalid</Email>\n  <RegionName>Region</RegionName>\n  <RegionID>22222222-2222-2222-2222-222222222222</RegionID>\n</AuthorizationRequest>";
-    let (status, body) = call(authz.clone(), "/authorization", request).await;
-    assert_eq!(status, StatusCode::OK);
-    let shard = authz
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/authorization")
-                .header("X-SecondLife-Shard", "OpenSim")
-                .body(Body::from(request.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(shard.status(), StatusCode::OK);
-    assert!(body.starts_with('\u{feff}'));
-    assert!(
-        body.contains(
-            "<Message>11111111-1111-1111-1111-111111111111 has been authorized</Message>"
-        )
-    );
+        let authz = authorization_router();
+        let request = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<AuthorizationRequest xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n  <ID>11111111-1111-1111-1111-111111111111</ID>\n  <FirstName>Test</FirstName>\n  <SurName>User</SurName>\n  <Email>a@b.invalid</Email>\n  <RegionName>Region</RegionName>\n  <RegionID>22222222-2222-2222-2222-222222222222</RegionID>\n</AuthorizationRequest>";
+        let (status, body) = call(authz.clone(), "/authorization", request).await;
+        assert_eq!(status, StatusCode::OK);
+        let shard = authz
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/authorization")
+                    .header("X-SecondLife-Shard", "OpenSim")
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shard.status(), StatusCode::OK);
+        assert!(body.starts_with('\u{feff}'));
+        assert!(
+            body.contains(
+                "<Message>11111111-1111-1111-1111-111111111111 has been authorized</Message>"
+            )
+        );
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
 async fn webkey_consumes_the_key_and_or_password_accepts_the_hash() {
-    let id = principal();
-    let salt = SALT.to_string();
-    let password_hash = hash::stored_hash("harness-secret", &salt);
-    let row = AuthRow {
-        principal_id: id,
-        password_hash,
-        password_salt: salt,
-        web_login_key: WEB_KEY.to_string(),
-        account_type: "UserAccount".to_string(),
-    };
-    let web_store = sqlite_store().await;
-    web_store.store(&row).await.unwrap();
-    let web = AuthService::new(web_store, AuthKind::Webkey);
-    assert!(web.authenticate(id, "short", 30).await.unwrap().is_empty());
-    assert!(web.authenticate(id, ZERO_KEY, 30).await.unwrap().is_empty());
-    let token = web.authenticate(id, WEB_KEY, 30).await.unwrap();
-    assert!(Uuid::parse_str(&token).is_ok());
-    assert!(web.authenticate(id, WEB_KEY, 30).await.unwrap().is_empty());
-    assert_eq!(web.get(id).await.unwrap().unwrap().web_login_key, ZERO_KEY);
+    let (web_dir, web_store, web_closer) = sqlite_store().await;
+    let (both_dir, both_store, both_closer) = sqlite_store().await;
+    let outcome = ferroan_testkit::caught(async move {
+        let id = principal();
+        let salt = SALT.to_string();
+        let password_hash = hash::stored_hash("harness-secret", &salt);
+        let row = AuthRow {
+            principal_id: id,
+            password_hash,
+            password_salt: salt,
+            web_login_key: WEB_KEY.to_string(),
+            account_type: "UserAccount".to_string(),
+        };
+        web_store.store(&row).await.unwrap();
+        let web = AuthService::new(web_store, AuthKind::Webkey);
+        assert!(web.authenticate(id, "short", 30).await.unwrap().is_empty());
+        assert!(web.authenticate(id, ZERO_KEY, 30).await.unwrap().is_empty());
+        let token = web.authenticate(id, WEB_KEY, 30).await.unwrap();
+        assert!(Uuid::parse_str(&token).is_ok());
+        assert!(web.authenticate(id, WEB_KEY, 30).await.unwrap().is_empty());
+        assert_eq!(web.get(id).await.unwrap().unwrap().web_login_key, ZERO_KEY);
 
-    let both_store = sqlite_store().await;
-    both_store.store(&row).await.unwrap();
-    let both = AuthService::new(both_store, AuthKind::WebkeyOrPassword);
-    let presented = hash::md5_text("harness-secret");
-    let token = both.authenticate(id, &presented, 30).await.unwrap();
-    assert!(Uuid::parse_str(&token).is_ok());
-    assert_eq!(both.get(id).await.unwrap().unwrap().web_login_key, WEB_KEY);
+        both_store.store(&row).await.unwrap();
+        let both = AuthService::new(both_store, AuthKind::WebkeyOrPassword);
+        let presented = hash::md5_text("harness-secret");
+        let token = both.authenticate(id, &presented, 30).await.unwrap();
+        assert!(Uuid::parse_str(&token).is_ok());
+        assert_eq!(both.get(id).await.unwrap().unwrap().web_login_key, WEB_KEY);
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&web_closer).await;
+    ferroan_db::close_sqlx_pool(&both_closer).await;
+    // The first folder is checked only when the body passed, so a body
+    // panic is re-raised by `finish` instead of being hidden behind it.
+    let outcome = outcome.map(|()| web_dir.assert_removed());
+    both_dir.finish(outcome);
 }
 
 #[test]
@@ -279,7 +320,7 @@ fn module_names_match_in_the_pin_order() {
 
 #[tokio::test]
 async fn open_reads_the_fixture_and_authorization_opens_no_database() {
-    let path = scratch_auth();
+    let (path, dir) = scratch_auth();
     let ini = format!(
         "[AuthenticationService]\n    \
          LocalServiceModule = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\"\n    \
@@ -291,6 +332,7 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     let config = Config::parse(&ini).unwrap();
     let http = AuthHttp::open(&config).await.unwrap();
     assert_eq!(http.pool_occupancy().1, http.pool_occupancy().1);
+    let closer = http.closer();
     let app = http.into_router();
     let (status, _) = call(
         app,
@@ -300,13 +342,14 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let denied = Config::parse(
+    let denied = Config::parse(&format!(
         "[Network]\n    AuthType = BasicHttpAuthentication\n\n\
          [AuthenticationService]\n    \
          LocalServiceModule = \"OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\"\n    \
          StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
-         ConnectionString = \"Data Source=/tmp/unused.db;Version=3;\"\n",
-    )
+         ConnectionString = \"Data Source={};Version=3;\"\n",
+        dir.path().join("unused.db").display()
+    ))
     .unwrap();
     assert!(matches!(
         AuthHttp::open(&denied).await,
@@ -321,6 +364,11 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     open_authorization(&authorization).unwrap();
     let missing = Config::parse("[AuthorizationService]\n").unwrap();
     assert!(open_authorization(&missing).is_err());
+    // AuthHttp::open owns the pool; the closer taken before the router
+    // consumed the service closes it, so no database file is open when the
+    // guard removes the folder (docs/TESTING.md).
+    closer.close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
@@ -478,28 +526,34 @@ async fn authorization_documents_match_pin8_status_and_body_bytes() {
 
 #[tokio::test]
 async fn auth_list_field_updates_the_row_as_in_pin8() {
-    let case = &pin8_auth_edges()["list"];
-    let service = password_service(sqlite_store().await);
-    assert!(service.set_password(principal(), "fixture").await.unwrap());
-    let app = http(service);
-    let (status, body) = call(
-        app.clone(),
-        "/auth/plain",
-        case["request"].as_str().unwrap(),
-    )
+    let case = pin8_auth_edges()["list"].clone();
+    let (dir, store, closer) = sqlite_store().await;
+    let outcome = ferroan_testkit::caught(async move {
+        let service = password_service(store);
+        assert!(service.set_password(principal(), "fixture").await.unwrap());
+        let app = http(service);
+        let (status, body) = call(
+            app.clone(),
+            "/auth/plain",
+            case["request"].as_str().unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, case["body"].as_str().unwrap());
+        let (_, info) = call(
+            app,
+            "/auth/plain",
+            &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
+        )
+        .await;
+        assert!(info.contains(&format!(
+            "<AccountType>{}</AccountType>",
+            case["account_type"].as_str().unwrap()
+        )));
+    })
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, case["body"].as_str().unwrap());
-    let (_, info) = call(
-        app,
-        "/auth/plain",
-        &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
-    )
-    .await;
-    assert!(info.contains(&format!(
-        "<AccountType>{}</AccountType>",
-        case["account_type"].as_str().unwrap()
-    )));
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 fn webkey_row() -> AuthRow {
@@ -512,21 +566,39 @@ fn webkey_row() -> AuthRow {
     }
 }
 
-async fn sqlite_webkey_fixture() -> (AuthService, sqlx::SqlitePool, AuthRow) {
-    let pool = ferroan_db::open_sqlite_file(&scratch_auth(), &["AuthStore"])
+// The guard is the first element of the tuple, so it drops last. The third
+// element is a second handle to the same pool as the service's store: the
+// tests run their body under `ferroan_testkit::caught` and then close this
+// handle with a real await, so the close runs on the failing path too and no
+// database handle is open when the temp-dir guard removes the folder
+// (docs/TESTING.md).
+async fn sqlite_webkey_fixture() -> (
+    ferroan_testkit::TempDir,
+    AuthService,
+    sqlx::SqlitePool,
+    AuthRow,
+) {
+    let (path, dir) = scratch_auth();
+    let pool = ferroan_db::open_sqlite_file(&path, &["AuthStore"])
         .await
         .unwrap();
     let sqlite = pool.sqlite().unwrap().clone();
     let store = AuthStore::new(pool, "auth").unwrap();
     let row = webkey_row();
     assert!(store.store(&row).await.unwrap());
-    (AuthService::new(store, AuthKind::Webkey), sqlite, row)
+    (dir, AuthService::new(store, AuthKind::Webkey), sqlite, row)
 }
 
 #[tokio::test]
 async fn sqlite_reset_racing_a_consume_keeps_the_key_spent() {
-    let (service, pool, _) = sqlite_webkey_fixture().await;
-    reset_racing_a_consume(&pool, &service).await;
+    let (dir, service, pool, _) = sqlite_webkey_fixture().await;
+    let closer = pool.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        reset_racing_a_consume(&pool, &service).await;
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, service: &AuthService) {
@@ -578,36 +650,42 @@ async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, servi
 
 #[tokio::test]
 async fn racing_webkey_authentications_issue_exactly_one_token() {
-    let (service, sqlite, row) = sqlite_webkey_fixture().await;
-    let mut held = Vec::new();
-    for _ in 0..sqlite.options().get_max_connections() {
-        held.push(sqlite.acquire().await.unwrap());
-    }
-    // Poll both authentications into the pool's FIFO before releasing one
-    // connection. Both SELECTs see the original key before either UPDATE.
-    let authenticate = || service.authenticate(row.principal_id, &row.web_login_key, 30);
-    let (first, second, ()) = tokio::join!(biased; authenticate(), authenticate(), async {
-        drop(held.pop().unwrap());
-    });
-    drop(held);
-    let results = [first.unwrap(), second.unwrap()];
-    assert_eq!(results.iter().filter(|result| result.is_empty()).count(), 1);
-    let token = results.iter().find(|result| !result.is_empty()).unwrap();
-    assert!(service.verify(row.principal_id, token, 30).await.unwrap());
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tokens")
-        .fetch_one(&sqlite)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
-    assert_eq!(
-        service
-            .get(row.principal_id)
+    let (dir, service, sqlite, row) = sqlite_webkey_fixture().await;
+    let closer = sqlite.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        let mut held = Vec::new();
+        for _ in 0..sqlite.options().get_max_connections() {
+            held.push(sqlite.acquire().await.unwrap());
+        }
+        // Poll both authentications into the pool's FIFO before releasing one
+        // connection. Both SELECTs see the original key before either UPDATE.
+        let authenticate = || service.authenticate(row.principal_id, &row.web_login_key, 30);
+        let (first, second, ()) = tokio::join!(biased; authenticate(), authenticate(), async {
+            drop(held.pop().unwrap());
+        });
+        drop(held);
+        let results = [first.unwrap(), second.unwrap()];
+        assert_eq!(results.iter().filter(|result| result.is_empty()).count(), 1);
+        let token = results.iter().find(|result| !result.is_empty()).unwrap();
+        assert!(service.verify(row.principal_id, token, 30).await.unwrap());
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tokens")
+            .fetch_one(&sqlite)
             .await
-            .unwrap()
-            .unwrap()
-            .web_login_key,
-        ZERO_KEY
-    );
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            service
+                .get(row.principal_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .web_login_key,
+            ZERO_KEY
+        );
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -616,24 +694,30 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
     assert_eq!(reference["clear_attempts"], 1);
     assert_eq!(reference["token_issued"], true);
 
-    let (service, sqlite, row) = sqlite_webkey_fixture().await;
-    // Model Store returning false (zero rows changed), separately from a SQL exception.
-    sqlx::query(
-        "CREATE TRIGGER refuse_clear BEFORE UPDATE ON auth BEGIN SELECT RAISE(IGNORE); END",
-    )
-    .execute(&sqlite)
-    .await
-    .unwrap();
-    assert!(
-        service
-            .authenticate(row.principal_id, &row.web_login_key, 30)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tokens")
-        .fetch_one(&sqlite)
+    let (dir, service, sqlite, row) = sqlite_webkey_fixture().await;
+    let closer = sqlite.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        // Model Store returning false (zero rows changed), separately from a SQL exception.
+        sqlx::query(
+            "CREATE TRIGGER refuse_clear BEFORE UPDATE ON auth BEGIN SELECT RAISE(IGNORE); END",
+        )
+        .execute(&sqlite)
         .await
         .unwrap();
-    assert_eq!(count, 0);
+        assert!(
+            service
+                .authenticate(row.principal_id, &row.web_login_key, 30)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tokens")
+            .fetch_one(&sqlite)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    })
+    .await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }

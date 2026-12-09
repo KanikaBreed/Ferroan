@@ -26,6 +26,9 @@
 //! need the .NET SDK and the reference checkouts. The Linux live workflow
 //! runs `verify` and `status-verify`.
 //!
+//! `login generate` and `login verify` run the pinned XML-RPC login handler
+//! and reply serializer over `fixtures/login`. Neither starts a server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -217,6 +220,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask login generate
+       cargo xtask login verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-bakes generate
@@ -411,6 +416,18 @@ fn main() -> ExitCode {
         ["http", "auth-verify"] => http_oracle::auth_verify(),
         ["http", "status-generate"] => http_oracle::status_generate(),
         ["http", "status-verify"] => http_oracle::status_verify(),
+        ["login", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "generate",
+        ),
+        ["login", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -557,6 +574,10 @@ fn check(docs_only: bool) -> ExitCode {
     // default so an ordinary library consumer cannot reach it; the check
     // runs clippy and the tests with it on, and the plain build stays
     // gate-free.
+    // The conformance feature carries the test-only part of the scripting
+    // shim (P4.28a1). It is off by default so an ordinary library consumer
+    // cannot reach it; the check runs clippy and the tests with it on, and
+    // the plain build stays gate-free.
     let steps: [&[&str]; 3] = [
         &["fmt", "--all", "--", "--check"],
         &[
@@ -565,7 +586,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--all-targets",
             "--locked",
             "--features",
-            "ferroan-scripting/golden-fixtures",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
             "--",
             "-D",
             "warnings",
@@ -575,7 +596,7 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--locked",
             "--features",
-            "ferroan-scripting/golden-fixtures",
+            "ferroan-scripting/conformance,ferroan-scripting/golden-fixtures",
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
