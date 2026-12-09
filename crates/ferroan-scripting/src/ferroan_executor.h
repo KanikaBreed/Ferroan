@@ -126,9 +126,11 @@ typedef struct FerroanRegion FerroanRegion;
  * GetRegionFPS and GetRegionTimeDilation return inside the run.
  * *timer_requested is 1 when the drive recorded an llSetTimerEvent request;
  * *timer_seconds is its raw LSL seconds (the last request of the drive, the
- * host applies it after the drive). *ran_count is how many of the drive's
- * completed events were written into *ran_kinds, at most
- * FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event codes above), in order.
+ * host applies it after the drive). *ran_count arrives as the length of the
+ * *ran_kinds array — the capacity crosses the boundary the way says_cap and
+ * err_cap do — and leaves as how many of the drive's completed events were
+ * written into it, at most FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event
+ * codes above) and never more than the array's length, in order.
  * Null on a
  * compile error or a fault (text in err); *killed is 1 when the fault is
  * the script being killed by an unhandled error, as the pin's

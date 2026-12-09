@@ -1174,17 +1174,23 @@ void copy_faulted_record(RegionSession &session, uint8_t *says, size_t says_cap,
 
 } // namespace
 
-// Copies a drive's ran list into the caller's array, at the array's cap. A
+// Copies a drive's ran list into the caller's array, at the array's cap.
+// *ran_count arrives as the caller's array length — the capacity crosses the
+// boundary the way says_cap and err_cap do — and leaves as the number of
+// entries written, clamped to it and to FERROAN_EXECUTOR_RAN_EVENTS. A
 // drive completes at most one event per slice, so the list never passes
-// FERROAN_EXECUTOR_RAN_EVENTS; the cap is the boundary's own bound.
+// FERROAN_EXECUTOR_RAN_EVENTS; the caller's cap keeps the write inside the
+// array even if the two constants ever diverge.
 void copy_ran(const std::vector<int> &ran, int *ran_count, int *ran_kinds) {
+    const int cap = *ran_count;
     *ran_count = 0;
-    if (ran_kinds == nullptr) {
+    if (ran_kinds == nullptr || cap <= 0) {
         return;
     }
-    size_t count = ran.size() < FERROAN_EXECUTOR_RAN_EVENTS
+    size_t limit = ran.size() < FERROAN_EXECUTOR_RAN_EVENTS
                        ? ran.size()
                        : FERROAN_EXECUTOR_RAN_EVENTS;
+    size_t count = static_cast<size_t>(cap) < limit ? static_cast<size_t>(cap) : limit;
     for (size_t at = 0; at < count; at += 1) {
         ran_kinds[at] = ran[at];
     }
@@ -1223,7 +1229,8 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *killed = 0;
     *timer_requested = 0;
     *timer_seconds = 0.0;
-    *ran_count = 0;
+    // *ran_count is not zeroed here: it arrives as the caller's array
+    // capacity, and copy_ran writes the count written back over it.
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
         return nullptr;
@@ -1388,7 +1395,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *head_outcome = FERROAN_HEAD_STAYS;
     *timer_requested = 0;
     *timer_seconds = 0.0;
-    *ran_count = 0;
+    // *ran_count is not zeroed here: it arrives as the caller's array
+    // capacity, and copy_ran writes the count written back over it.
     // The posted head is the boundary's input: its kind and lengths are
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under

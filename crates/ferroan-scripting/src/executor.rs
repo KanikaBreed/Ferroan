@@ -535,7 +535,9 @@ pub(crate) fn region_open(
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
     let mut ran_codes = [0i32; REGION_START_SLICES as usize];
-    let mut ran_count = 0i32;
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
@@ -553,8 +555,9 @@ pub(crate) fn region_open(
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `says.len()` is `SAYS_BUFFER`,
     // the outbox cap the shim packs into. `err.len()` is the capacity the
-    // shim writes. `ran_codes` is the ran-event array the shim fills at
-    // its own cap.
+    // shim writes. `ran_codes` is the ran-event array,
+    // and its length crosses the boundary as the fill capacity
+    // (`ran_count`), the way `says_cap` and `err_cap` do.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -661,7 +664,9 @@ pub(crate) fn region_continue(
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
     let mut ran_codes = [0i32; REGION_START_SLICES as usize];
-    let mut ran_count = 0i32;
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
     // to deliver. The listen payload stays in the queue for the call's
@@ -721,8 +726,9 @@ pub(crate) fn region_continue(
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES`), checked when the
-    // event was posted. `ran_codes` is the ran-event array the shim fills at
-    // its own cap.
+    // event was posted. `ran_codes` is the ran-event array,
+    // and its length crosses the boundary as the fill capacity
+    // (`ran_count`), the way `says_cap` and `err_cap` do.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
