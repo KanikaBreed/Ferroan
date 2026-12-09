@@ -3197,6 +3197,10 @@ mod tests {
             }\
         }";
         let (sink, notes) = channel_sink();
+        // The counter is process-global and every test in the binary shares it,
+        // so the drop is read as a delta and not as an exact count: an exact 1
+        // fails the moment a second test exercises the same bound.
+        let drops_before = limit_hits("script.lane-events", "drop");
         thread
             .region_start(
                 item(103),
@@ -3206,8 +3210,15 @@ mod tests {
                 sink,
             )
             .unwrap();
+        // The published cap, not the constant under test: the same shape as the
+        // stop probe pinning LANE_JOIN_WAIT to the 5,000 ms docs/LIMITS.md
+        // publishes. A test that reads its own expectation from the constant
+        // stays green at any cap the Rust constant and the C++ macro are moved
+        // to together, and the shim's queue is the C++ macro, so only the
+        // literal catches that drift end to end.
+        assert_eq!(executor::LANE_EVENTS, 64);
         let mut expected = vec![say(0, b"done")];
-        for index in 0..executor::LANE_EVENTS {
+        for index in 0..64 {
             expected.push(say(0, format!("ds {index}").as_bytes()));
         }
         let says = collect_says(&notes, expected.len());
@@ -3218,8 +3229,7 @@ mod tests {
         // The 65th event was dropped at its answer, never dispatched.
         assert_quiet(&notes);
         assert!(
-            ferroan_diag::metrics().lines().any(|line| line
-                == r#"ferroan_limit_hits_total{limit="script.lane-events",action="drop"} 1"#),
+            limit_hits("script.lane-events", "drop") > drops_before,
             "the dropped event must report on script.lane-events"
         );
         thread.stop().unwrap();
