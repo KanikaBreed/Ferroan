@@ -9,7 +9,7 @@
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5.
 // The source has no file header; the repository LICENSE.txt assigns new
 // Tranquillity files the copyright and MPL notice above. This port remains
-// available under MPL-2.0 and forms part of Ferroan's GPL-3.0-or-later work.
+// available under MPL-2.0 and forms part of Ferroan's MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 

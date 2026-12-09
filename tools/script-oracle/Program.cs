@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The script oracle (P4.19, extended by P4.F1.7, the F1.2 family, P4.F1.9,
 // P4.F2.8 and P4.19f). A real Phlox engine on a Tranquillity test scene, through the pin's

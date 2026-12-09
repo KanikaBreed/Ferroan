@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 use super::{AppearanceItem, AvatarAppearance, AvatarData, StoreError, WearableLayers};
 use serde_json::{Value, json};

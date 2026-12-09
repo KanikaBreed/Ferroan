@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Cross-read `AgentPrefs` with the pinned plugins.
 #![allow(clippy::unwrap_used, clippy::expect_used)]

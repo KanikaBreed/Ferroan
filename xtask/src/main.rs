@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
 //! every limit id is listed in `docs/LIMITS.md` and named from a call site,
 //! then runs formatting, clippy (warnings denied) and the workspace tests.
-//! With `--docs-only` it stops after the Markdown, limit-id, login-gate and
-//! personal-path checks.
+//! It refuses a copyleft SPDX header and a copyleft-only locked dependency
+//! (D162). With `--docs-only` it stops after the Markdown, limit-id,
+//! login-gate, personal-path and licence-header checks.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -169,6 +170,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_probe;
 mod jolt;
+mod licence;
 mod limit_ids;
 mod limits_probe;
 mod live;
@@ -574,6 +576,7 @@ fn check(docs_only: bool) -> ExitCode {
         || !limit_ids::check(&root)
         || !login_gate::check(&root)
         || !personal_paths::check(&root)
+        || !licence::headers(&root)
     {
         return ExitCode::FAILURE;
     }
@@ -606,6 +609,9 @@ fn check(docs_only: bool) -> ExitCode {
         ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    if !licence::dependencies(&root, &cargo) {
+        return ExitCode::FAILURE;
+    }
     for step in steps {
         println!("$ cargo {}", step.join(" "));
         match Command::new(&cargo).args(step).current_dir(&root).status() {

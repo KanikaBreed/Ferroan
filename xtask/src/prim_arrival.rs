@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Join the two observers' receipts to the region socket capture before redaction.
 //! Pin8 c401bceecd1684832ae8ba86a31b5ee01a4ded7b,

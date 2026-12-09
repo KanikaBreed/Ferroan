@@ -1,10 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // C++ shim over Linden's Executor. This is the D13 exception in D123.
-// It is GPL-3.0-or-later and links the MIT engine. It does not go back
-// into that tree. The Rust crate calls only the functions in
-// ferroan_executor.h.
+// It is MIT, like the engine it links. The Rust crate calls only the
+// functions in ferroan_executor.h.
 
 #define LUA_USE_LONGJMP 1
 #ifndef FERROAN_SLUA_CPP_LINKAGE

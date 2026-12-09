@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # The pin RegionServer image ships libSkiaSharp.so. That library needs
 # libfontconfig.so.1, which mcr.microsoft.com/dotnet/runtime does not include.
 # VectorRenderModule loads SkiaSharp while the region starts

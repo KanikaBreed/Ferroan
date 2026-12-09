@@ -35,7 +35,7 @@
 //                  invariant at exactly these two entries: U+0130 lowercases
 //                  to "i" and U+0131 uppercases to "I" (docs/found/Q362.md).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The culture tables [`super::net`] and [`super`] search, capitalize and
 //! compare with. Every table is probed .NET 10 behaviour of the pin's

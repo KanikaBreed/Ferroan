@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Calls pinned TryGetPrimProfileRings (Meshmerizer.cs 786-814) and private
 // ExtrudePrimShape (Meshmerizer.cs 821) by reflection for one straight cut
