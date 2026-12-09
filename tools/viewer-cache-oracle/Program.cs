@@ -398,9 +398,11 @@ static class Program
     static List<Dictionary<string, object>> Facts(World world)
     {
         var rows = new List<Dictionary<string, object>>();
-        // Sorted by name. A dictionary enumerates in hash order and .NET
-        // randomises the string hash per process, so the record would not
-        // repeat between two runs of the same pinned sender.
+        // Sorted by name. .NET does not specify a `Dictionary`'s enumeration
+        // order, so the row order must not depend on it or on the order the
+        // groups were admitted. On .NET 10 a `Dictionary` enumerates in
+        // insertion order while a `Hashtable` enumerates in bucket order that
+        // changes per process; the sort keeps the record independent of both.
         var names = world.Groups.Keys.ToList();
         names.Sort(StringComparer.Ordinal);
         foreach (var name in names)

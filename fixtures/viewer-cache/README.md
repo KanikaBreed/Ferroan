@@ -17,7 +17,7 @@ An event is `id`, the throttle `category` it queued under and `length`, then its
 
 The age is not recorded. `IsViewerCachable` compares `DateTime.UtcNow.Ticks - timeLastChanged` against 3000000000 with a strict `>`, and both sides of that subtraction move between two runs. The steps that stand on the boundary stamp a known margin instead (`margin_ticks`, one second on each side), and Ferroan's own unit test holds the strict comparison on a pinned clock.
 
-The local ids are seeded. `Scene.cs` 870 takes `SceneBase.m_lastAllocatedLocalId` from `Random.Shared`, and `AttachToScene` allocates from it, so the oracle fixes the counter (`LocalIdBase`) the way the [compressed-split](../compressed-split/README.md) oracle does. The group rows are sorted by name for the same reason: a dictionary enumerates in hash order and .NET randomises the string hash per process.
+The local ids are seeded. `Scene.cs` 870 takes `SceneBase.m_lastAllocatedLocalId` from `Random.Shared`, and `AttachToScene` allocates from it, so the oracle fixes the counter (`LocalIdBase`) the way the [compressed-split](../compressed-split/README.md) oracle does. The group rows are sorted by name for a different reason: .NET does not specify a `Dictionary`'s enumeration order, so the row order must not depend on it or on the order the groups were admitted.
 
 The attached group is excluded from run A. Ferroan skips a group whose `IsAttachmentCheckFull` is true while `CheckGroupsInView` skips `m_isAttachment` (5887), which a restored group never sets, so the two would disagree about a group that is shaped as an attachment but not attached. Run B records it, and the disagreement stays open.
 
