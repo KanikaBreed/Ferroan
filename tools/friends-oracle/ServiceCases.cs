@@ -47,8 +47,8 @@ static class ServiceCases
     /// The clock's own number differs between two runs a second apart and
     /// `service-verify` compares whole files, so the run records this instead and
     /// replaces the measured one everywhere a snapshot carries it. Every stamp a
-    /// step sends itself is between 1700000000 and 1700000007, so the two cannot
-    /// be confused.
+    /// step sends itself is one of 1700000000 to 1700000007 or 1700000009,
+    /// never the recorded one, so the two cannot be confused.
     const int DefaultStamp = 1700000008;
 
     /// A Hypergrid id: a uuid, then the home grid and the name.
@@ -288,6 +288,21 @@ static class ServiceCases
         post("store flags that do not parse", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=abc", table: true);
         post("get after flags that do not parse", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("store flags that overflow", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=99999999999", table: true);
+        // The integer spellings the friends handler reaches through
+        // `Int32.TryParse` of the pinned runtime: only U+0009-U+000D and
+        // U+0020 are whitespace, a NUL is accepted only at the end after
+        // that whitespace, and a `MyFlags` that does not parse stores the
+        // pre-set 0 rather than answering Failure. The non-breaking-space,
+        // NUL-then-space and leading-NUL steps therefore store 0 and the
+        // trailing-NUL and space-then-NUL steps store 7; a port that trims
+        // every whitespace character, that refuses every NUL, or that strips
+        // NULs and whitespace in the wrong order stores a different row here.
+        post("store flags with a leading non-breaking space", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=%C2%A07", table: true);
+        post("store flags with a trailing NUL", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7%00", table: true);
+        post("store flags with a space then a NUL", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7%20%00", table: true);
+        post("store flags with a NUL then a space", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7%00%20", table: true);
+        post("store flags with a leading NUL", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=%007", table: true);
+        post("get after the whitespace and NUL flags", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         sql("seed a flag that does not convert", $"update Friends set {quote("Flags")} = 'abc' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
         post("get a flag that does not convert", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("get a flag that does not convert as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
@@ -302,6 +317,14 @@ static class ServiceCases
         sql("seed a grouped flag", $"update Friends set {quote("Flags")} = '1,024' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
         post("get a grouped flag", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("get a grouped flag as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
+        // The same whitespace rule on database text: `Convert.ToInt32` of
+        // the pinned runtime refuses a non-breaking space, so this row
+        // answers Failure like the grouped and 'abc' flags do, and a port
+        // that trims every whitespace character reads 7 here. The seed is
+        // literal text in the statement on all three backends.
+        sql("seed a flag with a leading non-breaking space", $"update Friends set {quote("Flags")} = '{(char)0x00A0}7' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentC}'");
+        post("get a flag with a leading non-breaking space", "METHOD=getfriends&PRINCIPALID=" + AgentA);
+        post("get a flag with a leading non-breaking space as text", "METHOD=getfriends_string&PRINCIPALID=" + AgentA);
         sql("seed an offered row", $"update Friends set {quote("Offered")} = '1' where {quote("PrincipalID")} = '{AgentA}' and {quote("Friend")} = '{AgentB}'", table: true);
         post("get the offered row", "METHOD=getfriends&PRINCIPALID=" + AgentA);
         post("store over the offered row", "METHOD=storefriend&PrincipalID=" + AgentA + "&Friend=" + AgentB + "&MyFlags=7", table: true);
@@ -362,12 +385,26 @@ static class ServiceCases
         post("update with no mute id", "METHOD=update&agentid=" + AgentA);
         post("update with a bad mute id", "METHOD=update&agentid=" + AgentA + "&muteid=zz");
         post("update with a bad type", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutetype=abc");
+        // The same whitespace rule on `mutetype`: `Int32.TryParse` of the
+        // pinned runtime refuses a non-breaking space, so this answers
+        // Failure like "abc" does and stores nothing, while a port that
+        // trims every whitespace character answers Success and stores the
+        // row.
+        post("update with a non-breaking-space type", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutetype=%C2%A01");
         post("update with a bad stamp", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutestamp=abc");
         post("update the first mute", "METHOD=update&agentid=" + AgentA + "&muteid=" + MuteA + "&mutename=Alpha&mutetype=1&muteflags=2&mutestamp=1700000000", table: true);
         string listed = post("get the list", "METHOD=get&agentid=" + AgentA + "&mutecrc=0");
         string crc = Crc(listed);
         post("get the list with its crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=" + crc);
         post("get the list with a crc of one", "METHOD=get&agentid=" + AgentA + "&mutecrc=1");
+        // `UInt32.TryParse` of the pinned runtime accepts a minus sign on
+        // zero and trailing NULs after its whitespace: "-0" and "0%00"
+        // parse to 0 and, the data crc being neither, answer the list like
+        // the steps above, while "-1" above answers Failure. A port that
+        // refuses every minus sign, or that strips more or fewer characters,
+        // answers differently here.
+        post("get the list with a minus-zero crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=-0");
+        post("get the list with a NUL-terminated zero crc", "METHOD=get&agentid=" + AgentA + "&mutecrc=0%00");
         // The agent written the ways a client may write it, now that a row exists
         // for the lookup to find.
         post("get the list with an uppercase agent", "METHOD=get&agentid=" + AgentA.ToUpperInvariant() + "&mutecrc=0");
@@ -395,6 +432,15 @@ static class ServiceCases
         post("delete with a bad mute id", "METHOD=delete&agentid=" + AgentB + "&muteid=zz");
         post("delete the other agent's mute", "METHOD=delete&agentid=" + AgentB + "&muteid=" + MuteA + "&mutename=Gamma", table: true);
         post("delete the fourth agent's mute", "METHOD=delete&agentid=" + AgentD + "&muteid=" + MuteA + "&mutename=Eta", table: true);
+        // A trailing NUL is the one thing outside the digits that
+        // `Int32.TryParse` accepts, after its whitespace: "1\0" parses to 1
+        // and this row is stored, where a port that refuses every NUL
+        // answers Failure. The stamp is sent, so the run does not touch the
+        // clock, and it is 1700000009 so that no snapshot can mistake it
+        // for the recorded one. On SQLite the store keys on `AgentID` alone
+        // (TB262), so this replaces the fourth agent's row; the other two
+        // backends keep both.
+        post("update with a NUL-terminated type", "METHOD=update&agentid=" + AgentD + "&muteid=" + MuteB + "&mutename=Theta&mutetype=1%00&muteflags=0&mutestamp=1700000009", table: true);
         post("shard refused", "METHOD=get&agentid=" + AgentA + "&mutecrc=0", true);
         post("empty body", "");
     }
