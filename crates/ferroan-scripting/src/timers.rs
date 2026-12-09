@@ -168,6 +168,11 @@ mod tests {
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
         let text = include_str!("../../../fixtures/script-oracle/timers.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
+        let json_set = include_str!("../../../fixtures/script-oracle/json-set.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/timers.lsl");
 
@@ -176,7 +181,7 @@ mod tests {
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{permissions}{int}{int_kill}{parse}{min_delay}{text}{json}{json_get}{json_list}{json_set}"
                 )
                     .as_bytes()
             ),
