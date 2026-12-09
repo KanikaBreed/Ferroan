@@ -2508,14 +2508,17 @@ impl RegionScene {
     /// The weld waits for the next drain, so until then the child keeps the
     /// body, the pose and the velocity it has, and the counts still show it.
     /// False for a part the scene does not hold, for a root that is gone, for
-    /// a part or a root that is not dynamic, for a part that is itself the
-    /// root, and for one the drain has already welded. `LinkChild` takes a
+    /// a part or a root that is not dynamic, and for a part that is itself the
+    /// root. A child the drain has welded is refused by the last of those but
+    /// one: it left `prims` when it was welded, so it has no body of its own
+    /// to give up, and a separate `linked_to` test for it was dead — the
+    /// mutation that removed it left the refusal standing. `LinkChild` takes a
     /// child already in the list — it skips the add, sets `_linkRoot` again
     /// and marks the root again — so a repeated link before the drain is taken
-    /// here too; after it there is no body left to weld and the scene refuses
-    /// rather than rebuild the same compound.
+    /// here too, and after it the scene refuses rather than rebuild the
+    /// compound that is already there.
     pub(crate) fn link_prim(&mut self, child: u32, root: u32) -> bool {
-        if child == root || self.linked_to.contains_key(&child) {
+        if child == root {
             return false;
         }
         let dynamic = self
@@ -2551,6 +2554,10 @@ impl RegionScene {
     /// admit: the part stays welded and nothing is rebuilt, where Pin9 would
     /// leave it body-less.
     pub(crate) fn delink_prim(&mut self, local: u32) -> bool {
+        // Held across the whole call, not only the body create: `current_part`
+        // reads the root's body below, under the invariant `prim_state` and
+        // `rebuild` hold it under, and the read must not race a step.
+        let _guard = system_lock();
         let Some(root) = self.linked_to.get(&local).copied() else {
             return false;
         };
@@ -2610,7 +2617,6 @@ impl RegionScene {
             sensor: moved.sensor,
             kinematic: false,
         };
-        let _guard = system_lock();
         // SAFETY:
         // Ownership: the body is created here and its id goes into `prims` once
         // it exists. The shape's reference moves out of the root's child list
@@ -2619,7 +2625,8 @@ impl RegionScene {
         // it. The root's body and compound are left to that rebuild.
         // Lifetime: `bodies` lives until `Drop`. `pose` is a local Jolt copies
         // before the create returns, and the volume read fills a stack local.
-        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Threading: the physics thread holds the `system_lock` taken at the
+        // top of this function, outside `Update2`.
         // Bounds: `admit_body` keeps the stored bodies inside the configured
         // `MaxBodies` less the terrain slot. The shape is one this scene
         // cooked, the carry was checked finite, and the mass is clamped
