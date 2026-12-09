@@ -349,6 +349,11 @@ pub enum BodyEdit {
     Rotation([f32; 4]),
     /// Independent hold for a physical root.
     HoldStill(bool),
+    /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1221). The body is made again
+    /// where the object is, carrying the velocity the actor has, and a series of
+    /// plain sets survives it: the prim is kinematic again as soon as it is not
+    /// physical (`JoltPrim.Kinematic.cs` 137–139, `JoltPrim.cs` 558).
+    Physical(bool),
     /// One child of this root. The child has no body of its own.
     Link {
         /// World position, metres.
@@ -1458,6 +1463,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
                 BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
+                BodyEdit::Physical(physical) => engine.owner.set_physical(index, physical),
                 BodyEdit::Link {
                     position,
                     rotation,

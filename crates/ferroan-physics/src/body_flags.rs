@@ -293,6 +293,15 @@ struct Live {
     position: [f32; 3],
     velocity: [f32; 3],
     angular: [f32; 3],
+    /// `JoltPrim._velocity`: the velocity the actor carries. The drain writes it
+    /// for a body that moves, and `CreateBodyInternal` 573–574 hands it to the
+    /// body it makes next. A support the series moves keeps the value it had
+    /// before the series, because `ApplyStepState` 682–683 returns at once for a
+    /// kinematic body: `velocity` above is the native one, the move that put the
+    /// body there.
+    actor_velocity: [f32; 3],
+    /// `JoltPrim._rotationalVelocity`, for the same reason.
+    actor_angular: [f32; 3],
     awake: bool,
     pending: bool,
     score: f32,
@@ -338,7 +347,20 @@ impl Live {
     fn view(self) -> StepView {
         StepView {
             id: self.id,
-            actor_position: self.support.map_or(self.position, |s| s.target),
+            // `JoltPrim.Position`'s getter is `_position`: the pose the object was
+            // given while the body is kinematic (`NoteKinematicPose` keeps it as
+            // `_kinTarget`, `JoltPrim.Kinematic.cs` 172–189), and the body's own
+            // place for every other body, which `ApplyStepState` (678–727) drains
+            // into `_position` and skips only for a kinematic one. A physical
+            // toggle keeps the series while the body is dynamic (137–139, 558), so
+            // the two come apart there and the body's place is what the actor
+            // reports.
+            actor_position: if self.flags.kinematic {
+                self.support
+                    .map_or(self.position, |move_state| move_state.target)
+            } else {
+                self.position
+            },
             actor_rotation: self.actor_rotation,
             position: self.position,
             velocity: self.velocity,
@@ -507,6 +529,8 @@ impl StepOwner {
             position: placed.position,
             velocity: [0.0; 3],
             angular: [0.0; 3],
+            actor_velocity: [0.0; 3],
+            actor_angular: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             actor_rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
@@ -707,8 +731,14 @@ impl StepOwner {
             Some(world) => world.set_linear_velocity(id, velocity),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.velocity = velocity;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.Velocity` 1571–1592 caches the value on the actor whatever
+            // the body's kind and pushes it to a physical one, and
+            // `CreateBodyInternal` 573 hands that cache to the next body it makes.
+            body.actor_velocity = velocity;
+            if wrote {
+                body.velocity = velocity;
+            }
         }
         wrote
     }
@@ -722,8 +752,13 @@ impl StepOwner {
             Some(world) => world.set_angular_velocity(id, angular),
             None => false,
         };
-        if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.angular = angular;
+        if let Some(body) = self.bodies.get_mut(index) {
+            // `JoltPrim.RotationalVelocity` 1594–1604, cached as `CreateBodyInternal`
+            // 574 hands it on.
+            body.actor_angular = angular;
+            if wrote {
+                body.angular = angular;
+            }
         }
         wrote
     }
@@ -807,19 +842,81 @@ impl StepOwner {
         self.bodies.get(index).map(|body| body.flags)
     }
 
-    /// `IsPhysical`. A change removes the body and creates another at the same
-    /// pose, carrying linear velocity, angular velocity and orientation
-    /// (`JoltPrim.cs` 569–575 and 1209–1218). The same value keeps the id.
-    pub fn set_physical(&mut self, index: usize, physical: bool) -> bool {
+    /// `IsPhysical`. A change removes the body and creates another where the
+    /// object is, carrying linear velocity, angular velocity and orientation
+    /// (`JoltPrim.cs` 569–575, 1196–1221). The same value keeps the id.
+    ///
+    /// A series of plain sets survives the toggle. `RecreateBody` reaches
+    /// `CreateBodyInternal`, which recomputes `_kinematicBody` from
+    /// `KinematicWanted` (`JoltPrim.cs` 558, `JoltPrim.Kinematic.cs` 137–139) and
+    /// resets only the waiting pose, the glide and the moved flag (560–567):
+    /// `_moveKinematic`, its gap and its speed window are left alone, and their
+    /// writers are the hint setter, `NoteMoveSet` and `EndMove`
+    /// (`JoltPrim.Kinematic.cs` 112, 250, 254, 354). A prim toggled physical
+    /// mid-series is therefore a dynamic body with the series kept, and toggled
+    /// back it is a kinematic one again on the strength of that series, which the
+    /// next heartbeat ends through `EndMove` once the quiet time is over. The
+    /// body is never left kinematic with no move to follow.
+    pub fn set_physical(&mut self, index: usize, physical: bool) -> ResizeReply {
         let Some(current) = self.bodies.get(index).copied() else {
-            return false;
+            return self.missing_resize();
         };
         if current.flags.physical == physical {
-            return current.id != crate::native::INVALID_BODY;
+            return self
+                .reply_at(index, current.id != crate::native::INVALID_BODY)
+                .unwrap_or_else(|| self.missing_resize());
         }
+        let series = current.support.is_some_and(|move_state| move_state.series);
         let mut flags = current.flags;
         flags.physical = physical;
-        self.recreate(index, current, flags)
+        flags.kinematic = self.kinematic_wanted(&flags, series);
+        // `CreateBodyInternal` 571–574 puts the new body where the object is, with
+        // the velocity the actor carries, and 604–612 makes a kinematic one at
+        // rest because only `StepKinematic` moves it. The actor's place is what
+        // `Live::view` reports: the pose a series last set while the body is
+        // kinematic, and the body's own place otherwise.
+        let actor = current.view();
+        let at_rest = flags.kinematic;
+        let placed = Live {
+            position: actor.actor_position,
+            velocity: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_velocity
+            },
+            angular: if at_rest {
+                [0.0; 3]
+            } else {
+                current.actor_angular
+            },
+            ..current
+        };
+        // 564–565 re-points the waiting pose at the object; the series, its gap
+        // and its speed window survive.
+        let turned =
+            crate::native::unit_body_rotation(actor.actor_rotation).unwrap_or(current.rotation);
+        let kept = current
+            .support
+            .map(|move_state| move_state.recreated(placed.position, turned));
+        let changed = self.recreate(index, placed, flags);
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.support = kept;
+        }
+        self.reply_at(index, changed)
+            .unwrap_or_else(|| self.missing_resize())
+    }
+
+    /// `KinematicWanted` (`JoltPrim.Kinematic.cs` 137–139), which
+    /// `CreateBodyInternal` 558 reads on every create rather than keeping the
+    /// flag it had. Ferroan has no producer of the keyframed hint, so the series
+    /// is the only term that can be true here, and the `_linkRoot == null` term
+    /// has no counterpart: a welded child is not a body of this owner's to make.
+    fn kinematic_wanted(&self, flags: &FlagBody, series: bool) -> bool {
+        series
+            && !flags.physical
+            && !flags.phantom
+            && !flags.volume_detect
+            && self.jolt.moved_prims_carry_riders
     }
 
     fn recreate(&mut self, index: usize, current: Live, flags: FlagBody) -> bool {
@@ -1076,6 +1173,12 @@ impl StepOwner {
             BodyMotion::Dynamic
         };
         body.velocity = [0.0; 3];
+        // `HoldSelected` 1968–1977 stops the body and zeroes the velocity the actor
+        // carries, which `CreateBodyInternal` 573–574 hands to the next body it
+        // makes. `HoldStill` 1898–1907 saved it first, and `ReleaseHold` 1949–1964
+        // puts the saved pair back.
+        body.actor_velocity = [0.0; 3];
+        body.actor_angular = [0.0; 3];
         body.awake = !held;
         body.pending = false;
         if let Some(mass) = mass {
@@ -1293,6 +1396,16 @@ impl StepOwner {
             if body.created.motion == BodyMotion::Dynamic || body.flags.kinematic {
                 body.velocity = pose.velocity;
                 body.angular = pose.angular;
+            }
+            if after_step && body.created.motion == BodyMotion::Dynamic {
+                // The drain writes the actor's cached velocity for a body that
+                // moves, and `CreateBodyInternal` 573–574 hands it to the next
+                // body it makes. The block above also stores the native velocity
+                // of a kinematic support, which the drain never does: 682–683
+                // returns at once for a kinematic body, so a prim a series has
+                // been moving carries the velocity it had before the series.
+                body.actor_velocity = pose.velocity;
+                body.actor_angular = pose.angular;
             }
             body.awake = pose.active;
         }
@@ -1821,18 +1934,18 @@ mod tests {
         assert!(owner.set_size(0, [257., 1., 1.]).held);
         assert!(!owner.set_size(0, [1.; 3]).held);
         check(&owner, "fitting");
-        assert!(owner.set_physical(0, false));
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, false).applied);
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "recreated");
         owner.set_held(0, true);
         owner.set_held(0, false);
         check(&owner, "released");
 
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         owner.set_held(0, false);
         owner.set_held(0, true);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         check(&owner, "releasedWhileStatic");
     }
 
@@ -1860,7 +1973,7 @@ mod tests {
         owner.insert(body).unwrap();
         owner.set_sphere(0);
         owner.set_size(0, [2., 1., 1.]);
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         let shape = |owner: &StepOwner| {
             owner
                 .world
@@ -1875,7 +1988,7 @@ mod tests {
                 .any(|l| l == format!("shape staticEllipsoid {}", shape(&owner)))
         );
         owner.set_size(0, [2.; 3]);
-        assert!(owner.set_physical(0, true));
+        assert!(owner.set_physical(0, true).applied);
         assert_eq!(
             owner.reply_at(0, true).unwrap().mass.to_bits(),
             u32::from_str_radix(
@@ -1887,7 +2000,7 @@ mod tests {
             )
             .unwrap()
         );
-        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, false).applied);
         assert!(
             fixture
                 .lines()

@@ -59,7 +59,7 @@ pub(super) struct SupportMove {
     /// The body was moved towards a pose, and not put at one (`_kinMoving`).
     moving: bool,
     /// A series of plain sets is moving the prim (`_moveKinematic`).
-    series: bool,
+    pub(super) series: bool,
     /// The running mean of the time between the sets (`_moveGap`).
     gap: f32,
     /// The speeds the last heartbeats asked for (`_speedWindow`).
@@ -87,6 +87,21 @@ struct Segment {
 }
 
 impl SupportMove {
+    /// `CreateBodyInternal` 556–567 on a body it makes again: the waiting pose is
+    /// re-pointed at the object, the glide and the moved flag are dropped, and the
+    /// series, its running mean gap and its speed window survive. A physical
+    /// toggle reaches this with `_moveKinematic` still set, so the series goes on
+    /// across it (`JoltPrim.Kinematic.cs` 112, 250, 254, 354 are its only
+    /// writers); `EndMove` clears the series first and then drops the whole move.
+    pub(super) fn recreated(mut self, at: [f32; 3], turned: [f32; 4]) -> Self {
+        self.target = at;
+        self.rotation = turned;
+        self.pending = false;
+        self.moving = false;
+        self.segment.active = false;
+        self
+    }
+
     /// A body that a series of plain sets just made kinematic, left at the pose
     /// it was created at and waiting for the first covered time (`NoteMoveSet`
     /// 230–258 with `SyncKinematicBody` 147–169).
@@ -315,8 +330,14 @@ impl StepOwner {
             return true;
         }
         // JoltPrim.cs 1059: a pose set on a kinematic body only records it, and
-        // the next heartbeat's covered time moves the body to it.
-        if self.bodies[index].support.is_some() {
+        // the next heartbeat's covered time moves the body to it. The body's kind
+        // is the flag, not the stored move: a physical toggle keeps the series
+        // while the body is dynamic (`JoltPrim.Kinematic.cs` 137–139,
+        // `JoltPrim.cs` 558), and a set on it is repositioned as `WatchesMoves`'
+        // `!_isPhysical` sends it. The move has to be stored as well, because a
+        // body created `kinematic` has no move to follow and is repositioned —
+        // the divergence `docs/found/Q130.md` records for the unported hint.
+        if self.bodies[index].flags.kinematic && self.bodies[index].support.is_some() {
             self.note_kinematic_pose(index, position, rotation);
             self.bodies[index].actor_rotation = actor_rotation;
             return true;
@@ -386,12 +407,18 @@ impl StepOwner {
     /// The clock is stamped before the jump check, so a set that is not a motion
     /// still ends the gap the next set is judged against. A region that has not
     /// taken a step yet is loading, and no set of it is a motion. Only a body
-    /// created `Static` watches. `JoltPrim.cs` 1059 tests `_kinematicBody` before
-    /// it looks for a series, and here the two cannot come apart: a body created
-    /// with `kinematic` is created `MovingStatic`, and the only set of
-    /// `flags.kinematic` this owner makes is the one that records the move and
-    /// recreates the body under `MovingStatic` at the same time, so a kinematic
-    /// body with no move to follow never reaches this branch and is repositioned.
+    /// created `Static` watches, which is `WatchesMoves`' `!_isPhysical` and
+    /// `!_keyframed` terms: a dynamic body is not one, and a kinematic body never
+    /// reaches here because `edit_pose` records a set on it first.
+    ///
+    /// `JoltPrim.cs` 1059 tests `_kinematicBody` before it looks for a series.
+    /// The two used to be one state here — the flag and the stored move were set
+    /// and cleared together on every path — and a physical toggle came between
+    /// them: `StepOwner::set_physical` keeps the series while the body is dynamic
+    /// and recomputes the flag from `KinematicWanted`, so the flag alone decides
+    /// the dispatch and a body created `kinematic` with no move to follow is
+    /// repositioned, which `docs/found/Q130.md` records as the unported hint's
+    /// divergence.
     fn note_move_set(
         &mut self,
         index: usize,
