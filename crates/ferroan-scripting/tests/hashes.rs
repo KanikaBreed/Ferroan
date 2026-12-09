@@ -452,3 +452,59 @@ fn a_region_start_sees_the_phlox_hash_values() {
     );
     worker.stop().unwrap();
 }
+
+/// The quanta environment installs no chat sink, so an unknown algorithm's
+/// shout is dropped and the script keeps running — the pin's `HostSimChat`
+/// drops a chat no module receives (`LSLSystemAPI.cs` 658-662). The shout
+/// reaches `host_shout`'s `ChatSink::None` branch over the print environment's
+/// `PrintRecord` host context, which no other test in this file drives with an
+/// unknown algorithm. The two empty answers sit between two recorded values in
+/// the same print record, so a regression that wrote the shout through that
+/// record, or raised instead of dropping, fails here on the lines or on the
+/// status. Both builtin tables, and both entries that shout.
+#[test]
+fn an_unknown_algorithm_shout_is_dropped_where_no_chat_sink_is() {
+    let recording = hash_recording();
+    let md5 = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "compute_md5")
+        .unwrap_or_else(|| panic!("the fixture records no compute_md5 case"));
+    let sha224 = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "compute_sha224")
+        .unwrap_or_else(|| panic!("the fixture records no compute_sha224 case"));
+    let rot13 = recording
+        .cases
+        .iter()
+        .find(|case| case.name == "hmac_unknown")
+        .unwrap_or_else(|| panic!("the fixture records no hmac_unknown case"));
+    let source = b"print(ll.ComputeHash(\"abc\", \"md5\"))\n\
+                   print(ll.ComputeHash(\"abc\", \"sha224\"))\n\
+                   print(llcompat.HMAC(\"abc\", \"key\", \"rot13\"))\n\
+                   print(llcompat.ComputeHash(\"abc\", \"md5\"))\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let mut slice = worker.begin_script(1, source, 0.001, 1.0).unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    let want = [md5.value(), sha224.value(), rot13.value(), md5.value()];
+    assert_eq!(lines.len(), want.len(), "printed: {:?}", slice.printed);
+    for (line, expected) in lines.iter().zip(want.iter()) {
+        assert_eq!(
+            *line,
+            expected.as_str(),
+            "the dropped shout changed what the print record holds"
+        );
+    }
+    worker.stop().unwrap();
+}
