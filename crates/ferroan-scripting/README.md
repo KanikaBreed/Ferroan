@@ -36,6 +36,12 @@ P4.F1.3 (Q337), the `ll` half: the same environments install `ll.VecMag`, `ll.Ve
 
 `fixtures/script-oracle/vec.txt` (Q337, `tools/script-oracle`) is the pass rule: the script says each answer in an exact text (sign, 24-bit significand, power of two), so an answer one ulp off does not match, and `tests/vec_len.rs` replays every case byte for byte and takes recorded cases through the scheduled and region-start entries.
 
+### Rotation axis, angle and angle between
+
+P4.F1.5 (Q339), the `ll` half: the same environments install `ll.Rot2Axis`, `ll.Rot2Angle` and `ll.AngleBetween` into both builtin tables; the engine has no builtin of its own for any of the three. The pin's bodies are Phlox's own (`LSLSystemAPI.cs:1480-1516`), YEngine's double-precision formulas rather than OpenMetaverse's `GetAxisAngle`, so the input's scale does not matter and there is no small-angle cut-off. Every product widens a float component to double, the sums run left to right, and only the answer rounds to float. `llRot2Axis` is the zero vector when the xyz length is under `1e-12`, and otherwise x, y and z over that length, negated when W is negative (a `-0` W is not); `llRot2Angle` is `2 * atan2(|xyz|, |W|)`; `llAngleBetween` is 0 when either quaternion has length 0 or the squared-cosine quotient is at least 1, and otherwise `acos(2 * quotient - 1)`. Both `osSlerp` forms of the row cannot compile on the pinned engine yet and wait for the `os*` routing row (`docs/found/Q339.md`).
+
+`fixtures/script-oracle/rot.txt` (Q339, `tools/script-oracle`) is the pass rule, said in the exact text `vec.txt` uses: `tests/rot_angle.rs` replays every case byte for byte and takes recorded cases through the scheduled and region-start entries.
+
 ### Memory
 
 The script thread runs the memory account. Ordinary evaluation and `run_script` install those functions, and `ll.GetMemoryLimit` is 131072, an LSL integer in an LSL script. The mailbox holds one command and the source is copied only after that slot is free. An uncaught allocation stops the script. Separate calls read the account on that thread: the default limit is 128 KiB, only that `ll.SetMemoryLimit` succeeds, and two scripts from one image account memory apart.

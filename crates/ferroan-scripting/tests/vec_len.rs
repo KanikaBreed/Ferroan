@@ -203,10 +203,11 @@ fn the_vec_cases_match_the_phlox_recording() {
     let int = include_str!("../../../fixtures/script-oracle/int.txt");
     let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
     let text = include_str!("../../../fixtures/script-oracle/vec.txt");
+    let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
     let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
     assert_eq!(
         sha256_hex(
-            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}").as_bytes()
+            format!("{defaults}{flood}{reset}{permissions}{int}{int_kill}{text}{rot}").as_bytes()
         ),
         digest.trim(),
         "the digest does not cover the recordings"

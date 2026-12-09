@@ -893,9 +893,12 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         assert_eq!(
-            sha256_hex(format!("{text}{flood}{reset}{permissions}{int}{int_kill}{vec}").as_bytes()),
+            sha256_hex(
+                format!("{text}{flood}{reset}{permissions}{int}{int_kill}{vec}{rot}").as_bytes()
+            ),
             digest.trim()
         );
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");

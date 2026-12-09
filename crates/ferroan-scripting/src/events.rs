@@ -258,10 +258,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}{int}{int_kill}{vec}").as_bytes()),
+            sha256(
+                format!("{defaults}{text}{reset}{permissions}{int}{int_kill}{vec}{rot}").as_bytes()
+            ),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -388,10 +391,13 @@ mod tests {
         let int = include_str!("../../../fixtures/script-oracle/int.txt");
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let vec = include_str!("../../../fixtures/script-oracle/vec.txt");
+        let rot = include_str!("../../../fixtures/script-oracle/rot.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}{int}{int_kill}{vec}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{text}{permissions}{int}{int_kill}{vec}{rot}").as_bytes()
+            ),
             digest.trim()
         );
 
