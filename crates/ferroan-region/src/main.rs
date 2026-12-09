@@ -950,6 +950,8 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame.set_physical_prims(config.physical_prims);
+    frame.set_linkset_capacity(config.linkset_prims);
+    frame.set_propagate_permissions(config.propagate_permissions);
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -1367,6 +1369,16 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::PrimPermissions(edits) => {
             queued(frame.prim_permissions(agent, permissions_of(edits)))
         }
+        SceneCall::ObjectLink { parent, children } => {
+            queued(frame.object_link(agent, parent, children))
+        }
+        SceneCall::ObjectDelink(local_ids) => queued(frame.object_delink(agent, local_ids)),
+        SceneCall::ObjectDuplicate {
+            group_id,
+            offset,
+            flags,
+            local_ids,
+        } => queued(frame.object_duplicate(agent, group_id, offset, flags, local_ids)),
     }
 }
 

@@ -225,6 +225,11 @@ pub struct RegionConfig {
     /// region start routes each loaded item with it, and a compile refusal on
     /// a YEngine route is the `script.yengine-only` refusal (D125).
     pub script_engines: ferroan_scene::EngineLayout,
+    /// `[Startup] LinksetPrims`, default 0 (`Scene.cs` 1048): the linkset
+    /// capacity `LinkPartsToGroup` refuses a merge against. A negative value
+    /// leaves the C# `> 0` gate open, so it reads 0, and the D42 hard cap of
+    /// `MAX_LINKSET_PRIMS` stands as the only bound (Q71).
+    pub linkset_prims: u32,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -541,6 +546,7 @@ impl RegionConfig {
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             script_engines: script_engines(server)?,
+            linkset_prims: linkset_prims(server)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1344,6 +1350,20 @@ fn backup_policy(server: &Config) -> Result<ferroan_scene::BackupPolicy, RegionC
     })
 }
 
+/// `[Startup] LinksetPrims`, default 0 (`Scene.cs` 1048, `GetInt` with the
+/// field's zero initial value). A value that is not a signed 32-bit integer
+/// stops startup; a negative one reads 0, as the C# `> 0` gate does (Q71).
+fn linkset_prims(server: &Config) -> Result<u32, RegionConfigError> {
+    let Some(text) = server.get("Startup", "LinksetPrims") else {
+        return Ok(0);
+    };
+    let configured = text
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| value("Startup", "LinksetPrims", "expected a signed integer"))?;
+    Ok(u32::try_from(configured).unwrap_or(0))
+}
+
 fn persist_ticks(
     server: &Config,
     key: &'static str,
@@ -1777,6 +1797,35 @@ mod tests {
                 .physical_prims
         );
         server.set("Startup", "physical_prim", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
+    }
+
+    #[test]
+    fn linkset_prims_follow_startup_and_read_zero_when_unbounded() {
+        let mut server = server();
+        let regions = regions();
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            0
+        );
+        server.set("Startup", "LinksetPrims", "256");
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            256
+        );
+        // The C# `> 0` gate reads a negative capacity as no bound at all.
+        server.set("Startup", "LinksetPrims", "-5");
+        assert_eq!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .linkset_prims,
+            0
+        );
+        server.set("Startup", "LinksetPrims", "nope");
         assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
