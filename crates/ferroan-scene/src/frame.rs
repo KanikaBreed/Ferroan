@@ -8016,6 +8016,154 @@ mod tests {
         );
     }
 
+    /// Q137: the frame's re-cook branch, driven from the wire rather than from
+    /// the predicate. A viewer's `MultipleObjectUpdate` scale block reaches
+    /// `StoredObjects::apply_change` — `ClientChangeObject` and `doChangeObject`,
+    /// the one caller `HandleMultipleObjUpdate` has — which stamps the root
+    /// physics-dirty (`stamp_changed`), and the next hand-off compares it against
+    /// the parts the worker holds and, only their size having changed, sends it to
+    /// `Physics::recook_scene_prims` instead of removing the bodies and placing
+    /// new ones.
+    ///
+    /// The observation is the box's own, on the Q156 drop twelve heartbeats into
+    /// its fall: the fixture's `restore` ray, horizontal at the restore height,
+    /// misses while the body is where the fall left it, and the fixture's `top`
+    /// ray meets the top face. A re-cook keeps the body, its transform and its
+    /// handle and swaps the smaller shape onto it, so the top face drops by the
+    /// quarter metre the halved Z takes off and `restore` still misses. A remove
+    /// and a place would put a new body back at the pose the stored part still
+    /// carries — the restore height, because the scene never learns the body
+    /// fell — and `restore` would hit. The last edit is a position block, which is
+    /// not shape-only and does take the remove-and-place path, so the same ray
+    /// that missed above hits after it.
+    #[test]
+    fn a_scale_edit_recooks_the_body_the_fall_left() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5170, Uuid::from_u128(0x5171), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+
+        // The resize recording's filter, with the terrain out of it, so a ray
+        // answers on the box and not on the ground under it.
+        let resize = include_str!("../../../fixtures/jolt-record/resize-cells.txt");
+        let filter: u32 = resize
+            .lines()
+            .find_map(|line| line.strip_prefix("filter "))
+            .and_then(|value| value.trim().parse().ok())
+            .expect("the resize recording carries its filter");
+        // `ray <name> origin <x y z> dir <x y z> len <d>`: the origin is words
+        // 3 to 5, the direction 7 to 9 and the length word 11.
+        let cast = |name: &str| {
+            let words: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bit = |at: usize| f32::from_bits(u32::from_str_radix(words[at], 16).unwrap());
+            physics
+                .scene_rays(
+                    [bit(3), bit(4), bit(5)],
+                    [bit(7), bit(8), bit(9)],
+                    bit(11),
+                    filter,
+                    4,
+                )
+                .expect("the closest-hit query")
+        };
+
+        // The body is where the fall left it.
+        assert!(
+            cast("restore").is_empty(),
+            "the box never left its restore height"
+        );
+        let before = cast("top");
+        assert_eq!(before.len(), 1, "the fixture's top ray meets one body");
+
+        // `ObjectChangeType.Scale`: the twelve bytes of `Vector3` a viewer sends,
+        // the box half as tall and untouched in X and Y.
+        let mut block = Vec::new();
+        for axis in [1.0f32, 1.0, 0.5] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let decision = crate::object_change::EditDecision {
+            can_edit: true,
+            can_move: true,
+            can_entry: true,
+        };
+        let change = crate::object_change::decode(4, &block).expect("a scale block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the scale block was not applied"
+        );
+
+        // The hand-off re-cooks: the body keeps its handle and its transform,
+        // and the shape swapped onto it is the smaller one.
+        sync_prim_bodies(&physics, &mut scene, false);
+        let after = cast("top");
+        assert_eq!(after.len(), 1, "the resized body is gone");
+        assert_eq!(
+            after[0].body, before[0].body,
+            "the re-cook replaced the body"
+        );
+        assert!(
+            after[0].point[2] < before[0].point[2],
+            "the resize did not shrink the body about its centre: {:?} then {:?}",
+            before[0].point,
+            after[0].point
+        );
+        assert!(
+            cast("restore").is_empty(),
+            "the body was placed again at its restore height"
+        );
+
+        // A position block is not shape-only, so the same hand-off removes the
+        // body and places a new one where the stored part now is — the restore
+        // height, a metre east of where it was placed — and the ray that missed
+        // above hits it. The block has to move the root: the scene still holds
+        // it at the position it was placed at, because the scene never learns
+        // the body fell, so a block naming that position again would leave the
+        // parts unchanged and the hand-off would do nothing at all.
+        let mut block = Vec::new();
+        for axis in [129.5f32, 64.5, 40.0] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        let change = crate::object_change::decode(1, &block).expect("a position block");
+        assert!(
+            scene.objects.apply_change(root, change, decision).changed,
+            "the position block was not applied"
+        );
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert_eq!(
+            cast("restore").len(),
+            1,
+            "the remove-and-place path did not put the body back"
+        );
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
