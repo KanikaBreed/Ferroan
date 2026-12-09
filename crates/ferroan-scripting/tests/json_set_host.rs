@@ -21,8 +21,18 @@
 
 use std::sync::mpsc;
 
-use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use ferroan_scripting::{
+    CHANGED_REGION_START, EngineLayout, RegionNote, RegionSink, ScriptThread, StartRouting,
+};
 use uuid::Uuid;
+
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
 
 /// One recorded `say` line's hex back to its bytes.
 fn unhex(text: &str) -> Vec<u8> {
@@ -401,7 +411,15 @@ fn a_region_start_sees_the_json_setters() {
     });
     let source = br#"default { state_entry() { llSay(0, "s " + llJsonSetValue("{\"a\": 1}", ["b"], "x") + " L " + llList2Json(JSON_ARRAY, [1, 2.5])); } }"#;
     let start = worker
-        .region_start(item, asset, source, CHANGED_REGION_START, true, sink)
+        .region_start(
+            item,
+            asset,
+            source,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+        )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
     assert!(start.ran_state_entry, "state_entry did not run");
