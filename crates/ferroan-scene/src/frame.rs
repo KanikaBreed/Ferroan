@@ -8293,6 +8293,40 @@ mod tests {
         assert_eq!(physics_flag(&scene, refused_root), 0);
     }
 
+    /// P3.61 (Q181): the `PhysicsTooComplex` guard on the carry-out
+    /// (`SceneObjectGroup.cs` 3462–3465). The refusal target answers the
+    /// owner only for a live group that holds the physics flag; one clear
+    /// answers the effect and the guard then answers nothing, so a second
+    /// report for the group is suppressed the way `!UsesPhysics` suppresses
+    /// it. An id that names no group answers nothing either. The end-to-end
+    /// test above cannot see this guard: the worker's own not-physical gate
+    /// keeps a cleared group from raising a second refusal.
+    #[test]
+    fn the_refusal_guard_answers_once_and_only_for_a_physical_group() {
+        let owner = Uuid::from_u128(0x6191);
+        let mut refused = hollow_group(0x6190, owner, [126.0, 128.0, 40.0]);
+        refused.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![refused],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        let root = root_of_uuid(&scene, 0x6190);
+        assert_eq!(scene.objects.refusal_target(root), Some(owner));
+        assert_eq!(scene.objects.refusal_target(0), None);
+        assert_eq!(scene.objects.refusal_target(0xFFFF), None);
+        assert!(scene.objects.clear_physics_refusal(root).is_some());
+        assert_eq!(physics_flag(&scene, root), 0);
+        assert_eq!(scene.objects.refusal_target(root), None);
+        assert!(scene.objects.clear_physics_refusal(root).is_none());
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
