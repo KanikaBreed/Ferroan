@@ -792,12 +792,14 @@ mod tests {
         }
     }
 
-    /// A sink that collects every say's text and every fault, for the match test.
-    fn lane_note_sink() -> (RegionSink, Arc<Mutex<Vec<String>>>) {
-        let notes = Arc::new(Mutex::new(Vec::new()));
-        let sink_notes = Arc::clone(&notes);
-        let sink: RegionSink = Box::new(move |note| {
-            let mut notes = sink_notes.lock().expect("lane notes");
+    /// One session's sink over a notes vector shared with the other sessions of
+    /// one section: every say's text and every fault, so [`assert_no_faults`]
+    /// observes both. A sink that recorded only the says would let a section
+    /// whose session faulted pass that guard, which is what the async section's
+    /// own sink did before it was folded into this one.
+    fn note_sink(notes: Arc<Mutex<Vec<String>>>) -> RegionSink {
+        Box::new(move |note| {
+            let mut notes = notes.lock().expect("lane notes");
             match note {
                 RegionNote::Says(says) => {
                     for say in says {
@@ -806,7 +808,13 @@ mod tests {
                 }
                 RegionNote::Fault(message) => notes.push(format!("FAULT:{message}")),
             }
-        });
+        })
+    }
+
+    /// A sink and its own notes vector, for the match test.
+    fn lane_note_sink() -> (RegionSink, Arc<Mutex<Vec<String>>>) {
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let sink = note_sink(Arc::clone(&notes));
         (sink, notes)
     }
 
@@ -847,6 +855,63 @@ mod tests {
         for note in notes.lock().expect("lane notes").iter() {
             assert!(!note.starts_with("FAULT:"), "the session faulted: {note}");
         }
+    }
+
+    /// A faulted session reaches that guard through the real path: the lane
+    /// faults the session, [`note_sink`] records it and [`assert_no_faults`]
+    /// fails on it. Every section of the match test ends with that guard, and a
+    /// sink recording only the says — what the async section's own sink did
+    /// before it was folded into [`note_sink`] — would let a section pass it
+    /// with a session faulted, so the guard is only as good as this pairing.
+    #[test]
+    fn a_faulting_session_reaches_the_match_guard() {
+        use crate::executor::CHANGED_REGION_START;
+        use crate::lane::{LaneAnswer, LaneFault, LaneKind, LaneRegistration};
+        let mut thread = ScriptThread::start().expect("the script thread starts");
+        thread
+            .lane_register(
+                "llRequestUsername",
+                LaneRegistration {
+                    kind: LaneKind::Async,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(|_args| {
+                        Err(LaneFault {
+                            message: "the body is broken".to_owned(),
+                        })
+                    }),
+                },
+            )
+            .expect("the body registers");
+        let (sink, notes) = lane_note_sink();
+        thread
+            .region_start(
+                uuid::Uuid::from_u128(500),
+                b"default {\
+                   state_entry() {\
+                       llRequestUsername(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                   }\
+               }",
+                CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .expect("the start opens");
+        lane_poll("the fault to reach the sink", || {
+            notes
+                .lock()
+                .expect("lane notes")
+                .iter()
+                .any(|note| note.starts_with("FAULT:"))
+        });
+        let guarded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_no_faults(&notes);
+        }))
+        .is_err();
+        assert!(
+            guarded,
+            "the match guard must fail on a faulted session, not pass it"
+        );
+        thread.stop().expect("the thread stops");
     }
 
     /// The body's first argument as its text: the agent key the call carries.
@@ -1260,15 +1325,10 @@ mod tests {
             .expect("the body registers");
         let notes = Arc::new(Mutex::new(Vec::new()));
         for (index, script) in async_scripts.iter().enumerate() {
-            let sink_notes = Arc::clone(&notes);
-            let sink: RegionSink = Box::new(move |note| {
-                let mut notes = sink_notes.lock().expect("lane notes");
-                if let RegionNote::Says(says) = note {
-                    for say in says {
-                        notes.push(String::from_utf8_lossy(&say.message).into_owned());
-                    }
-                }
-            });
+            // Every session of this section shares one notes vector, and the
+            // sink is the one `lane_note_sink` uses, so a fault here reaches
+            // `assert_no_faults` at the end instead of being discarded.
+            let sink = note_sink(Arc::clone(&notes));
             let item = uuid::Uuid::from_u128(400 + index as u128);
             thread
                 .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)

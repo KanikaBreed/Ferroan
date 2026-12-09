@@ -2703,10 +2703,10 @@ mod tests {
             move || -> RegionSink {
                 let faults = Arc::clone(&faults);
                 Box::new(move |note: RegionNote| {
-                    if let RegionNote::Fault(message) = note {
-                        if let Ok(mut guard) = faults.lock() {
-                            guard.push(message);
-                        }
+                    if let RegionNote::Fault(message) = note
+                        && let Ok(mut guard) = faults.lock()
+                    {
+                        guard.push(message);
                     }
                 })
             }
