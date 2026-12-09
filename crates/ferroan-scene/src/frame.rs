@@ -3863,8 +3863,12 @@ fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
 /// does not touch the actor (a name or a description,
 /// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
 /// fallen. A root whose parts changed only friction or restitution gives the
-/// bodies the new material in place (`JoltPrim.cs` 1382–1432). Any other
-/// changed root loses the bodies it had and gets the ones its parts make now.
+/// bodies the new material in place (`JoltPrim.cs` 1382–1432). A root whose
+/// parts changed only their size or shape re-cooks them where they are
+/// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
+/// welded part keeps its place in its root's compound, and the old shape's
+/// contacts go with the swap. Any other changed root loses the bodies it had
+/// and gets the ones its parts make now.
 fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
         scene.objects.physics_roots()
@@ -3877,6 +3881,7 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let mut remove = Vec::new();
     let mut place = Vec::new();
     let mut materials = Vec::new();
+    let mut recook = Vec::new();
     for root in roots {
         let prims = scene.objects.physics_prims(root);
         if let Some(old) = scene.physics_placed.remove(&root) {
@@ -3894,6 +3899,22 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if shape_only(&old, &prims) {
+                // `JoltPrim.Size` and `Shape` (`JoltPrim.cs` 1141–1168) re-cook
+                // the part where it is: a lone part keeps its body and its
+                // handle, and a welded part keeps its place in its root's
+                // compound, whose rebuild replaces the root's body. The old
+                // shape's contacts go with the swap, so what the old geometry
+                // was touching is reported no more.
+                recook.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was.shape != now.shape)
+                        .map(|(_, now)| now.clone()),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
@@ -3905,6 +3926,9 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
         && let Err(error) = physics.set_scene_prim_materials(materials)
     {
         log::error!("ferroan-scene: physics materials: {error}");
+    }
+    if !recook.is_empty() && let Err(error) = physics.recook_scene_prims(recook) {
+        log::error!("ferroan-scene: physics re-cook: {error}");
     }
     if remove.is_empty() && place.is_empty() {
         return;
@@ -3928,6 +3952,26 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
                 restitution: now.restitution,
                 ..*was
             } == *now
+        })
+}
+
+/// Whether `now` is `was` with the same parts in the same order, every part
+/// carrying the same pose, flags, material and dynamics, and at least one
+/// part's shape changed: its size or its profile, which is what
+/// `JoltPrim.Size` and `JoltPrim.Shape` (`JoltPrim.cs` 1141–1168) set. Such a
+/// root re-cooks where it is instead of losing the bodies it has.
+fn shape_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && now.iter().any(|now| {
+            was.iter()
+                .any(|was| was.local == now.local && was.shape != now.shape)
+        })
+        && was.iter().zip(now).all(|(was, now)| {
+            was.local == now.local
+                && ferroan_physics::ScenePrim {
+                    shape: now.shape,
+                    ..*was
+                } == *now
         })
 }
 

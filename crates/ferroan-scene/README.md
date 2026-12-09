@@ -24,6 +24,8 @@ Whenever a root's animator owes a pack (`SendAnimPack`: a new movement state, or
 
 The frame hands the region's terrain and water inputs to the physics worker the way Pin9 connects them: startup submits the loaded map and the 20 m default water before the first request (`PhysicsScene.Initialise` 118–122), and every stored water height goes to the worker with the next hand-off (`JoltScene.SetWaterLevel` 3691–3695). The OAR load path has no worker and only stores. A tainted terrain tick also only stores: no production caller runs the tick yet, and the C# order's `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949–960) lands with the caller that runs it.
 
+Stored prims go to the worker the same way, and a tick compares each root against the parts it placed last: one that changed only its material keeps its bodies and takes the new friction and restitution (`JoltPrim.cs` 1382–1432), and one whose parts changed only their size or shape re-cooks them where they are (`JoltPrim.Size` and `Shape` 1141–1168, `Rebuild` 960–984) — a lone part keeps its body and its handle, a welded child keeps its place in its root's compound and marks its root for the next hand-off's rebuild — while any other change removes the bodies it had and places the ones its parts make now.
+
 ## Child agents and culling
 
 The child gate offers one enable at SendInitialData for a root, not from CompleteMovement, and reproduces the arrival stamp wrap (TB155, D113).
