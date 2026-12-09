@@ -408,12 +408,16 @@ static class Program
 
     static object Observe(int index, CaseSpec spec)
     {
-        string scratch = Path.Combine(
-            Path.GetTempPath(), $"ferroan-oar-settings-{spec.Name}-{Environment.ProcessId}");
-        Directory.CreateDirectory(scratch);
+        // A unique directory per run: a crashed earlier run can leave its
+        // scratch behind, and a reused PID would otherwise let this run
+        // observe over those files and delete content it never created.
+        string scratch = Directory.CreateTempSubdirectory(
+            $"ferroan-oar-settings-{spec.Name}-{Environment.ProcessId}").FullName;
         string simPath = Path.Combine(scratch, "sim.sqlite");
         string estatePath = Path.Combine(scratch, "estate.sqlite");
         string oarPath = Path.Combine(scratch, "region.oar");
+        SQLiteSimulationData sim = null;
+        SQLiteSimulationData readback = null;
         try
         {
             _ = new SceneManager();
@@ -442,7 +446,7 @@ static class Program
                     seed.StoreRegionEnvironmentSettings(RegionId, envSeed);
                 seed.Dispose();
             }
-            var sim = new SQLiteSimulationData();
+            sim = new SQLiteSimulationData();
             sim.Initialise(Connection(simPath));
             if (spec.Estate)
             {
@@ -548,7 +552,7 @@ static class Program
                     m.Contains("Telehub object not found", StringComparison.Ordinal));
             }
 
-            var readback = new SQLiteSimulationData();
+            readback = new SQLiteSimulationData();
             readback.Initialise(Connection(simPath));
             RegionSettings row = readback.LoadRegionSettings(RegionId);
             string envRow = sim.LoadRegionEnvironmentSettings(RegionId);
@@ -604,6 +608,11 @@ static class Program
         }
         finally
         {
+            // Close the scratch stores before the delete: an open handle
+            // would block the removal on Windows and leave the directory
+            // behind.
+            sim?.Dispose();
+            readback?.Dispose();
             try
             {
                 Directory.Delete(scratch, true);
