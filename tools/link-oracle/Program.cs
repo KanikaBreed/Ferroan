@@ -93,6 +93,7 @@ public static class Program
     static readonly UUID FixtureLastOwner = new("71000000-0000-4000-8000-000000000011");
     static readonly UUID FixtureRezzer = new("71000000-0000-4000-8000-000000000022");
     static readonly DateTime FixtureRezzed = new(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+    const int FixtureCreationDate = 1700000000;
 
     /// <summary>
     /// The local-id counter before the first admitted part. Scene.cs 870 takes
@@ -372,7 +373,7 @@ public static class Program
     {
         var world = new World(setup);
         var row = world.Record(input);
-        row["world"] = DescribeWorld(setup);
+        row["world"] = DescribeWorld(setup, world);
         return row;
     }
 
@@ -421,7 +422,7 @@ public static class Program
         LinksetData = linksetData,
     };
 
-    static JsonObject DescribeWorld(WorldSetup setup)
+    static JsonObject DescribeWorld(WorldSetup setup, World world)
     {
         var groups = new JsonArray();
         foreach (var group in setup.Groups)
@@ -432,6 +433,7 @@ public static class Program
                 var row = new JsonObject
                 {
                     ["name"] = part.Name,
+                    ["uuid"] = world.Part(part.Name).UUID.ToString(),
                     ["position"] = Arr(D(part.X), D(part.Y), D(part.Z)),
                     ["owner"] = part.Owner,
                     ["base_mask"] = part.BaseMask,
@@ -450,7 +452,7 @@ public static class Program
                 if (groupId is { } gid)
                     row["group_id"] = gid.ToString();
                 if (part.LinksetData is not null)
-                    row["linkset_data"] = "preset";
+                    row["linkset_data"] = EntriesOf(part.LinksetData);
                 parts.Add(row);
             }
             groups.Add(new JsonObject { ["name"] = group.Name, ["parts"] = parts });
@@ -469,6 +471,7 @@ public static class Program
             ["last_owner"] = FixtureLastOwner.ToString(),
             ["rezzer"] = FixtureRezzer.ToString(),
             ["rezzed"] = FixtureRezzed.ToString("O"),
+            ["creation_date"] = FixtureCreationDate,
             ["land_create_objects"] = setup.LandCreateObjects,
             ["linkset_capacity"] = setup.LinksetCapacity,
             ["local_id_base"] = LocalIdBase,
@@ -647,7 +650,7 @@ public static class Program
             {
                 UUID = new UUID("71000000-0000-4000-8000-" + (0x300 + stored).ToString("x12")),
                 Name = ps.Name,
-                CreationDate = 1700000000,
+                CreationDate = FixtureCreationDate,
                 PseudoCRC = 7400 + stored,
             };
             stored++;
@@ -922,20 +925,10 @@ public static class Program
         {
             if (part.LinksetData is null)
                 return null;
-            var entries = new JsonArray();
-            foreach (var entry in part.LinksetData.Data)
-            {
-                entries.Add(new JsonObject
-                {
-                    ["key"] = entry.Key,
-                    ["value"] = entry.Value.Value,
-                    ["protected"] = entry.Value.IsProtected(),
-                });
-            }
             return new JsonObject
             {
                 ["bytes_used"] = part.LinksetData.BytesUsed,
-                ["entries"] = entries,
+                ["entries"] = Program.EntriesOf(part.LinksetData),
             };
         }
 
@@ -1027,6 +1020,21 @@ public static class Program
     static JsonNode Vec(Vector3 v) => Arr(D(v.X), D(v.Y), D(v.Z));
 
     static JsonNode Quat(Quaternion q) => Arr(D(q.X), D(q.Y), D(q.Z), D(q.W));
+
+    static JsonNode EntriesOf(LinksetData data)
+    {
+        var entries = new JsonArray();
+        foreach (var entry in data.Data)
+        {
+            entries.Add(new JsonObject
+            {
+                ["key"] = entry.Key,
+                ["value"] = entry.Value.Value,
+                ["protected"] = entry.Value.IsProtected(),
+            });
+        }
+        return entries;
+    }
 
     /// <summary>
     /// The rezzed date: the fixture date when it is one, "clock" when the
