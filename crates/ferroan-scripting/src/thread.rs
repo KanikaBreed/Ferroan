@@ -116,9 +116,11 @@ use uuid::Uuid;
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
     MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
-    RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
-    run_script_says,
+    RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script, run_script_says,
 };
+#[cfg(feature = "conformance")]
+use crate::executor::{ConformanceRun, run_conformance};
 use crate::ossl_gate::{OsslError, OsslGate};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -301,6 +303,8 @@ enum Command {
         reply: Sender<Option<RegionStart>>,
     },
     Grow {
+        /// The grow request the boundary operation admits or refuses.
+        requested: u64,
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryGrow, ExecError>>,
     },
@@ -315,6 +319,11 @@ enum Command {
     Fault {
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryFault, ExecError>>,
+    },
+    #[cfg(feature = "conformance")]
+    Conformance {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<ConformanceRun, ExecError>>,
     },
     Stop,
     Enqueue {
@@ -1162,11 +1171,25 @@ impl ScriptThread {
         }
     }
 
-    /// Run the resize source on this thread. The source is a fixture
-    /// measurement input from `fixtures/script-memory`, not external text;
-    /// see [`Self::submit_source`] for why a source cannot stall the thread.
-    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
-        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    /// Run the resize source on this thread for a grow request of `requested`
+    /// bytes.
+    ///
+    /// The request is refused here, before a slot is taken and before the
+    /// source is copied, when it is past [`MEMORY_LIMIT_BYTES`][crate::MEMORY_LIMIT_BYTES].
+    /// The request then rides on to the boundary operation, which refuses it
+    /// again before the native memory call, so the native call only ever runs
+    /// for an admitted request.
+    ///
+    /// The source is a fixture measurement input from `fixtures/script-memory`,
+    /// not external text; see [`Self::submit_source`] for why a source cannot
+    /// stall the thread.
+    pub fn memory_grow(&self, requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        admit_memory_grow(requested)?;
+        self.submit_source(source, move |source, reply| Command::Grow {
+            requested,
+            source,
+            reply,
+        })
     }
 
     /// Run the host-function source on this thread. The source is a fixture
@@ -1185,6 +1208,19 @@ impl ScriptThread {
     /// measurement input, not external text; see [`Self::submit_source`].
     pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
+    }
+
+    /// Run one conformance script on this thread (P4.28a1). The shim runs it
+    /// on the Executor host and records the script's last returned value, as
+    /// the pinned suite checks the last value on the stack. This is the
+    /// test-only part of the shim: it exists only under the crate's
+    /// `conformance` feature, and the default library does not carry it.
+    #[cfg(feature = "conformance")]
+    pub fn run_conformance(&self, source: &[u8]) -> Result<ConformanceRun, ExecError> {
+        self.submit_source(source, |source, reply| Command::Conformance {
+            source,
+            reply,
+        })
     }
 
     /// Take the mailbox slot, then copy. An overlong source is refused first
@@ -1719,6 +1755,8 @@ fn is_mailbox(command: &Command) -> bool {
         | Command::Host { .. }
         | Command::Pair { .. }
         | Command::Fault { .. } => true,
+        #[cfg(feature = "conformance")]
+        Command::Conformance { .. } => true,
         #[cfg(test)]
         Command::Hold { .. } => true,
         _ => false,
@@ -1996,9 +2034,13 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
-            Command::Grow { source, reply } => {
+            Command::Grow {
+                requested,
+                source,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => memory_grow(&source),
+                    Ok(source) => memory_grow(requested, &source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -2023,6 +2065,15 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::Fault { source, reply } => {
                 let value = match source.recv() {
                     Ok(source) => memory_fault(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            #[cfg(feature = "conformance")]
+            Command::Conformance { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => run_conformance(&source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
@@ -3159,7 +3210,11 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
+        // Admitted request; the overlong source is what the boundary refuses.
+        assert!(matches!(
+            worker.memory_grow(crate::MEMORY_LIMIT_BYTES, &huge),
+            Err(ExecError::Chunk)
+        ));
 
         drop(release_tx);
         assert!(
@@ -3185,6 +3240,37 @@ mod tests {
             }
             other => panic!("expected the engine refusal, got {other:?}"),
         }
+    }
+
+    /// Q255 first-pass review fix: the boundary operation enforces the
+    /// request itself. The public entry refuses an oversize request before a
+    /// slot or a copy, so this test puts the request on the command path
+    /// directly — the way [`Command::Grow`] carries it — and requires the
+    /// boundary operation to refuse it on the script thread, before the
+    /// native call. The `ExecError::Memory` variant is produced only by
+    /// `admit_memory_grow`, so if the boundary operation dropped its
+    /// admission check the pin's probe would run and reply `Ok`, failing
+    /// this test. The grow source is the pin's resize probe from
+    /// `fixtures/script-memory`, written by `tools/memory-oracle` at the pin;
+    /// the refusal itself is the boundary this row adds, with no C#
+    /// counterpart.
+    #[test]
+    fn the_boundary_operation_refuses_an_oversize_request_that_skipped_the_entry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        // Bypass `ScriptThread::memory_grow`'s entry refusal and send the
+        // oversize request the way the command path carries it.
+        let error = thread
+            .submit_source(grow_src, |source, reply| Command::Grow {
+                requested: u64::MAX,
+                source,
+                reply,
+            })
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The refusal happened on the script thread, at the boundary.
+        assert_eq!(thread.ran_on(), thread.id());
+        thread.stop().unwrap();
     }
 
     #[test]
