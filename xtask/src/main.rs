@@ -162,6 +162,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
@@ -252,6 +253,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs cross
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
+       cargo xtask friends service-generate|service-verify
+       cargo xtask mutelist service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask presence cross mysql
@@ -530,6 +533,10 @@ fn main() -> ExitCode {
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["friends", "service-generate"] => friends_oracle::friends_service(true),
+        ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
+        ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(

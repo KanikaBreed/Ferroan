@@ -99,6 +99,8 @@ jobs:
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
           cargo xtask terrain-member verify
+          cargo xtask friends service-verify
+          cargo xtask mutelist service-verify
       - name: Run the live harness
         run: |
           set -euo pipefail
