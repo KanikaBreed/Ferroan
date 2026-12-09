@@ -91,11 +91,10 @@ pub struct ScenePresence {
 
 /// `FirstRootAvatar` (`JoltScene.cs` 911–917): the first presence that is
 /// not a child agent, in the order the scene yields them. An empty order
-/// answers `None`, which is also what a null scene answers: the handler runs
-/// only after the dispatch read the scene once (674–675), and
-/// `GetScenePresences` answers an empty list when it throws
-/// (`SceneGraph.cs` 979–982). `seated` is `IsSatOnObject`, `ParentID != 0`
-/// (`ScenePresence.cs` 1019).
+/// answers `None`, which is also what a null scene answers: the pin returns
+/// null before the walk when `_scene` is null (913), and `GetScenePresences`
+/// answers an empty list when it throws (`SceneGraph.cs` 979–982).
+/// `seated` is `IsSatOnObject`, `ParentID != 0` (`ScenePresence.cs` 1019).
 #[must_use]
 pub fn first_root_avatar<'a>(
     mut presences: impl Iterator<Item = &'a ScenePresence>,
