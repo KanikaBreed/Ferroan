@@ -547,9 +547,15 @@ mod tests {
                 pairs(&write["fields"]),
                 "{name}: the setavatar form differs from the connector's"
             );
-            // The service stored the captured form: the row it reads back
-            // carries the job's height and parameters. Parsed, not searched,
-            // so a substring elsewhere in the reply cannot pass for it.
+            // The capture's last step read the row back after the write, and the
+            // row the pinned service stored carries the job's height and
+            // parameters. The comparison is against the form this worker posted
+            // and not against the fixture's job, so it reads `save()`'s output:
+            // a worker that wrote a different height or parameter set diverges
+            // from the row the reference ended up storing. It is implied by the
+            // exact-form comparison above and cannot fail independently of it,
+            // which is what each message below says. Parsed, not searched, so a
+            // substring elsewhere in the reply cannot pass for it.
             let after = ferroan_http::parse_xml_response(
                 scenario["stored_after_reply"]
                     .as_str()
@@ -564,29 +570,22 @@ mod tests {
                 Some(Field::Str(text)) => Some(text.as_str()),
                 _ => None,
             };
+            let posted = &state.posts[0];
+            let posted_value = |name: &str| {
+                posted
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, text)| text.as_str())
+            };
             assert_eq!(
                 value("AvatarHeight"),
-                Some(
-                    scenario["job"]["height"]
-                        .as_f64()
-                        .expect("the job's height")
-                        .to_string()
-                        .as_str()
-                ),
-                "{name}: the stored row lost the job's height"
+                posted_value("AvatarHeight"),
+                "{name}: the row the pinned service stored is not the height the worker posted"
             );
             assert_eq!(
-                value("VisualParams").map(|text| text.to_owned()),
-                Some(
-                    scenario["job"]["visual_params"]
-                        .as_array()
-                        .expect("the job's visual parameters")
-                        .iter()
-                        .map(|value| value.as_u64().expect("a parameter byte").to_string())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ),
-                "{name}: the stored row lost the job's parameters"
+                value("VisualParams"),
+                posted_value("VisualParams"),
+                "{name}: the row the pinned service stored is not the parameters the worker posted"
             );
         }
     }
