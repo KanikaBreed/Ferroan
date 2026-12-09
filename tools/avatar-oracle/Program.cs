@@ -14,11 +14,12 @@ const int MaxPayload = 1024 * 1024;
 if (args.Length == 4 && args[0] == "appearance")
     return AppearanceCases.Run(args[1], args[2], args[3]);
 
-if (args.Length == 5 && args[0] is ("service" or "service-mysql" or "bakes") && ushort.TryParse(args[3], out var port) && port != 0)
+if (args.Length == 5 && args[0] is ("service" or "service-mysql" or "bakes" or "connector") && ushort.TryParse(args[3], out var port) && port != 0)
 {
     try
     {
         if (args[0] == "bakes") return BakesCases.Run(args[1], args[2], port, args[4]);
+        if (args[0] == "connector") return ConnectorCases.Run(args[1], args[2], port, args[4]);
         return ServiceCases.Run(args[1], args[2], port, args[4], args[0] == "service-mysql");
     }
     catch (Exception error)
@@ -30,7 +31,7 @@ if (args.Length == 5 && args[0] is ("service" or "service-mysql" or "bakes") && 
 
 if (args.Length != 1 || !IsOperation(args[0]))
 {
-    Console.Error.WriteLine("usage: AvatarOracle get|upsert|delete|delete-principal, appearance generate|verify <pin> <fixture>, or service|service-mysql|bakes generate|verify <pin> <port> <fixture>");
+    Console.Error.WriteLine("usage: AvatarOracle get|upsert|delete|delete-principal, appearance generate|verify <pin> <fixture>, or service|service-mysql|bakes|connector generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

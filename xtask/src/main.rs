@@ -274,6 +274,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
+       cargo xtask avatar connector-generate|connector-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
@@ -559,6 +560,8 @@ fn main() -> ExitCode {
         ["appearance", "service-verify"] => asset_oracle::appearance_service(false),
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
+        ["avatar", "connector-generate"] => asset_oracle::avatar_connector(true),
+        ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),

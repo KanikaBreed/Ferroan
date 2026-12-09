@@ -242,6 +242,18 @@ pub fn avatar_bakes(writing: bool) -> ExitCode {
     service_http(&AVATAR_CROSS, writing, &[("bakes", "bakes.json", None)])
 }
 
+/// Record or check the pinned connector's deferred-save forms (Q52): the
+/// `AvatarServicesConnector` posts, through a recording handler in front of
+/// the pinned Robust avatar service, so the fixture is the wire bytes the
+/// connector emits, the replies the service gives and the rows it stores.
+pub fn avatar_connector(writing: bool) -> ExitCode {
+    service_http(
+        &AVATAR_CROSS,
+        writing,
+        &[("connector", "connector.json", None)],
+    )
+}
+
 /// Record or check the pinned viewer bake GET on SQLite.
 pub fn appearance_service(writing: bool) -> ExitCode {
     service_http(
