@@ -621,6 +621,29 @@ fn compare(name: &str, step: &Value, world: &Replay, viewers: &[(&str, Vec<Event
             "{name}: the {viewer} range is {range}, Ferroan culls at {}",
             DRAW + distance + 16.0
         );
+        // `GroupsInView` (5923) as the step left it. The recording holds group
+        // names and Ferroan holds the root local ids, so both sides are
+        // compared by name. This is the set a re-entry reads to decide whether
+        // a group is already seen: a Ferroan set left populated hides a
+        // missing kill as a group the range still covers, and no event shows
+        // it.
+        let mut want_in_view: Vec<String> = row["InView"]
+            .as_array()
+            .expect("InView")
+            .iter()
+            .map(|name| name.as_str().expect("an in-view name").to_owned())
+            .collect();
+        let mut got_in_view: Vec<String> = feed
+            .in_view_roots()
+            .iter()
+            .map(|root| world.name_of(*root))
+            .collect();
+        want_in_view.sort_unstable();
+        got_in_view.sort_unstable();
+        assert_eq!(
+            got_in_view, want_in_view,
+            "{name}: the {viewer} holds {got_in_view:?} in view, the C# sender holds {want_in_view:?}"
+        );
         if !events {
             continue;
         }

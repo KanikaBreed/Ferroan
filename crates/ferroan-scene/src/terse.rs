@@ -672,6 +672,18 @@ impl ViewerFeed {
         self.cull().handshake
     }
 
+    /// `LLClientView.GroupsInView` as this viewer holds it (5923): the root
+    /// local ids the last `CheckGroupsInView` found inside the range, sorted.
+    /// The fixture replay compares the set with the recording, because a set
+    /// Ferroan left populated hides a missing kill as a group the range still
+    /// covers.
+    #[cfg(test)]
+    pub(crate) fn in_view_roots(&self) -> Vec<u32> {
+        let mut roots: Vec<u32> = self.groups_in_view().iter().copied().collect();
+        roots.sort_unstable();
+        roots
+    }
+
     /// The agent whose priorities a re-entry uses. Attach stores it.
     pub(crate) fn set_viewer(&self, agent: Uuid) {
         self.cull().agent_id = agent;
