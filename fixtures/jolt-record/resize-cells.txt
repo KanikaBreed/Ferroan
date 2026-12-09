@@ -1,0 +1,171 @@
+format 1
+channel harness
+scenario resize-cells
+baseline det-886e0886-linux-x64
+source_size JoltPrim.cs 1141-1153
+source_shape JoltPrim.cs 1155-1164
+source_rebuild JoltPrim.cs 960-984
+source_linked JoltPrim.cs 494-509
+source_compound JoltPrim.cs 2070-2142
+source_mass JoltPrim.cs 1313-1343
+source_count JoltPrim.cs 264-277
+source_cells JoltScene.cs 1885-1951
+source_guard NonFiniteGuard.cs 53
+rate_hz 11
+physics_rate_hz 0
+reads 2
+heartbeat 3DBA2E8C
+beats 4
+terrain 41C80000
+filter 6
+ray_span 3
+
+part lone hollow local 7601 profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F800000 pos 42810000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state lone placed hollow handle 16777217 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42810000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook lone placed hollow hulls 4 volume 3FE80000F0000330 factor 3F800001 cost 40800000 mass 40F0000A kind hulls(prim x4)
+touch lone placed land 0 ids none
+ray lone placed side origin 42720000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span lone placed side 3 2
+hit lone placed side 16777217 7601 0 405FFFFF 42800000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit lone placed side 16777217 7601 0 40880000 42818000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray lone placed middle origin 42810000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone placed middle 3 0
+ray lone placed wall origin 4281CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone placed wall 3 1
+hit lone placed wall 16777217 7601 0 41C00000 4281CCCD 43208000 41D00000 00000000 00000000 3F800000
+ray lone placed notch origin 4280CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone placed notch 3 1
+hit lone placed notch 16777217 7601 0 41C00000 4280CCCD 43202666 41D00000 00000000 00000000 3F800000
+state lone resting hollow handle 16777217 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42810000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook lone resting hollow hulls 4 volume 3FE80000F0000330 factor 3F800001 cost 40800000 mass 40F0000A kind hulls(prim x4)
+touch lone resting land 1 ids none
+ray lone resting side origin 42720000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span lone resting side 3 2
+hit lone resting side 16777217 7601 0 405FFFFF 42800000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit lone resting side 16777217 7601 0 40880000 42818000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray lone resting middle origin 42810000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone resting middle 3 0
+ray lone resting wall origin 4281CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone resting wall 3 1
+hit lone resting wall 16777217 7601 0 41C00000 4281CCCD 43208000 41D00000 00000000 00000000 3F800000
+ray lone resting notch origin 4280CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone resting notch 3 1
+hit lone resting notch 16777217 7601 0 41C00000 4280CCCD 43202666 41D00000 00000000 00000000 3F800000
+part lone resize local 7601 profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F000000 pos 42810000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state lone shrunk hollow handle 16777217 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F000000 pos 42810000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook lone shrunk hollow hulls 4 volume 3FD80000F0000330 factor 3F800001 cost 40800000 mass 4070000A kind hulls(prim x4)
+touch lone shrunk land 0 ids none
+ray lone shrunk side origin 42720000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span lone shrunk side 3 2
+hit lone shrunk side 16777217 7601 0 405FFFFF 42800000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit lone shrunk side 16777217 7601 0 40880000 42818000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray lone shrunk middle origin 42810000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone shrunk middle 3 0
+ray lone shrunk wall origin 4281CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone shrunk wall 3 1
+hit lone shrunk wall 16777217 7601 0 41C20000 4281CCCD 43208000 41CE0000 00000000 00000000 3F800000
+ray lone shrunk notch origin 4280CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone shrunk notch 3 1
+hit lone shrunk notch 16777217 7601 0 41C20000 4280CCCD 43202666 41CE0000 00000000 00000000 3F800000
+part lone reshape local 7601 profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F000000 pos 42810000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state lone notched hollow handle 16777217 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F000000 pos 42810000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook lone notched hollow hulls 2 volume 3FDA000108000388 factor 3F800000 cost 40000000 mass 40820005 kind hulls(prim x2)
+touch lone notched land 0 ids none
+ray lone notched side origin 42720000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span lone notched side 3 2
+hit lone notched side 16777217 7601 0 4060000B 42800000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit lone notched side 16777217 7601 0 4080000E 42810001 43208000 41CC0000 BF3504F5 3F3504F1 00000000
+ray lone notched middle origin 42810000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone notched middle 3 1
+hit lone notched middle 16777217 7601 0 41C20000 42810000 43208000 41CE0000 00000000 00000000 3F800000
+ray lone notched wall origin 4281CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone notched wall 3 1
+hit lone notched wall 16777217 7601 0 41C20000 4281CCCD 43208000 41CE0000 00000000 00000000 3F800000
+ray lone notched notch origin 4280CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span lone notched notch 3 0
+watch lone local 7601 t 3DBA2E8C update 1
+watch lone local 7601 t 3DBA2E8C land start 0
+watch lone local 7601 t 3E3A2E8C update 0
+watch lone local 7601 t 3E3A2E8C land end 0
+
+part link root local 7603 profile 1 path 16 begin 0 end 0 hollow 0 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+part link hollow local 7602 profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F800000 pos 42C50000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state link placed hollow handle 16777218 held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C50000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link placed hollow hulls 4 volume 3FE80000F0000330 factor 3F800001 cost 40800000 mass 40F0000A kind hulls(prim x4)
+state link placed root handle 16777217 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link placed root hulls 1 volume 0000000000000000 factor 3F800000 cost 3F800000 mass 41200000 kind box
+touch link placed land 0 ids none
+ray link placed side origin 42BD0000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span link placed side 3 3
+hit link placed side 16777217 7603 0 3FC00000 42C00000 43208000 41CC0000 BF800000 00000000 00000000
+hit link placed side 16777218 7602 0 405FFFFF 42C40000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit link placed side 16777218 7602 0 40880000 42C58000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray link placed middle origin 42C50000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link placed middle 3 0
+ray link placed wall origin 42C5CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link placed wall 3 1
+hit link placed wall 16777218 7602 0 41C00000 42C5CCCD 43208000 41D00000 00000000 00000000 3F800000
+ray link placed notch origin 42C4CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link placed notch 3 1
+hit link placed notch 16777218 7602 0 41C00000 42C4CCCD 43202666 41D00000 00000000 00000000 3F800000
+state link resting hollow handle 0 held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C50000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link resting hollow hulls 4 volume 3FE80000F0000330 factor 3F800001 cost 40800000 mass 40F0000A kind hulls(prim x4)
+state link resting root handle 33554434 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link resting root hulls 1 volume 0000000000000000 factor 3F800000 cost 3F800000 mass 41200000 kind box
+touch link resting land 0 ids none
+ray link resting side origin 42BD0000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span link resting side 3 3
+hit link resting side 33554434 7603 7603 3FBFFFE2 42C00000 43208000 41CC0000 BF800000 00000000 00000000
+hit link resting side 33554434 7603 7602 405FFFF0 42C40000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit link resting side 33554434 7603 7602 4087FFF9 42C58000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray link resting middle origin 42C50000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link resting middle 3 0
+ray link resting wall origin 42C5CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link resting wall 3 1
+hit link resting wall 33554434 7603 7602 41C00000 42C5CCCD 43208000 41D00000 00000000 00000000 3F800000
+ray link resting notch origin 42C4CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link resting notch 3 1
+hit link resting notch 33554434 7603 7602 41C00000 42C4CCCD 43202666 41D00000 00000000 00000000 3F800000
+part link resize local 7602 profile 1 path 16 begin 0 end 0 hollow 25000 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F000000 pos 42C50000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state link shrunk hollow handle 0 held 0 physical 1 size 3F800000 3F800000 3F000000 pos 42C50000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link shrunk hollow hulls 4 volume 3FD80000F0000330 factor 3F800001 cost 40800000 mass 4070000A kind hulls(prim x4)
+state link shrunk root handle 33554433 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link shrunk root hulls 1 volume 0000000000000000 factor 3F800000 cost 3F800000 mass 41200000 kind box
+touch link shrunk land 1 ids none
+ray link shrunk side origin 42BD0000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span link shrunk side 3 3
+hit link shrunk side 33554433 7603 7603 3FC0000A 42C00000 43208000 41CC0000 BF800000 00000000 00000000
+hit link shrunk side 33554433 7603 7602 40600003 42C40000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit link shrunk side 33554433 7603 7602 40880002 42C58000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+ray link shrunk middle origin 42C50000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link shrunk middle 3 0
+ray link shrunk wall origin 42C5CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link shrunk wall 3 1
+hit link shrunk wall 33554433 7603 7602 41C20000 42C5CCCD 43208000 41CE0000 00000000 00000000 3F800000
+ray link shrunk notch origin 42C4CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link shrunk notch 3 1
+hit link shrunk notch 33554433 7603 7602 41C20000 42C4CCCD 43202666 41CE0000 00000000 00000000 3F800000
+part link reshape local 7602 profile 1 path 16 begin 9375 end 0 hollow 0 physical 1 buoyancy 1 convex 0 scale 100 100 size 3F800000 3F800000 3F000000 pos 42C50000 43208000 41CC0000 density 447A0000 friction 3F19999A restitution 3F000000 gravity 3F800000 rot 00000000 00000000 00000000 3F800000
+state link notched hollow handle 0 held 0 physical 1 size 3F800000 3F800000 3F000000 pos 42C50000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link notched hollow hulls 2 volume 3FDA000108000388 factor 3F800000 cost 40000000 mass 40820005 kind hulls(prim x2)
+state link notched root handle 50331650 motion Dynamic held 0 physical 1 size 3F800000 3F800000 3F800000 pos 42C10000 43208000 41CC0000 vel 00000000 00000000 00000000
+cook link notched root hulls 1 volume 0000000000000000 factor 3F800000 cost 3F800000 mass 41200000 kind box
+touch link notched land 1 ids none
+ray link notched side origin 42BD0000 43208000 41CC0000 dir 3F800000 00000000 00000000 len 41000000
+span link notched side 3 3
+hit link notched side 50331650 7603 7603 3FC00014 42C00000 43208000 41CC0000 BF800000 00000000 00000000
+hit link notched side 50331650 7603 7602 40600009 42C40000 43208000 41CC0000 BF800000 B43FFFFD 00000000
+hit link notched side 50331650 7603 7602 40800011 42C50001 43208000 41CC0000 BF3504F5 3F3504F1 00000000
+ray link notched middle origin 42C50000 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link notched middle 3 1
+hit link notched middle 50331650 7603 7602 41C20000 42C50000 43208000 41CE0000 00000000 00000000 3F800000
+ray link notched wall origin 42C5CCCD 43208000 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link notched wall 3 1
+hit link notched wall 50331650 7603 7602 41C20000 42C5CCCD 43208000 41CE0000 00000000 00000000 3F800000
+ray link notched notch origin 42C4CCCD 43202666 42480000 dir 00000000 00000000 BF800000 len 41F00000
+span link notched notch 3 0
+watch link local 7603 t 3E3A2E8C update 1
+watch link local 7603 t 3E3A2E8C land start 0
+watch link local 7603 t 3E8BA2E9 update 1
+watch link local 7603 t 3EBA2E8C update 1
+watch link local 7603 t 3EE8BA2F update 1
