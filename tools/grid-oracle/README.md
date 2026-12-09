@@ -57,7 +57,7 @@ The Rust provider then writes two rows and one row behind its back, with no
 position and no size, and the plugin reads all three, deletes one, and the Rust
 provider confirms both. The third row has no position at all, and both sides
 refuse it: the plugin throws `InvalidCastException` out of `RunCommand` and
-Ferroan answers `RegionStoreError::Row` (TB262).
+Ferroan answers `RegionStoreError::Row` (TB265).
 
 `mysql_regions_lookup_bound_refuses_the_extra_row` needs no plugin. It writes a
 private copy of the migrated schema, past `regions.results`, and checks the

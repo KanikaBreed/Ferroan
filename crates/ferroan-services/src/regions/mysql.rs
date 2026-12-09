@@ -190,7 +190,7 @@ fn text(row: &MySqlRow, column: &str) -> Result<Option<String>, RegionStoreError
 
 /// `Convert.ToInt32` of a NULL cell throws `InvalidCastException`, because
 /// `DBNull.ToInt32` does, so the pinned reader refuses a whole lookup that
-/// returns a row with no position (`MySQLRegionData.cs` 237–240, TB263). Ferroan
+/// returns a row with no position (`MySQLRegionData.cs` 237–240, TB266). Ferroan
 /// refuses it the same way rather than invent a zero.
 fn number(row: &MySqlRow, column: &str) -> Result<i32, RegionStoreError> {
     text(row, column)?

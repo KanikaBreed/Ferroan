@@ -204,7 +204,7 @@ static class MysqlCross
                 Check(rustRange.Count == 2, "GetRange sees both Rust rows");
                 Check(store.GetOnlineRegions(UUID.Zero).Count == 2, "a Rust row answers a flag list");
                 // Written with no position at all. RunCommand reads locX with
-                // Convert.ToInt32, and DBNull.ToInt32 throws (TB263).
+                // Convert.ToInt32, and DBNull.ToInt32 throws (TB266).
                 string bare = null;
                 try
                 {
