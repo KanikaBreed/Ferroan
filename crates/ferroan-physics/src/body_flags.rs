@@ -270,6 +270,10 @@ impl PrimShape {
 #[derive(Clone, Copy, Debug)]
 struct Live {
     support: Option<SupportMove>,
+    /// `JoltPrim._moveLastClock`: the simulated time of this prim's last set,
+    /// and `NEG_INFINITY` before one. A series of plain sets is judged in whole
+    /// heartbeats against it (`JoltPrim.Kinematic.cs` 236–257).
+    move_clock: f64,
     flags: FlagBody,
     half: [f32; 3],
     /// The prim orientation visible through the actor's getter.
@@ -383,6 +387,16 @@ pub struct StepOwner {
     gravity: [f32; 3],
     damping: f32,
     heartbeat: f32,
+    /// `JoltScene._kinematicClock`: the simulated seconds this region has stepped.
+    /// A set of a pose is stamped with it, so a series of sets is judged in
+    /// simulated time (`JoltScene.cs` 240–247).
+    kinematic_clock: f64,
+    /// `JoltScene._kinematicHeartbeat`: the time the last heartbeat covered.
+    kinematic_heartbeat: f32,
+    /// `JoltScene._stepCount` counts the heartbeats that took a step, and
+    /// `IsRegionLoading` is `_stepCount == 0` (`JoltScene.cs` 221): a region that
+    /// has not stepped yet takes no set of a pose to be a motion.
+    stepped: bool,
     collision_steps: u32,
     max_bodies: u32,
     /// Overlap with a volume detector sets [`StepView::score`]. Off, the score stays 0.
@@ -397,9 +411,10 @@ pub struct StepOwner {
 
 impl StepOwner {
     /// Gravity is metres per second squared. `heartbeat` is one rate-0 simulate.
-    /// `collision_steps` slices that simulate inside the backend: the loader
-    /// clamps the configured value to 1..=64 (jolt_config.rs `CollisionSteps`)
-    /// and production builds this owner only from such a value. Jolt's Update
+    /// `collision_steps` slices that simulate inside the backend: the value
+    /// `JoltConfig.CollisionStepsAt` gives the effective rate, which the loader
+    /// clamps to 1..=64 and production builds this owner only from, as one
+    /// backend step gives every body the same count. Jolt's Update
     /// segfaults on a huge sub-step count (fuzz finding F111), so
     /// [`StepOwner::simulate`] traps an out-of-range value in debug builds.
     /// `max_bodies` is the configured table size.
@@ -418,6 +433,10 @@ impl StepOwner {
             gravity,
             damping,
             heartbeat,
+            kinematic_clock: 0.0,
+            // JoltScene.cs 245 starts the heartbeat at the default rate's length.
+            kinematic_heartbeat: 1.0 / 11.0,
+            stepped: false,
             collision_steps,
             max_bodies: max_bodies.max(1),
             sensor_detection: true,
@@ -475,6 +494,7 @@ impl StepOwner {
         }
         let body = Live {
             support: None,
+            move_clock: f64::NEG_INFINITY,
             flags: placed.flags,
             half: placed.half,
             shape: PrimShape::Box,
@@ -589,6 +609,12 @@ impl StepOwner {
         self.simulate(1, self.heartbeat);
     }
 
+    /// One heartbeat that took a step, on the path that steps the scene through
+    /// [`StepOwner::drive_scene`] rather than [`StepOwner::simulate`].
+    pub(crate) fn mark_stepped(&mut self) {
+        self.stepped = true;
+    }
+
     /// Drain pending activation, then call the backend `steps` times.
     ///
     /// Zero steps leave every position where it was. Each step uses
@@ -598,6 +624,7 @@ impl StepOwner {
         if steps <= 0 || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return;
         }
+        self.stepped = true;
         self.step_supports(step_seconds * steps as f32);
         // The configured collision-step count is clamped to 1..=64 in
         // jolt_config.rs, and Jolt's Update segfaults on a huge sub-step
@@ -1259,8 +1286,11 @@ impl StepOwner {
             body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
-            // and `JoltPrim.RotationalVelocity`).
-            if body.created.motion == BodyMotion::Dynamic {
+            // and `JoltPrim.RotationalVelocity`). A kinematic body does have
+            // them: Jolt keeps the velocity of the move that put it there, and
+            // `fixtures/jolt-record/keyframed.txt` records that velocity on
+            // every beat of a series of plain sets.
+            if body.created.motion == BodyMotion::Dynamic || body.flags.kinematic {
                 body.velocity = pose.velocity;
                 body.angular = pose.angular;
             }

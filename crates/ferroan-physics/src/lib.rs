@@ -98,6 +98,8 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+#[cfg(test)]
+mod keyframed;
 mod live_flags;
 mod mesh;
 mod mesh_cache;

@@ -252,6 +252,92 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(pose.contains("box asleep "));
     assert!(pose.contains("box woken "));
     assert!(pose.contains("box after "));
+    assert!(manifest.lines().any(|line| line == "keyframed"));
+    let keyframed = std::fs::read_to_string(root.join("keyframed.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!keyframed.contains(banned), "{banned}");
+    }
+    assert!(keyframed.len() < 65_536);
+    assert_eq!(value(&keyframed, "format "), "1");
+    assert_eq!(value(&keyframed, "channel "), "harness");
+    assert_eq!(value(&keyframed, "scenario "), "keyframed");
+    assert_eq!(value(&keyframed, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&keyframed, "rate_hz "), "11");
+    assert_eq!(value(&keyframed, "physics_rate_hz "), "45");
+    assert_eq!(value(&keyframed, "reads "), "2");
+    // No rider: support and riders are P3.75, so the channel compares the
+    // kinematic body's own pose in free flight.
+    assert_eq!(value(&keyframed, "carriers "), "0");
+    assert_eq!(value(&keyframed, "heartbeat "), "3DBA2E8C");
+    // One physics step at 45 Hz, and the solver slices CollisionStepsAt gives it.
+    assert_eq!(value(&keyframed, "step_seconds "), "3CB60B61");
+    assert_eq!(value(&keyframed, "collision_steps "), "2");
+    assert!(keyframed.contains("source_scene JoltScene.cs 3107-3119\n"));
+    assert!(keyframed.contains("source_step JoltPrim.Kinematic.cs 397-423\n"));
+    assert!(keyframed.contains("source_set JoltPrim.cs 1046-1082\n"));
+    assert!(keyframed.contains("source_series JoltPrim.Kinematic.cs 191-257\n"));
+    assert!(keyframed.contains("source_clock JoltScene.cs 240-272\n"));
+    // The mechanism's constants, as Pin9 declares them.
+    for (name, bits) in [
+        ("jump_distance ", "40800000"),
+        ("jump_speed ", "42200000"),
+        ("set_slack ", "3DCCCCCD"),
+        ("speed_window ", "4"),
+        ("follow_band ", "3D23D70A"),
+        ("coast_beats ", "1"),
+        ("track_gap_beats ", "3FC00000"),
+        ("max_gap_seconds ", "3E800000"),
+        ("quiet_seconds ", "3F000000"),
+        ("first_set_speed ", "40400000"),
+        ("jump_angle ", "3FC90FDB"),
+    ] {
+        assert_eq!(value(&keyframed, name), bits, "{name}");
+    }
+    // Each run starts on a fixed body, the series makes it kinematic, one
+    // heartbeat covers more than one step, and the quiet time ends it. The zero
+    // run also records a heartbeat that takes no step while a pose waits.
+    for run in ["glide", "track", "band", "jump", "zero"] {
+        let beats: Vec<&str> = keyframed
+            .lines()
+            .filter(|line| line.starts_with(&format!("{run} beat ")))
+            .collect();
+        assert!(!beats.is_empty(), "{run}");
+        assert!(beats[0].contains(" kinematic 0 "), "{run} beat 0");
+        assert!(
+            beats.iter().any(|line| line.contains(" kinematic 1 ")),
+            "{run} never went kinematic"
+        );
+        assert!(
+            beats.last().unwrap().contains(" kinematic 0 "),
+            "{run} never ended"
+        );
+        assert!(
+            beats
+                .iter()
+                .any(|line| line.contains(" n 5 ") && line.contains(" covered 3DE38E39 ")),
+            "{run} never covered more than one step"
+        );
+    }
+    // The band run's long set leaves the body a KinematicFollowBand from the
+    // pose rather than on it. A recording whose sets were all the same length
+    // would sit on the actor every beat and never reach the clamp, so the run
+    // that exercises it is pinned here and not only in the replay.
+    fn bits_of(line: &str, key: &str) -> u32 {
+        let mut fields = line.split_ascii_whitespace();
+        while let Some(field) = fields.next() {
+            if field == key {
+                return u32::from_str_radix(fields.next().unwrap_or("0"), 16).unwrap();
+            }
+        }
+        panic!("{key} missing");
+    }
+    let mut held = 0.0f32;
+    for line in keyframed.lines().filter(|l| l.starts_with("band beat ")) {
+        let gap = f32::from_bits(bits_of(line, "ax")) - f32::from_bits(bits_of(line, "px"));
+        held = held.max(gap.abs());
+    }
+    assert!(held > 0.03, "the band run never held the body off the pose");
+    assert!(keyframed.contains("zero beat 6 step0 n 0 steps 16 "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");
