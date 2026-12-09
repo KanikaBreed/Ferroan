@@ -26,9 +26,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
+    SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -127,6 +129,17 @@ pub struct RegionStart {
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
+
+/// Say lines one recorded run keeps. Phlox has no cap on how many lines one
+/// script says. This stops a say loop from filling the script thread's
+/// memory, and reports through `script.say-list`.
+pub const SAY_LIST_COUNT: u64 = 256;
+
+/// Total message bytes one recorded run keeps. Each line adds its message
+/// plus 8 bytes of record, so [`SAY_LIST_COUNT`] records fit
+/// `SAY_LIST_BYTES + SAY_LIST_COUNT * 8`. Reports through
+/// `script.say-list`.
+pub const SAY_LIST_BYTES: u64 = CHUNK_BYTES;
 
 /// One resume of a script the worker is keeping.
 #[derive(Debug, PartialEq)]
@@ -630,6 +643,169 @@ fn read_says(packed: &[u8]) -> Result<Vec<HostSay>, ExecError> {
     Ok(says)
 }
 
+/// One recorded run with every say, in order.
+#[derive(Debug, PartialEq)]
+pub struct HostScriptRun {
+    /// Every `ll.Say` line the script produced, in order.
+    pub says: Vec<HostSay>,
+    /// The fault text when the script stopped before finishing, and `None`
+    /// when it ran to the end. Says recorded before the fault are kept.
+    pub fault: Option<String>,
+}
+
+/// Run one LSL or Luau source through the shim and record every say.
+///
+/// The same shape as [`run_script`], but a say loop is not cut off at the
+/// first line: the run keeps every `ll.Say` up to [`SAY_LIST_COUNT`] lines
+/// and [`SAY_LIST_BYTES`] message bytes, and a script that faults keeps the
+/// says it made before the fault with the fault text. The script thread is
+/// the caller. This call does not keep the environment. `clock` is what
+/// `llGetRegionFPS` and `llGetRegionTimeDilation` return inside the run.
+pub(crate) fn run_script_says(
+    source: &[u8],
+    lsl: bool,
+    clock: crate::stats::RegionClock,
+) -> Result<HostScriptRun, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    // Each record adds 8 bytes of channel and length on top of its message,
+    // and each message is at most the total-bytes cap.
+    let out_cap = SAY_LIST_BYTES.saturating_add(SAY_LIST_COUNT.saturating_mul(8)) as usize;
+    let mut out = vec![0u8; out_cap];
+    let mut out_len = 0usize;
+    let mut says = 0usize;
+    let mut say_over = 0u64;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` is
+    // borrowed for the call. `out` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`,
+    // `say_over` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. The caps are [`SAY_LIST_COUNT`] and
+    // [`SAY_LIST_BYTES`], and `out.len()` covers every record at those
+    // caps. `say_over` is one `u64` the shim writes under codes 3 and 4.
+    // `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_script_says(
+            source.as_ptr(),
+            source.len(),
+            c_int::from(lsl),
+            clock.sim_fps,
+            clock.time_dilation,
+            SAY_LIST_COUNT as usize,
+            SAY_LIST_BYTES as usize,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut out_len,
+            &mut says,
+            &mut say_over,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 3 || code == 4 {
+        // Code 3 is the line cap and code 4 the byte cap. The shim reports
+        // the value that crossed: one more than the cap for lines, the
+        // message-byte total including the refused say for bytes.
+        let configured = if code == 3 {
+            SAY_LIST_COUNT
+        } else {
+            SAY_LIST_BYTES
+        };
+        refuse(
+            SCRIPT_SAY_LIST,
+            Kind::Hard,
+            configured,
+            say_over,
+            "script.say",
+        );
+        return Err(ExecError::SayList {
+            configured,
+            observed: say_over,
+        });
+    }
+    if code != 0 {
+        // Code 1 is the script or a say failing. The recorded says before
+        // it are what the compare needs, so they come back as the fault.
+        let fault = message_from(&err);
+        if out_len > out.len() || says > SAY_LIST_COUNT as usize {
+            return Err(ExecError::Engine(
+                "say record exceeds the buffer".to_owned(),
+            ));
+        }
+        let says = parse_say_records(&out[..out_len], says)?;
+        return Ok(HostScriptRun {
+            says,
+            fault: Some(fault),
+        });
+    }
+    if out_len > out.len() || says > SAY_LIST_COUNT as usize {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    let says = parse_say_records(&out[..out_len], says)?;
+    Ok(HostScriptRun { says, fault: None })
+}
+
+/// Reads `count` little-endian records out of one buffer: an int32 channel,
+/// a uint32 byte length, then the message bytes. Every length is checked
+/// against what is left, and nothing past the last record is read.
+fn parse_say_records(buf: &[u8], count: usize) -> Result<Vec<HostSay>, ExecError> {
+    let mut says = Vec::with_capacity(count);
+    let mut rest = buf;
+    for _ in 0..count {
+        let (channel, tail) = read_le_i32(rest)?;
+        let (length, tail) = read_le_u32(tail)?;
+        let (message, tail2) = tail
+            .split_at_checked(length as usize)
+            .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+        says.push(HostSay {
+            channel,
+            message: message.to_vec(),
+        });
+        rest = tail2;
+    }
+    if !rest.is_empty() {
+        return Err(ExecError::Engine(
+            "say record has trailing bytes".to_owned(),
+        ));
+    }
+    Ok(says)
+}
+
+fn read_le_i32(rest: &[u8]) -> Result<(i32, &[u8]), ExecError> {
+    let (head, tail) = rest
+        .split_at_checked(4)
+        .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+    let value = <[u8; 4]>::try_from(head)
+        .map_err(|_| ExecError::Engine("say record is truncated".to_owned()))?;
+    Ok((i32::from_le_bytes(value), tail))
+}
+
+fn read_le_u32(rest: &[u8]) -> Result<(u32, &[u8]), ExecError> {
+    let (head, tail) = rest
+        .split_at_checked(4)
+        .ok_or(ExecError::Engine("say record is truncated".to_owned()))?;
+    let value = <[u8; 4]>::try_from(head)
+        .map_err(|_| ExecError::Engine("say record is truncated".to_owned()))?;
+    Ok((u32::from_le_bytes(value), tail))
+}
+
 /// The engine did not open, or the chunk did not return an integer.
 #[derive(Debug)]
 pub enum ExecError {
@@ -647,6 +823,10 @@ pub enum ExecError {
     Resume,
     /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
     Backlog,
+    /// A recorded run said past a say-list cap: the cap that tripped
+    /// ([`SAY_LIST_COUNT`] lines or [`SAY_LIST_BYTES`] message bytes) and
+    /// the value that crossed it.
+    SayList { configured: u64, observed: u64 },
 }
 
 impl fmt::Display for ExecError {
@@ -662,6 +842,13 @@ impl fmt::Display for ExecError {
                 formatter,
                 "script command queue is at {}",
                 crate::thread::COMMAND_QUEUE
+            ),
+            Self::SayList {
+                configured,
+                observed,
+            } => write!(
+                formatter,
+                "a recorded run said past the script.say-list cap of {configured} (observed {observed})"
             ),
         }
     }
@@ -1214,6 +1401,22 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_run_script_says(
+        source: *const u8,
+        len: usize,
+        is_lsl: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        say_count_cap: usize,
+        say_bytes_cap: usize,
+        out: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+        says: *mut usize,
+        say_over: *mut u64,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -1305,6 +1508,296 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+}
+
+// ---------------------------------------------------------------------------
+// The pure script functions' C entry (P4.F1.7, Q341). The bodies are the
+// safe functions in `functions.rs`; the shim (`executor.cpp`) marshals the
+// Lua values, calls [`ferroan_pure_call`], and pushes the result. This is
+// the D123 boundary: the foreign-pointer operations stay in the executor
+// module, and every function in `functions.rs` stays safe Rust.
+// ---------------------------------------------------------------------------
+
+/// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
+/// three string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout.
+#[repr(C)]
+pub(crate) struct FerroanPureArgs {
+    pub(crate) str_ptr: [*const u8; 3],
+    pub(crate) str_len: [usize; 3],
+    pub(crate) str_count: c_int,
+    pub(crate) ints: [c_int; 2],
+    pub(crate) int_count: c_int,
+}
+
+/// The function ids the shim passes. They match the `FERROAN_PURE_*`
+/// defines in `executor.cpp`.
+pub(crate) const PURE_STRING_LENGTH: c_int = 0;
+pub(crate) const PURE_TO_UPPER: c_int = 1;
+pub(crate) const PURE_TO_LOWER: c_int = 2;
+pub(crate) const PURE_GET_SUB_STRING: c_int = 3;
+pub(crate) const PURE_DELETE_SUB_STRING: c_int = 4;
+pub(crate) const PURE_INSERT_STRING: c_int = 5;
+pub(crate) const PURE_STRING_TRIM: c_int = 6;
+pub(crate) const PURE_SUB_STRING_INDEX: c_int = 7;
+pub(crate) const PURE_REPLACE_SUB_STRING: c_int = 8;
+pub(crate) const PURE_CHAR: c_int = 9;
+pub(crate) const PURE_ORD: c_int = 10;
+pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
+pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
+pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
+pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+
+/// The status codes [`ferroan_pure_call`] returns.
+pub(crate) const PURE_OK_INT: c_int = 0;
+pub(crate) const PURE_OK_STR: c_int = 1;
+/// The script dies: the shim raises a Lua error with the text in `err`.
+pub(crate) const PURE_THROW: c_int = 2;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const PURE_INTERNAL: c_int = 3;
+
+/// What one call produced.
+enum Outcome {
+    Int(i32),
+    Str(Vec<u8>),
+    /// The pin throws here; `err` carries the text.
+    Throw,
+}
+
+/// The string blocks [`ferroan_pure_call`] has handed the shim and the shim
+/// has not freed yet. The shim frees every block it is handed — after the
+/// push copied its bytes and on the VM's refusal of the push both (the
+/// guard in `pure_invoke`) — so the count returns to its baseline after
+/// every call, and a refused push that leaks its block is what a test sees.
+/// The two ends run on the script thread; the run's reply channel is what
+/// orders a test's reading after its own runs.
+static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+
+/// Test-only: the blocks handed to the shim and not yet freed. Other
+/// tests' script threads can be mid-call when this is read, so the leak
+/// test compares the count over many refused pushes, where one leaked
+/// block per push outweighs any transient in-flight block.
+#[cfg(test)]
+fn pure_blocks_in_flight() -> u64 {
+    PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// One pure function call. `func` is a [`PURE_*`] id; the argument block
+/// and the out pointers follow the contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanPureArgs`
+/// whose string pointers and lengths the shim has bounds-checked, and
+/// `int_result`, `out`, `out_len`, `out_cap`, `err` and `err_cap` are
+/// valid for writing per the contract. The shim calls this on the script
+/// thread; the functions hold no shared state, so the call is reentrant
+/// and thread-safe regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_pure_call(
+    func: c_int,
+    args: *const FerroanPureArgs,
+    int_result: *mut c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::{
+        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
+        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
+        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
+        sub_string_index_iw, to_lower, to_upper,
+    };
+
+    if args.is_null() {
+        write_err(err, err_cap, "pure call without arguments");
+        return PURE_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the string slots it declares hold the bytes
+    // the shim read off the Lua stack.
+    let args = unsafe { &*args };
+    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
+        if args.str_count == want_strs && args.int_count == want_ints {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "pure call argument count");
+            Err(PURE_INTERNAL)
+        }
+    };
+    let str_at = |i: usize| -> &'static [u8] {
+        // SAFETY: `checked` ran first and guarantees the slot is present;
+        // the shim filled every present slot with a pointer and a length
+        // that bounds the bytes, and the block outlives the call.
+        unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
+    };
+    let int_at = |i: usize| -> c_int {
+        // `ints` is a plain array inside the block the caller owns for
+        // the call, and `checked` ran first.
+        args.ints[i]
+    };
+    let outcome: Result<Outcome, c_int> = match func {
+        PURE_STRING_LENGTH => checked(1, 0).map(|()| Outcome::Int(string_length(str_at(0)))),
+        PURE_TO_UPPER => checked(1, 0).map(|()| Outcome::Str(to_upper(str_at(0)))),
+        PURE_TO_LOWER => checked(1, 0).map(|()| Outcome::Str(to_lower(str_at(0)))),
+        PURE_GET_SUB_STRING => {
+            checked(1, 2).map(|()| Outcome::Str(get_sub_string(str_at(0), int_at(0), int_at(1))))
+        }
+        PURE_DELETE_SUB_STRING => {
+            checked(1, 2).map(|()| Outcome::Str(delete_sub_string(str_at(0), int_at(0), int_at(1))))
+        }
+        PURE_INSERT_STRING => {
+            checked(2, 1).map(|()| Outcome::Str(insert_string(str_at(0), int_at(0), str_at(1))))
+        }
+        PURE_STRING_TRIM => checked(1, 1).map(|()| Outcome::Str(string_trim(str_at(0), int_at(0)))),
+        PURE_SUB_STRING_INDEX => {
+            checked(2, 0).map(|()| Outcome::Int(sub_string_index(str_at(0), str_at(1))))
+        }
+        PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
+            match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
+                Ok(value) => Outcome::Str(value),
+                Err(ReplaceError::Over { observed }) => {
+                    // The bound refuses before the grow loop, so a
+                    // script cannot drive a multi-gigabyte allocation
+                    // on the script thread. The readout is
+                    // `script.replace-chars`; the script dies with the
+                    // text below, the way the pin's exception stops it
+                    // (the `Outcome::Throw` path). The cap is Ferroan's
+                    // own — the pin builds the result with no cap.
+                    refuse(
+                        SCRIPT_REPLACE_CHARS,
+                        Kind::Hard,
+                        REPLACE_MAX_CHARS,
+                        observed,
+                        "script.replace",
+                    );
+                    write_err(
+                        err,
+                        err_cap,
+                        &format!(
+                            "llReplaceSubString: the result would be {} UTF-16 code \
+                             units, over the {} cap ({})",
+                            observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                        ),
+                    );
+                    Outcome::Throw
+                }
+                Err(ReplaceError::CountOverflow) => {
+                    // The pin's checked `Math.Abs` throws at `i32::MIN`
+                    // (LSLSystemAPI.cs 15689), after the empty-input
+                    // checks and before the search, even when the
+                    // nonempty pattern has no match. The type and the
+                    // message are the pin's: the .NET 10 message of
+                    // `Math.Abs(int.MinValue)`, probed against the
+                    // runtime the pin runs on (docs/found/Q341.md).
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.OverflowException: Negating the minimum value of a \
+                         twos complement number is invalid.",
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_CHAR => checked(0, 1).map(|()| Outcome::Str(char_from_code_point(int_at(0)))),
+        PURE_ORD => checked(1, 1).map(|()| Outcome::Int(ordinal_at(str_at(0), int_at(0)))),
+        PURE_IW_SUB_STRING_INDEX => checked(2, 2).map(|()| {
+            match sub_string_index_iw(str_at(0), str_at(1), int_at(0), int_at(1)) {
+                Ok(at) => Outcome::Int(at),
+                Err(PastEnd) => {
+                    // The type and the message the pin throws there, with
+                    // the message exactly as the recording carries it
+                    // (`fixtures/script-oracle/strings.txt`, the kill
+                    // shout's text after "stopped: ").
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.ArgumentOutOfRangeException: Index was out of range. Must be \
+                         non-negative and less than or equal to the size of the collection. \
+                         (Parameter 'startIndex')",
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
+        PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
+        PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        _ => {
+            write_err(err, err_cap, "pure call without a function id");
+            Err(PURE_INTERNAL)
+        }
+    };
+    match outcome {
+        Ok(Outcome::Int(value)) => {
+            if int_result.is_null() {
+                write_err(err, err_cap, "pure call without an integer result");
+                return PURE_INTERNAL;
+            }
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            PURE_OK_INT
+        }
+        Ok(Outcome::Str(value)) => {
+            if out.is_null() || out_len.is_null() || out_cap.is_null() {
+                write_err(err, err_cap, "pure call without a string result");
+                return PURE_INTERNAL;
+            }
+            let mut value = std::mem::ManuallyDrop::new(value);
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block
+            // with `ferroan_pure_free_string` using the length and
+            // capacity this writes.
+            unsafe {
+                *out = value.as_mut_ptr();
+                *out_len = value.len();
+                *out_cap = value.capacity();
+            }
+            PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            PURE_OK_STR
+        }
+        Ok(Outcome::Throw) => PURE_THROW,
+        Err(status) => status,
+    }
+}
+
+/// Frees a string block [`ferroan_pure_call`] wrote. The shim calls it
+/// with the pointer, length and capacity the call returned.
+///
+/// # Safety
+///
+/// `ptr`, `len` and `cap` are exactly the values the last
+/// [`ferroan_pure_call`] wrote for a string-status return, and `ptr` is
+/// freed at most once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap: usize) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, length and capacity came
+    // from one `Vec<u8>` this module pushed, and that no other call frees
+    // it.
+    unsafe {
+        drop(Vec::from_raw_parts(ptr, len, cap));
+    }
+    PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
+fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
+    if err.is_null() || err_cap == 0 {
+        return;
+    }
+    // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
+    // the contract states.
+    unsafe {
+        let n = msg.len().min(err_cap - 1);
+        std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
+        *err.add(n) = 0;
+    }
 }
 
 #[repr(C)]
@@ -1593,6 +2086,174 @@ seen = 1
         assert_eq!(said.message, b"Script running");
     }
 
+    /// P4.F1.7 (Q341) strings against the Phlox recording (P4.19,
+    /// `tools/script-oracle`): a real Phlox engine ran the same source and
+    /// recorded every say in order, then its `TerminateWithError` killed the
+    /// script at the last statement (an `iwSubStringIndex` past the end) and
+    /// shouted the error on `DEBUG_CHANNEL`. The recorded says before that
+    /// shout must come back byte for byte and in order, the shout itself is
+    /// Phlox's and not the engine's, and the run's fault must carry the
+    /// pin's exception wording.
+    #[test]
+    fn the_strings_match_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let text = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let int = include_str!("../../../fixtures/script-oracle/int.txt");
+        let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
+        assert_eq!(
+            sha256(
+                format!("{defaults}{flood}{text}{overflow}{reset}{permissions}{int}{int_kill}")
+                    .as_bytes()
+            ),
+            digest.trim()
+        );
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                (Some("queue"), _) => {}
+                _ => panic!("unknown line in strings.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        assert!(says.len() > 1, "the recording has no says");
+
+        // The last say is Phlox's kill shout on DEBUG_CHANNEL, and its text
+        // carries the pin's exception wording after "stopped: ".
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
+    /// The Q341 review fix: `llReplaceSubString` at the count edges against
+    /// the Phlox recording. The two counts beside `i32::MIN` replace every
+    /// match, and the minimum count throws the pin's checked `Math.Abs`
+    /// `OverflowException` after the empty-input checks and before the
+    /// search — the pattern missing changes nothing — and the kill shout
+    /// carries that wording.
+    #[test]
+    fn the_overflow_matches_the_phlox_recording() {
+        let text = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let script = include_str!("../../../fixtures/script-oracle/overflow.lsl");
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                (Some("queue"), _) => {}
+                _ => panic!("unknown line in overflow.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        // Three says on channel 7 and the kill shout.
+        assert_eq!(says.len(), 4, "the recording has four says");
+
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");
+        (0..hex.len() / 2)
+            .map(|i| {
+                u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                    .unwrap_or_else(|e| panic!("bad hex {hex}: {e}"))
+            })
+            .collect()
+    }
+
     #[test]
     fn a_running_script_reads_the_memory_limit_as_an_integer() {
         // Pin values from the oracle header, not from this executor.
@@ -1632,6 +2293,179 @@ seen = 1
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = run_script(&source, true, crate::RegionClock::default()).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
+    }
+
+    /// The say-list refusal reports the cap that tripped, not one number for
+    /// both: the line cap reads one more than the cap, the byte cap the
+    /// message-byte total that crossed it. Both leave the `script.say-list`
+    /// refusal in ferroan-diag.
+    fn assert_say_list_refused(error: ExecError, configured: u64, observed: u64) {
+        let ExecError::SayList {
+            configured: got_configured,
+            observed: got_observed,
+        } = error
+        else {
+            panic!("the run did not refuse on the say-list cap: {error:?}");
+        };
+        assert_eq!(got_configured, configured);
+        assert_eq!(got_observed, observed);
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line.starts_with(
+                "ferroan_limit_hits_total{limit=\"script.say-list\",action=\"refuse\"}"
+            )),
+            "the say-list refusal is not in the metrics"
+        );
+    }
+
+    #[test]
+    fn a_run_past_the_line_cap_is_refused() {
+        // 300 says against the 256-line cap: the 257th say crosses it, the
+        // script runs to the end, and the run stops at 256 recorded lines.
+        let source = b"for i = 1, 300 do ll.Say(7, \"line \" .. i) end";
+        let error = run_script_says(source, false, crate::RegionClock::default()).unwrap_err();
+        assert_say_list_refused(error, SAY_LIST_COUNT, SAY_LIST_COUNT + 1);
+    }
+
+    #[test]
+    fn a_run_past_the_byte_cap_is_refused() {
+        // One 60,000-byte string held in a local and said 20 times: the VM's
+        // memory limit bounds what a script holds, while the record's byte
+        // cap counts every recorded message. The 17 recorded says carry
+        // 1,020,000 bytes; the 18th would take the total past 1,048,576, so
+        // the run stops at 17 lines with the byte total the cap refused —
+        // not the line count, which is far under its cap.
+        let source = b"local big = string.rep(\"a\", 60000)\nfor i = 1, 20 do ll.Say(7, big) end";
+        let error = run_script_says(source, false, crate::RegionClock::default()).unwrap_err();
+        assert_say_list_refused(error, SAY_LIST_BYTES, 1_080_000);
+    }
+
+    /// The `script.replace-chars` bound through the real path: a script
+    /// driving the match-count-times-replacement product of two strings the
+    /// VM's memory limit allows is refused before the result is built, the
+    /// run dies with the refusal text, and the limit leaves its readout in
+    /// ferroan-diag. The pin builds the same result with no cap
+    /// (`LSLSystemAPI.cs` 15681-15731), so no recording carries this
+    /// refusal; the bound is Ferroan's own.
+    #[test]
+    fn a_replace_past_the_output_cap_is_refused() {
+        // The review's shape: two 40,000-unit strings — 80,000 bytes, well
+        // under the VM's 131,072-byte memory limit — drive 40,000 hits of a
+        // 40,000-unit replacement, 1.6 billion units, past the 1,048,576
+        // cap. The refused call says nothing, and the fault carries the
+        // limit id.
+        let source = b"local s = string.rep(\"a\", 40000)\n\
+                       local r = string.rep(\"b\", 40000)\n\
+                       ll.Say(7, ll.ReplaceSubString(s, \"a\", r, 0))";
+        let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+        assert!(run.says.is_empty(), "the refused call said nothing");
+        let fault = run.fault.expect("the refused call stopped the run");
+        assert!(
+            fault.contains("script.replace-chars"),
+            "the fault does not name the limit: {fault}"
+        );
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line.starts_with(
+                "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"}"
+            )),
+            "the replace refusal is not in the metrics"
+        );
+    }
+
+    /// A push the VM refuses must release its block (the review's leak).
+    /// The result is 200 hits of an 800-unit replacement: 160,000 units,
+    /// under the port's own cap and over the VM's 131,072-byte limit, so
+    /// the engine refuses the single allocation before it is copied — the
+    /// memory callback rejects an allocation larger than the whole limit,
+    /// interned or not. The script dies with the engine's memory-error
+    /// text, the say before it is kept, and the Rust-owned block is freed
+    /// on the refusal path too: the in-flight count returns to its
+    /// baseline. One leaked block per refused push would move the count by
+    /// the number of pushes, which outweighs any transient in-flight
+    /// block of another test's script.
+    #[test]
+    fn a_push_the_memory_limit_refuses_releases_its_block() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local src = string.rep(\"a\", 200)\n\
+                       local rep = string.rep(\"b\", 800)\n\
+                       local out = ll.ReplaceSubString(src, \"a\", rep, 0)\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = pure_blocks_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(run.says.len(), 1, "only the say before the refused push");
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = pure_blocks_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused pushes leaked blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The closure push the VM refuses must leave no block behind (the
+    /// review's narrower leak window): the closure goes on before the Rust
+    /// call, so a script at its memory limit dies on the push with nothing
+    /// Rust-owned in existence. The script fills its heap with a string
+    /// that leaves the closure's allocation over the limit, then calls a
+    /// string-returning pure function: the run dies with the engine's
+    /// memory error, the says before it are kept, and the in-flight count
+    /// returns to its baseline. N is the middle of the window a scan found
+    /// for this source: 128448 and below the whole run succeeds, 128490
+    /// and above `string.rep` itself is refused, and between them (the
+    /// scan's 128450 to 128488) the closure push is the refusal — the
+    /// scan ran three times with the same bounds. With the old order the
+    /// block was allocated before the refused push and every run leaked
+    /// one, which moves the count by the number of pushes.
+    ///
+    /// The say between `string.rep` and the pure call is the window
+    /// detector: the refusal point is not otherwise observable — a run
+    /// refused at `string.rep` faults with the same engine error and holds
+    /// no block either — so without it a platform whose accounting moves
+    /// the window would pass this test with the old order restored and the
+    /// closure order untested. The missing say fails the test instead.
+    #[test]
+    fn a_refused_closure_push_holds_no_block() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local big = string.rep(\"a\", 128468)\n\
+                       ll.Say(7, \"mid\")\n\
+                       local out = ll.ToUpper(\"x\")\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = pure_blocks_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(
+                run.says.len(),
+                2,
+                "the say before the pure call is kept; the refusal reached it only when \
+                 `string.rep` succeeded — a missing \"mid\" means the refusal window moved \
+                 and this run proves nothing about the closure order"
+            );
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"mid");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = pure_blocks_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
+        );
     }
 
     fn sha256(bytes: &[u8]) -> String {
