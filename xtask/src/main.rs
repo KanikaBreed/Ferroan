@@ -293,6 +293,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask take generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
@@ -374,6 +375,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
+        ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),

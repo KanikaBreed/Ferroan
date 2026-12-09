@@ -3324,7 +3324,7 @@ struct ConformanceRecord {
 // above the current limit, Script.cpp 1163-1172), so the raised limit is the
 // host-configured one: instantiateScript keeps whatever ScriptConfig carries,
 // and a first load keeps it. Measured on this host: slfunctions.lua, the
-// largest of the four, returns OK at 320 KiB and faults at 256 KiB, so 512
+// largest of the corpus, returns OK at 320 KiB and faults at 256 KiB, so 512
 // KiB is the next power of two above the peak with room over it. A script
 // past the limit faults, and the row sees the fault.
 const int kConformanceMemoryLimit = 512 * 1024;
