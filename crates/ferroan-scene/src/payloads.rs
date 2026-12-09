@@ -634,9 +634,12 @@ impl LinksetEntry {
 
 /// `LinksetData.MergeLinksetData` with the `Clone` and `Clear`
 /// `SceneObjectGroup.LinkPartsToGroup` runs around it (Q71): the parent's key
-/// wins, a blank key is skipped, an entry that does not fit stops the merge,
-/// and the child's store clears afterwards. A serialized empty store is
-/// `None`, which is how Ferroan keeps it.
+/// wins, a blank key is skipped, a spent budget stops the merge, and the
+/// child's store clears afterwards, merged entries or not. The pin's
+/// `LinksetDataOverLimit` reads the free bytes, not an entry's cost, so an
+/// entry larger than the budget left still merges and the used bytes run past
+/// `LINKSET_MAX`; the accounting clamps the free bytes at zero. A serialized
+/// empty store is `None`, which is how Ferroan keeps it.
 pub(crate) fn merge_linkset_data(
     parent: &mut Option<LinksetData>,
     child: &mut Option<LinksetData>,
@@ -672,8 +675,9 @@ pub(crate) fn merge_linkset_data(
             continue;
         }
         if target.bytes_free <= 0 {
-            // `LinksetDataOverLimit`: the rest of the child's store does not
-            // fit and stays with the cleared child.
+            // `LinksetDataOverLimit`: a spent budget stops the merge here,
+            // and the `Clear` below drops the rest of the child's store, as
+            // the pin's does.
             break;
         }
         let cost = entry.cost();
