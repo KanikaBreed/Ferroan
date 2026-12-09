@@ -319,6 +319,19 @@ pub struct LaneFault {
 /// A call's body: the seam the test stubs and the service wiring sit behind.
 /// It runs on a lane worker (or, in [`LaneMode::Never`], on the script
 /// thread), so it is `Send + Sync`; the arguments are the request wire parsed.
+///
+/// A body captures nothing the region owns. The lane hands it owned [`LaneArg`]
+/// text and takes owned answers back, and that is the whole of what it can
+/// reach: a worker the stop join abandons — still inside its body at the
+/// 5,000 ms budget, reported on `script.lane-join` — keeps running and keeps
+/// whatever its closure captured past region shutdown, where no type here can
+/// reach it. So the rule belongs to the wiring that writes the body, and it is
+/// stated here because this is the type that wiring has to satisfy. The pin's
+/// service threads are background threads the same way
+/// (`PhloxExecutionScheduler.cs` 1139-1144, `Stop()` an empty body at
+/// 1382-1384), so an abandoned body is the reference's own treatment; what the
+/// reference does not have is a bound, and what a body must not do is outlive
+/// the region by holding it.
 pub type LaneBody = Arc<dyn Fn(&[LaneArg]) -> Result<LaneOutcome, LaneFault> + Send + Sync>;
 
 /// Which lane runs a call, as the pin's shim chooses per function: `Defer` for
