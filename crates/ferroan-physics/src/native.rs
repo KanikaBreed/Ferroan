@@ -2149,8 +2149,30 @@ impl RegionScene {
         // (2040–2041). The count reads the placed state before the weld: a
         // part that is still in `prims` and one already in `children` both
         // count (`ObjectComplexity`, 294–304).
+        //
+        // With a limit set and more than one root to check, the linked
+        // members are bucketed in one pass over `prims` so the checks read
+        // every held entry once per batch instead of once per root: a full
+        // startup placement would otherwise visit the whole body table for
+        // every distinct root. A single root pays the walk either way, and
+        // with no limit there is nothing to check, so neither builds.
+        let members = if self.settings.max_physical_complexity > 0 && roots.len() > 1 {
+            let mut members: std::collections::BTreeMap<u32, Vec<u32>> =
+                std::collections::BTreeMap::new();
+            for (local, held) in &self.prims {
+                if held.link_root != *local {
+                    members
+                        .entry(held.link_root)
+                        .or_default()
+                        .push(held.complexity_count());
+                }
+            }
+            Some(members)
+        } else {
+            None
+        };
         for root in roots {
-            self.check_complexity(root);
+            self.check_complexity_with(root, members.as_ref());
         }
         placed
     }
@@ -3574,11 +3596,35 @@ impl RegionScene {
     /// together they are `_linkChildren`, which C# counts whether or not the
     /// drain has welded each one. `None` for a root the scene does not hold.
     fn object_complexity(&self, root: u32) -> Option<i64> {
+        self.total_complexity(root, None)
+    }
+
+    /// The same total from buckets the caller built: `members` maps a root to
+    /// the complexity of every held part whose `link_root` is that root and
+    /// whose own local differs from it — exactly the set the walk below
+    /// finds — so a batch that checks many roots walks `prims` once instead
+    /// of once per root. `None` walks `prims`, as `object_complexity` does.
+    /// The buckets are built at the moment of the check from the same
+    /// `link_root` the walk reads, so the two totals are identical.
+    fn total_complexity(
+        &self,
+        root: u32,
+        members: Option<&std::collections::BTreeMap<u32, Vec<u32>>>,
+    ) -> Option<i64> {
         let held = self.prims.get(&root)?;
         let mut total = i64::from(held.complexity_count());
-        for (local, part) in &self.prims {
-            if *local != root && part.link_root == root {
-                total += i64::from(part.complexity_count());
+        match members {
+            Some(map) => {
+                if let Some(list) = map.get(&root) {
+                    total += list.iter().map(|count| i64::from(*count)).sum::<i64>();
+                }
+            }
+            None => {
+                for (local, part) in &self.prims {
+                    if *local != root && part.link_root == root {
+                        total += i64::from(part.complexity_count());
+                    }
+                }
             }
         }
         for child in &held.children {
@@ -3602,6 +3648,15 @@ impl RegionScene {
     /// (`JoltPrim.cs` 310–316) is the P3.41 hold, which lives in the step
     /// world (`body_flags.rs`) and is not this row's.
     fn check_complexity(&mut self, root: u32) -> bool {
+        self.check_complexity_with(root, None)
+    }
+
+    /// The same check, with the linked members pre-bucketed by the caller.
+    fn check_complexity_with(
+        &mut self,
+        root: u32,
+        members: Option<&std::collections::BTreeMap<u32, Vec<u32>>>,
+    ) -> bool {
         let limit = self.settings.max_physical_complexity;
         if limit <= 0 {
             return false;
@@ -3612,7 +3667,7 @@ impl RegionScene {
         if held.weld.is_none() {
             return false;
         }
-        let Some(total) = self.object_complexity(root) else {
+        let Some(total) = self.total_complexity(root, members) else {
             return false;
         };
         if total <= i64::from(limit) {
@@ -12344,6 +12399,56 @@ mod tests {
             assert_eq!(refusals[0].root, 1010);
             assert_eq!(refusals[0].total, 12);
             assert_eq!(refusals[0].detail, "(12 of 5 convex hulls)");
+            Ok(())
+        });
+    }
+
+    /// P3.61 (Q181): the sync's bucket path reads the totals the per-root
+    /// walk reads. A batch of four prims over three roots with a limit of 4
+    /// buckets every linked member in one pass, and each root is still
+    /// checked against its own sum: the lone box is at the count the limit
+    /// allows and silent, the box with its hollow-box child totals 1 + 4 and
+    /// refuses "(5 of 4 convex hulls)", the lone torus refuses "(12 of 4
+    /// convex hulls)". A root's own count must not land in its bucket twice
+    /// and a child must not be missing from one — either error changes a
+    /// detail here.
+    #[test]
+    fn the_sync_bucket_path_reads_the_totals_the_walk_reads() {
+        run_complexity_scene(4, |scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    complexity_part(2100, 126.0, 2100, analytic_box(), false, Some(wood())),
+                    complexity_part(2101, 128.0, 2101, analytic_box(), false, Some(wood())),
+                    complexity_part(
+                        2102,
+                        130.0,
+                        2101,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood()),
+                    ),
+                    complexity_part(
+                        2103,
+                        132.0,
+                        2103,
+                        ScenePrimShape::Profile(torus()),
+                        false,
+                        Some(wood()),
+                    ),
+                ],
+            );
+            assert_eq!(placed, 4);
+            let refusals = scene.drain_complexity_refusals();
+            assert_eq!(refusals.len(), 2, "{refusals:?}");
+            assert_eq!(refusals[0].root, 2101);
+            assert_eq!(refusals[0].total, 5);
+            assert_eq!(refusals[0].limit, 4);
+            assert_eq!(refusals[0].detail, "(5 of 4 convex hulls)");
+            assert_eq!(refusals[1].root, 2103);
+            assert_eq!(refusals[1].total, 12);
+            assert_eq!(refusals[1].limit, 4);
+            assert_eq!(refusals[1].detail, "(12 of 4 convex hulls)");
             Ok(())
         });
     }
