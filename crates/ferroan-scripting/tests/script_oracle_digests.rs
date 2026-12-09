@@ -6,8 +6,14 @@
 //! `tools/script-oracle` writes one `<set>.sha256` beside each recording
 //! `<set>.txt`: the SHA-256 of that file alone, so two rows that add sets
 //! never edit the same digest line. This test walks the fixtures directory
-//! instead of listing the sets, so a new set is covered the moment its files
-//! land. Each set's own replay test reads its recording and digest too.
+//! instead of listing the sets: every `<set>.sha256` it finds must match its
+//! recording, and the count must not fall below the fifteen the tool records,
+//! so a digest lost from those fifteen is caught without an edit. What the walk
+//! cannot see is a recording that lands with no `<set>.sha256` beside it — the
+//! loop keys on the digest names, so such a file is never read and the count
+//! does not move — and two other checks cover that case: `tools/script-oracle`'s
+//! `verify`, which fails on any file no set writes, and a row's own replay test,
+//! which per the recipe reads `<set>.sha256` and so does not compile without it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
