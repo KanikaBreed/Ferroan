@@ -1,30 +1,60 @@
 # groups-oracle
 
-One `IGroupsData` call per process against the pinned `SQLiteGroupsData` or
-`PGSQLGroupsData` plugin, so `cargo xtask groups cross sqlite` and
-`cargo xtask groups cross postgres` can compare the Rust groups store with
-the C# store in both directions over the eight `os_groups_*` tables.
+One program, three shapes. The store shape is one `IGroupsData` call per
+process against the pinned `SQLiteGroupsData` or `PGSQLGroupsData` plugin, so
+`cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres` can
+compare the Rust groups store with the C# store in both directions over the
+eight `os_groups_*` tables. The two HTTP shapes drive the real
+`GroupsServicePostHandler` over a loopback `BaseHttpServer`, always over the
+SQLite plugin: `service` records the nine `POST /groups` reads into
+`fixtures/groups/service.json`, and `memberships` records the three
+`GETMEMBERSHIP` bodies in `fixtures/group-memberships`.
+`cargo xtask groups service-generate` and `service-verify` run both HTTP shapes.
 
-The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite` and
-`OpenSim.Data.PGSQL` through `FerroanRef` (`FERROAN_REF`, default
-`~/Git/reference`); nothing is copied into this repository. The connection
-string stays in the environment: `FERROAN_GROUPS_ADO` is required and
-`FERROAN_GROUPS_REALM` defaults to `os_groups`, the `[Groups] Realm` default.
-`FERROAN_GROUPS_BACKEND` selects the plugin, `sqlite` (the default) or
-`postgres`; any other value is a configuration mistake and exits 2. stdin is
-one JSON object (at most 1 MiB), stdout one JSON object; a failure prints a
-scrubbed message and exits 1.
+The project references the pin's `OpenSim.Data`, `OpenSim.Data.SQLite`,
+`OpenSim.Data.PGSQL`, `OpenSim.Addons.Groups` and
+`OpenSim.Framework.Servers.HttpServer` through `FerroanRef` (`FERROAN_REF`,
+default `~/Git/reference`); nothing is copied into this repository. The task
+clone needs full history: on a shallow clone the build fails in
+Nerdbank.GitVersioning, which cannot compute the version height without commit
+`aaa519076af32f7de77e8ca2b61df0802e4ab24a`, and its height walk reads
+historical `version.json` blobs through its own git reader, which does not ask
+Git to fetch a missing one. Deepen `.scratch/oracle-sources/OpenSim-Tranquillity`
+and fetch those blobs before building, as `docs/TESTING.md` describes for CI.
+
+The connection strings stay in the environment. `FERROAN_GROUPS_ADO` is
+required by the store shape and optional for the two HTTP shapes, which each
+make a temporary copy of the committed `os_groups_Store.db` and
+`GridUserStore.db` so neither fixture is seeded in place;
+`FERROAN_GROUPS_GRIDUSER_ADO` overrides the second.
+`FERROAN_GROUPS_BACKEND` selects the plugin the store shape drives, `sqlite`
+(the default) or `postgres`; any other value is a configuration mistake and
+exits 2, and the two HTTP shapes never read it. `FERROAN_GROUPS_REALM` defaults
+to `os_groups` and `FERROAN_GROUPS_GRIDUSER_REALM` to `GridUser`, the
+`[Groups] Realm` and `[GridUserService] Realm` defaults. In the store shape
+stdin is one JSON object (at most 1 MiB) and stdout one JSON object; a failure
+prints a scrubbed message and exits 1.
 
 The plugin's constructor runs the `os_groups_Store` migration, which is a
 no-op on a database the schema tool already migrated. The SQLite cross-read
-always hands it the `fixtures/db/sqlite/os_groups_Store.db` copy after the
-Rust side has written to it, and closes its pool first; the PostgreSQL
-cross-read hands it a database loaded from `fixtures/db/postgres/schema.sql`
-or left empty for the constructor to migrate.
+always hands it the `fixtures/db/sqlite/os_groups_Store.db` copy after the Rust
+side has written to it, and closes its pool first; the PostgreSQL cross-read
+hands it a database loaded from `fixtures/db/postgres/schema.sql` or left empty
+for the constructor to migrate. The `memberships` shape reads that table's
+`migrations` row before and after applying `fixtures/group-memberships/seed.sql`,
+and both must say version 2.
 
-Each operation names the `IGroupsData` method it drives (`SQLiteGroupsData.cs`
-or `PGSQLGroupsData.cs` at the pin); `retrieve-principal-group-membership`
-and `retrieve-principal-group-memberships` answer null, as both plugins do.
-This tool is not part of `cargo xtask check`; the cross-reads run it through
-`cargo xtask groups cross sqlite` and `cargo xtask groups cross postgres`,
-which need the .NET SDK.
+`GroupsService` is built through its two-argument constructor, the one the pin's
+own store tests use: the one-argument one starts a 24 hour cleanup timer. Its
+`StorageProvider` is the built plugin's own assembly path, because the pin's
+plugin loader looks for the file beside the running assembly. The handler takes
+no `IServiceAuth` and no `SecretKey`, so the `[Groups] SecretKey` gate at
+`GroupsServiceRobustConnector.cs` 143-149 is not exercised; Ferroan does not
+implement it either (see `crates/ferroan-services/README.md`).
+
+Each store operation names the `IGroupsData` method it drives
+(`SQLiteGroupsData.cs` or `PGSQLGroupsData.cs` at the pin);
+`retrieve-principal-group-membership` and
+`retrieve-principal-group-memberships` answer null, as both plugins do. This
+tool is not part of `cargo xtask check`; the four tasks named above run it, and
+each needs the .NET SDK.
