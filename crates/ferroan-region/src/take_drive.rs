@@ -1425,8 +1425,11 @@ mod tests {
     /// the real path — the frame's admission, the copy worker's store-delete
     /// batch and the backup writer's SQL into a copy of the region store
     /// fixture — and the reopened store no longer holds them. The untouched
-    /// group stays, a later backup cycle does not bring the deleted groups
-    /// back, and the two admitted copies answer the deleter with
+    /// group stays, and the frame's own shutdown backup (`force_backup`, what
+    /// `main.rs` `finish_object_backup` sends) does not bring the deleted
+    /// groups back: every group is described before the derez, so each removed
+    /// group is dirty *and* hidden, and the batch the frame collects holds only
+    /// the survivor. The two admitted copies answer the deleter with
     /// `UpdateCreateInventoryItem` while the plain delete, which copies
     /// nothing, answers nobody. Cross-backend reopens and the viewer-driven
     /// sequences stay in the P2.12 manifest.
@@ -1485,6 +1488,23 @@ mod tests {
                 local_id: 1,
             },
         );
+        // The region installs a backup policy at startup (`main.rs`
+        // `start_object_backup`) and `Scene` defaults to `use_backup: false`,
+        // so without this the forced collection below returns an empty batch
+        // and every assertion after it passes on nothing. `periodic` stays
+        // off: an automatic backup would commit the dirty marks before the
+        // derez, which is the same vacuity by another route.
+        frame
+            .install_backup(ferroan_scene::BackupPolicy {
+                use_backup: true,
+                periodic: false,
+                ..Default::default()
+            })
+            .expect("the frame takes the policy request")
+            .wait()
+            .await
+            .expect("the policy installs");
+
         // Seed the store through the same queue the frame's backups ride.
         let (tx, ack) = tokio::sync::oneshot::channel();
         frame
@@ -1582,6 +1602,26 @@ mod tests {
                 .map(|part| part.local_id)
                 .unwrap_or_else(|| panic!("the frame admits {uuid}"))
         };
+        // Every group is described before the derez, so all four are dirty and
+        // a frame that left a removed group in a later batch would save a row
+        // the store no longer holds. The description, not the name: the reply
+        // names below are the admitted groups' own. Without this the collected
+        // batch would be empty and its assertions would pass on nothing.
+        frame
+            .object_description(
+                owner,
+                vec![
+                    (local(taken), "edited before the take".to_owned()),
+                    (
+                        local(trashed),
+                        "edited before the trashed delete".to_owned(),
+                    ),
+                    (local(plain), "edited before the plain delete".to_owned()),
+                    (local(kept), "edited and kept".to_owned()),
+                ],
+            )
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
         frame
             .derez_take(owner, false, Uuid::nil(), vec![local(taken)])
             .unwrap();
@@ -1675,18 +1715,33 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        // A later backup cycle — the queue the next periodic backup would
-        // ride, carrying what the scene still holds. The frame hides the
-        // removed groups from every later batch (the frame tests pin it), so
-        // the deleted rows stay gone.
+        // The shutdown backup the region sends (`main.rs`
+        // `finish_object_backup`), collected by the frame from its own dirty
+        // set rather than a batch this test built. All four groups were
+        // described above, so the three the derez removed are dirty and hidden
+        // and stay out, and the survivor is the only save: a frame that left a
+        // removed group in the batch would put its row back.
+        let batch = frame
+            .force_backup()
+            .expect("the frame takes the backup request")
+            .wait()
+            .await
+            .expect("the frame answers the backup");
+        assert_eq!(
+            batch.save.len(),
+            1,
+            "the edited survivor is the only dirty group the frame still holds"
+        );
+        assert_eq!(
+            batch.save[0].parts.first().map(|part| part.uuid),
+            Some(kept),
+            "what the frame collected is the untouched group"
+        );
         let (tx, ack) = tokio::sync::oneshot::channel();
         frame
             .backup_sender()
             .send(QueuedBackup {
-                batch: BackupBatch {
-                    save: vec![groups[3].clone()],
-                    delete: Vec::new(),
-                },
+                batch,
                 done: Some(tx),
                 finish: false,
             })
