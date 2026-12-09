@@ -110,18 +110,19 @@ mod tests {
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let sensors = include_str!("../../../fixtures/script-oracle/sensors.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The digest covers the whole recording set — default, flood,
         // strings, overflow, reset, permissions, int, int-kill,
-        // parsestring2list, mindelay and sensors, joined in that order — and the run
-        // is of this script.
+        // parsestring2list, mindelay, timers and sensors, joined in that
+        // order — and the run is of this script.
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{sensors}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{sensors}"
                 )
                 .as_bytes()
             ),
@@ -345,20 +346,22 @@ mod tests {
         let int_kill = include_str!("../../../fixtures/script-oracle/int-kill.txt");
         let parse = include_str!("../../../fixtures/script-oracle/parsestring2list.txt");
         let min_delay = include_str!("../../../fixtures/script-oracle/mindelay.txt");
+        let timers = include_str!("../../../fixtures/script-oracle/timers.txt");
         let sensors = include_str!("../../../fixtures/script-oracle/sensors.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
 
         // The recording is the file the digest covers, and its script line is
         // this source: the run is matched against Q264's recording, not a copy.
-        // The digest joins the eleven recordings in the set's order (Q341's
+        // The digest joins the twelve recordings in the set's order (Q341's
         // strings and overflow, Q263's reset, Q336's int and int-kill, Q362's
-        // parsestring2list, Q262's mindelay and Q260's sensors recordings
+        // parsestring2list, Q262's mindelay, Q258's timers and Q260's
+        // sensors recordings
         // joined as they landed).
         assert_eq!(
             sha256(
                 format!(
-                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{sensors}"
+                    "{defaults}{flood}{strings}{overflow}{reset}{text}{int}{int_kill}{parse}{min_delay}{timers}{sensors}"
                 )
                 .as_bytes()
             ),
