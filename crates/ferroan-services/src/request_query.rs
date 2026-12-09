@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `OSHttpRequest.Query`: `HttpUtility.ParseQueryString` over the request
 //! URI's query, copied into a case-sensitive table.
