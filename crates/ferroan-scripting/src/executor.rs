@@ -2465,6 +2465,14 @@ pub unsafe extern "C" fn ferroan_json_get(
         return JSON_THROW;
     }
     let json = json_bytes(json, json_len);
+    // The document is bounded before the transcode copies it, as the
+    // setter's is: the copy repairs the engine's surrogate bytes and
+    // allocates the whole document, and a refusal here answers the same
+    // JSON_INVALID the parse-level bound answers, with the readout ahead
+    // of the copy (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
     // FIX 4: the boundary decodes the raw UTF-16 the engine's string
     // conversions can hold before the getters see the text. An unpaired unit
     // stops the script with the runtime's exact message.
@@ -2571,6 +2579,13 @@ pub unsafe extern "C" fn ferroan_json_2_list(
         return JSON_INTERNAL;
     }
     let json = json_bytes(json, json_len);
+    // The document is bounded at the parse, not before this copy, and
+    // deliberately: `llJson2List`'s answer for a document past the budget
+    // is a one-item list of the source (docs/LIMITS.md,
+    // `script.json-bytes`), so the source crosses the boundary as the
+    // contract's answer whatever bound fires, and a refusal here would
+    // answer differently. The parse bound reports the crossing before any
+    // element is built.
     let text = match crate::json::transcode(json) {
         Ok(text) => text,
         Err(error) => {
@@ -2869,6 +2884,14 @@ pub unsafe extern "C" fn ferroan_json_set(
     }
     let json = json_bytes(json, json_len);
     let value = json_bytes(value, value_len);
+    // The document is bounded before the transcode copies it, as the value
+    // below is: the copy repairs the engine's surrogate bytes and allocates
+    // the whole document, so a refusal here answers the same JSON_INVALID
+    // the parse-level bound answers, with the readout ahead of the copy
+    // (docs/LIMITS.md, `script.json-bytes`).
+    if json_bound_len(json).is_none() {
+        return write_json_invalid(out, out_len, out_cap);
+    }
     // A document the runtime cannot transcode is JSON_INVALID here, where a
     // getter stops the script: the pin's Parse throws the runtime's
     // ArgumentException on a raw document and the bare catch (17904) answers
@@ -4341,6 +4364,249 @@ seen = 1
             (48 + 24 + 24) as u64,
             crate::json::JSON_ENTRY_BYTES,
             "the charge is the block plus the key slot plus the specifier"
+        );
+    }
+
+    /// The self-review's finding at the post-merge tip: the document
+    /// argument reached `transcode` before any bound fired, and the
+    /// transcode allocates the whole document when it repairs the engine's
+    /// surrogate bytes — the same charge-before-copy gap the entries charge
+    /// closed for the lists. The setter and the getter now bound the
+    /// document at the entry, ahead of the copy; `llJson2List` keeps the
+    /// parse-level bound, because its answer for a past-budget document is
+    /// the source itself. The sections pin the answers and the readouts,
+    /// and — with a past-budget document whose tail the runtime cannot
+    /// transcode — the order: without the entry bound the transcode fails
+    /// on the tail and reports nothing, with it the refusal reports first.
+    #[test]
+    fn the_document_bound_precedes_the_copy() {
+        let _lock = crate::json::json_limit_test_lock();
+        let id = ferroan_diag::SCRIPT_JSON_BYTES;
+        let big = vec![b'x'; (crate::json::JSON_BUDGET + 1) as usize];
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut err = [0i8; 512];
+
+        // The setter: the JSON_INVALID answer with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the document names `big`, the specifier list is empty,
+        // `out`, `out_len`, `out_cap` and `err` are this test's writable
+        // buffers, and the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the document bound reports");
+
+        // The getter: the same JSON_INVALID answer its parse-level bound
+        // answers, with the readout.
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's call, `func` is the
+        // value getter and the specifier list is empty.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                big.as_ptr(),
+                big.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR, "the refusal is an answer");
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(refuse_hits(id), before + 1, "the getter's bound reports");
+
+        // `llJson2List` keeps the parse-level bound: the answer is the
+        // one-item list of the source, and the readout is the parse's.
+        let before = refuse_hits(id);
+        let mut list_out: *mut FerroanJsonList = std::ptr::null_mut();
+        // SAFETY: the document names `big`, `list_out` and `err` are this
+        // test's writable buffers, and the list block is freed once below.
+        let status = unsafe {
+            ferroan_json_2_list(
+                big.as_ptr(),
+                big.len(),
+                &mut list_out,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_LIST, "the answer is the one-item list");
+        // SAFETY: the list block came from this call; it is read here and
+        // freed exactly once below, and the element's text names bytes
+        // inside it.
+        unsafe {
+            let list = &*list_out;
+            assert_eq!(list.element_count, 1);
+            let element = &*list.elements;
+            assert_eq!(element.tag, JSON_ELEMENT_STR);
+            let text = std::slice::from_raw_parts(element.str_ptr, element.str_len);
+            assert_eq!(text, big.as_slice(), "the one item is the source");
+        }
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_list_free(list_out) };
+        assert_eq!(refuse_hits(id), before + 1, "the parse bound reports");
+
+        // The order: a past-budget document the runtime cannot transcode.
+        let mut broken = big.clone();
+        broken.push(0xFF);
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the setter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_set(
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the bound reports ahead of the transcode's failure"
+        );
+        let before = refuse_hits(id);
+        // SAFETY: the same contract as the getter's first call, with the
+        // document naming `broken`.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                broken.as_ptr(),
+                broken.len(),
+                std::ptr::null(),
+                0,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(
+            status, JSON_OK_STR,
+            "the bound answers before the transcode fails"
+        );
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, crate::json::JSON_INVALID.as_bytes());
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before + 1,
+            "the getter's bound reports ahead"
+        );
+
+        // The guard lets an in-budget document through: the setter writes
+        // the document it set, the getter reads the element it found, and
+        // neither reports a refusal.
+        let before = refuse_hits(id);
+        let mut spec = int_spec();
+        spec.int_value = 1;
+        let specs = [spec];
+        let value = b"5";
+        // SAFETY: `specs` names the one block this test built, the document
+        // and the value name their own bytes, `out`, `out_len`, `out_cap`
+        // and `err` are this test's writable buffers, and the written block
+        // is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_set(
+                b"[1,2]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                1,
+                value.as_ptr(),
+                value.len(),
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"[1,5]", "the in-budget document sets");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget setter reports nothing"
+        );
+
+        let specs = [int_spec()];
+        // SAFETY: the same contract, the document names its own bytes and
+        // the written block is read and freed exactly once.
+        let status = unsafe {
+            ferroan_json_get(
+                JSON_GET_VALUE,
+                b"[7,8]".as_ptr(),
+                5,
+                specs.as_ptr(),
+                1,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(status, JSON_OK_STR);
+        // SAFETY: the block came from this call; it is read and freed once.
+        let bytes = unsafe { std::slice::from_raw_parts(out, out_len).to_vec() };
+        assert_eq!(bytes, b"7", "the in-budget getter reads the element");
+        // SAFETY: the block came from this call and no other call frees it.
+        unsafe { ferroan_json_free_string(out, out_len, out_cap) };
+        assert_eq!(
+            refuse_hits(id),
+            before,
+            "the in-budget getter reports nothing"
         );
     }
 
