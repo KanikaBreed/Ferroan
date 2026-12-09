@@ -300,9 +300,12 @@ pub type RegionFuture<'a, T> =
 /// The `IRegionData` operations the regions store serves. `SetDataItem`
 /// (`IRegionData.cs` 79) has no production caller at the pin and is not here.
 pub trait RegionStore: Send + Sync {
-    /// `Store`. `Ok(true)` means a statement changed a row. On MySQL an update
-    /// that changes nothing reports zero rows and the insert that follows
-    /// collides, so re-storing an unchanged row answers `false`.
+    /// `Store`. `Ok(true)` means the row is stored. The Null provider answers
+    /// `true` once the row passes its bounds. MySQL answers `true` when a
+    /// statement matched a row, and since MySqlConnector and sqlx both report
+    /// found rows rather than changed ones, a re-store of an unchanged row
+    /// answers `true` there as well (`MySQLRegionData.cs` 291–349), which is
+    /// what the pinned plugin records.
     fn store(&self, data: Arc<RegionData>) -> RegionFuture<'_, bool>;
 
     /// `Get(UUID regionID, UUID ScopeID)` (`MySQLRegionData.cs` 147).
