@@ -105,10 +105,14 @@ pub fn apply_visual_params(current: &[u8], incoming: &[u8]) -> (Vec<u8>, bool) {
 /// What `SetTextureEntries` (AvatarAppearance.cs 378) produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureApply {
-    /// `GetBakesBytes` of the new texture when it changed; else the current
-    /// bytes unchanged — or the default entry's bytes when the current bytes
-    /// were unreadable and nothing changed (`fell_back`), so the look heals
-    /// instead of keeping bytes no reader can take.
+    /// Ferroan's own encoder of the new texture when it changed; else the
+    /// current bytes unchanged — or the default entry's bytes when the current
+    /// bytes were unreadable and nothing changed (`fell_back`), so the look
+    /// heals instead of keeping bytes no reader can take. The encoder writes
+    /// the `GetBytes` form, while the pin reads this entry with
+    /// `GetBakesBytes`: `crates/ferroan-types/README.md` records the second
+    /// encoder as not implemented, and the two are equal only while the faces
+    /// carry distinct ids, which the fixture's shipped entry does (136 bytes).
     pub texture: Vec<u8>,
     /// True when a face id was copied or a non-default face was cleared.
     pub changed: bool,
@@ -119,14 +123,16 @@ pub struct TextureApply {
     pub fell_back: bool,
 }
 
-/// `SetTextureEntries` plus `GetBakesBytes`.
+/// `SetTextureEntries` plus Ferroan's encoder of the result, which writes
+/// the `GetBytes` form rather than the pin's `GetBakesBytes`.
 ///
 /// `converted` starts as `new TextureEntry(DEFAULT_AVATAR_TEXTURE)` and takes
 /// only the `TextureID` of each incoming face that is not the default, so the
 /// result keeps the default entry's other attributes. A face the viewer sends
 /// as the default clears a current non-default face (it is left out of
-/// `converted`, and `changed` is set). The current entry is read back from its
-/// `GetBakesBytes`, which round-trips.
+/// `converted`, and `changed` is set). The current entry is decoded from its
+/// stored bytes with `TextureEntry::from_bytes` and written back with
+/// `to_bytes`, which round-trips.
 ///
 /// An absent incoming face is not "the default": `GetFace` builds it from the
 /// incoming entry's own default texture, so its id is that default's, or
