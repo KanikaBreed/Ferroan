@@ -181,7 +181,7 @@ pub fn parse_response(body: &[u8]) -> Result<Llsd, XmlRpcError> {
 
 /// Tranquillity's `xmlrpc.dll` writes `XmlRpcResponse.SetFault` as an
 /// ordinary parameter: a struct of exactly `faultCode` and `faultString`
-/// (TB256, `fixtures/login/reply-fault.xml`).
+/// (TB257, `fixtures/login/reply-fault.xml`).
 fn is_fault_struct(value: &Llsd) -> bool {
     value.len() == 2 && value.has("faultCode") && value.has("faultString")
 }
