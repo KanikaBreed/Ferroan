@@ -12585,6 +12585,56 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// P3.61 (Q181), the drain's non-creating contract through the thread
+    /// API: `hand_to_physics` drains refusals every frame, including the
+    /// frames of a region that places no prim, and a drain that created the
+    /// region scene would initialise Jolt for every one of them. A worker
+    /// that holds no scene has raised nothing and stays without one; the
+    /// placement that follows creates it, and the one hollow box over the
+    /// limit then refuses through the same drain the frame reads.
+    #[test]
+    fn the_refusal_drain_does_not_create_the_region_scene() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\nMaxPhysicalComplexity = 3\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        assert!(
+            physics
+                .scene_complexity_refusals()
+                .expect("drain")
+                .is_empty()
+        );
+        assert!(!physics.scene_exists().expect("existence"));
+
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![complexity_part(
+                        800,
+                        128.0,
+                        800,
+                        ScenePrimShape::Profile(hollow_box([1.0; 3])),
+                        false,
+                        Some(wood())
+                    )]
+                )
+                .expect("sync"),
+            1
+        );
+        assert!(physics.scene_exists().expect("existence"));
+        let refusals = physics.scene_complexity_refusals().expect("drain");
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert_eq!(refusals[0].root, 800);
+        assert_eq!(refusals[0].total, 4);
+        assert_eq!(refusals[0].limit, 3);
+        assert_eq!(refusals[0].detail, "(4 of 3 convex hulls)");
+    }
+
     /// A part a frame places into a linkset the scene already holds.
     /// `SceneObjectPart.AddToPhysics` links a physical child's new actor to its
     /// root's (`SceneObjectPart.cs` 5123–5133) and the root then waits for

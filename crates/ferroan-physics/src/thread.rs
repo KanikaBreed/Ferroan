@@ -1004,8 +1004,43 @@ impl Physics {
     /// carries (`JoltPrim.cs` 330). The frame drains them after every sync
     /// that can raise one. A refusal past the ring cap is counted as
     /// `physics.complexity-refusals` and not held.
+    ///
+    /// Unlike the other scene reads, this one does not create the region
+    /// scene: a worker that holds none has raised nothing, and the frame's
+    /// first hand-off must not initialise Jolt for a region that places no
+    /// prim. The startup sync of restored groups raises refusals the dirty
+    /// sync that follows does not, so the frame cannot gate the drain on
+    /// having synced something.
     pub fn scene_complexity_refusals(&self) -> Result<Vec<crate::ComplexityRefusal>, NativeError> {
-        self.with_scene(|scene| Ok(scene.drain_complexity_refusals()))
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let refusals = engine
+                    .scene
+                    .as_mut()
+                    .map(RegionScene::drain_complexity_refusals)
+                    .unwrap_or_default();
+                let _ = tx.send(refusals);
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
+    }
+
+    /// Test-only: whether this worker's engine already holds a region scene.
+    ///
+    /// [`Self::scene_complexity_refusals`] must not create one while every
+    /// other scene read creates it lazily, and `Engine.scene` is private, so
+    /// this is the only observable of that contract.
+    #[cfg(test)]
+    pub(crate) fn scene_exists(&self) -> Result<bool, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let _ = tx.send(engine.scene.is_some());
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv().map_err(|_| NativeError::Refused(Refusal::Stopped))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
