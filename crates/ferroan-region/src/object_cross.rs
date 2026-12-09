@@ -504,4 +504,155 @@ mod tests {
             "a cancelled crossing still deleted the object"
         );
     }
+
+    /// The production worker-to-frame path: a mock answering `True` must make
+    /// the frame drop the group and queue its storage delete through the
+    /// answer `spawn`/`run` delivers. No other test drives `run`'s
+    /// `finish_crossing` call — the frame tests call `finish_crossing`
+    /// directly and the `cross` tests stop at the answer — so deleting the
+    /// call, or the `crossings.spawn` wiring around it, would leave the suite
+    /// green (Q77).
+    #[tokio::test]
+    async fn a_taken_crossing_answers_the_frame_and_drops_the_group() {
+        let request = include_str!("../../../fixtures/object-cross/eastbound.request.http");
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let fields: serde_json::Value = serde_json::from_str(body).unwrap();
+        let group = ferroan_scene::from_xml2(fields["sog"].as_str().unwrap()).unwrap();
+        let frame = Arc::new(
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap(),
+        );
+        // Admission re-keys every part with a frame-allocated local id, so the
+        // edit has to name the stored root, not the fixture's.
+        let stored = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.parent_id == 0)
+            .expect("stored root")
+            .clone();
+        let root = stored.local_id;
+        let root_uuid = stored.uuid;
+        let owner = stored.owner_id;
+        let mut backups = frame.take_backup_inbox().unwrap();
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        frame
+            .post_login(
+                owner,
+                ferroan_scene::Presence {
+                    position: [172.0, 128.0, 35.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (base, seen) = mock(
+            axum::http::StatusCode::OK,
+            "True",
+            true,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let worker = spawn(
+            frame.cross_inbox().unwrap(),
+            Arc::clone(&frame),
+            context(&base),
+        );
+        let mut data = Vec::new();
+        for axis in [264.0f32, 128.0, 40.0] {
+            data.extend(axis.to_le_bytes());
+        }
+        frame
+            .object_change(
+                owner,
+                vec![ferroan_scene::PrimEdit {
+                    local_id: root,
+                    kind: 9,
+                    data,
+                }],
+            )
+            .unwrap();
+        // The answer ran: the frame dropped the group and queued the silent
+        // `DeleteSceneObject` as a storage batch with nothing to save. The
+        // delete is enqueued only after the group is hidden, so seeing the
+        // batch proves `end_crossing_left` ran through `run`'s answer.
+        let deleted = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                while let Ok(queued) = backups.try_recv() {
+                    if !queued.batch.delete.is_empty() {
+                        return queued.batch;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the frame never queued the storage delete");
+        assert!(deleted.save.is_empty());
+        assert_eq!(deleted.delete, vec![root_uuid]);
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|(path, _)| path.starts_with("/object/")),
+            "the worker never posted the crossing"
+        );
+        // The group is gone from the frame: a viewer naming it again — an edit
+        // with no data, which the ghost branch answers before anything else —
+        // is told to kill it. That kill is the frame-side proof the answer
+        // `run` delivered dropped the group. Clearing the transit marks is
+        // not observable from this crate (the frame keeps them private); the
+        // frame test
+        // `a_successful_crossing_deletes_the_linkset_silently_and_from_the_store`
+        // covers it.
+        frame
+            .object_change(
+                owner,
+                vec![ferroan_scene::PrimEdit {
+                    local_id: root,
+                    kind: 9,
+                    data: Vec::new(),
+                }],
+            )
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if feed
+                    .take_avatar_packets(64)
+                    .into_iter()
+                    .any(|packet| {
+                        matches!(packet, ferroan_scene::AvatarPacket::Kill(ids) if ids == vec![root])
+                    })
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the frame never told the viewer the group was gone");
+        worker.abort();
+    }
 }
