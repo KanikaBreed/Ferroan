@@ -5842,14 +5842,25 @@ impl Scene {
                     self.objects.take_copy_commit(prepare);
                 }
             }
-            Err(tokio::sync::mpsc::error::TrySendError::Full(job))
-            | Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
                 refuse(
                     REGION_TAKE_JOBS,
                     Kind::Hard,
                     TAKE_JOBS as u64,
                     (TAKE_JOBS as u64).saturating_add(1),
                     "take",
+                );
+                drop(job);
+                return;
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No copy worker holds the receiver: a missing inventory or
+                // asset URI, or an inbox already taken. That is not the queue
+                // bound and no queue depth was measured, so the job is dropped
+                // with its own line instead of borrowing `region.take-jobs`
+                // and an invented observed value.
+                tracing::error!(
+                    "ferroan-scene: the take queue is closed; the admitted take job was dropped without a copy worker"
                 );
                 drop(job);
                 return;
@@ -11543,6 +11554,42 @@ mod tests {
         );
         assert_eq!(take_wire_crc(&frame, root), crc_before.wrapping_add(1));
         assert!(frame.objects.describe(root).is_some());
+        assert_eq!(take_kills(&feeds[0], root), (0, 0));
+    }
+
+    /// A closed take queue is not the bound: no copy worker holds the
+    /// receiver (a missing service URI, or an inbox already taken), so no
+    /// queue depth was measured. The job is dropped with its own log line
+    /// instead of borrowing `region.take-jobs` and an invented observed
+    /// value; the adjust's full update still reached the viewers.
+    #[test]
+    fn a_closed_take_queue_drops_the_job_without_borrowing_the_cap_id() {
+        let _limits = crate::parcels::limits_lock();
+        let (frame, feeds, owner, _stranger, _watcher, inbox) = take_scene();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        let mask_before = frame.objects.view(root).unwrap().part.next_owner_mask;
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        drop(inbox);
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse"),
+            before
+        );
+        assert!(frame.objects.describe(root).is_some());
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        // The adjust ran before the refusal, as it does on every candidate
+        // (Scene.Inventory.cs 2924): the root's full update is queued. The
+        // kill helper drains the same queues, so it reads after this one.
+        assert_eq!(full_flags(&feeds[0], owner).len(), 1);
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
     }
 

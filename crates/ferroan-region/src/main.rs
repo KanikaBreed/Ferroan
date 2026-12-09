@@ -366,8 +366,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
         // The take copy worker (Q212). The frame holds the sender, so a missing
-        // worker closes the channel and admitted jobs refuse at
-        // `region.take-jobs` rather than pile up.
+        // worker closes the channel and admitted jobs are dropped with their own
+        // log line rather than pile up; only a full queue reports
+        // `region.take-jobs`.
         match frame.take_inbox() {
             Some(rx) => {
                 let http = reqwest::Client::builder()
