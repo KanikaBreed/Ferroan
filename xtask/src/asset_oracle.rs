@@ -352,6 +352,134 @@ pub fn groups_cross_sqlite() -> ExitCode {
     )
 }
 
+/// Rust writes `os_groups_*` rows and the pinned `MySQLGroupsData` plugin
+/// reads them, then the reverse, over the eight tables of `os_groups_Store`
+/// version 5 on MySQL.
+///
+/// The container is this task's own, on a port nothing else holds, so a run
+/// never shares a database with another lane and never touches the
+/// `ferroan-q20-mysql` schema server. The pinned plugin's constructor runs the
+/// migration that puts the database at version 5. No PostgreSQL, no HTTP and
+/// no live harness.
+pub fn groups_cross_mysql() -> ExitCode {
+    let (dll, _) = match build_plugin_oracle(&GROUPS_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let container = match crate::groups_mysql::start(GROUPS_CROSS.label) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{}: {error}", GROUPS_CROSS.label);
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "{}: MySQL cross-read on 127.0.0.1:{} in {}",
+        GROUPS_CROSS.label,
+        container.port(),
+        container.name()
+    );
+    if let Err(error) = groups_migrate(&dll, &container.ado()) {
+        eprintln!("{}: {error}", GROUPS_CROSS.label);
+        return ExitCode::FAILURE;
+    }
+    let code = run_groups_mysql(&dll, &container);
+    drop(container);
+    code
+}
+
+/// Run the oracle's `migrate` operation until the server accepts a connection
+/// or the attempts run out. A server that accepts TCP before it accepts
+/// queries is retried; a statement error is not.
+fn groups_migrate(dll: &Path, ado: &str) -> Result<(), String> {
+    for attempt in 0..60 {
+        let output = groups_oracle(dll, ado, "migrate", "{}")?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        let lower = text.to_ascii_lowercase();
+        let retry = lower.contains("connect")
+            || lower.contains("starting up")
+            || lower.contains("timeout")
+            || lower.contains("temporarily");
+        if !retry || attempt == 59 {
+            return Err(format!("the migration did not run: {}", text.trim()));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    Err("the migration did not run".to_owned())
+}
+
+/// One oracle operation, one JSON object on stdin, one on stdout. The
+/// connection string stays in the child environment and is never printed; the
+/// oracle scrubs it from its own failure text.
+fn groups_oracle(
+    dll: &Path,
+    ado: &str,
+    op: &str,
+    body: &str,
+) -> Result<std::process::Output, String> {
+    let mut command = crate::dotnet_ci::command("dotnet");
+    command
+        .arg(dll)
+        .arg(op)
+        .env("FERROAN_GROUPS_BACKEND", "mysql")
+        .env("FERROAN_GROUPS_ADO", ado)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not run the groups oracle: {error}"))?;
+    {
+        use std::io::Write;
+        let stdin = child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "the groups oracle has no stdin".to_string())?;
+        stdin
+            .write_all(body.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| format!("could not write the oracle's stdin: {error}"))?;
+    }
+    child
+        .wait_with_output()
+        .map_err(|error| format!("could not wait for the groups oracle: {error}"))
+}
+
+fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> ExitCode {
+    let root = crate::repo_root();
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_GROUPS_CROSS", "1")
+        .env("FERROAN_GROUPS_ORACLE", dll)
+        .env("FERROAN_MYSQL_URL", container.url())
+        .env("FERROAN_GROUPS_ADO_MYSQL", container.ado());
+    command.args([
+        "test",
+        "-p",
+        "ferroan-services",
+        "--lib",
+        "mysql_groups_plugins_cross_read",
+        "--",
+        "--nocapture",
+    ]);
+    println!("$ cargo test -p ferroan-services --lib mysql_groups_plugins_cross_read");
+    match command.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("{}: cross-read exited with {status}", GROUPS_CROSS.label);
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Record the pin's `LibraryService` tree over the shipped
 /// `AppData/inventory/Libraries.xml` into `fixtures/library/tree.json`
 /// (Q28f): the digest of the order-sensitive canonical form, the counts,
