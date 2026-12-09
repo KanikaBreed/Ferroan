@@ -70,11 +70,11 @@
 //! answers `null` for every failure — an unparsable document, a frames or
 //! track entry that is not a map, a string component that will not parse. An
 //! empty or whitespace body deserializes to the undefined OSD and keeps the
-//! fresh defaults, so it is a valid environment whose null day-cycle name
-//! then fails serialization. `ToOSDString` (notation) is the inverse; its one
-//! failure is the `NullReferenceException` the notation writer raises for a
-//! null day-cycle name, which [`ViewerEnvironment::to_osd_string`] answers
-//! with `None`.
+//! fresh defaults, so it is a valid environment: the notation writer records
+//! a null day-cycle name as the empty string (the Pin10 fixture stores
+//! `'name':''` for the default cycle), and [`ViewerEnvironment::to_osd_string`]
+//! — the C# `ToOSDString` — answers that notation for every environment,
+//! parsed or fresh.
 //!
 //! The `Osd` representation folds a parsed UUID into its hyphenated string
 //! and a date, uri or binary into undefined, so `AsString` of those C# forms
@@ -107,7 +107,9 @@ struct Failed;
 type Modelled<T = ()> = Result<T, Failed>;
 
 /// `ViewerSky.AbsCoefData`: five floats in the fixed key order its `ToOSD`
-/// writes.
+/// writes. The C# constructor takes them `(float w, float expt, float exps,
+/// float lin, float cons)` — width first, constant_term last — not in that
+/// key order; the initializers below cite the constructor's arguments.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AbsCoefData {
     /// `constant_term`.
@@ -178,7 +180,9 @@ impl AbsCoefData {
     }
 }
 
-/// `ViewerSky.mCoefData`: the Mie coefficients, `anisotropy` first.
+/// `ViewerSky.mCoefData`: the Mie coefficients, `anisotropy` first. The C#
+/// constructor takes them `(float w, float expt, float exps, float lin,
+/// float cons, float ani)`; the initializer below cites those arguments.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MCoefData {
     /// `anisotropy`.
@@ -793,8 +797,9 @@ pub struct DayCycle {
     pub water_frames: Vec<(String, WaterData)>,
     /// `skyframes`, insertion order.
     pub sky_frames: Vec<(String, SkyData)>,
-    /// `Name`. A fresh cycle is null; `FromOSD` always sets one, and a null
-    /// name is what makes serialization fail.
+    /// `Name`. A fresh cycle is null; `FromOSD` always sets one — the `name`
+    /// key's value, or `DayCycle` when the cycle carries no `name` — and the
+    /// notation writer records the null as the empty string (Pin10 fixture).
     pub name: Option<String>,
 }
 
@@ -892,7 +897,7 @@ impl DayCycle {
         Ok(())
     }
 
-    fn to_osd(&self) -> Option<Llsd> {
+    fn to_osd(&self) -> Llsd {
         let mut frames = Map::new();
         for (key, water) in &self.water_frames {
             frames.insert(key.clone(), water.to_osd());
@@ -917,7 +922,7 @@ impl DayCycle {
         }
         cycle.insert("tracks".to_owned(), Llsd::Array(tracks));
         cycle.insert("type".to_owned(), Llsd::String("daycycle".to_owned()));
-        Some(Llsd::Map(cycle))
+        Llsd::Map(cycle)
     }
 }
 
@@ -1044,9 +1049,9 @@ impl ViewerEnvironment {
     /// C# day-cycle name is a plain field whose null the writer records as
     /// the empty string (the Pin10 fixture stores `'name':''` for the
     /// default cycle), so nothing on this path fails.
-    pub fn to_osd_string(&self) -> Option<String> {
+    pub fn to_osd_string(&self) -> String {
         let mut map = Map::new();
-        map.insert("day_cycle".to_owned(), self.cycle.to_osd()?);
+        map.insert("day_cycle".to_owned(), self.cycle.to_osd());
         map.insert("day_length".to_owned(), Llsd::Integer(self.day_length));
         map.insert("day_offset".to_owned(), Llsd::Integer(self.day_offset));
         map.insert("flags".to_owned(), Llsd::Integer(self.flags));
@@ -1059,7 +1064,7 @@ impl ViewerEnvironment {
                     .to_vec(),
             ),
         );
-        Some(format!("{NOTATION_HEADER}{}", to_notation(&Llsd::Map(map))))
+        format!("{NOTATION_HEADER}{}", to_notation(&Llsd::Map(map)))
     }
 }
 
@@ -1426,19 +1431,14 @@ mod tests {
         // seeded environment's cycle as `'name':''`, and a parsed member
         // without a `day_cycle` stores the same shape.
         let environment = ViewerEnvironment::new();
-        let text = environment
-            .to_osd_string()
-            .expect("the default environment serializes");
+        let text = environment.to_osd_string();
         assert!(text.contains("'name':''"), "{text}");
         // A parsed member whose day_cycle carried a name keeps it.
         let named = ViewerEnvironment::from_osd_string(
             "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{},'tracks':[[],[],[],[],[]]}}",
         )
         .expect("the named cycle parses");
-        assert!(named
-            .to_osd_string()
-            .expect("the named environment serializes")
-            .contains("'name':'n'"));
+        assert!(named.to_osd_string().contains("'name':'n'"));
     }
 
     #[test]
@@ -1447,12 +1447,12 @@ mod tests {
         // including the env_version it wrote.
         let text = "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{},'tracks':[[],[],[],[],[]]},'day_length':i14400,'day_offset':i57600,'flags':i1,'env_version':i7,'track_altitudes':[r1100,r2200,r3300]}";
         let once = ViewerEnvironment::from_osd_string(text);
-        let first = once.as_ref().and_then(|a| a.to_osd_string());
+        let first = once.as_ref().map(|a| a.to_osd_string());
         let Some(first_text) = first.as_deref() else {
-            panic!("the first serialization failed");
+            panic!("the test text did not parse");
         };
         let twice = ViewerEnvironment::from_osd_string(first_text);
-        let second = twice.as_ref().and_then(|a| a.to_osd_string());
+        let second = twice.as_ref().map(|a| a.to_osd_string());
         assert_eq!(first, second);
         assert_eq!(twice.as_ref().map(|a| a.version), Some(7));
         assert_eq!(
@@ -1558,11 +1558,7 @@ mod tests {
         let environment = ViewerEnvironment::from_osd_string(text).expect("the member parses");
         assert_eq!(environment.cycle.water_track[0].time, -5.0);
         let serialized = environment.to_osd_string();
-        assert!(
-            serialized
-                .map(|text| text.contains("'key_keyframe':r0"))
-                .unwrap_or(false)
-        );
+        assert!(serialized.contains("'key_keyframe':r0"), "{serialized}");
     }
 
     #[test]
@@ -1625,9 +1621,8 @@ mod tests {
         );
         let serialized = environment.to_osd_string();
         assert!(
-            serialized
-                .map(|text| text.contains("'reflection_probe_ambiance':r0"))
-                .unwrap_or(false)
+            serialized.contains("'reflection_probe_ambiance':r0"),
+            "{serialized}"
         );
     }
 

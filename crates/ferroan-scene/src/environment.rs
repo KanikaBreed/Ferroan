@@ -384,11 +384,6 @@ pub enum EnvironmentError {
     /// `llsd_settings` is longer than [`ENVIRONMENT_BYTES`].
     #[error("region environment settings exceed {ENVIRONMENT_BYTES} bytes")]
     TooLarge,
-    /// `SerializeLLSDNotationFull` threw on the environment: a null
-    /// day-cycle name reaches the notation writer, whose `EscapeCharacter`
-    /// dereferences it (`EnvironmentModule.StoreOnRegion` catches and logs).
-    #[error("region environment serialization failed")]
-    Serialize,
 }
 
 fn refuse_settings(observed: u64) {
@@ -542,7 +537,8 @@ pub struct StoreOnRegionOutcome {
     pub stored: Option<String>,
     /// The row was removed.
     pub removed: bool,
-    /// The caught failure: [`EnvironmentError::Serialize`] or a store error.
+    /// The caught store failure: [`EnvironmentError::Store`] or
+    /// [`EnvironmentError::TooLarge`].
     pub error: Option<EnvironmentError>,
 }
 
@@ -553,8 +549,8 @@ pub struct StoreOnRegionOutcome {
 /// succeeded. A stored environment increments the counter first, writes the
 /// environment's `version` into it, and serializes to notation. No parsed
 /// state fails that serialization — the null day-cycle name records as the
-/// empty string (Pin10 fixture) — so [`EnvironmentError::Serialize`] stays a
-/// defensive variant.
+/// empty string (Pin10 fixture) — so the only failures `error` carries are
+/// store failures.
 pub async fn store_on_region(
     pool: &Pool,
     region: Uuid,
@@ -581,26 +577,19 @@ pub async fn store_on_region(
     // wrap rather than throw.
     let version = version.wrapping_add(1);
     environment.version = version;
-    match environment.to_osd_string() {
-        None => StoreOnRegionOutcome {
+    let text = environment.to_osd_string();
+    match store_region_environment(pool, region, &text).await {
+        Ok(()) => StoreOnRegionOutcome {
+            version,
+            stored: Some(text),
+            removed: false,
+            error: None,
+        },
+        Err(error) => StoreOnRegionOutcome {
             version,
             stored: None,
             removed: false,
-            error: Some(EnvironmentError::Serialize),
-        },
-        Some(text) => match store_region_environment(pool, region, &text).await {
-            Ok(()) => StoreOnRegionOutcome {
-                version,
-                stored: Some(text),
-                removed: false,
-                error: None,
-            },
-            Err(error) => StoreOnRegionOutcome {
-                version,
-                stored: None,
-                removed: false,
-                error: Some(error),
-            },
+            error: Some(error),
         },
     }
 }
