@@ -41,7 +41,7 @@
 // (SceneGraph.cs) at the same revision, under the OpenSimulator BSD notice
 // kept in src/stats.rs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The script thread.
 //!
@@ -107,20 +107,21 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_THREAD_MAILBOX, hit, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS,
+    SCRIPT_REGION_HELD, SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
+    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, HostScriptRun, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
+    MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession,
     RegionStart, admit_memory_grow, admit_source_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says,
+    memory_pair, run_script, run_script_says, run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceRun, run_conformance};
+use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -189,6 +190,14 @@ pub const DEBUG_CHANNEL: i32 = 2147483647;
 /// it must not wait on the caller or on the region frame: hand the note to
 /// a bounded queue and return.
 pub type RegionSink = Box<dyn FnMut(RegionNote) + Send>;
+
+/// Permission-grant sessions the thread keeps (P4.12).
+///
+/// Pin10 caps no per-thread session count; its scripts are region objects.
+/// Each session keeps a native instance between its question and its answer,
+/// so Ferroan refuses the 65th open, the same count as [`RUN_QUEUE`], and a
+/// close frees the slot. The bound reports as `script.perms-sessions`.
+pub const PERMS_SESSIONS: usize = 64;
 
 /// `Stopwatch.Frequency` for the elapsed time measured on this thread. The
 /// worker reads nanoseconds, and the script-stats fixture uses this frequency.
@@ -301,6 +310,12 @@ enum Command {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
     },
+    /// Run one LSL script with its snapshot globals written in. The source
+    /// and the encoded globals arrive together, after the queue accepts them.
+    Snapshot {
+        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    },
     Grow {
         /// The grow request the boundary operation admits or refuses.
         requested: u64,
@@ -356,6 +371,30 @@ enum Command {
         id: u64,
         reply: Sender<Result<QuantaSlice, ScheduleError>>,
     },
+    /// Open one permission-grant session (P4.12): run the source's
+    /// `state_entry`, keep the script, and return the run's first
+    /// observations. The task and owner keys are checked before the command
+    /// is sent; the source is copied only after the queue accepts the request.
+    PermsOpen {
+        id: u64,
+        source: Receiver<Vec<u8>>,
+        task: String,
+        owner: String,
+        reply: Sender<Result<PermsRun, ScheduleError>>,
+    },
+    /// The host's answer to a session's pending question, and the run's
+    /// observations after it.
+    PermsAnswer {
+        id: u64,
+        granter: String,
+        answer: i32,
+        reply: Sender<Result<PermsRun, ScheduleError>>,
+    },
+    /// Close one session. The reply is whether it was open.
+    PermsClose {
+        id: u64,
+        reply: Sender<bool>,
+    },
     /// Run the default script's `state_entry` and keep `id` counted.
     Rez {
         id: u64,
@@ -407,6 +446,8 @@ pub enum ScheduleError {
     Run,
     /// The thread already holds [`REGION_HELD`] loaded prim scripts.
     Held,
+    /// The thread already holds [`PERMS_SESSIONS`] permission-grant sessions.
+    Perms,
     /// The command channel already holds [`COMMAND_QUEUE`] requests.
     Backlog,
     /// The script is still on the sleep heap, or it is waiting after a timer,
@@ -432,6 +473,10 @@ impl fmt::Display for ScheduleError {
             Self::Held => write!(
                 f,
                 "script thread already holds {REGION_HELD} loaded scripts"
+            ),
+            Self::Perms => write!(
+                f,
+                "script thread holds {PERMS_SESSIONS} permission sessions"
             ),
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
@@ -1000,6 +1045,52 @@ impl ScriptThread {
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
+    /// Run one LSL script on this thread with its snapshot globals written in.
+    ///
+    /// The staged main initializes the globals, the shim writes each entry of
+    /// `blob` into the global it names, then `state_entry` runs and the say it
+    /// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+    /// Both lengths are checked before the buffers are copied onto that
+    /// thread, and the copies wait until the command queue accepts the request.
+    pub fn run_snapshot_script(
+        &self,
+        source: &[u8],
+        blob: &[u8],
+    ) -> Result<(HostSay, ThreadId), ExecError> {
+        let source_len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if source_len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                source_len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+        if blob_len > SNAPSHOT_BYTES {
+            refuse(
+                SCRIPT_SNAPSHOT_BYTES,
+                Kind::Hard,
+                SNAPSHOT_BYTES,
+                blob_len,
+                "script.snapshot",
+            );
+            return Err(ExecError::Snapshot);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::Snapshot {
+            body: body_rx,
+            reply: reply_tx,
+        })?;
+        body_tx
+            .send((source.to_vec(), blob.to_vec()))
+            .map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
     /// Run one default script on this thread and record every `ll.Say` line.
     ///
     /// Like [`Self::run_script`], but a say loop is not cut off at the first
@@ -1355,6 +1446,83 @@ impl ScriptThread {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::Resume { id, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Open one permission-grant session (P4.12): compile `source`, run its
+    /// `state_entry`, and keep the script for the answer.
+    ///
+    /// `task` is the prim UUID the pin's question carries and `owner` the
+    /// prim's owner key `llGetOwner` returns; both are host-supplied, checked
+    /// for length and shape before the command is sent. The source is copied
+    /// only after the command queue accepts the request. The run's first
+    /// observations come back with the open. A session counts toward
+    /// [`PERMS_SESSIONS`], and [`Self::answer_permissions`] answers its
+    /// pending question.
+    pub fn open_permissions(
+        &self,
+        id: u64,
+        source: &[u8],
+        task: &str,
+        owner: &str,
+    ) -> Result<PermsRun, ScheduleError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ScheduleError::Chunk);
+        }
+        executor::check_perms_key(task).map_err(from_exec)?;
+        executor::check_perms_key(owner).map_err(from_exec)?;
+        let (reply, rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::PermsOpen {
+            id,
+            source: body_rx,
+            task: task.to_owned(),
+            owner: owner.to_owned(),
+            reply,
+        })?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The host's answer to one session's pending question: the granter key
+    /// the answering client carries, and the mask the viewer allowed. The
+    /// grant is the answer masked to what was asked, the granter is noted,
+    /// and `run_time_permissions` runs with the granted mask. The run's
+    /// observations come back with the answer. Fails when no question is
+    /// pending, as the pin's answer path drops an answer for a question no
+    /// longer waiting.
+    pub fn answer_permissions(
+        &self,
+        id: u64,
+        granter: &str,
+        answer: i32,
+    ) -> Result<PermsRun, ScheduleError> {
+        executor::check_perms_key(granter).map_err(from_exec)?;
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PermsAnswer {
+            id,
+            granter: granter.to_owned(),
+            answer,
+            reply,
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Close one session and free its slot. The reply is whether it was open.
+    /// A session the thread keeps when it stops is closed there.
+    pub fn close_permissions(&self, id: u64) -> Result<bool, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PermsClose { id, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
     /// Rez one default script: run its `state_entry` on this thread, then
@@ -1751,6 +1919,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         waiting: Vec::new(),
     };
     let mut sessions = HashMap::new();
+    let mut perms_sessions: HashMap<u64, executor::PermsSession> = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
     let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
     let mut next_held = 1u64;
@@ -1915,6 +2084,20 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::Snapshot { body, reply } => {
+                let id = std::thread::current().id();
+                let result = match body.recv() {
+                    Ok((source, blob)) => {
+                        let clock = RegionClock {
+                            sim_fps: account.region_fps(),
+                            time_dilation: account.region_time_dilation(),
+                        };
+                        run_snapshot_script(&source, &blob, clock).map(|say| (say, id))
+                    }
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
             }
             Command::Rez {
                 id,
@@ -2127,6 +2310,73 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     host.forget(id);
                 }
                 let _ = reply.send(step);
+            }
+            Command::PermsOpen {
+                id,
+                source,
+                task,
+                owner,
+                reply,
+            } => {
+                // Take the body first so a refused open still accepts the
+                // copy the caller made after the command queue admitted it.
+                let body = source.recv();
+                note(&ran);
+                if perms_sessions.contains_key(&id) {
+                    let _ = reply.send(Err(ScheduleError::Engine(
+                        "script is already open".to_owned(),
+                    )));
+                    continue;
+                }
+                if perms_sessions.len() >= PERMS_SESSIONS {
+                    refuse(
+                        SCRIPT_PERMS_SESSIONS,
+                        Kind::Hard,
+                        count(PERMS_SESSIONS),
+                        count(perms_sessions.len()).saturating_add(1),
+                        "script perms",
+                    );
+                    let _ = reply.send(Err(ScheduleError::Perms));
+                    continue;
+                }
+                let source = match body {
+                    Ok(source) => source,
+                    Err(_) => {
+                        let _ = reply.send(Err(ScheduleError::Closed));
+                        continue;
+                    }
+                };
+                let clock = RegionClock {
+                    sim_fps: account.region_fps(),
+                    time_dilation: account.region_time_dilation(),
+                };
+                match executor::PermsSession::open(&source, &task, &owner, clock) {
+                    Ok((session, run)) => {
+                        perms_sessions.insert(id, session);
+                        let _ = reply.send(Ok(run));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(from_exec(error)));
+                    }
+                }
+            }
+            Command::PermsAnswer {
+                id,
+                granter,
+                answer,
+                reply,
+            } => {
+                note(&ran);
+                let step = match perms_sessions.get_mut(&id) {
+                    Some(session) => session.answer(&granter, answer).map_err(from_exec),
+                    None => Err(ScheduleError::Engine("script is not open".to_owned())),
+                };
+                let _ = reply.send(step);
+            }
+            Command::PermsClose { id, reply } => {
+                note(&ran);
+                let existed = perms_sessions.remove(&id).is_some();
+                let _ = reply.send(existed);
             }
             #[cfg(test)]
             Command::Hold { entered, release } => {

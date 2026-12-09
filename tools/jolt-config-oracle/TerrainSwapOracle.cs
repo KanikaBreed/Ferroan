@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The live terrain field swap and the water value as its own input (Q114, P3.2e).
 // The box is the rest-ground box (ContactScenarios.cs 68-81 and 103-106): a 0.5 m

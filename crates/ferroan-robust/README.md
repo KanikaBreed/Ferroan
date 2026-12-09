@@ -1,6 +1,6 @@
 # ferroan-robust
 
-The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
+The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it. `EstateDataRobustConnector` (`GET` and `POST /estates`, SQLite, MySQL or PostgreSQL) and `ExperienceServiceConnector` (`POST /experience`, MySQL only) are served only when `[ServiceList]` or `[Startup] ServiceConnectors` names them, or, with neither list, when `[EstateService]` or `[ExperienceService]` is present. The shipped grid ini has both sections and comments both connectors out, so neither is served there.
 
 ## Overview
 
@@ -51,5 +51,7 @@ User accounts use the same shape:
 `AllowCreateUser` and `AllowSetAccount` default to false. `POST /accounts` is the user-account handler. `POST /useralias` is served when `[UserAliasService]` is present and the alias table already exists. The pin ships that table for MySQL only, so a SQLite alias section refuses to start until the table is created. MySQL and PostgreSQL account stores wait for P1.A1.
 
 `DefaultAssetLoader = OpenSim.Framework.AssetLoader.Filesystem.dll` with `AssetLoaderArgs` set to an `AssetSets.xml` path seeds that library before the listener opens. Matching SHA1 bytes are left in place. An empty `DefaultAssetLoader` loads nothing, and `AssetLoaderEnabled = false` skips the load. The harness serve copy leaves the loader off after the seed. Point a region's `[AssetService] AssetServerURI` at `http://127.0.0.1:<port>`. HTTPS and `AuthType = BasicHttpAuthentication` refuse to start.
+
+The in-process inventory library is `ferroan_services::library` (Q28f moved the loader here from `ferroan-region`, unchanged). C# Robust's login loads `[LoginService] LibraryService` in process, and the service reads `[LibraryService] LibraryName` and `DefaultLibrary` (`LibraryService.cs:90-94`); this process can load the same tree for that login, and P1.13 is its consumer. No route serves the library, and `cargo xtask library compare` checks the tree against the pin's `GetAllFolders` and `GetMultipleItems`. `tests/library_usable.rs` walks that config-to-loader path from this crate's own dependency graph over a small inline tree.
 
 The [Linux live workflow](../../.github/workflows/live.yml) points a C# region at this program during the asset comparison and persistent asset checks. The maintainer's Firestorm G0 evidence is recorded in [TASKS.md](../../TASKS.md). An Aurora viewer check is still pending.

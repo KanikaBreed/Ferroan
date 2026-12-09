@@ -28,7 +28,7 @@
 //   Source/OpenSim.Server.Handlers/Asset/AssetServerPostHandler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! HTTP asset GET and POST against Robust. The region keeps no asset store.
 //! Bodies are capped at 16 MiB. Failures do not include the reply.

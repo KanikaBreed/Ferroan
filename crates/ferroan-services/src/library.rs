@@ -27,7 +27,7 @@
 //   Source/OpenSim.Services.InventoryService/LibraryService.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The in-process inventory library. Tranquillity reads Nini XML here; it is
 //! not an HTTP Robust service. A missing file keeps the root folder.
@@ -45,6 +45,17 @@
 //! no section: a refused control file fails [`Library::open`] and the region
 //! keeps its root-only library, and a refused folders or items file is logged
 //! and skipped beside the files that load.
+//!
+//! Q28f moved this module from `ferroan-region` to `ferroan-services`
+//! unchanged, so `ferroan-robust` can load the same tree in process: Robust's
+//! login loads `[LoginService] LibraryService` in process
+//! (Source/OpenSim.Services.LLLoginService/LLLoginService.cs:278-284; the
+//! service reads `[LibraryService] LibraryName` and `DefaultLibrary` at
+//! LibraryService.cs:90-94). `ferroan-region` re-exports the module and its
+//! fetch caps read it as before; the login consumer is P1.13. The tree read
+//! from the shipped `Libraries.xml` is compared with the pin's `GetAllFolders`
+//! (LibraryService.cs:273) and `GetMultipleItems` (:304) through
+//! `tools/library-oracle` and `fixtures/library/tree.json`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};

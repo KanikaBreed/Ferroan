@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One position set and one rotation set of a static support that has a box at rest on it.
 // [Jolt] MovedPrimsCarryRiders is on for this run, so the first set takes NoteMoveSet

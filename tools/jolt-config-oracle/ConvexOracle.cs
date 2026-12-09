@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // One explicit convex hull at rest (P3.8, Q134). A physical cut-box part of
 // shape type CONVEX is the case `JoltPrim.CookAsHull` and `UseHullList`
