@@ -22,6 +22,12 @@ pub(crate) fn fixture_request() -> LoginRequest {
     }
 }
 
+/// `request.xml` is the bot's own output, not evidence: it is the input the
+/// login oracle feeds to the pinned handler, and this test keeps it equal to
+/// what the bot sends now, so the C# results in `request.json` describe the
+/// current call. The member values are pinned against C# by
+/// `every_member_reaches_csharp_with_its_type` and by
+/// `login_tests::device_labels_and_version_are_the_ones_csharp_create_agent_recorded`.
 #[test]
 fn the_login_call_is_the_request_the_csharp_handler_read() {
     let body = build_call(

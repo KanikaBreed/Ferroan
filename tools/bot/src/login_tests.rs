@@ -57,6 +57,37 @@ fn csharp_login_service_receives_the_hashed_password() {
     assert_eq!(json["login_service_args"]["startLocation"], "last");
 }
 
+/// `mac`, `id0` and `version` are not checked by the login handler: it
+/// passes them to the login service, which hands them to the region in
+/// `CreateAgent`. Tranquillity's CreateAgent recorded them, from a live C#
+/// grid run and not from this builder, in
+/// `fixtures/region-login/exchanges.json` (`mac`, `id0`, `viewer`). The pinned
+/// handler, run by the login oracle on the bot's call, must read the same
+/// values (`LLLoginHandlers.HandleXMLRPCLogin`, `request.json`).
+#[test]
+fn device_labels_and_version_are_the_ones_csharp_create_agent_recorded() {
+    let path = format!(
+        "{}/../../fixtures/region-login/exchanges.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+    let exchanges: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let recorded = &exchanges["create-agent"]["request"];
+    let handler: serde_json::Value = serde_json::from_slice(&fixture("request.json")).unwrap();
+    let handler = &handler["login_service_args"];
+    let params = build_params(&request("http://127.0.0.1:9000/")).unwrap();
+    for (member, region_field, handler_field) in [
+        ("mac", "mac", "mac"),
+        ("id0", "id0", "id0"),
+        ("version", "viewer", "clientVersion"),
+    ] {
+        let sent = params.get(member).as_str();
+        assert!(!sent.is_empty(), "{member}");
+        assert_eq!(recorded[region_field].as_str(), Some(sent), "{member}");
+        assert_eq!(handler[handler_field].as_str(), Some(sent), "{member}");
+    }
+}
+
 #[test]
 fn names_split_on_space_and_dot() {
     let split = |name: &str| split_username(name);
@@ -327,6 +358,9 @@ async fn an_oversized_reply_is_refused() {
         "{result:?}"
     );
     server.await.unwrap();
+    assert!(
+        ferroan_diag::metrics().contains(&format!("limit=\"{BOT_LOGIN_BODY}\",action=\"refuse\""))
+    );
 }
 
 #[tokio::test]
