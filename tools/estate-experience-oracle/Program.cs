@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The pinned estate and experience Robust handlers over HTTP. Each mode runs a
 // fixed request sequence against a fresh store and writes, or checks, the
