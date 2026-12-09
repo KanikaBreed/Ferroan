@@ -5765,16 +5765,19 @@ impl Scene {
     /// reports none. `AdjustChildPrimPermissions(false)` (2924) runs on every
     /// admitted candidate before its check, scheduling the root's full update
     /// whatever changed. A denied TakeCopy names the group in one alert
-    /// (2997–3013); a denied Take is silent. Each admitted group is narrowed
-    /// by [`StoredScene::take_copy_prepare`] and snapshotted; the snapshots
-    /// ride one [`crate::take::TakeJob`] to the region's copy worker. C#
-    /// enqueues before `DeleteGroupFromScene`, so the refusal here precedes
-    /// any kill: an overloaded region leaves the prims in the world. A Take
-    /// then removes each root and kills it everywhere (the immediate kill
-    /// drops the adjust's queued full update, as `SendKillObject` drops the
-    /// queued updates); a TakeCopy leaves the prim and its revised full
-    /// update for the viewer. The snapshot comes from
-    /// `StoredScene::take_copy_prepare`.
+    /// (2997–3013); a denied Take is silent. Each admitted group is prepared
+    /// by [`StoredScene::take_copy_prepare`], which narrows the root's
+    /// next-owner mask the way `CopyBundleToInventory` does (538–545) and
+    /// snapshots the group; the snapshots ride one [`crate::take::TakeJob`] to
+    /// the region's copy worker. C# enqueues before `DeleteGroupFromScene`, so
+    /// the refusal here precedes any kill: an overloaded region leaves the
+    /// prims in the world with the adjust's full update still queued, and the
+    /// narrowing lands on the live part only once the queue admits the job, so
+    /// a refused job copies nothing and strips nothing. A Take then removes
+    /// each root and kills it everywhere (the immediate kill drops the adjust's queued
+    /// full update, as `SendKillObject` drops the queued updates); a TakeCopy
+    /// leaves the prim and its revised full update for the viewer. The
+    /// snapshot comes from `StoredScene::take_copy_prepare`.
     fn take_objects(&self, agent: Uuid, take_copy: bool, destination: Uuid, local_ids: &[u32]) {
         let Some(rights) = self
             .viewers
@@ -5811,11 +5814,13 @@ impl Scene {
         }
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
-        // no copy, and for a Take no kill either.
-        let mut kept: Vec<(u32, crate::ObjectGroup)> = Vec::with_capacity(admitted.len());
+        // no copy, and for a Take no kill either. The narrowing lands on the
+        // live part only once the queue admits the job.
+        let mut kept: Vec<(u32, crate::stored_scene::TakePrepare)> =
+            Vec::with_capacity(admitted.len());
         for root in admitted {
-            if let Some(group) = self.objects.take_copy_prepare(root) {
-                kept.push((root, group));
+            if let Some(prepare) = self.objects.take_copy_prepare(root) {
+                kept.push((root, prepare));
             }
         }
         if kept.is_empty() {
@@ -5826,10 +5831,17 @@ impl Scene {
             agent,
             take_copy,
             destination,
-            groups: kept.into_iter().map(|(_, group)| group).collect(),
+            groups: kept
+                .iter()
+                .map(|(_, prepare)| prepare.group.clone())
+                .collect(),
         };
         match self.take_tx.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => {
+                for (_, prepare) in &kept {
+                    self.objects.take_copy_commit(prepare);
+                }
+            }
             Err(tokio::sync::mpsc::error::TrySendError::Full(job))
             | Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 refuse(
@@ -11086,7 +11098,7 @@ mod tests {
         };
         let mut child = part(0x22, owner, "Child", 0);
         child.link_num = 2;
-        let groups = vec![
+        let mut groups = vec![
             grouped(vec![part(0x41, owner, "Own Box", 0)]),
             grouped(vec![part(
                 0x42,
@@ -11098,6 +11110,9 @@ mod tests {
             grouped(vec![part(0x44, stranger, "Another Box", 0)]),
             grouped(vec![part(0x21, owner, "Link Root", 0), child]),
         ];
+        // Own Box carries folded next-owner bits the copy narrowing clears, so
+        // the refusal test can see a stripped mask on the live part.
+        groups[0].parts[0].next_owner_mask |= ferroan_types::PERM_FOLDED_MASK;
         let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
         let feeds = [
             attach(&frame, owner).1,
@@ -11484,7 +11499,10 @@ mod tests {
 
     /// The take queue is a Ferroan bound (`region.take-jobs`): the sixteenth
     /// job rides out, the seventeenth refuses before any kill, and the prim
-    /// stays. C#'s deleter queue is unbounded.
+    /// stays with its next-owner mask and its pending update alone — the
+    /// narrowing lands on the live part only once the queue admits the job,
+    /// as C# narrows inside the copy that always runs. C#'s deleter queue is
+    /// unbounded.
     #[test]
     fn a_full_take_queue_refuses_before_any_kill() {
         let _limits = crate::parcels::limits_lock();
@@ -11493,22 +11511,52 @@ mod tests {
             drain_feed(feed);
         }
         let root = take_local(&frame, 0x41);
+        let filler = take_local(&frame, 0x42);
+        let mask_before = frame.objects.view(root).unwrap().part.next_owner_mask;
+        let crc_before = take_wire_crc(&frame, root);
         let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
-        // Sixteen jobs fill the queue; the seventeenth refuses before it is
-        // taken out, so the buffer is still full when it sends.
-        for _ in 0..=TAKE_JOBS {
+        // Sixteen jobs on the copy box fill the queue; the seventeenth refuses
+        // before it is taken out, so the buffer is still full when it sends.
+        for _ in 0..TAKE_JOBS {
             frame
-                .derez_take(owner, true, Uuid::nil(), vec![root])
+                .derez_take(owner, true, Uuid::nil(), vec![filler])
                 .unwrap();
             let _ = frames(&frame);
         }
+        // The refused call targets the own box, whose folded next-owner bits
+        // the narrowing would observably strip.
+        frame
+            .derez_take(owner, true, Uuid::nil(), vec![root])
+            .unwrap();
+        let _ = frames(&frame);
         assert!(crate::parcels::limit_hits("region.take-jobs", "refuse") > before);
         for _ in 0..TAKE_JOBS {
-            assert!(inbox.try_recv().is_ok());
+            let job = inbox.try_recv().expect("a job rides out");
+            assert_eq!(job.groups[0].parts[0].uuid, Uuid::from_u128(0x42));
         }
         assert!(inbox.try_recv().is_err());
+        // The refusal stripped nothing: the mask is the fixture's, and the
+        // pending update is the adjust's, at the CRC the adjust advanced.
+        assert_eq!(
+            frame.objects.view(root).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(take_wire_crc(&frame, root), crc_before.wrapping_add(1));
         assert!(frame.objects.describe(root).is_some());
         assert_eq!(take_kills(&feeds[0], root), (0, 0));
+    }
+
+    /// The pending full update's wire CRC of one part.
+    fn take_wire_crc(frame: &TerrainFrame, local_id: u32) -> u32 {
+        frame
+            .objects
+            .view(local_id)
+            .expect("part")
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("update")
+            .wire_crc()
     }
 
     fn armed_gate(position: [f32; 3], draw: f32, view: f32) -> ChildGate {

@@ -497,6 +497,24 @@ struct PosedPart {
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
+/// What [`StoredScene::take_copy_prepare`] computed for one admitted root:
+/// the snapshot the copy worker serializes, and the live write the frame
+/// applies only once the job is queued. C# narrows the live `RootPart` inside
+/// the copy that always runs (`InventoryAccessModule.cs` 538–545), so a job a
+/// refused take queue never delivers must narrow nothing.
+pub(crate) struct TakePrepare {
+    pub group: crate::ObjectGroup,
+    commit: Option<TakeCommit>,
+}
+
+/// The deferred live write: the narrowed root part and its full update
+/// revised at the CRC the adjust already advanced.
+struct TakeCommit {
+    root: u32,
+    part: ObjectPart,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+}
+
 enum EditBack {
     Runtime {
         part: Box<ObjectPart>,
@@ -1921,8 +1939,14 @@ impl StoredScene {
     /// scheduled full update reads it, so the update carries the narrowed mask.
     /// The root's block is revised at the CRC the adjust already advanced
     /// (zero extra steps); the mutation itself schedules nothing, as C#'s
-    /// direct field write does not. A `None` is a missing or hidden root.
-    pub(crate) fn take_copy_prepare(&self, root: u32) -> Option<crate::ObjectGroup> {
+    /// direct field write does not.
+    ///
+    /// The live write is deferred into [`TakePrepare`]: C# narrows inside the
+    /// copy that always runs, and a job a refused take queue never delivers
+    /// must leave the live part and its pending update alone. The frame applies
+    /// the write with [`Self::take_copy_commit`] once the job is queued. A
+    /// `None` is a missing or hidden root.
+    pub(crate) fn take_copy_prepare(&self, root: u32) -> Option<TakePrepare> {
         let _recount = PhysicalRecount(&self.physical_parts);
         if root == 0 || self.hidden(root) {
             return None;
@@ -1938,29 +1962,51 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         crate::take::copy_next_owner_mask(&mut parts[0]);
-        if parts[0] != before[0] {
-            let (root_part, children) = parts.split_first()?;
-            let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-            let revised = match views[0].update.as_ref() {
-                Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
-                Err(err) => Err(copy_update_error(err)),
-            };
-            let revised = Arc::new(revised);
-            let mut runtime = self.runtime();
-            if let Some(prim) = runtime.parts.get_mut(&root) {
-                prim.part = root_part.clone();
-                prim.update = revised;
-            } else if self.by_local_id.contains_key(&root) {
-                runtime.posed.insert(
-                    root,
-                    PosedPart {
-                        part: Arc::new(root_part.clone()),
-                        update: revised,
-                    },
-                );
-            }
+        let mut group = self.snapshot_group(root)?;
+        if parts[0] == before[0] {
+            return Some(TakePrepare {
+                group,
+                commit: None,
+            });
         }
-        self.snapshot_group(root)
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let revised = match views[0].update.as_ref() {
+            Ok(block) => block.revise_steps(root_part, &linkset, root, 0),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        group.parts[0] = (*root_part).clone();
+        Some(TakePrepare {
+            group,
+            commit: Some(TakeCommit {
+                root,
+                part: (*root_part).clone(),
+                update: Arc::new(revised),
+            }),
+        })
+    }
+
+    /// Applies the live write [`Self::take_copy_prepare`] deferred: the
+    /// narrowed root part and its full update revised at the CRC the adjust
+    /// already advanced. The frame calls this for each job the take queue
+    /// admitted, and only for those; a refused job narrows nothing.
+    pub(crate) fn take_copy_commit(&self, prepare: &TakePrepare) {
+        let Some(commit) = &prepare.commit else {
+            return;
+        };
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&commit.root) {
+            prim.part = commit.part.clone();
+            prim.update = Arc::clone(&commit.update);
+        } else if self.by_local_id.contains_key(&commit.root) {
+            runtime.posed.insert(
+                commit.root,
+                PosedPart {
+                    part: Arc::new(commit.part.clone()),
+                    update: Arc::clone(&commit.update),
+                },
+            );
+        }
     }
 
     fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
