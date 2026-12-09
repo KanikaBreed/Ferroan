@@ -4432,3 +4432,182 @@ fn cached_query_blocks(expect: CircuitExpect, sequence: u32, count: usize) -> Ve
     }
     wire(&message, sequence, &[])
 }
+
+fn derez(
+    expect: &CircuitExpect,
+    sequence: u32,
+    destination: u8,
+    folder: Uuid,
+    transaction: Uuid,
+    count: u8,
+    number: u8,
+    ids: Vec<u32>,
+) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::DeRezObject::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_block.destination = destination;
+    message.agent_block.destination_id = folder;
+    message.agent_block.transaction_id = transaction;
+    message.agent_block.packet_count = count;
+    message.agent_block.packet_number = number;
+    message.object_data = ids
+        .into_iter()
+        .map(
+            |object_local_id| ferroan_protocol::msgs::de_rez_object::ObjectData { object_local_id },
+        )
+        .collect();
+    wire(&message, sequence, &[])
+}
+
+/// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276): the destination picks
+/// the action. TakeCopy (1) and Take (4) post one `DeRezTake` carrying that
+/// packet's `DestinationID` as the folder and every collected local id; Delete
+/// (6) posts `DeRezDelete` with no folder; SaveToExisting (0), GodTakeCopy (5)
+/// and Return (9) have no Ferroan path and post nothing. A split take posts
+/// once, when its last packet arrives, with the completing packet's fields.
+#[tokio::test]
+async fn the_derez_destination_selects_the_action_and_folder() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<(bool, Option<Uuid>, Vec<u32>)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+            match call {
+                SceneCall::DeRezTake {
+                    take_copy,
+                    destination_id,
+                    local_ids,
+                } => calls.push((take_copy, Some(destination_id), local_ids)),
+                SceneCall::DeRezDelete(local_ids) => calls.push((false, None, local_ids)),
+                _ => {}
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let folder = Uuid::from_u128(0x30);
+    // TakeCopy and Take carry the action and the folder the packet sent.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &derez(
+            &expect,
+            1,
+            DEREZ_TAKE_COPY,
+            folder,
+            Uuid::from_u128(7),
+            1,
+            0,
+            vec![7, 8],
+        ),
+    )
+    .await;
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &derez(
+            &expect,
+            2,
+            DEREZ_TAKE,
+            Uuid::nil(),
+            Uuid::from_u128(8),
+            1,
+            0,
+            vec![9],
+        ),
+    )
+    .await;
+    // Delete posts the delete call, with no folder.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &derez(
+            &expect,
+            3,
+            DEREZ_DELETE,
+            folder,
+            Uuid::from_u128(9),
+            1,
+            0,
+            vec![10],
+        ),
+    )
+    .await;
+    assert_eq!(
+        *calls.lock().unwrap_or_else(|poison| poison.into_inner()),
+        vec![
+            (true, Some(folder), vec![7, 8]),
+            (false, Some(Uuid::nil()), vec![9]),
+            (false, None, vec![10]),
+        ]
+    );
+
+    // A split take posts once, on the completing packet's fields.
+    calls
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clear();
+    let split = Uuid::from_u128(10);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &derez(&expect, 4, DEREZ_TAKE, Uuid::nil(), split, 2, 0, vec![11]),
+    )
+    .await;
+    assert!(
+        calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &derez(&expect, 5, DEREZ_TAKE_COPY, folder, split, 2, 1, vec![12]),
+    )
+    .await;
+    assert_eq!(
+        *calls.lock().unwrap_or_else(|poison| poison.into_inner()),
+        vec![(true, Some(folder), vec![11, 12])]
+    );
+
+    // The destinations without a Ferroan path post nothing.
+    calls
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clear();
+    for destination in [0, 5, 9] {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &derez(
+                &expect,
+                4,
+                destination,
+                folder,
+                Uuid::from_u128(20 + destination as u128),
+                1,
+                0,
+                vec![30 + destination as u32],
+            ),
+        )
+        .await;
+    }
+    assert!(
+        calls
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+}
