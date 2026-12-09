@@ -38,12 +38,15 @@
 //! The store does not run the `os_groups_Store` migration; opening a pool
 //! that requires the store checks the version instead. Every statement
 //! binds its values, so no row text, id or search pattern reaches the
-//! statement as text. Reads cast every column to text and render a SQL NULL
-//! as the empty string, which is what `reader.ToString()` answers for the
-//! `NOT NULL` columns of these tables. Writes are `REPLACE` of the declared
-//! fields and the `Data` keys that are present, so an omitted column returns
-//! to its default. `Data` keys outside the table's columns are refused
-//! before the statement; the plugin lets SQLite refuse them.
+//! statement as text. Reads cast the declared integer columns to integer
+//! and the rest to text, and render a SQL NULL as the empty string: the
+//! plugin's reader converts each cell through the column's declared type
+//! before `ToString()` (`SQLiteGenericTableHandler.cs` 219), so an `int(N)`
+//! column answers the `Int32` value it wraps to and `Powers`, the
+//! `bigint(20)` column, the saturating `Int64`. Writes are `REPLACE` of the
+//! declared fields and the `Data` keys that are present, so an omitted
+//! column returns to its default. `Data` keys outside the table's columns
+//! are refused before the statement; the plugin lets SQLite refuse them.
 //!
 //! Row and result order is whatever the engine answers: no method carries
 //! an `ORDER BY`, as in the plugin. The batch lookups deduplicate their ids
@@ -721,8 +724,8 @@ impl GroupsStore {
 
     // -------------------------------------------------------------- internals
 
-    /// `SELECT` with every column cast to text, `WHERE` and the binds, for
-    /// one row shape.
+    /// `SELECT` with every column cast to the reading its declared type
+    /// answers, `WHERE` and the binds, for one row shape.
     async fn fetch_rows<T>(
         &self,
         spec: &Table,
@@ -901,7 +904,20 @@ fn first<T>(
 fn projection(spec: &Table) -> String {
     spec.columns
         .iter()
-        .map(|column| format!("CAST(`{column}` AS TEXT) AS `{column}`"))
+        .map(|column| {
+            // The plugin's reader answers a declared integer column through
+            // `sqlite3_column_int`/`sqlite3_column_int64` (`SQLiteGenericTableHandler.cs`
+            // 219 over System.Data.SQLite's declared-type conversion); the
+            // cast gives the same numeric-prefix, truncation and saturation
+            // answers as that integer read, so the rendering happens here.
+            let kind = if spec.int_columns.contains(column) || spec.bigint_columns.contains(column)
+            {
+                "INTEGER"
+            } else {
+                "TEXT"
+            };
+            format!("CAST(`{column}` AS {kind}) AS `{column}`")
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -935,10 +951,32 @@ fn text(row: &SqliteRow, column: &str) -> Result<String, StoreError> {
     Ok(value.unwrap_or_default())
 }
 
+/// A declared integer column, read through the `CAST(col AS INTEGER)` the
+/// projection gives it: `wrap` renders the `int(N)` answer the plugin's
+/// `Int32` read wraps to, and without it the `bigint(20)` `Int64` that
+/// saturated. SQL NULL stays the empty string.
+fn integer_text(row: &SqliteRow, column: &str, wrap: bool) -> Result<String, StoreError> {
+    let value: Option<i64> = row
+        .try_get(column)
+        .map_err(|error| StoreError::Row(error.to_string()))?;
+    Ok(match value {
+        Some(value) if wrap => (value as i32).to_string(),
+        Some(value) => value.to_string(),
+        None => String::new(),
+    })
+}
+
 fn data_map(row: &SqliteRow, spec: &Table) -> Result<BTreeMap<String, String>, StoreError> {
     let mut map = BTreeMap::new();
     for column in spec.data_columns {
-        map.insert((*column).to_string(), text(row, column)?);
+        let value = if spec.int_columns.contains(column) {
+            integer_text(row, column, true)?
+        } else if spec.bigint_columns.contains(column) {
+            integer_text(row, column, false)?
+        } else {
+            text(row, column)?
+        };
+        map.insert((*column).to_string(), value);
     }
     Ok(map)
 }

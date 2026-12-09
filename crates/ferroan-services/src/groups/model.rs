@@ -71,7 +71,11 @@ pub const BATCH_SIZE: usize = 500;
 pub const OLD_ROWS_SECONDS: i64 = 14 * 24 * 60 * 60;
 
 /// One of the eight tables. `columns` is every column in the migration's
-/// order; `data_columns` is the `Data` dictionary's share of it.
+/// order; `data_columns` is the `Data` dictionary's share of it; the two
+/// integer lists name the columns the plugin's reader converts through the
+/// declared type before `ToString()` (`SQLiteGenericTableHandler.cs` 219):
+/// an `int(N)` column answers the `Int32` it wraps to, and a `bigint(20)`
+/// column the saturating `Int64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Table {
     /// The realm suffix: `os_groups` plus this is the table name.
@@ -80,6 +84,13 @@ pub struct Table {
     pub columns: &'static [&'static str],
     /// The columns the DTO's `Data` carries, in the same order.
     pub data_columns: &'static [&'static str],
+    /// The `int(N)` columns, in the migration's order. The invites'
+    /// `TMStamp` is not one: it is `timestamp`-declared, which the plugin
+    /// converts to a `DateTime` and throws on, a divergence
+    /// `docs/found/Q33a.md` records.
+    pub int_columns: &'static [&'static str],
+    /// The `bigint(20)` columns, rendered as `Int64` without wrapping.
+    pub bigint_columns: &'static [&'static str],
 }
 
 /// `m_Groups`: `os_groups_groups`, the table whose handler also runs the
@@ -113,6 +124,13 @@ pub const GROUPS: Table = Table {
         "MaturePublish",
         "OwnerRoleID",
     ],
+    int_columns: &[
+        "MembershipFee",
+        "ShowInList",
+        "AllowPublish",
+        "MaturePublish",
+    ],
+    bigint_columns: &[],
 };
 
 /// `m_Membership`: `os_groups_membership`.
@@ -134,6 +152,8 @@ pub const MEMBERSHIP: Table = Table {
         "AcceptNotices",
         "AccessToken",
     ],
+    int_columns: &["Contribution", "ListInProfile", "AcceptNotices"],
+    bigint_columns: &[],
 };
 
 /// `m_Roles`: `os_groups_roles`.
@@ -148,6 +168,8 @@ pub const ROLES: Table = Table {
         "Powers",
     ],
     data_columns: &["Name", "Description", "Title", "Powers"],
+    int_columns: &[],
+    bigint_columns: &["Powers"],
 };
 
 /// `m_RoleMembership`: `os_groups_rolemembership`. `RoleMembershipData` has
@@ -156,6 +178,8 @@ pub const ROLEMEMBERSHIP: Table = Table {
     suffix: "_rolemembership",
     columns: &["GroupID", "RoleID", "PrincipalID"],
     data_columns: &[],
+    int_columns: &[],
+    bigint_columns: &[],
 };
 
 /// `m_Invites`: `os_groups_invites`. `TMStamp` keeps the column's
@@ -165,6 +189,8 @@ pub const INVITES: Table = Table {
     suffix: "_invites",
     columns: &["InviteID", "GroupID", "RoleID", "PrincipalID", "TMStamp"],
     data_columns: &["TMStamp"],
+    int_columns: &[],
+    bigint_columns: &[],
 };
 
 /// `m_Notices`: `os_groups_notices`. `TMStamp` is a Unix time the service
@@ -195,6 +221,8 @@ pub const NOTICES: Table = Table {
         "AttachmentItemID",
         "AttachmentOwnerID",
     ],
+    int_columns: &["TMStamp", "HasAttachment", "AttachmentType"],
+    bigint_columns: &[],
 };
 
 /// `m_Principals`: `os_groups_principals`. `PrincipalData` has no `Data`
@@ -203,6 +231,8 @@ pub const PRINCIPALS: Table = Table {
     suffix: "_principals",
     columns: &["PrincipalID", "ActiveGroupID"],
     data_columns: &[],
+    int_columns: &[],
+    bigint_columns: &[],
 };
 
 /// `m_Bans`: `os_groups_bans` (GroupAPIv1). `Data["BanTime"]` is when, in
@@ -211,6 +241,8 @@ pub const BANS: Table = Table {
     suffix: "_bans",
     columns: &["GroupID", "PrincipalID", "BanTime"],
     data_columns: &["BanTime"],
+    int_columns: &["BanTime"],
+    bigint_columns: &[],
 };
 
 /// The eight tables in `SQLiteGroupsData`'s constructor order.

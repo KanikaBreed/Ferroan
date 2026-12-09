@@ -9,7 +9,9 @@
 //! the reason and passes. The cross-read has the pinned plugin read the rows
 //! this store wrote, then write rows this store reads, over all eight
 //! `os_groups_*` tables, including search texts with `%`, `_` and a quote,
-//! the batch boundary at `GroupsBatch.Size`, and both delete-old windows.
+//! the batch boundary at `GroupsBatch.Size`, both delete-old windows, and
+//! raw rows whose declared integer columns hold REAL, out-of-range, empty
+//! and non-numeric text.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,7 +30,8 @@ use super::store::{GroupsStore, StoreError};
 // The id spaces are disjoint: base groups `0000000000NN`, odd spellings
 // `...20NN` and the `aaaa`/`3333` families, bulk groups `000000001NNN` up,
 // invites `...30NN`, notices `...50NN`, oracle-written groups `...40NN`,
-// bulk roles `...70NN`, oracle role `...60NN`.
+// bulk roles `...70NN`, oracle role `...60NN`, the integer-rendering
+// probes `...80NN`.
 const G1: &str = "00000000-0000-4000-8000-000000000001";
 const G2: &str = "00000000-0000-4000-8000-000000000002";
 const G3: &str = "00000000-0000-4000-8000-000000000003";
@@ -73,6 +76,77 @@ const NOT7: &str = "00000000-0000-4000-8000-000000005007";
 const NOT8: &str = "00000000-0000-4000-8000-000000005008";
 /// The throwaway notice the plugin deletes itself in phase 5.
 const NOT9: &str = "00000000-0000-4000-8000-000000005009";
+
+/// The integer-rendering probes: `(id, the raw text the column holds, the
+/// pinned plugin's answer)`. The plugin's answers were probed through
+/// `tools/groups-oracle` at Pin10 and over the same rows: `cross_integer_columns`
+/// compares both sides on every cross-read run, and
+/// `groups_integer_columns_render_like_the_plugin` pins the store to these
+/// literals always on. The raw texts cover a REAL, values past the
+/// declared width, the empty text and non-numeric text; SQLite's column
+/// affinity decides what is stored (REAL, INTEGER or TEXT), which is what
+/// the plugin's integer read answers.
+const FEE_PROBES: [(&str, &str, &str); 8] = [
+    (
+        "00000000-0000-4000-8000-000000008001",
+        "3000000000",
+        "-1294967296",
+    ),
+    ("00000000-0000-4000-8000-000000008002", "1.5", "1"),
+    ("00000000-0000-4000-8000-000000008003", "", "0"),
+    ("00000000-0000-4000-8000-000000008004", "abc", "0"),
+    ("00000000-0000-4000-8000-000000008005", "12abc", "12"),
+    ("00000000-0000-4000-8000-000000008006", "-1.5", "-1"),
+    (
+        "00000000-0000-4000-8000-000000008007",
+        "-3000000000",
+        "1294967296",
+    ),
+    (
+        "00000000-0000-4000-8000-000000008008",
+        "9223372036854775808",
+        "-1",
+    ),
+];
+const POWERS_PROBES: [(&str, &str, &str); 7] = [
+    (
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008001",
+        "9223372036854775808",
+        "9223372036854775807",
+    ),
+    (
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008002",
+        "18446744073709551615",
+        "9223372036854775807",
+    ),
+    (
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008003",
+        "-9223372036854775809",
+        "-9223372036854775808",
+    ),
+    (
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008004",
+        "3000000000",
+        "3000000000",
+    ),
+    ("aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008005", "abc", "0"),
+    ("aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008006", "12abc", "12"),
+    ("aaaaaaaa-aaaa-4aaa-8aaa-aaaa00008007", "", "0"),
+];
+const CONTRIBUTION_PROBES: [(&str, &str, &str); 4] = [
+    ("contribution-empty@grid.test", "", "0"),
+    ("contribution-1.5@grid.test", "1.5", "1"),
+    ("contribution-abc@grid.test", "abc", "0"),
+    ("contribution-12abc@grid.test", "12abc", "12"),
+];
+const BAN_PROBES: [(&str, &str, &str); 2] = [
+    ("ban-2pow32@grid.test", "4294967296", "0"),
+    ("ban-2pow31@grid.test", "2147483648", "-2147483648"),
+];
+/// The group the role, membership, ban and notice probes hang from, and the
+/// notice's id.
+const PROBE_GROUP: &str = "00000000-0000-4000-8000-000000008009";
+const PROBE_NOTICE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaa0000800a";
 
 const AGENT: &str = "agent@grid.test";
 const OTHER: &str = "other@grid.test";
@@ -564,6 +638,133 @@ fn garbage_invite() -> InvitationData {
         role_id: uuid(R1),
         principal_id: "garbage@grid.test".to_string(),
         data: data_map(&[("TMStamp", "not-a-date")]),
+    }
+}
+
+async fn raw_pool(path: &Path) -> sqlx::sqlite::SqlitePool {
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .busy_timeout(Duration::from_secs(15));
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("raw connect")
+}
+
+/// The integer-rendering probes, inserted with plain SQL so neither write
+/// path converts or refuses the raw text first; the column's affinity then
+/// decides the stored type, exactly as it does for the plugin's writes.
+async fn insert_integer_probe_rows(path: &Path) {
+    let pool = raw_pool(path).await;
+    for (index, (id, raw, _)) in FEE_PROBES.iter().enumerate() {
+        sqlx::query("INSERT INTO os_groups_groups (GroupID, Name, MembershipFee) VALUES (?, ?, ?)")
+            .bind(*id)
+            .bind(format!("fee-probe-{}", index + 1))
+            .bind(*raw)
+            .execute(&pool)
+            .await
+            .expect("fee probe insert");
+    }
+    for (role_id, raw, _) in &POWERS_PROBES {
+        sqlx::query("INSERT INTO os_groups_roles (GroupID, RoleID, Powers) VALUES (?, ?, ?)")
+            .bind(PROBE_GROUP)
+            .bind(*role_id)
+            .bind(*raw)
+            .execute(&pool)
+            .await
+            .expect("powers probe insert");
+    }
+    for (principal_id, raw, _) in &CONTRIBUTION_PROBES {
+        sqlx::query(
+            "INSERT INTO os_groups_membership (GroupID, PrincipalID, Contribution) VALUES (?, ?, ?)",
+        )
+        .bind(PROBE_GROUP)
+        .bind(*principal_id)
+        .bind(*raw)
+        .execute(&pool)
+        .await
+        .expect("contribution probe insert");
+    }
+    for (principal_id, raw, _) in &BAN_PROBES {
+        sqlx::query("INSERT INTO os_groups_bans (GroupID, PrincipalID, BanTime) VALUES (?, ?, ?)")
+            .bind(PROBE_GROUP)
+            .bind(*principal_id)
+            .bind(*raw)
+            .execute(&pool)
+            .await
+            .expect("ban probe insert");
+    }
+    sqlx::query(
+        "INSERT INTO os_groups_notices (GroupID, NoticeID, TMStamp, FromName, HasAttachment, AttachmentType) \
+         VALUES (?, ?, '-5', 'probe', '1.9', '4294967296')",
+    )
+    .bind(PROBE_GROUP)
+    .bind(PROBE_NOTICE)
+    .execute(&pool)
+    .await
+    .expect("notice probe insert");
+    pool.close().await;
+}
+
+/// The probe rows as reads must answer them: the third literal of every
+/// probe tuple, over the columns' defaults.
+fn probe_groups() -> Vec<GroupData> {
+    FEE_PROBES
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _, answer))| {
+            group_data(
+                uuid(id),
+                &format!("fee-probe-{}", index + 1),
+                &[("MembershipFee", answer)],
+            )
+        })
+        .collect()
+}
+
+fn probe_roles() -> Vec<RoleData> {
+    POWERS_PROBES
+        .iter()
+        .map(|(role_id, _, answer)| {
+            role_data_with(uuid(PROBE_GROUP), uuid(role_id), &[("Powers", answer)])
+        })
+        .collect()
+}
+
+fn probe_members() -> Vec<MembershipData> {
+    CONTRIBUTION_PROBES
+        .iter()
+        .map(|(principal_id, _, answer)| {
+            membership_data(uuid(PROBE_GROUP), principal_id, &[("Contribution", answer)])
+        })
+        .collect()
+}
+
+fn probe_bans() -> Vec<BanData> {
+    BAN_PROBES
+        .iter()
+        .map(|(principal_id, _, answer)| {
+            ban_data(uuid(PROBE_GROUP), principal_id, &[("BanTime", answer)])
+        })
+        .collect()
+}
+
+fn probe_notice() -> NoticeData {
+    NoticeData {
+        group_id: uuid(PROBE_GROUP),
+        notice_id: uuid(PROBE_NOTICE),
+        data: data_map(&[
+            ("TMStamp", "-5"),
+            ("FromName", "probe"),
+            ("Subject", ""),
+            ("Message", ""),
+            ("HasAttachment", "1"),
+            ("AttachmentType", "0"),
+            ("AttachmentName", ""),
+            ("AttachmentItemID", ""),
+            ("AttachmentOwnerID", ""),
+        ]),
     }
 }
 
@@ -1298,6 +1499,76 @@ async fn groups_plugins_match_the_pin() {
     store.close().await;
 }
 
+/// The declared integer columns answer the way the plugin's reader converts
+/// them: an `int(N)` column as the `Int32` value it wraps to, `Powers` as
+/// the `Int64` that saturates in both directions, and the numeric prefix,
+/// truncation toward zero and the empty and non-numeric texts as the
+/// integer read of the stored value answers. The literals are the pinned
+/// plugin's, probed through `tools/groups-oracle` at Pin10;
+/// `cross_integer_columns` compares both sides over these same rows on
+/// every cross-read run, so a rendering that drifts from the plugin fails
+/// there and this test fails here.
+#[tokio::test]
+async fn groups_integer_columns_render_like_the_plugin() {
+    let (_dir, store, path) = open_sqlite().await;
+    store.wipe().await.expect("wipe");
+    insert_integer_probe_rows(&path).await;
+
+    for expected in probe_groups() {
+        let answer = expected.data["MembershipFee"].clone();
+        assert_eq!(
+            store
+                .retrieve_group(expected.group_id)
+                .await
+                .expect("fee probe"),
+            Some(expected),
+            "MembershipFee {answer} rendered differently"
+        );
+    }
+    for expected in probe_roles() {
+        let answer = expected.data["Powers"].clone();
+        assert_eq!(
+            store
+                .retrieve_role(expected.group_id, expected.role_id)
+                .await
+                .expect("powers probe"),
+            Some(expected),
+            "Powers {answer} rendered differently"
+        );
+    }
+    for expected in probe_members() {
+        let answer = expected.data["Contribution"].clone();
+        assert_eq!(
+            store
+                .retrieve_member(expected.group_id, &expected.principal_id)
+                .await
+                .expect("contribution probe"),
+            Some(expected),
+            "Contribution {answer} rendered differently"
+        );
+    }
+    // The ban list answers in engine order, not insertion order.
+    let bans = store
+        .retrieve_bans(uuid(PROBE_GROUP))
+        .await
+        .expect("ban probes");
+    let expected_bans = probe_bans();
+    assert_eq!(bans.len(), expected_bans.len());
+    for expected in &expected_bans {
+        assert!(bans.contains(expected), "ban probe {expected:?}");
+    }
+    assert_eq!(
+        store
+            .retrieve_notice(uuid(PROBE_NOTICE))
+            .await
+            .expect("notice probe"),
+        Some(probe_notice())
+    );
+
+    store.wipe().await.expect("wipe");
+    store.close().await;
+}
+
 const H1_NAME: &str = "oracle group %_\\'quote";
 const H2_NAME: &str = "oracle second group";
 
@@ -1340,6 +1611,11 @@ async fn groups_plugins_cross_read() {
     // A `Data` key outside the schema is refused on both sides, and the row
     // is untouched; the plugin also cannot read an unparseable `TMStamp`.
     cross_refusal(&oracle, &ado, &store, &base, &path).await;
+
+    // The raw integer rows: REAL, out-of-range, empty and non-numeric text
+    // in the declared integer columns answer the same strings on both
+    // sides, and those strings are the plugin's probed answers.
+    cross_integer_columns(&oracle, &ado, &store, &path).await;
 
     store.wipe().await.expect("wipe");
     store.close().await;
@@ -2454,6 +2730,139 @@ async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base
             .await
             .expect("garbage stamp"),
         Some(garbage_invite())
+    );
+}
+
+/// Phase 8: the integer-rendering probes, inserted raw, answer the same
+/// strings through the pinned plugin and through the store, and those
+/// strings are the literals the plugin probed at Pin10. A REAL, an
+/// out-of-range value, the empty text and non-numeric text each sit in an
+/// `int(N)` column (`MembershipFee`, `Contribution`, `BanTime`, the notice's
+/// `TMStamp`, `HasAttachment` and `AttachmentType`) and in `Powers`, the
+/// `bigint(20)` column, so a rendering that wraps `Powers`, floors instead
+/// of truncating, or keeps the stored text fails here.
+async fn cross_integer_columns(oracle: &str, ado: &str, store: &GroupsStore, path: &Path) {
+    insert_integer_probe_rows(path).await;
+
+    for expected in probe_groups() {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-group",
+            json!({"group_id": expected.group_id.to_string()}),
+        );
+        assert_eq!(
+            parse_group(&got, "group"),
+            Some(expected.clone()),
+            "the plugin diverged on the raw MembershipFee"
+        );
+        assert_eq!(
+            store
+                .retrieve_group(expected.group_id)
+                .await
+                .expect("store fee probe"),
+            Some(expected),
+            "the store diverged on the raw MembershipFee"
+        );
+    }
+    for expected in probe_roles() {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-role",
+            json!({"group_id": expected.group_id.to_string(), "role_id": expected.role_id.to_string()}),
+        );
+        assert_eq!(
+            parse_role(&got, "role"),
+            Some(expected.clone()),
+            "the plugin diverged on the raw Powers"
+        );
+        assert_eq!(
+            store
+                .retrieve_role(expected.group_id, expected.role_id)
+                .await
+                .expect("store powers probe"),
+            Some(expected),
+            "the store diverged on the raw Powers"
+        );
+    }
+    for expected in probe_members() {
+        let got = csharp(
+            oracle,
+            ado,
+            "retrieve-member",
+            json!({"group_id": expected.group_id.to_string(), "principal_id": expected.principal_id}),
+        );
+        assert_eq!(
+            parse_member(&got, "member"),
+            Some(expected.clone()),
+            "the plugin diverged on the raw Contribution"
+        );
+        assert_eq!(
+            store
+                .retrieve_member(expected.group_id, &expected.principal_id)
+                .await
+                .expect("store contribution probe"),
+            Some(expected),
+            "the store diverged on the raw Contribution"
+        );
+    }
+    // The ban list answers in engine order, which the two engines need not
+    // share, so the rows compare by membership, not position.
+    let expected_bans = probe_bans();
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-bans",
+        json!({"group_id": PROBE_GROUP}),
+    );
+    let plugin_bans = parse_bans(&got, "bans");
+    assert_eq!(
+        plugin_bans.len(),
+        expected_bans.len(),
+        "the plugin diverged on the raw BanTime"
+    );
+    for expected in &expected_bans {
+        assert!(
+            plugin_bans.contains(expected),
+            "the plugin diverged on the raw BanTime: {expected:?}"
+        );
+    }
+    let store_bans = store
+        .retrieve_bans(uuid(PROBE_GROUP))
+        .await
+        .expect("store ban probes");
+    assert_eq!(
+        store_bans.len(),
+        plugin_bans.len(),
+        "the store diverged on the raw BanTime"
+    );
+    for ban in &plugin_bans {
+        assert!(
+            store_bans.contains(ban),
+            "the store diverged on the raw BanTime: {ban:?}"
+        );
+    }
+
+    let expected_notice = probe_notice();
+    let got = csharp(
+        oracle,
+        ado,
+        "retrieve-notice",
+        json!({"notice_id": PROBE_NOTICE}),
+    );
+    assert_eq!(
+        parse_notice(&got, "notice"),
+        Some(expected_notice.clone()),
+        "the plugin diverged on the raw notice columns"
+    );
+    assert_eq!(
+        store
+            .retrieve_notice(uuid(PROBE_NOTICE))
+            .await
+            .expect("store notice probe"),
+        Some(expected_notice),
+        "the store diverged on the raw notice columns"
     );
 }
 
