@@ -12972,7 +12972,7 @@ mod tests {
             );
             scene.drain_dirty_links();
             assert!(
-                scene.prims.get(&7522).is_none(),
+                !scene.prims.contains_key(&7522),
                 "the child welded into its root"
             );
             assert!(scene.set_prim_material(7522, 0.75, 0.35));
