@@ -1281,9 +1281,9 @@ Q217 stays `READY after Q216` until the manager retargets it to the last part. P
 
 **9 December 2026.** Four Phase 1 rows were reported as more than a day by the lanes that tried them: Q28 (P1.5, filed under the voided number Q422), Q29 (P1.6, filed as Q423), Q33 (P1.10) and Q34 (P1.11). Each is split the way Q26 and Q27 were: stores one database at a time with a C# cross-read, then the service and its endpoints, then a live compare. Each part's acceptance, Pin10 `7dbaf74dd6` files and lines are on its TASKS.md row. The issue stays on the parent, and the parts close it together.
 
-The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29.
+The `after` column now names real dependencies only. P1.5 to P1.12 depend on P1.1 (Q24, DONE), and P1.7 on P1.6, so the chain from Q28 to Q35 was order, not dependency, and the parts can run in parallel. Q30 stays after Q29. One order link is left outside this split: Q36 (P1.13) still reads after Q35, while P1.13 depends on P1.2 to P1.6 (Q25 to Q29, so the Q28 and Q29 parts), not on P1.12. Its line is the manager's to retarget. Q37 after Q36 is a real dependency (P1.14 depends on P1.13).
 
-Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; which row owns region-side group chat (`GroupsMessagingModule.cs`), which P1.10 names and no part can evidence; what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's TB257 reads are matched or fixed (Q28c).
+Open for the manager: whether Q28f (the library) folds into P1.13 instead; where `ControlPlaneAccess` lives for Q34e; whether the Phase 5 plan rows P5.23c, P5.23g and P5.23h, which own region-side group chat (`GroupsMessagingModule.cs`) and which P1.10 now points at, get queue ids; what `AllowHypergridMapSearch = true` does before P1.14 (Q29d); and whether PostgreSQL's TB257 reads are matched or fixed (Q28c).
 
 ## Found while working
 
