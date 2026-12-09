@@ -119,6 +119,8 @@ use crate::executor::{
     RegionStart, admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
     run_script_says,
 };
+#[cfg(feature = "conformance")]
+use crate::executor::{ConformanceRun, run_conformance};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -314,6 +316,11 @@ enum Command {
     Fault {
         source: Receiver<Vec<u8>>,
         reply: Sender<Result<MemoryFault, ExecError>>,
+    },
+    #[cfg(feature = "conformance")]
+    Conformance {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<ConformanceRun, ExecError>>,
     },
     Stop,
     Enqueue {
@@ -1179,6 +1186,19 @@ impl ScriptThread {
         self.submit_source(source, |source, reply| Command::Fault { source, reply })
     }
 
+    /// Run one conformance script on this thread (P4.28a1). The shim runs it
+    /// on the Executor host and records the script's last returned value, as
+    /// the pinned suite checks the last value on the stack. This is the
+    /// test-only part of the shim: it exists only under the crate's
+    /// `conformance` feature, and the default library does not carry it.
+    #[cfg(feature = "conformance")]
+    pub fn run_conformance(&self, source: &[u8]) -> Result<ConformanceRun, ExecError> {
+        self.submit_source(source, |source, reply| Command::Conformance {
+            source,
+            reply,
+        })
+    }
+
     /// Take the mailbox slot, then copy. An overlong source is refused first
     /// and does not take the slot. A full mailbox is refused before the copy.
     ///
@@ -1678,6 +1698,8 @@ fn is_mailbox(command: &Command) -> bool {
         | Command::Host { .. }
         | Command::Pair { .. }
         | Command::Fault { .. } => true,
+        #[cfg(feature = "conformance")]
+        Command::Conformance { .. } => true,
         #[cfg(test)]
         Command::Hold { .. } => true,
         _ => false,
@@ -1978,6 +2000,15 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::Fault { source, reply } => {
                 let value = match source.recv() {
                     Ok(source) => memory_fault(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            #[cfg(feature = "conformance")]
+            Command::Conformance { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => run_conformance(&source),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);

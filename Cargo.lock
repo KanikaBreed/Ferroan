@@ -387,6 +387,7 @@ dependencies = [
  "glam",
  "md-5",
  "reqwest",
+ "serde_json",
  "thiserror",
  "tokio",
  "uuid",
