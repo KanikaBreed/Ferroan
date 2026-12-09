@@ -5897,7 +5897,9 @@ impl Scene {
     /// takes the selection here. The region's object bound has no C#
     /// counterpart: a refused duplicate copies nothing and reports through the
     /// diagnostics, counting the copy's whole prim list against the bound
-    /// (docs/found/Q71.md).
+    /// (docs/found/Q71.md). The count reads from the group's id list before
+    /// the clone, and one clone per root serves every id that names it, so a
+    /// refused or repeated id allocates nothing beyond the first resolution.
     fn duplicate_objects(
         &self,
         agent: Uuid,
@@ -5919,6 +5921,10 @@ impl Scene {
         // only this packet's own commits move the kept count, so the budget
         // spends as the copies commit (Q71).
         let mut budget = self.objects.room_budget();
+        // One clone per root per packet, shared across the ids that name it,
+        // as the delink entry does: an admitted copy reads the source and
+        // never owns it, and a refused id pays the count only (Q71).
+        let mut sources: HashMap<u32, Rc<[ObjectPart]>> = HashMap::new();
         for &local_id in local_ids {
             let Some(facts) = self.objects.describe(local_id) else {
                 continue;
@@ -5936,18 +5942,35 @@ impl Scene {
             if !self.allows_duplicate(agent, local_id, parcel) {
                 continue;
             }
-            let Some(source) = self.live_group_parts(facts.root_local_id) else {
-                continue;
-            };
+            let root_id = facts.root_local_id;
             // The copy adds one prim per source part, so the bound counts
             // the whole group: a duplicate that would pass it is refused
-            // before any local id is drawn (D42, docs/LIMITS.md). The commit
-            // runs per listed id, so a packet naming several groups checks
-            // the updated count for each — the budget answers from the one
-            // read, spending it per admitted copy.
-            if !budget.take(source.len() as u64, "duplicate") {
+            // before any local id is drawn and before the group is cloned
+            // (D42, docs/LIMITS.md). The count comes from the id list —
+            // the resolution `live_group_parts` walks, without the clone —
+            // so a refused duplicate allocates nothing; a group whose member
+            // no longer views still resolves to no copy after the spend,
+            // and nothing copies either way. The commit runs per listed id,
+            // so a packet naming several groups checks the updated count
+            // for each: the budget answers from the one read, spending it
+            // per admitted copy.
+            let Some(ids) = self.objects.group_local_ids(root_id) else {
+                continue;
+            };
+            if !budget.take(ids.len() as u64, "duplicate") {
                 continue;
             }
+            let source = match sources.get(&root_id) {
+                Some(source) => Rc::clone(source),
+                None => {
+                    let Some(parts) = self.live_group_parts(root_id) else {
+                        continue;
+                    };
+                    let source: Rc<[ObjectPart]> = Rc::from(parts);
+                    sources.insert(root_id, Rc::clone(&source));
+                    source
+                }
+            };
             let plan = link::plan_duplicate(
                 &source,
                 offset,
@@ -15255,6 +15278,91 @@ mod tests {
         assert_eq!(survivor.group_position, [123.0, 128.0, 30.0]);
         assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+    }
+
+    /// A packet naming a linkset member and its root, plus a solo, copies
+    /// per named id from one clone per root: the bound spends once per
+    /// admitted copy, and the second copy from the cached source is complete
+    /// and at its own offset — the plan reads the source, never owns it (Q71).
+    #[test]
+    fn a_repeated_root_in_a_duplicate_packet_copies_per_id() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(99);
+        let mut pair_root = link_part(61, owner, [120.0, 128.0, 30.0]);
+        pair_root.link_num = 1;
+        let mut pair_child = link_part(62, owner, [130.0, 128.0, 30.0]);
+        pair_child.link_num = 2;
+        pair_child.offset = [10.0, 0.0, 0.0];
+        let solo = link_part(63, owner, [140.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![pair_root, pair_child],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![solo],
+                },
+            ],
+        );
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored = frame.stored_groups();
+        let pair_id = stored[0].parts[0].local_id;
+        let member_id = stored[0].parts[1].local_id;
+        let solo_id = stored[1].parts[0].local_id;
+        let _ = wire_fulls_and_kills(&owner_feed);
+        let kept = frame.objects.live_prim_count();
+        assert_eq!(kept, 3);
+
+        // Room for all three copies — the cap sits exactly at the total: two
+        // pair copies of two prims and one solo.
+        frame.objects.set_object_cap(kept + 5);
+        frame
+            .object_duplicate(
+                owner,
+                Uuid::nil(),
+                [3.0, 0.0, 0.0],
+                0,
+                vec![member_id, solo_id, pair_id],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let runtime = frame.objects.runtime_ids();
+        assert_eq!(runtime.len(), 5);
+        let at = |position: [f32; 3]| {
+            runtime
+                .iter()
+                .filter(|id| {
+                    frame.objects.view(**id).expect("copy").part.group_position == position
+                })
+                .count()
+        };
+        // The two pair-copy roots sit at the offset and the solo copy at its
+        // own; each pair copy carries its member under its own root at the
+        // source offset — the second copy from the cached source is whole.
+        assert_eq!(at([123.0, 128.0, 30.0]), 2);
+        assert_eq!(at([143.0, 128.0, 30.0]), 1);
+        for id in &runtime {
+            let part = frame.objects.view(*id).expect("copy").part;
+            if part.offset == [10.0, 0.0, 0.0] {
+                let parent = frame.objects.view(part.parent_id).expect("parent").part;
+                assert_eq!(parent.group_position, [123.0, 128.0, 30.0]);
+            }
+        }
+        assert_eq!(
+            runtime
+                .iter()
+                .filter(|id| frame.objects.view(**id).expect("copy").part.offset
+                    == [10.0, 0.0, 0.0])
+                .count(),
+            2
+        );
     }
 
     /// A refused child link reports through the diagnostics as the bound
