@@ -27,7 +27,7 @@ internal abstract class RecordingSet
     {
         List<RecordingSet> sets = typeof(RecordingSet).Assembly.GetTypes()
             .Where(t => t.IsClass && !t.IsAbstract && typeof(RecordingSet).IsAssignableFrom(t))
-            .Select(t => (RecordingSet)Activator.CreateInstance(t, nonPublic: true)!)
+            .Select(Construct)
             .OrderBy(s => s.Name, StringComparer.Ordinal)
             .ToList();
         for (int i = 0; i < sets.Count; i++)
@@ -39,6 +39,25 @@ internal abstract class RecordingSet
         }
         if (sets.Count == 0) throw new InvalidOperationException("no recording sets were found");
         return sets;
+    }
+
+    /// <summary>
+    /// One set's instance. A set with no parameterless constructor cannot be
+    /// created, and <see cref="Activator.CreateInstance(Type, bool)"/> reports
+    /// that as a <see cref="MissingMethodException"/> naming the constructor it
+    /// looked for; this names the set instead, for the row author who adds it.
+    /// </summary>
+    private static RecordingSet Construct(Type type)
+    {
+        try
+        {
+            return (RecordingSet)Activator.CreateInstance(type, nonPublic: true)!;
+        }
+        catch (MissingMethodException)
+        {
+            throw new InvalidOperationException(
+                $"recording set {type.Name} needs a parameterless constructor");
+        }
     }
 
     /// <summary>Whether a file name a set writes is a stem, a dot, and a lowercase extension.</summary>
