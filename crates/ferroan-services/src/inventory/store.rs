@@ -68,6 +68,7 @@ use uuid::Uuid;
 
 use ferroan_db::{Backend, Pool};
 
+use crate::groups::omv_uuid;
 use super::model::{FOLDER_COLUMNS, Folder, ITEM_COLUMNS, Item};
 
 /// Field-list entries per read or delete (`inventory.fields`).
@@ -647,14 +648,20 @@ fn cell_int(row: &SqliteRow, column: &str) -> Result<i32, StoreError> {
 }
 
 /// A UUID column, read the way the pin reads it: whatever the cell holds is
-/// turned into text and parsed, so a cell that is not UUID text and a null both
-/// leave the zero UUID rather than failing the read. The pin accepts the
-/// 32-hex spelling as well as the hyphenated one. The cell's bytes are counted
-/// by the row bound before this runs, so the text turned into a `String` here
-/// is within `MAX_ROW_BYTES`.
+/// turned into text and parsed with the pin's `UUID.TryParse`, which starts
+/// from the zero UUID (`SQLiteGenericTableHandler.cs` 194-200), so a cell that
+/// is not UUID text and a null both leave the zero UUID rather than failing
+/// the read. [`omv_uuid`] is that parse's probed port: dashed or compact hex
+/// with ASCII space padding only. A braced, parenthesised, `urn:uuid:` or
+/// tab-padded cell is not UUID text to the pin and reads as the zero UUID,
+/// where `Uuid::parse_str` of a `trim()`-ed cell would read all of them as
+/// real ids; `delete_items` increments the parent the parse answers, so a
+/// looser parse would move the wrong folder's version. The cell's bytes are
+/// counted by the row bound before this runs, so the text turned into a
+/// `String` here is within `MAX_ROW_BYTES`.
 fn cell_uuid(row: &SqliteRow, column: &str) -> Uuid {
     match row.try_get::<Option<String>, _>(column) {
-        Ok(Some(text)) => Uuid::parse_str(text.trim()).unwrap_or(Uuid::nil()),
+        Ok(Some(text)) => omv_uuid(&text),
         _ => Uuid::nil(),
     }
 }

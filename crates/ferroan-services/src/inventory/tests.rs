@@ -38,10 +38,14 @@ const OTHER_ASSET: &str = "99999999-9999-4999-8999-999999999999";
 const ITEM_ONE: &str = "11111111-2222-4222-8222-222222222201";
 const ITEM_TWO: &str = "11111111-2222-4222-8222-222222222202";
 const ITEM_THREE: &str = "11111111-2222-4222-8222-222222222203";
+const ITEM_FOUR: &str = "11111111-2222-4222-8222-222222222204";
 const GESTURE: &str = "33333333-4444-4333-8333-333333333333";
 const PIN_ROOT: &str = "deadbeef-dead-4ead-8ead-deadbeefdead";
 const PIN_CHILD: &str = "feedface-feed-4ead-8ead-feedfaceface";
 const PIN_ITEM: &str = "0badc0de-0bad-4c0d-8c0d-0badc0dec0de";
+/// The agent of the raw uuid spelling rows the cross-read seeds, which no
+/// other phase of it writes.
+const SPELLING_AGENT: &str = "97979797-4444-4444-8444-444444444444";
 
 /// A character outside the BMP, two UTF-16 code units.
 const STAR: char = '\u{1F600}';
@@ -764,9 +768,10 @@ async fn inventory_store_matches_the_pin() {
     );
     assert_eq!(mangled.experience_id, uuid(ASSET));
 
-    // The pinned parse trims the cell and reads it without case: the probe of
-    // the plugin read a padded lower-case cell and an upper-case dashed one
-    // both as the identifier, so the store trims too.
+    // The pinned parse trims ASCII space padding and reads without case: the
+    // probe of the plugin read a padded lower-case cell and an upper-case
+    // dashed one both as the identifier, so the store does the same, with
+    // `omv_uuid`, the probed port of that parse.
     sqlx::query(
         "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
          inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
@@ -792,6 +797,46 @@ async fn inventory_store_matches_the_pin() {
         padded.experience_id,
         uuid(ASSET),
         "an upper-case uuid cell parses, as the pin's does"
+    );
+
+    // Braces, `urn:uuid:` and a leading tab are not UUID text to the pinned
+    // parse, which reads them as the zero UUID; `Uuid::parse_str` of a
+    // `trim()`-ed cell would read all three as the identifier. The probe of
+    // the plugin's `UUID.TryParse` recorded the three (the table Q33a keeps,
+    // which `omv_uuid` is the port of), and `inventory_plugins_cross_read`
+    // reads these spellings through the pin itself.
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, 0, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(format!("{{{ASSET}}}"))
+    .bind(ITEM_FOUR)
+    .bind(format!("urn:uuid:{ASSET}"))
+    .bind(AGENT)
+    .bind(format!("\t{ASSET}"))
+    .execute(&raw)
+    .await
+    .expect("insert the braced, urn and tab row");
+    let spelled = one_item(&store, "inventoryID", ITEM_FOUR).await;
+    assert_eq!(
+        spelled.group_id,
+        uuid(ZERO),
+        "a braced uuid cell reads as the zero uuid, as the pin's does"
+    );
+    assert_eq!(
+        spelled.parent_folder_id,
+        uuid(ZERO),
+        "a urn:uuid: cell reads as the zero uuid, as the pin's does"
+    );
+    assert_eq!(
+        spelled.experience_id,
+        uuid(ZERO),
+        "a tab-padded uuid cell reads as the zero uuid, as the pin's does"
     );
 }
 
@@ -1038,7 +1083,8 @@ async fn inventory_store_bounds_the_uuid_cells_of_both_tables() {
 /// `cargo xtask inventory cross sqlite` runs this with `FERROAN_INVENTORY_ORACLE`
 /// and `FERROAN_INVENTORY_CROSS=1` set. Rust writes rows and the pinned plugin
 /// reads them, then the plugin writes and Rust reads, then each reads what the
-/// other changed underneath it.
+/// other changed underneath it, and the two finally read raw uuid spellings
+/// the pin's `UUID.TryParse` and Rust's `cell_uuid` must answer alike.
 #[tokio::test]
 async fn inventory_plugins_cross_read() {
     let Ok(oracle) = std::env::var("FERROAN_INVENTORY_ORACLE") else {
@@ -1459,6 +1505,75 @@ async fn inventory_plugins_cross_read() {
         );
     }
     cut_store.close().await;
+
+    // The raw uuid spellings a mixed grid can hold, seeded as rows no store
+    // writes and read through both readers on the one file: the pin's
+    // `UUID.TryParse` (`SQLiteGenericTableHandler.cs` 194-200) reads the
+    // space padding, the 32-hex spelling and the upper case as the identifier
+    // and reads the braces, the `urn:uuid:` and the leading tab as the zero
+    // UUID. Rust's `cell_uuid` must answer the same for every one, or it reads
+    // a real id where the pin reads zero and `delete_items` increments a
+    // different folder's version than the pin's does.
+    let raw = fixture.raw().await;
+    let spelling_id = |index: usize| format!("97979797-5555-4555-8555-{:012}", index);
+    let spellings = [
+        (format!("{{{ASSET}}}"), ZERO),
+        (format!("urn:uuid:{ASSET}"), ZERO),
+        (format!("\t{ASSET}"), ZERO),
+        (format!(" {ASSET} "), ASSET),
+        (ASSET_HEX.to_string(), ASSET),
+        (ASSET.to_uppercase(), ASSET),
+        ("not-a-uuid".to_string(), ZERO),
+    ];
+    for (index, (spelling, _)) in spellings.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+             inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+             inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+             creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+             inventoryGroupPermissions, experienceID) \
+             VALUES (?, 1, 'n', 'd', 0, 0, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+        )
+        .bind(ASSET)
+        .bind(spelling)
+        .bind(spelling_id(index))
+        .bind(ROOT)
+        .bind(SPELLING_AGENT)
+        .bind(ZERO)
+        .execute(&raw)
+        .await
+        .expect("insert a raw spelling row");
+    }
+    let spelling_store = fixture.store().await;
+    let rust_spellings = spelling_store
+        .get_items(&["avatarID"], &[SPELLING_AGENT])
+        .await
+        .expect("the rust spelling rows");
+    spelling_store.close().await;
+    let pin_spellings = csharp(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [SPELLING_AGENT]}),
+    );
+    assert_rows(&pin_spellings, &rust_spellings, item_json);
+    // The parse the pin itself answers for each raw row, so the comparison
+    // above is bound to the spelling's semantics and not only to the two
+    // readers agreeing.
+    for (index, (_, expected)) in spellings.iter().enumerate() {
+        let id = spelling_id(index);
+        let row = pin_spellings["rows"]
+            .as_array()
+            .expect("the spelling rows")
+            .iter()
+            .find(|row| row["inventoryID"] == json!(id))
+            .unwrap_or_else(|| panic!("the pin read no row for {id}"));
+        assert_eq!(
+            row["groupID"],
+            json!(expected),
+            "the pin's own parse of the raw spelling of row {index}"
+        );
+    }
 }
 
 /// The UTF-8 bytes of `text` in upper-case hex, the spelling the oracle
