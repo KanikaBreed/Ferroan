@@ -14,6 +14,13 @@
 //! answers for them. The container is removed when the command returns,
 //! including when a later step fails.
 //!
+//! After the cross-read the same command runs the three `inventory_postgres_`
+//! tests, which need the database but not the oracle: the parse table for an
+//! integer field-list value, and the store paths the cross-read cannot reach — a
+//! NULL cell, a delete's version behaviour, a move that succeeds, and the two
+//! bounds a read can reach. CI runs those three from `FERROAN_POSTGRES_URL`
+//! alone, on the database its "Load Tranquillity schemas" step fills.
+//!
 //! The container is this command's own, named with the port base, and not the
 //! shared `ferroan-q20-postgres` the presence and agent-preferences cross-reads
 //! use: the inventory tables are seeded and wiped here, and another lane's run
@@ -30,6 +37,10 @@ use crate::asset_oracle::{INVENTORY_CROSS, build_plugin_oracle};
 const LABEL: &str = "inventory postgres";
 const SCHEMA: &str = "fixtures/db/postgres/schema.sql";
 const TEST: &str = "inventory_plugins_cross_read_postgres";
+/// The three tests that do not need the cross-read's own rows: the parse table,
+/// and the two that read the database `FERROAN_POSTGRES_URL` names for the paths
+/// the cross-read cannot reach. No other test in the crate carries this prefix.
+const STORE_TESTS: &str = "inventory_postgres_";
 
 /// Names and the published port include the port base, so two runs do not share
 /// a container, as `estate.rs` and `regionstore.rs` do.
@@ -110,39 +121,55 @@ fn load_schema(name: &str) -> Result<(), ExitCode> {
     }
 }
 
-/// Run the cross-read with the oracle, the plugin's connection string and the
-/// Rust store's URL.
+/// Run the cross-read and then the store paths it cannot reach, both against the
+/// container, the oracle, the plugin's connection string and the store's URL.
 fn cross_read(dll: &Path, run: &Run) -> ExitCode {
     let (csharp, rust) = urls(run.port);
     let root = crate::repo_root();
+    for filter in [TEST, STORE_TESTS] {
+        if !run_selection(dll, &csharp, &rust, &root, filter) {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// One selection of the PostgreSQL inventory tests. Both run with a single test
+/// thread: the cross-read and the two store tests wipe and seed the same two
+/// tables, and libtest would otherwise run them in parallel.
+fn run_selection(dll: &Path, csharp: &str, rust: &str, root: &Path, filter: &str) -> bool {
     let mut command = Command::new("cargo");
     command
-        .current_dir(&root)
+        .current_dir(root)
         .env("FERROAN_INVENTORY_CROSS", "1")
         .env("FERROAN_INVENTORY_ORACLE", dll)
         .env("FERROAN_INVENTORY_BACKEND", "postgres")
-        .env("FERROAN_INVENTORY_ADO", &csharp)
-        .env("FERROAN_INVENTORY_POSTGRES_URL", &rust);
+        .env("FERROAN_INVENTORY_ADO", csharp)
+        .env("FERROAN_INVENTORY_POSTGRES_URL", rust)
+        // The same database under the name the crate's other PostgreSQL tests
+        // read, so the three `inventory_postgres_` tests run here on exactly the
+        // URL `.github/workflows/ci.yml` gives them there.
+        .env("FERROAN_POSTGRES_URL", rust);
     command.args([
         "test",
         "-p",
         "ferroan-services",
         "--lib",
-        TEST,
+        filter,
         "--",
         "--nocapture",
         "--test-threads=1",
     ]);
-    println!("$ cargo test -p ferroan-services --lib {TEST}");
+    println!("$ cargo test -p ferroan-services --lib {filter}");
     match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) if status.success() => true,
         Ok(status) => {
-            eprintln!("{LABEL}: cross-read exited with {status}");
-            ExitCode::FAILURE
+            eprintln!("{LABEL}: {filter} exited with {status}");
+            false
         }
         Err(error) => {
             eprintln!("{LABEL}: could not run cargo: {error}");
-            ExitCode::FAILURE
+            false
         }
     }
 }

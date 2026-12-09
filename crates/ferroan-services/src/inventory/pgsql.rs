@@ -190,16 +190,35 @@ fn lookup_cell(column: &str, text: &str) -> Option<Cell> {
     })
 }
 
+/// The white `int.TryParse` and `short.TryParse` skip at the front and the back
+/// of a field-list value: the six ASCII controls and space, and nothing else.
+///
+/// This is not `char::is_whitespace`. The probe recorded in `docs/found/Q28c.md`
+/// ran both parses over U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028,
+/// U+2029, U+202F, U+205F and U+3000: the pin refused every one of them,
+/// although `Char.IsWhiteSpace` is true for each and a Rust `trim` skips each.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
+/// The same six plus a trailing NUL, which the pin skips at the back of the text
+/// only: `"21\0"` and `"21\0\0"` parse to 21, while `"\021"` and `"2\01"` do not.
+const PIN_END: &[char] = &['\0', '\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
 /// `int.TryParse` and `short.TryParse` as `CreateParameterValue` applies them
-/// (`PGSQLManager.cs` 208-217): the number, or 0 when the text is not one or is
-/// outside the width. `NumberStyles.Integer` allows leading and trailing white
-/// and a leading sign and allows no separator, exponent or radix prefix, which
-/// is what `trim` then `parse` answers here; a numeric prefix with a tail,
-/// `21x`, is not a number to either and answers 0. A Unicode decimal digit is
-/// the one input the two disagree on: .NET reads it, `parse` refuses it and so
-/// answers 0.
-fn parsed(text: &str) -> i32 {
-    text.trim().parse::<i32>().unwrap_or(0)
+/// (`PGSQLManager.cs` 209 and 214, both with the default `NumberStyles.Integer`):
+/// the number, or 0 when the text is not one or is outside the width.
+///
+/// A leading sign is allowed and no separator, exponent or radix prefix is, so a
+/// numeric prefix with a tail, `21x`, is not a number to either and answers 0.
+/// The white and the NUL are [`PIN_WHITE`] and [`PIN_END`] rather than [`str::trim`],
+/// because the pin's set is narrower than Rust's; the probe also settled the
+/// digit question, and the pin refuses every Unicode decimal digit — fullwidth,
+/// Arabic-Indic and Devanagari alike — which a Rust `parse` refuses too, so the
+/// two agree on those and there is no divergence to record.
+pub(crate) fn parsed(text: &str) -> i32 {
+    text.trim_matches(PIN_WHITE)
+        .trim_end_matches(PIN_END)
+        .parse::<i32>()
+        .unwrap_or(0)
 }
 
 /// One column of a statement, quoted as PostgreSQL's own identifiers are.
@@ -725,7 +744,10 @@ fn item_cells(item: &Item) -> [(&'static str, Cell); 21] {
 
 /// `short.TryParse` of an `int`: the number when it fits a `smallint`, and 0
 /// when it does not, which is what the pin stores rather than failing the write.
-fn narrow(value: i32) -> i16 {
+/// The probe confirmed the two agree at both ends of the width: `short.TryParse`
+/// refuses `32768` and `-32769` and answers 0, which is what narrowing the
+/// [`parsed`] answer of the same text gives.
+pub(crate) fn narrow(value: i32) -> i16 {
     i16::try_from(value).unwrap_or(0)
 }
 

@@ -860,7 +860,7 @@ fn limit_hits(id: &str) -> u64 {
 }
 
 /// The diagnostics counters are process-global and libtest runs `#[tokio::test]`
-/// bodies in parallel, so the two bound tests below share this mutex: a refusal
+/// bodies in parallel, so the three bound tests below share this mutex: a refusal
 /// from one test landing between the other's `before` snapshot and its re-read
 /// would pass the `> before` assertion even when that test's own call never
 /// reported through the limit id. Each bound test holds the guard for its whole
@@ -868,6 +868,16 @@ fn limit_hits(id: &str) -> u64 {
 /// other test in this crate moves an `inventory.` counter: the fixture holds no
 /// rows, and only these tests seed rows or field lists past the bounds.
 static BOUNDS_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// The two PostgreSQL tests that read the database share this mutex as well:
+/// each wipes both inventory tables at its start, so running them together would
+/// leave one asserting against the other's rows. They take it after
+/// [`BOUNDS_SERIAL`] and never in the other order, so neither can wait on a
+/// guard the other holds. No other test in this crate touches
+/// `inventoryfolders` or `inventoryitems` on a PostgreSQL database the
+/// `FERROAN_POSTGRES_URL` names.
+static PG_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// The three bounds a caller or a table can reach, each reporting through its
@@ -2311,6 +2321,50 @@ async fn inventory_plugins_cross_read_postgres() {
     }
     cut_store.close().await;
 
+    // The integer parse both sides apply to a field-list value, end to end
+    // through the pin's own `GetItems` rather than through a table of
+    // expectations. `CreateParameterValue` runs `int.TryParse` on the text and
+    // binds 0 when it is not a number (`PGSQLManager.cs` 214), so a
+    // space-padded number finds the rows and the other two, which the pin does
+    // not read as numbers, find none. Both sides answer the same rows for all
+    // three, and the middle one is the case a Rust `trim` would get wrong: the
+    // pin does not skip a non-breaking space.
+    let parse_store = pg_store(&url).await;
+    let parse_item = "77777777-4444-4444-8444-444444444449";
+    let mut parse_row = item(parse_item, ROOT);
+    parse_row.asset_type = GESTURE_ASSET_TYPE;
+    assert!(
+        parse_store
+            .store_item(&parse_row)
+            .await
+            .expect("the parse row stores")
+    );
+    for (value, found) in [(" 21 ", true), ("\u{a0}21", false), ("21x", false)] {
+        let reply = pg_call(
+            &oracle,
+            &ado,
+            "get-items",
+            &json!({"fields": ["assetType"], "vals": [value]}),
+        );
+        let rows = parse_store
+            .get_items(&["assetType"], &[value])
+            .await
+            .expect("the field list parses");
+        assert_eq!(
+            reply["count"],
+            json!(rows.len()),
+            "the pin's own GetItems and this store answer the same rows for {value:?}"
+        );
+        assert_items(&reply, &rows);
+        assert_eq!(
+            rows.is_empty(),
+            !found,
+            "{value:?} is {} a number to both sides",
+            if found { "" } else { "not " }
+        );
+    }
+    parse_store.close().await;
+
     // A move whose id is not UUID text answers false and writes nothing, as the
     // pin's `UUID.TryParse` does before either write (`PGSQLXInventoryData.cs`
     // 132-135 and 247-251). The braced spelling is the case that tells the
@@ -2555,4 +2609,535 @@ fn assert_folders(reply: &Value, rows: &[Folder]) {
 
 fn assert_items(reply: &Value, rows: &[Item]) {
     assert_rows_sorted(reply, rows.iter().map(item_json).collect(), "inventoryID");
+}
+
+/// One item row written behind the store, so a case can put a NULL where the
+/// decode refuses and read it back. The four columns the fixture declares
+/// `NOT NULL` with a `DEFAULT` are left out of the column list and take their
+/// default, which is the shape a deployment that wrote outside the store leaves.
+async fn seed_item_pg(
+    pool: &sqlx::postgres::PgPool,
+    id: &str,
+    asset_id: Option<Uuid>,
+    name: Option<&str>,
+    asset_type: Option<i32>,
+    sale_type: Option<i16>,
+    group_owned: Option<bool>,
+) {
+    sqlx::query(
+        "INSERT INTO inventoryitems (\"inventoryID\", \"assetID\", \"assetType\", \
+         \"parentFolderID\", \"avatarID\", \"inventoryName\", \"inventoryDescription\", \
+         \"inventoryNextPermissions\", \"inventoryCurrentPermissions\", \"invType\", \
+         \"creatorID\", \"salePrice\", \"saleType\", \"creationDate\", \"groupID\", \
+         \"groupOwned\", \"flags\") \
+         VALUES ($1, $2, $3, $4, $5, $6, 'description', 0, 0, 1, 'creator', 0, $7, 0, \
+         $8, $9, 0)",
+    )
+    .bind(Uuid::parse_str(id).expect("the item identifier"))
+    .bind(asset_id)
+    .bind(asset_type)
+    .bind(uuid(ROOT))
+    .bind(uuid(AGENT))
+    .bind(name)
+    .bind(sale_type)
+    .bind(Uuid::nil())
+    .bind(group_owned)
+    .execute(pool)
+    .await
+    .expect("seed one raw item row");
+}
+
+/// One raw row read back by its own identifier, and the refusal it must answer
+/// naming the column that is NULL. Each NULL is on a row of its own, because the
+/// decode stops at the first refusal and a row carrying four would prove only
+/// the first of them.
+async fn assert_null_refuses(store: &super::pgsql::PostgresInventoryStore, id: &str, column: &str) {
+    match store.get_items(&["inventoryID"], &[id]).await {
+        Err(StoreError::Row(text)) => assert!(
+            text.contains(column),
+            "the refusal names {column}, and answered {text:?}"
+        ),
+        answered => panic!("{id} answered {answered:?}, where a NULL {column} refuses the row"),
+    }
+}
+
+/// The PostgreSQL paths the cross-read cannot reach. It reads back what the
+/// store wrote and what the pin wrote, so it never sees a row this store itself
+/// cannot decode, a delete's version behaviour, or a move that succeeds.
+///
+/// This runs on the database `FERROAN_POSTGRES_URL` names, which
+/// `.github/workflows/ci.yml` 59-60 sets and whose "Load Tranquillity schemas"
+/// step fills from `fixtures/db/postgres/schema.sql`, so ordinary CI runs it
+/// without building the oracle. It skips with a printed reason when the variable
+/// is unset, and the skip is printed rather than read as a pass.
+#[tokio::test]
+async fn inventory_postgres_store_nulls_moves_and_deletes() {
+    let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
+        eprintln!(
+            "FERROAN_POSTGRES_URL is unset; the PostgreSQL inventory paths the cross-read cannot \
+             reach were not run"
+        );
+        return;
+    };
+    let _serial = PG_SERIAL.lock().await;
+    let raw = pg_raw(&url).await;
+    wipe_pg(&raw).await;
+    let store = pg_store(&url).await;
+
+    const TEXT_NULL: &str = "77777777-4444-4444-8444-444444444450";
+    const TYPE_NULL: &str = "77777777-4444-4444-8444-444444444451";
+    const SALE_NULL: &str = "77777777-4444-4444-8444-444444444452";
+    const FLAG_NULL: &str = "77777777-4444-4444-8444-444444444453";
+    const UUID_NULL: &str = "77777777-4444-4444-8444-444444444454";
+
+    // The four columns whose NULL refuses the row, text, integer, smallint and
+    // boolean, each on a row of its own so the refusal names the column and no
+    // second NULL hides behind the first.
+    seed_item_pg(
+        &raw,
+        TEXT_NULL,
+        Some(uuid(ASSET)),
+        None,
+        Some(1),
+        Some(0),
+        Some(false),
+    )
+    .await;
+    assert_null_refuses(&store, TEXT_NULL, "inventoryName").await;
+    seed_item_pg(
+        &raw,
+        TYPE_NULL,
+        Some(uuid(ASSET)),
+        Some("row"),
+        None,
+        Some(0),
+        Some(false),
+    )
+    .await;
+    assert_null_refuses(&store, TYPE_NULL, "assetType").await;
+    seed_item_pg(
+        &raw,
+        SALE_NULL,
+        Some(uuid(ASSET)),
+        Some("row"),
+        Some(1),
+        None,
+        Some(false),
+    )
+    .await;
+    assert_null_refuses(&store, SALE_NULL, "saleType").await;
+    seed_item_pg(
+        &raw,
+        FLAG_NULL,
+        Some(uuid(ASSET)),
+        Some("row"),
+        Some(1),
+        Some(0),
+        None,
+    )
+    .await;
+    assert_null_refuses(&store, FLAG_NULL, "groupOwned").await;
+
+    // A NULL uuid cell is not a refusal. `DoQuery`
+    // (`PGSQLGenericTableHandler.cs` 289-295) takes `reader[name].ToString()`
+    // and runs `UUID.TryParse` on it, which reads a `DBNull` as the zero
+    // identifier, so this row decodes and the cell is nil.
+    seed_item_pg(
+        &raw,
+        UUID_NULL,
+        None,
+        Some("row"),
+        Some(1),
+        Some(0),
+        Some(false),
+    )
+    .await;
+    let nilled = one_item_pg(&store, "inventoryID", UUID_NULL).await;
+    assert_eq!(
+        nilled.asset_id,
+        Uuid::nil(),
+        "a NULL assetID is the zero identifier, not a refusal"
+    );
+    assert_eq!(
+        nilled.inventory_name, "row",
+        "the same row decodes around the NULL"
+    );
+    assert_eq!(
+        nilled.group_owned, 0,
+        "and its groupOwned is the false it was stored as"
+    );
+
+    // Neither handler overrides Delete on this backend, so no delete adds a
+    // version to a parent. The SQLite store's `DeleteItems` does, because its
+    // item handler overrides; that is why each delete below is asserted against
+    // the version read behind the store and not only against a count.
+    const DELETED: &str = "99999999-4444-4444-8444-444444444455";
+    assert!(
+        store
+            .store_folder(&folder(ROOT, "Null Root", 0, MISSING))
+            .await
+            .expect("the root stores")
+    );
+    assert!(
+        store
+            .store_folder(&folder(CHILD, "Null Child", 0, ROOT))
+            .await
+            .expect("the child stores")
+    );
+    assert!(
+        store
+            .store_item(&item(DELETED, ROOT))
+            .await
+            .expect("the item stores")
+    );
+    let root_before = pg_version(&raw, ROOT).await;
+    assert!(
+        root_before >= 2,
+        "storing the child and the item each added one, got {root_before}"
+    );
+    assert!(
+        store
+            .delete_item("inventoryID", DELETED)
+            .await
+            .expect("the item delete answers")
+    );
+    assert!(
+        store
+            .get_items(&["inventoryID"], &[DELETED])
+            .await
+            .expect("the read after the item delete")
+            .is_empty(),
+        "the item is gone"
+    );
+    assert_eq!(
+        pg_version(&raw, ROOT).await,
+        root_before,
+        "DeleteItems adds no version on this backend"
+    );
+    assert!(
+        store
+            .delete_folder("folderID", CHILD)
+            .await
+            .expect("the folder delete answers")
+    );
+    assert!(
+        store
+            .get_folders(&["folderID"], &[CHILD])
+            .await
+            .expect("the read after the folder delete")
+            .is_empty(),
+        "the folder is gone"
+    );
+    assert_eq!(
+        pg_version(&raw, ROOT).await,
+        root_before,
+        "DeleteFolders adds no version on this backend either"
+    );
+    assert!(
+        !store
+            .delete_folders(&["folderID"], &[MISSING])
+            .await
+            .expect("the unmatched delete answers"),
+        "nothing matching answers false"
+    );
+    assert_eq!(
+        pg_version(&raw, ROOT).await,
+        root_before,
+        "and an unmatched delete changes no version"
+    );
+
+    // A move that succeeds. The cross-read reaches `move_item` only through the
+    // ids the pinned parse refuses, so this is the only place its write and its
+    // two increments are observed.
+    const TARGET: &str = "99999999-4444-4444-8444-444444444456";
+    const MOVER: &str = "99999999-4444-4444-8444-444444444457";
+    assert!(
+        store
+            .store_folder(&folder(TARGET, "Move Target", 0, ROOT))
+            .await
+            .expect("the target stores")
+    );
+    assert!(
+        store
+            .store_item(&item(MOVER, ROOT))
+            .await
+            .expect("the moving item stores")
+    );
+    let old_before = pg_version(&raw, ROOT).await;
+    let new_before = pg_version(&raw, TARGET).await;
+    assert!(
+        store
+            .move_item(MOVER, TARGET)
+            .await
+            .expect("the move answers")
+    );
+    assert_eq!(
+        one_item_pg(&store, "inventoryID", MOVER)
+            .await
+            .parent_folder_id,
+        uuid(TARGET),
+        "the item sits in the new parent"
+    );
+    assert_eq!(
+        pg_version(&raw, ROOT).await,
+        old_before + 1,
+        "the old parent gains one"
+    );
+    assert_eq!(
+        pg_version(&raw, TARGET).await,
+        new_before + 1,
+        "and the new parent gains one"
+    );
+
+    // `GetFolder` is the single-field form of `GetFolders`, and a field name is
+    // matched without case, as the pin's `m_FieldTypes` dictionary is.
+    assert_eq!(
+        store
+            .get_folder("folderID", TARGET)
+            .await
+            .expect("the single-field read")
+            .len(),
+        1,
+        "GetFolder reads the one folder"
+    );
+    assert_eq!(
+        store
+            .get_folder("folderid", TARGET)
+            .await
+            .expect("the lower-case field name")
+            .len(),
+        1,
+        "and the name is matched without case"
+    );
+    assert!(
+        store
+            .get_folders(&["folderName"], &[])
+            .await
+            .expect("unequal lengths answer an empty list")
+            .is_empty(),
+        "the pin's Get returns an empty array there"
+    );
+    assert!(matches!(
+        store.get_items(&[], &[]).await,
+        Err(StoreError::NoFields)
+    ));
+    assert!(matches!(
+        store.get_items(&["notAColumn"], &["1"]).await,
+        Err(StoreError::Field)
+    ));
+    assert!(matches!(
+        store.get_folders(&["notAColumn"], &["1"]).await,
+        Err(StoreError::Field)
+    ));
+
+    wipe_pg(&raw).await;
+    store.close().await;
+}
+
+/// The two bounds a PostgreSQL read can reach, each reporting through its own
+/// limit id: a field list past `MAX_FIELDS`, and a read past `MAX_ROWS`.
+///
+/// The third, `MAX_ROW_BYTES`, has no test on this backend and the reason is the
+/// declared widths. PostgreSQL enforces them, so no single row can carry more
+/// than the 1,788 bytes the widest cells allow at four bytes a character, and
+/// the running total needs about 37,500 such rows — 67 MB — before it passes
+/// 64 MiB. The SQLite store reaches the same bound with one row because
+/// `varchar(36)` does not bind a cell there. `docs/found/Q28c.md` records the
+/// gap rather than claiming the bound is covered.
+#[tokio::test]
+async fn inventory_postgres_store_bounds_a_field_list_and_a_row_count() {
+    let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
+        eprintln!("FERROAN_POSTGRES_URL is unset; the PostgreSQL inventory bounds were not run");
+        return;
+    };
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let _serial = PG_SERIAL.lock().await;
+    let raw = pg_raw(&url).await;
+    wipe_pg(&raw).await;
+    let store = pg_store(&url).await;
+
+    // inventory.fields counts names before any of them is matched against the
+    // table, so the cap refuses a list whose lengths do not match too.
+    let over = ["assetType"; MAX_FIELDS + 1];
+    let before = limit_hits(ferroan_diag::INVENTORY_FIELDS);
+    assert!(matches!(
+        store.get_items(&over, &[]).await,
+        Err(StoreError::FieldList)
+    ));
+    assert!(matches!(
+        store.get_folders(&over, &[]).await,
+        Err(StoreError::FieldList)
+    ));
+    assert!(matches!(
+        store.delete_items(&over, &[]).await,
+        Err(StoreError::FieldList)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_FIELDS) > before,
+        "the field-list bound reports through inventory.fields"
+    );
+    assert!(
+        store
+            .get_items(&["assetType"; MAX_FIELDS], &["1"; MAX_FIELDS])
+            .await
+            .expect("a field list at the cap is allowed")
+            .is_empty()
+    );
+
+    // inventory.rows counts the rows a read keeps. The seed is one statement, as
+    // the SQLite test's recursive CTE is, and `drain` refuses before it decodes
+    // the row past the cap — which is only reached if every row before it
+    // decodes, so the seed fills every column the decode reads and has no NULL
+    // in one. The first version of this seed left `inventoryNextPermissions`,
+    // `invType`, `salePrice`, `saleType`, `creationDate` and `groupOwned` to
+    // their NULL default and the read refused on the first row with
+    // `StoreError::Row`, never reaching the count.
+    sqlx::query(
+        "INSERT INTO inventoryitems (\"inventoryID\", \"assetID\", \"assetType\", \
+         \"parentFolderID\", \"avatarID\", \"inventoryName\", \"inventoryDescription\", \
+         \"inventoryNextPermissions\", \"inventoryCurrentPermissions\", \"invType\", \
+         \"creatorID\", \"salePrice\", \"saleType\", \"creationDate\", \"groupID\", \
+         \"groupOwned\", \"flags\") \
+         SELECT ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid, \
+                $1, 1, $2, $3, 'row', 'desc', 0, 0, 1, 'creator', 0, 0, 0, NULL, \
+                false, 0 \
+         FROM generate_series(1, $4) AS i",
+    )
+    .bind(uuid(ASSET))
+    .bind(uuid(ROOT))
+    .bind(uuid(AGENT))
+    .bind((MAX_ROWS + 1) as i64)
+    .execute(&raw)
+    .await
+    .expect("seed one row past the count");
+    let seeded = sqlx::query("SELECT count(*) FROM inventoryitems")
+        .fetch_one(&raw)
+        .await
+        .expect("the seeded count");
+    assert_eq!(
+        seeded.get::<i64, _>(0),
+        (MAX_ROWS + 1) as i64,
+        "the seed landed, so a refusal below is the bound's and not an empty table's"
+    );
+    let before = limit_hits(ferroan_diag::INVENTORY_ROWS);
+    match store.get_items(&["avatarID"], &[AGENT]).await {
+        Err(StoreError::Limit) => {}
+        Err(other) => panic!("the read past the count refused as {other:?}"),
+        Ok(rows) => panic!(
+            "the read past the count kept {} rows, where {MAX_ROWS} is the cap",
+            rows.len()
+        ),
+    }
+    assert!(
+        limit_hits(ferroan_diag::INVENTORY_ROWS) > before,
+        "the row bound reports through inventory.rows"
+    );
+
+    // The permission OR is the one read that does not refuse here. This backend
+    // aggregates with `bit_or` and `GROUP BY` in the database and fetches one
+    // row, where the SQLite store counts rows first and refuses at the same
+    // table. Asserting the difference is what keeps the two stores from being
+    // read as interchangeable.
+    assert_eq!(
+        store
+            .get_asset_permissions(uuid(AGENT), uuid(ASSET))
+            .await
+            .expect("the aggregate reads one row"),
+        0,
+        "bit_or of 100,001 zeros is zero, and no row is kept to bound"
+    );
+
+    wipe_pg(&raw).await;
+    store.close().await;
+}
+
+/// The parse the pin applies to an integer or smallint field-list value, as a
+/// table rather than through a database, so it runs in every build.
+///
+/// Every expectation is one the probe recorded in `docs/found/Q28c.md` got by
+/// running `int.TryParse` and `short.TryParse` — the two calls
+/// `PGSQLManager.CreateParameterValue` makes at 209 and 214, both with the
+/// default `NumberStyles.Integer` — over the input, and the hex of each input is
+/// in that record. The oracle cannot call `CreateParameterValue` itself: it is
+/// `internal` and `OpenSim.Data.PGSQL` carries no `InternalsVisibleTo`, so the
+/// three `GetItems` calls in the cross-read are the two-way half of this
+/// evidence and this table is the always-on half.
+#[test]
+fn inventory_postgres_field_values_parse_as_the_pin_parses_them() {
+    for (text, expected) in [
+        ("21", 21),
+        (" 21 ", 21),
+        ("\t21\n", 21),
+        ("\u{b}21\u{c}", 21),
+        ("\r21", 21),
+        ("+21", 21),
+        ("-21", -21),
+        ("0", 0),
+        ("21x", 0),
+        ("", 0),
+        ("   ", 0),
+        ("21.0", 0),
+        ("21.", 0),
+        (".5", 0),
+        ("0x15", 0),
+        ("12,345", 0),
+        ("1 2", 0),
+        ("1_2", 0),
+        ("true", 0),
+        // The white the pin does not skip and a Rust `trim` does: `Char.IsWhiteSpace`
+        // is true for every one of these and the probe got FAIL for all of them.
+        ("\u{85}21", 0),
+        ("21\u{85}", 0),
+        ("\u{a0}21", 0),
+        ("21\u{a0}", 0),
+        ("\u{1680}21", 0),
+        ("\u{2000}21", 0),
+        ("\u{2007}21", 0),
+        ("21\u{2007}", 0),
+        ("\u{2028}21", 0),
+        ("\u{202f}21", 0),
+        ("\u{205f}21", 0),
+        ("\u{3000}21", 0),
+        // The digits the pin refuses, which a Rust `parse` refuses too. The two
+        // agree here, and the comment this table replaced claimed the opposite.
+        ("\u{ff11}\u{ff12}\u{ff13}", 0),
+        ("\u{0661}\u{0662}\u{0663}", 0),
+        ("\u{0967}\u{0968}\u{0969}", 0),
+        // The NUL the pin skips at the back of the text only.
+        ("21\u{0}", 21),
+        ("21\u{0}\u{0}", 21),
+        ("\u{0}21", 0),
+        ("2\u{0}1", 0),
+        ("\u{0}", 0),
+        // The width, past which the parse answers 0 rather than failing.
+        ("2147483647", 2147483647),
+        ("-2147483648", -2147483648),
+        ("2147483648", 0),
+        ("-2147483649", 0),
+        ("99999999999", 0),
+        ("-99999999999", 0),
+    ] {
+        assert_eq!(
+            super::pgsql::parsed(text),
+            expected,
+            "int.TryParse of {text:?}, as the probe recorded it"
+        );
+    }
+    for (text, expected) in [
+        ("21", 21),
+        (" 21 ", 21),
+        ("32767", 32767),
+        ("-32768", -32768),
+        ("32768", 0),
+        ("-32769", 0),
+        ("2147483647", 0),
+        ("\u{a0}21", 0),
+        ("21x", 0),
+    ] {
+        assert_eq!(
+            super::pgsql::narrow(super::pgsql::parsed(text)),
+            expected,
+            "short.TryParse of {text:?}, as the probe recorded it"
+        );
+    }
 }
