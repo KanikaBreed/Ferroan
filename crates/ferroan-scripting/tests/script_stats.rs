@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use ferroan_protocol::msgs::SimStats;
 use ferroan_protocol::parse_packet;
 use ferroan_scripting::{
-    FrameTicks, RegionClock, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_sim_stats_packet,
-    script_stat_blocks, script_stats,
+    EngineLayout, FrameTicks, RegionClock, RezError, RezRouting, ScriptInputs, ScriptThread,
+    VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks, script_stats,
 };
 use sha2::{Digest, Sha256};
 
@@ -257,6 +257,11 @@ fn script_time_moves_between_a_running_script_and_none() {
             7,
             lsl,
             true,
+            RezRouting {
+                object: 0,
+                flags: 0,
+                layout: EngineLayout::new("InWorldz.Phlox"),
+            },
             |_say| {},
             move |result| {
                 let _ = said_tx.send((result.map(|say| say.message), std::thread::current().id()));
@@ -313,18 +318,132 @@ fn a_refused_or_repeated_rez_is_not_counted() {
                 id,
                 source,
                 true,
+                // A Phlox-default region: the refused source is an ordinary
+                // error here, not a YEngine-only refusal.
+                RezRouting {
+                    object: 0,
+                    flags: 0,
+                    layout: EngineLayout::new("InWorldz.Phlox"),
+                },
                 |_| {},
                 move |result| {
-                    let _ = tx.send(result.is_ok());
+                    let _ = tx.send(result);
                 },
             )
             .unwrap();
     }
-    let outcomes: Vec<bool> = (0..3).map(|_| rx.recv().unwrap()).collect();
-    assert_eq!(outcomes, [true, false, false]);
+    let outcomes: Vec<_> = (0..3).map(|_| rx.recv().unwrap()).collect();
+    // The first rez ran; the repeated id is refused as already rezzed; and
+    // the refused source on a Phlox-default region is an ordinary compile
+    // error, `Exec(Compile)` and not `Refused`. Asserting the variant is the
+    // point: `is_ok()` is false for either error, so a routing that answered
+    // `Refused` here would still have passed.
+    assert!(outcomes[0].is_ok(), "{:?}", outcomes[0]);
+    assert!(
+        matches!(outcomes[1], Err(RezError::Rezzed)),
+        "{:?}",
+        outcomes[1]
+    );
+    assert!(
+        matches!(
+            &outcomes[2],
+            Err(RezError::Exec(ferroan_scripting::ExecError::Compile(_)))
+        ),
+        "expected the ordinary compile error, not a refusal: {:?}",
+        outcomes[2]
+    );
     let wire = thread.report(1.0, 1.0).unwrap();
     assert_eq!(wire.active_scripts, 1.0);
     assert_eq!(wire.script_eps, 1.0);
+}
+
+/// A YEngine-routed compile failure is the refusal, not an ordinary error:
+/// the script is not started, the answer is [`RezError::Refused`], and the
+/// report named the object, the item and the reason once under the route
+/// (D125, Q294).
+#[test]
+fn a_yengine_routed_compile_failure_is_refused_and_not_started() {
+    let mut thread = ScriptThread::start().unwrap();
+    // The header routes the script to YEngine on a Phlox-default region; the
+    // yoption body is what only YEngine can compile, so the LSL compiler
+    // refuses it.
+    let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+    let routing = RezRouting {
+        object: 90210,
+        flags: 0,
+        layout: EngineLayout::new("InWorldz.Phlox"),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread
+        .rez_script(
+            424242,
+            source,
+            true,
+            routing,
+            |_| {},
+            move |result| {
+                let _ = tx.send(result);
+            },
+        )
+        .unwrap();
+    let result = rx.recv().unwrap();
+    let refusal = match result {
+        Err(RezError::Refused(refusal)) => refusal,
+        other => panic!("expected the refusal, got {other:?}"),
+    };
+    assert_eq!(refusal.route, ferroan_scripting::YENGINE_ONLY_ROUTE);
+    assert!(refusal.message.contains("object=90210"));
+    assert!(refusal.message.contains("item=424242"));
+    assert!(refusal.message.contains("reason="));
+    // The answer fires once: no second completion follows.
+    assert!(rx.try_recv().is_err());
+    // The report went through log_boundary once under the route, naming the
+    // object, the item and the reason.
+    let ring = ferroan_diag::render();
+    assert_eq!(ring.matches("object=90210 item=424242").count(), 1);
+    assert!(ring.contains(ferroan_scripting::YENGINE_ONLY_ROUTE));
+    // The script is not started: it is not counted.
+    assert!(!thread.derez(424242).unwrap());
+    assert_eq!(thread.report(1.0, 1.0).unwrap().active_scripts, 0.0);
+    thread.stop().unwrap();
+}
+
+/// A runtime failure on a YEngine route stays an ordinary error: the refusal
+/// is for a script only YEngine can compile, i.e. a compile refusal (D125).
+#[test]
+fn a_runtime_failure_on_a_yengine_route_is_an_ordinary_error() {
+    let mut thread = ScriptThread::start().unwrap();
+    // The header routes the script to YEngine, but this source compiles: its
+    // empty state_entry runs and says nothing, so the run fails without a
+    // say. That is a run failure, not a compile refusal.
+    let source = b"//YEngine:\ndefault { state_entry() { } }\n";
+    let routing = RezRouting {
+        object: 90211,
+        flags: 0,
+        layout: EngineLayout::new("InWorldz.Phlox"),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread
+        .rez_script(
+            424243,
+            source,
+            true,
+            routing,
+            |_| {},
+            move |result| {
+                let _ = tx.send(result);
+            },
+        )
+        .unwrap();
+    let result = rx.recv().unwrap();
+    match result {
+        Err(RezError::Exec(ferroan_scripting::ExecError::Engine(reason))) => {
+            assert!(reason.contains("did not say"), "{reason}");
+        }
+        other => panic!("expected an ordinary run error, got {other:?}"),
+    }
+    assert!(!thread.derez(424243).unwrap());
+    thread.stop().unwrap();
 }
 
 /// `llGetRegionFPS` and `llGetRegionTimeDilation` read the frame's pair on the
