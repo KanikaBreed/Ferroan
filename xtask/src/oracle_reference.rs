@@ -279,18 +279,9 @@ mod tests {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
 
-    fn work(label: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-qr49-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn work(label: &str) -> (PathBuf, ferroan_testkit::TempDir) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-qr49-{label}"));
+        (dir.path().to_path_buf(), dir)
     }
 
     fn init_pair(dir: &Path) -> (String, String) {
@@ -337,7 +328,7 @@ mod tests {
 
     #[test]
     fn an_off_pin_reference_is_checked_out_in_the_clone() {
-        let root = work("correct");
+        let (root, _dir) = work("correct");
         let reference = root.join("reference");
         let (tranq_pin, tranq_head) = init_pair(&reference.join("OpenSim-Tranquillity"));
         let (omv_pin, omv_head) = init_pair(&reference.join("libopenmetaverse"));
@@ -390,12 +381,11 @@ mod tests {
             )
             .is_empty()
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn an_existing_clone_at_the_wrong_commit_is_corrected() {
-        let root = work("existing");
+        let (root, _dir) = work("existing");
         let source = root.join("source");
         let (pin, head) = init_pair(&source);
         let target = root.join("clone");
@@ -411,12 +401,11 @@ mod tests {
         assert_eq!(actual, pin);
         assert_eq!(git_ok(&target, &["rev-parse", "HEAD"]), pin);
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]), head);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_shallow_clone_fetches_the_missing_pin() {
-        let root = work("shallow");
+        let (root, _dir) = work("shallow");
         let source = root.join("source");
         let (pin, _head) = init_pair(&source);
         let target = root.join("shallow");
@@ -438,12 +427,11 @@ mod tests {
         );
         let actual = checkout_pin(&source, &target, "OpenSim-Tranquillity", &pin, true).unwrap();
         assert_eq!(actual, pin);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_missing_pin_names_both_revisions() {
-        let root = work("missing");
+        let (root, _dir) = work("missing");
         let source = root.join("source");
         let (_pin, head) = init_pair(&source);
         let missing = "0123456789abcdef0123456789abcdef01234567";
@@ -453,12 +441,11 @@ mod tests {
         assert!(error.contains(&head), "{error}");
         assert!(error.contains(missing), "{error}");
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]), head);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_dirty_reference_names_both_revisions() {
-        let root = work("dirty");
+        let (root, _dir) = work("dirty");
         let source = root.join("source");
         let (pin, head) = init_pair(&source);
         fs::write(source.join("extra"), "dirty\n").unwrap();
@@ -476,12 +463,11 @@ mod tests {
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]), head);
         assert!(source.join("extra").is_file());
         assert!(!root.join("clone").exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_dirty_checkout_at_the_pin_says_not_clean() {
-        let root = work("dirty-pin");
+        let (root, _dir) = work("dirty-pin");
         let source = root.join("source");
         let (pin, _head) = init_pair(&source);
         git_ok(&source, &["reset", "--hard", &pin]);
@@ -500,12 +486,11 @@ mod tests {
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]), pin);
         assert!(source.join("extra").is_file());
         assert!(!root.join("clone").exists());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn prepare_checks_out_an_off_pin_reference() {
-        let root = work("prepare");
+        let (root, _dir) = work("prepare");
         let reference = root.join("reference");
         let (tranq_pin, tranq_head) = init_pair(&reference.join("OpenSim-Tranquillity"));
         let (omv_pin, omv_head) = init_pair(&reference.join("libopenmetaverse"));
@@ -541,7 +526,6 @@ mod tests {
             git_ok(&reference.join("libopenmetaverse"), &["rev-parse", "HEAD"]),
             omv_head
         );
-        let _ = fs::remove_dir_all(&root);
     }
 
     const PIN9: &str = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
@@ -575,7 +559,7 @@ mod tests {
 
     #[test]
     fn the_jolt_pin_is_checked_out_beside_the_main_clone() {
-        let root = work("jolt");
+        let (root, _dir) = work("jolt");
         let reference = root.join("reference");
         let (tranq_pin, tranq_head) = init_pair(&reference.join("OpenSim-Tranquillity"));
         let (omv_pin, _) = init_pair(&reference.join("libopenmetaverse"));
@@ -596,6 +580,5 @@ mod tests {
             ),
             tranq_head
         );
-        let _ = fs::remove_dir_all(&root);
     }
 }

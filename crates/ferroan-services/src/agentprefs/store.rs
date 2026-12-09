@@ -92,6 +92,10 @@ impl AgentPrefsStore {
         self.pool.occupancy()
     }
 
+    pub(crate) fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub async fn get_prefs(
         &self,
         principal_id: &str,
