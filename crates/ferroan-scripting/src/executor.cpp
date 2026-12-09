@@ -36,7 +36,6 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -965,21 +964,25 @@ void populate_say(IEnvironment &environment, lua_State *L) {
 // it runs once here, inside the same once the table loaders already run
 // in, before the warm compile: every later thread's own load enters
 // tailslide_init_builtins and is the no-op the guard answers
-// (builtins.cc 274-283).
+// (builtins.cc 274-283). The return says whether the extended data
+// loaded; a refusal leaves the os* names undeclared, and a script that
+// calls one would fail to compile with the engine's E_UNDECLARED, so
+// every entry point turns the refusal into its own error text instead,
+// the way the other failures here do. The flag is written inside the
+// once and read after it returns; the once's own synchronization orders
+// that for every thread.
 const char kOsBuiltinsDeclarations[] =
     "\nlist osOldList2ListStrided( list src, integer start, integer end, integer stride )\n";
 
-void init_builtins() {
+bool init_builtins() {
     static std::once_flag once;
-    std::call_once(once, [] {
+    static bool refused = false;
+    std::call_once(once, [&] {
         std::string extended = std::string(luauSL_default_builtins_text());
         extended += kOsBuiltinsDeclarations;
-        if (!Tailslide::tailslide_init_builtins_from_data(extended.c_str())) {
-            // The engine names the skipped definitions on stderr itself
-            // (builtins.cc 224); a refusal here leaves the os* names
-            // undeclared, and a script that calls one fails to compile.
-            fprintf(stderr, "ferroan: extended builtins data was refused\n");
-        }
+        // The engine names the skipped definitions on stderr itself
+        // (builtins.cc 224); the callers report the refusal.
+        refused = !Tailslide::tailslide_init_builtins_from_data(extended.c_str());
         luauSL_init_global_builtins(nullptr);
         static const char warm[] = "default{state_entry(){}}";
         size_t warm_len = 0;
@@ -987,6 +990,7 @@ void init_builtins() {
         FreeBuf warm_asset;
         warm_asset.bytes = luau_lsl_compile_asset(warm, sizeof(warm) - 1, 0, &warm_len, &warm_error);
     });
+    return !refused;
 }
 
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
@@ -1549,7 +1553,11 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     }
     auto *session = new RegionSession();
     try {
-        init_builtins();
+        if (!init_builtins()) {
+            write_cstr(err, err_cap, "extended builtins data was refused");
+            delete session;
+            return nullptr;
+        }
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         size_t out_len = 0;
         bool is_error = false;
@@ -1910,7 +1918,10 @@ int compile_luau(const uint8_t *source, size_t len, std::string &asset, char *er
         write_cstr(err, err_cap, "source exceeds the byte cap");
         return 1;
     }
-    init_builtins();
+    if (!init_builtins()) {
+        write_cstr(err, err_cap, "extended builtins data was refused");
+        return 1;
+    }
     const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
     asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
     Luau::BytecodeHeader header;
@@ -1987,7 +1998,10 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
         return 1;
     }
     try {
-        init_builtins();
+        if (!init_builtins()) {
+            write_cstr(err, err_cap, "extended builtins data was refused");
+            return 1;
+        }
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         if (is_lsl == 1) {
             size_t out_len = 0;
@@ -2373,7 +2387,10 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
     ClockUse clock(clock_step);
 
     try {
-        init_builtins();
+        if (!init_builtins()) {
+            write_cstr(err, err_cap, "extended builtins data was refused");
+            return 1;
+        }
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         Luau::BytecodeHeader header;
@@ -2527,7 +2544,11 @@ extern "C" FerroanQuanta *ferroan_executor_quanta_open(const uint8_t *source, si
     session->clock.step = clock_step;
     session->quanta = quanta;
     try {
-        init_builtins();
+        if (!init_builtins()) {
+            write_cstr(err, err_cap, "extended builtins data was refused");
+            delete session;
+            return nullptr;
+        }
         const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         Luau::BytecodeHeader header;
