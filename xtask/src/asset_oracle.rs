@@ -477,35 +477,11 @@ fn run_groups_mysql(dll: &Path, container: &crate::groups_mysql::Container) -> E
         "$ cargo test -p ferroan-services --lib \
          groups::mysql_tests::mysql_groups_plugins_cross_read"
     );
-    // The exit status alone proves nothing here. `cargo test <filter>` exits 0
-    // when no test matches the filter, and the test skips when an environment
-    // variable is missing, so a renamed test or a database that is not at
-    // version 5 would report SUCCESS without comparing one row against the
-    // pinned plugin. The verdict is the harness having reported the one
-    // cross-read test as passed; the test itself fails when
-    // `FERROAN_GROUPS_CROSS` is set and a precondition is missing.
+    // `cross_read_verdict`, as every other cross-read task takes its verdict;
+    // the test itself fails when `FERROAN_GROUPS_CROSS` is set and a
+    // precondition is missing.
     match command.output() {
-        Ok(output) => {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            eprint!("{errors}");
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            print!("{text}");
-            if !output.status.success() {
-                eprintln!(
-                    "{}: cross-read exited with {}",
-                    GROUPS_CROSS.label, output.status
-                );
-                return ExitCode::FAILURE;
-            }
-            if !text.contains("test result: ok. 1 passed") {
-                eprintln!(
-                    "{}: the cross-read did not run; the harness reported no passed test",
-                    GROUPS_CROSS.label
-                );
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(output) => cross_read_verdict(GROUPS_CROSS.label, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", GROUPS_CROSS.label);
             ExitCode::FAILURE
@@ -740,6 +716,27 @@ fn build_plugin_oracle(target: &PluginCross) -> Result<(PathBuf, String), ExitCo
     Ok((dll, revision))
 }
 
+/// The verdict of a cross-read child. `cargo test <filter>` exits 0 when the
+/// filter matches nothing, and a cross-read test skips when its environment
+/// variable is missing, so the exit status alone would let a renamed module or
+/// test print SUCCESS without comparing one row against the pinned plugin. The
+/// verdict is the harness having reported exactly the one test as passed.
+fn cross_read_verdict(label: &str, output: &std::process::Output) -> ExitCode {
+    let errors = String::from_utf8_lossy(&output.stderr);
+    eprint!("{errors}");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    print!("{text}");
+    if !output.status.success() {
+        eprintln!("{label}: cross-read exited with {}", output.status);
+        return ExitCode::FAILURE;
+    }
+    if !text.contains("test result: ok. 1 passed") {
+        eprintln!("{label}: the cross-read did not run; the harness reported no passed test");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn run_plugin_cross(
     target: &PluginCross,
     test_name: &str,
@@ -787,12 +784,8 @@ fn run_plugin_cross(
         "--nocapture",
     ]);
     println!("$ cargo test -p ferroan-services --lib {test_name}");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("{}: cross-read exited with {status}", target.label);
-            ExitCode::FAILURE
-        }
+    match command.output() {
+        Ok(output) => cross_read_verdict(target.label, &output),
         Err(error) => {
             eprintln!("{}: could not run cargo: {error}", target.label);
             ExitCode::FAILURE
