@@ -42,8 +42,12 @@
 //! signals it leaves for the console row.
 //!
 //! [`load_oar_settings`] keeps every `settings/` member a non-`--merge` load
-//! reaches — `oar.settings-bytes` bounds each kept member — then applies them
-//! in archive order the way `DearchiveRegion`'s settings branch does:
+//! reaches, and `oar.settings-bytes` (4 MiB, `docs/LIMITS.md`) bounds each
+//! kept member: the walk in `oar/mod.rs` calls `tar::kept_limit` before
+//! `read_body`, so a larger declared size is refused before any of it is
+//! copied and `ascii_bytes` and `parse_member` only ever see a capped body.
+//! The load then applies the members in archive order the way
+//! `DearchiveRegion`'s settings branch does:
 //! `RegionSettingsSerializer.Deserialize` followed by `LoadRegionSettings`. A
 //! walk that completes runs the archive's tail for every scene a member
 //! resolved to; this loader models the settings-visible half of it —
