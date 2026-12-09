@@ -34,12 +34,14 @@
     <Compile Remove="ToggleOracle.cs" />
     <Compile Remove="ResizeOracle.cs" />
     <Compile Remove="PoseOracle.cs" />
+    <Compile Remove="KeyframedOracle.cs" />
     <Compile Remove="CameraCastOracle.cs" />
     <Compile Remove="MeshCacheOracle.cs" />
     <Compile Remove="TerrainSwapOracle.cs" />
     <Compile Remove="ContactsOracle.cs" />
     <Compile Remove="LinksetOracle.cs" />
     <Compile Remove="LinksetCylOracle.cs" />
+    <Compile Remove="PrimCellsOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

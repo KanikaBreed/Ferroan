@@ -34,7 +34,7 @@
 //    SetTerrain 3552-3615 and SetWaterLevel 3691-3695)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
@@ -653,8 +653,9 @@ struct WeldPart {
     angular: [f32; 3],
     /// `PhysicalDensity`.
     density: f32,
-    /// `_massVolume`, 0 when the cook gave none.
-    mass_volume: f32,
+    /// `_massVolume` (`JoltPrim.cs` 369), the `double` the actor keeps,
+    /// 0 when the cook gave none.
+    mass_volume: f64,
     /// `_friction` and `_restitution`.
     friction: f32,
     restitution: f32,
@@ -2103,7 +2104,7 @@ impl RegionScene {
                     // cooked shape's volume times the density, as
                     // `place_prim` gives a lone part.
                     let volume = if root_part.mass_volume > 0.0 {
-                        root_part.mass_volume
+                        root_part.mass_volume as f32
                     } else {
                         JPH_Shape_GetVolume(root_shape)
                     };
@@ -2349,8 +2350,10 @@ impl RegionScene {
                     // cooked shape's volume times the density
                     // (`JoltPrim.cs` 1322 and 586–588,
                     // `JoltPhysicsBackend.cs` 2192–2199).
+                    // `OwnVolume` (`JoltPrim.cs` 1320) and `LoneMass`
+                    // (1322): the `double` cast to `float` where it is used.
                     let volume = match mass_volume {
-                        Some(volume) if volume > 0.0 => volume,
+                        Some(volume) if volume > 0.0 => volume as f32,
                         _ => JPH_Shape_GetVolume(shape),
                     };
                     let mass = (volume * density).max(MIN_DYNAMIC_MASS);
@@ -4141,29 +4144,32 @@ unsafe fn set_shape_density(shape: *mut JPH_Shape, density: f32) {
 }
 
 /// `_massFactor`: the real volume over the cooked shape's for a part cooked
-/// as cells, else 1 (`JoltPrim.cs` 424, `ShapeMassFactorOf` 1339–1343).
+/// as cells, else 1 (`JoltPrim.cs` 424, `ShapeMassFactorOf` 1339–1343). The
+/// volume is the `double` `_massVolume` keeps; Pin9 casts it to `float`
+/// before dividing by the shape's `float` volume.
 ///
 /// # Safety
 /// As for [`set_shape_density`].
-unsafe fn mass_factor(shape: *mut JPH_Shape, mass_volume: f32) -> f32 {
+unsafe fn mass_factor(shape: *mut JPH_Shape, mass_volume: f64) -> f32 {
     if mass_volume <= 0.0 {
         return 1.0;
     }
     let cells = JPH_Shape_GetVolume(shape);
     if cells > 0.0 {
-        mass_volume / cells
+        (mass_volume as f32) / cells
     } else {
         1.0
     }
 }
 
-/// `OwnVolume` (`JoltPrim.cs` 1320).
+/// `OwnVolume` (`JoltPrim.cs` 1320): the `double` `_massVolume` cast to
+/// `float` when it is positive, else the cooked shape's volume.
 ///
 /// # Safety
 /// As for [`set_shape_density`].
-unsafe fn own_volume(shape: *mut JPH_Shape, mass_volume: f32) -> f32 {
+unsafe fn own_volume(shape: *mut JPH_Shape, mass_volume: f64) -> f32 {
     if mass_volume > 0.0 {
-        mass_volume
+        mass_volume as f32
     } else {
         JPH_Shape_GetVolume(shape)
     }
@@ -6142,7 +6148,7 @@ impl FlagWorld {
         &mut self,
         id: u32,
         density: f32,
-        mass_volume: Option<f32>,
+        mass_volume: Option<f64>,
     ) -> Option<f32> {
         if id == INVALID_BODY || !density.is_finite() || density <= 0.0 {
             return None;
@@ -6159,7 +6165,12 @@ impl FlagWorld {
             if shape.is_null() {
                 return None;
             }
-            let volume = mass_volume.unwrap_or_else(|| JPH_Shape_GetVolume(shape));
+            // `OwnVolume` (`JoltPrim.cs` 1320): the `double` cast where it is
+            // used, else the shape's own `float` volume.
+            let volume = match mass_volume {
+                Some(volume) if volume > 0.0 => volume as f32,
+                _ => JPH_Shape_GetVolume(shape),
+            };
             if !volume.is_finite() || volume < 0.0 {
                 return None;
             }
@@ -11023,5 +11034,211 @@ mod tests {
         assert!(root.body && !root.welded, "{root:?}");
         assert!((root.body_mass - 10.0).abs() < 1e-3, "{root:?}");
         assert_eq!(physics.scene_counts().expect("counts"), counts);
+    }
+
+    /// Q191 (P3.71): the hole a physical prim of shape type PRIM keeps. The
+    /// recording places four one-metre prims at z = 40 over flat 25 m terrain,
+    /// buoyancy 1, so each holds its place: a cut box (ProfileBegin 9375) and
+    /// a hollow box (ProfileHollow 25000) as cells, and the same two as convex
+    /// hulls. The harness casts its rays once the first step has run, on the
+    /// Static | Dynamic filter with the terrain out, over a span of three.
+    ///
+    /// A ray down a hollow box's middle misses on the cells and hits on the
+    /// hull, and a ray down a cut box's notch misses on the cells and hits on
+    /// the hull: the holes stay open, and a single outer hull is a failed
+    /// match for this default-type prim. Every hit is compared bit for bit —
+    /// the body handle included, terrain first and the prims in placement
+    /// order as the harness's handle table gives them — so the sides'
+    /// last-ulp differences between the cell compounds and the one hulls are
+    /// the recording's, not approximated.
+    #[test]
+    fn the_recorded_hole_stays_open_and_the_rays_match() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/prim-cells.txt");
+        let terrain =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "terrain"), 16).unwrap());
+        let filter: u32 = fixture_word(recording, "filter").parse().unwrap();
+        assert_eq!(filter, QUERY_STATIC | QUERY_DYNAMIC);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(terrain))
+            .expect("terrain");
+
+        struct RecordedHit {
+            body: u32,
+            user_data: u64,
+            child_user_data: u32,
+            distance_bits: u32,
+            point: [u32; 3],
+            normal: [u32; 3],
+        }
+        struct RecordedRay {
+            name: String,
+            origin: [f32; 3],
+            direction: [f32; 3],
+            length: f32,
+            limit: usize,
+            want: usize,
+            /// Set when the recording answers the ray with a `span` line; a
+            /// ray without one would cast at limit 0 and pass vacuously.
+            span: bool,
+            hits: Vec<RecordedHit>,
+        }
+        let hex = |text: &str| u32::from_str_radix(text, 16).expect("bits");
+        let mut prims: Vec<ScenePrim> = Vec::new();
+        let mut rays: Vec<RecordedRay> = Vec::new();
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("shape ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let at = |name: &str| tokens.iter().position(|w| *w == name).expect(name) + 1;
+                let u8_at = |name: &str| tokens[at(name)].parse::<u8>().expect(name);
+                let u16_at = |name: &str| tokens[at(name)].parse::<u16>().expect(name);
+                let triple = |name: &str| {
+                    [
+                        f32::from_bits(hex(tokens[at(name)])),
+                        f32::from_bits(hex(tokens[at(name) + 1])),
+                        f32::from_bits(hex(tokens[at(name) + 2])),
+                    ]
+                };
+                let real = |name: &str| f32::from_bits(hex(tokens[at(name)]));
+                let local: u32 = tokens[0].parse().expect("local");
+                assert_eq!(tokens[at("physical")], "1", "{local} is physical");
+                assert_eq!(tokens[at("buoyancy")], "1", "{local} holds its place");
+                prims.push(ScenePrim {
+                    local,
+                    shape: ScenePrimShape::Profile(ProfilePrim {
+                        profile_begin: u16_at("begin"),
+                        profile_end: u16_at("end"),
+                        path_begin: 0,
+                        path_end: 0,
+                        profile_curve: u8_at("profile"),
+                        path_curve: u8_at("path"),
+                        profile_hollow: u16_at("hollow"),
+                        path_scale_x: u8_at("scale"),
+                        path_scale_y: tokens[at("scale") + 1].parse().expect("scale y"),
+                        path_shear_x: 0,
+                        path_shear_y: 0,
+                        path_twist: 0,
+                        path_twist_begin: 0,
+                        path_taper_x: 0,
+                        path_taper_y: 0,
+                        path_skew: 0,
+                        path_radius_offset: 0,
+                        path_revolutions: 0,
+                        size: triple("size"),
+                    }),
+                    position: triple("pos"),
+                    rotation: [
+                        f32::from_bits(hex(tokens[at("rot")])),
+                        f32::from_bits(hex(tokens[at("rot") + 1])),
+                        f32::from_bits(hex(tokens[at("rot") + 2])),
+                        f32::from_bits(hex(tokens[at("rot") + 3])),
+                    ],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: tokens[at("convex")] == "1",
+                    // The material and rotation the recording read back from
+                    // the harness's own actor after its add (`JoltPrim.cs`
+                    // 1292, 1382, 1392, 1436; the Orientation property at
+                    // 1066); buoyancy 1 is asserted above.
+                    dynamics: Some(PrimDynamics {
+                        density: real("density"),
+                        gravity_modifier: real("gravity"),
+                        buoyancy: 1.0,
+                    }),
+                    link_root: local,
+                    friction: real("friction"),
+                    restitution: real("restitution"),
+                });
+            } else if let Some(rest) = line.strip_prefix("ray ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let triple = |at: usize| {
+                    [
+                        f32::from_bits(hex(tokens[at])),
+                        f32::from_bits(hex(tokens[at + 1])),
+                        f32::from_bits(hex(tokens[at + 2])),
+                    ]
+                };
+                // ray <name> origin <3 words> dir <3 words> len <word>
+                rays.push(RecordedRay {
+                    name: tokens[0].to_owned(),
+                    origin: triple(2),
+                    direction: triple(6),
+                    length: f32::from_bits(hex(tokens[10])),
+                    limit: 0,
+                    want: 0,
+                    span: false,
+                    hits: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("span ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a span follows its ray");
+                ray.limit = tokens[0].parse().expect("span limit");
+                ray.want = tokens[1].parse().expect("span count");
+                ray.span = true;
+            } else if let Some(rest) = line.strip_prefix("hit ") {
+                let tokens: Vec<&str> = rest.split_whitespace().collect();
+                let ray = rays.last_mut().expect("a hit follows its ray");
+                ray.hits.push(RecordedHit {
+                    body: tokens[0].parse().expect("body"),
+                    user_data: tokens[1].parse().expect("user data"),
+                    child_user_data: tokens[2].parse().expect("child user data"),
+                    distance_bits: hex(tokens[3]),
+                    point: [hex(tokens[4]), hex(tokens[5]), hex(tokens[6])],
+                    normal: [hex(tokens[7]), hex(tokens[8]), hex(tokens[9])],
+                });
+            }
+        }
+        assert_eq!(prims.len(), 4, "the recording has four prims");
+        assert_eq!(rays.len(), 30, "the recording has thirty rays");
+        for ray in &rays {
+            assert!(ray.span, "{}: the recording carries a span line", ray.name);
+            assert_eq!(ray.hits.len(), ray.want, "{}", ray.name);
+        }
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            4
+        );
+        // The harness casts once the first step has run; buoyancy 1 leaves
+        // every body where it was placed.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        for ray in &rays {
+            let hits = physics
+                .scene_rays(ray.origin, ray.direction, ray.length, filter, ray.limit)
+                .expect("rays");
+            assert_eq!(hits.len(), ray.want, "{}: span", ray.name);
+            for (hit, want) in hits.iter().zip(&ray.hits) {
+                assert_eq!(hit.body, want.body, "{}: body handle", ray.name);
+                assert_eq!(hit.user_data, want.user_data, "{}: user data", ray.name);
+                assert_eq!(
+                    hit.child_user_data, want.child_user_data,
+                    "{}: child user data",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.distance.to_bits(),
+                    want.distance_bits,
+                    "{}: distance",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.point.map(f32::to_bits),
+                    want.point,
+                    "{}: point",
+                    ray.name
+                );
+                assert_eq!(
+                    hit.normal.map(f32::to_bits),
+                    want.normal,
+                    "{}: normal",
+                    ray.name
+                );
+            }
+        }
     }
 }

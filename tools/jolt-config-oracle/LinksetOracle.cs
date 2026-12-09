@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // A physical linkset of two uncut boxes, recorded at the pin's 11 Hz
 // heartbeat and 45 Hz physics rate on the deterministic linux-x64 joltc.

@@ -96,7 +96,7 @@
 // rule follow the scheduler; `ScriptMayRunHere` follows the engine. The C#
 // sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! One loaded prim's LSL item at a fresh region start.
 //!

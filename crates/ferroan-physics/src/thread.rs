@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The physics thread and its request queue.
 //!
@@ -349,6 +349,11 @@ pub enum BodyEdit {
     Rotation([f32; 4]),
     /// Independent hold for a physical root.
     HoldStill(bool),
+    /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1221). The body is made again
+    /// where the object is, carrying the velocity the actor has, and a series of
+    /// plain sets survives it: the prim is kinematic again as soon as it is not
+    /// physical (`JoltPrim.Kinematic.cs` 137–139, `JoltPrim.cs` 558).
+    Physical(bool),
     /// One child of this root. The child has no body of its own.
     Link {
         /// World position, metres.
@@ -969,6 +974,15 @@ impl Drop for Physics {
 
 impl Engine {
     fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>, stock: bool) -> Self {
+        // `JoltScene.CollisionSteps`, measured on the effective rate: a region
+        // that substeps takes fewer solver slices per step. One backend step
+        // gives every body this count (`JoltPhysicsBackend.cs` 5152), so the body
+        // table and the region scene must not disagree about it.
+        let collision_steps = crate::native::collision_steps_at(
+            loaded.effective_step_rate,
+            loaded.config.collision_steps,
+            loaded.config.physics_step_collision_steps,
+        );
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
@@ -976,11 +990,7 @@ impl Engine {
                 .map(|settings| {
                     settings.with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                 }),
-            collision_steps: crate::native::collision_steps_at(
-                loaded.effective_step_rate,
-                loaded.config.collision_steps,
-                loaded.config.physics_step_collision_steps,
-            ),
+            collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -995,7 +1005,7 @@ impl Engine {
                     [0.0, 0.0, loaded.config.gravity],
                     loaded.config.prim_linear_damping,
                     loaded.heartbeat_seconds,
-                    u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                    u32::try_from(collision_steps).unwrap_or(0),
                     body_budget(loaded.config.max_bodies),
                 );
                 owner.jolt = loaded.config.clone();
@@ -1393,6 +1403,11 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             let bodies = accept_held(engine, held);
             let mut step = engine.take_steps(frame_seconds);
             let owner_dt = engine.step_seconds();
+            if step.count > 0 {
+                // JoltScene.cs 3148 counts the heartbeat once it has taken a step,
+                // and IsRegionLoading is that count at zero.
+                engine.owner.mark_stepped();
+            }
             if engine.owner.has_target() {
                 if step.count <= 0 {
                     engine.owner.simulate(0, owner_dt);
@@ -1513,6 +1528,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
                 BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
+                BodyEdit::Physical(physical) => engine.owner.set_physical(index, physical),
                 BodyEdit::Link {
                     position,
                     rotation,

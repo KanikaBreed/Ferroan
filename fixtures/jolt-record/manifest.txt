@@ -20,6 +20,7 @@ hover-ground-east
 toggle
 resize
 pose
+keyframed
 camera-cast
 camera-shapes
 camera-fall
@@ -31,3 +32,4 @@ hull-cells
 scene-contacts
 linkset
 linkset-cyl
+prim-cells

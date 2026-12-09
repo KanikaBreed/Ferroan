@@ -36,7 +36,7 @@
 //     3728-3850 (UUIDToDashString)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The OpenMetaverse parsers `AutoCastString` reaches for (`LSLSystemAPI.cs`
 //! 16604-16610): `Vector3.TryParse`, `Quaternion.TryParse` and

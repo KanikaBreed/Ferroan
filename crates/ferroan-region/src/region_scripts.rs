@@ -97,7 +97,7 @@
 // path the engine's `LSLSystemAPI` names, and `ChatModule`'s check of each
 // present avatar when a say is made. The C# sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The fresh region start: every loaded prim's LSL item.
 //!

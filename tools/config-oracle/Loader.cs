@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Drives Nini 0.9.2.16 and OpenSim.Framework.Util the way Tranquillity does.
 // Region sequence: Source/OpenSim.Server.RegionServer/ConfigurationLoader.cs

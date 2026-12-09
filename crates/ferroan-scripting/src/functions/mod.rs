@@ -51,7 +51,7 @@
 // search, the .NET number rules and the OpenMetaverse parsers live in net.rs
 // and omv.rs beside this file. Ferroan changes: Copyright (c) 2026 Ferroan
 // contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Phlox's `iwParseString2List` (P4.F2.8, Q362) and the LSL value it moves.
 //!

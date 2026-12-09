@@ -31,7 +31,7 @@
 //     (checkRePrioritization)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Distance culling for one viewer.
 //!
@@ -68,9 +68,11 @@ pub(crate) struct CullSettings {
 }
 
 /// Interest values already parsed by `RegionConfig`. The interval and the
-/// distance are not read again here. Culling stays off while the viewer
-/// object cache is on: re-entry would need `CancelKill | UpdateProbe`, which
-/// is not wired yet.
+/// distance are not read again here. The two switches are independent, as
+/// `LLClientView.cs` 5020–5021 reads them: `doCulling` is
+/// `ObjectsCullingByDistance` and `viewerCache` is `SupportViewerObjectsCache`.
+/// With both on, a re-entry sends `CancelKill`, plus `UpdateProbe` when the
+/// group is cachable (`LLClientView.cs` 5945–5969).
 pub(crate) fn settings(
     objects_culling: bool,
     viewer_cache: bool,
@@ -78,7 +80,7 @@ pub(crate) fn settings(
     distance: f32,
 ) -> CullSettings {
     CullSettings {
-        enabled: objects_culling && !viewer_cache,
+        enabled: objects_culling,
         interval_ms,
         distance,
         region_x: REGION_EDGE,
@@ -234,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn interest_settings_come_from_the_region_and_the_cache_leaves_culling_off() {
+    fn interest_settings_come_from_the_region_and_the_cache_does_not_cull_nothing() {
         let defaults = settings(false, true, 5000.0, 32.0);
         assert!(!defaults.enabled);
         assert_eq!(defaults.interval_ms, 5000.0);
@@ -246,11 +248,10 @@ mod tests {
         assert_eq!(on.interval_ms, 2000.0);
         assert!(!on.viewer_cache);
 
+        // `LLClientView.cs` 5020–5021 reads the two switches apart, so a
+        // region with both on culls and re-enters through a probe.
         let cached = settings(true, true, 2000.0, 32.0);
-        assert!(
-            !cached.enabled,
-            "cache on leaves culling off until re-entry probes are wired"
-        );
+        assert!(cached.enabled, "the viewer cache leaves culling on");
         assert!(cached.viewer_cache);
     }
 
@@ -446,25 +447,169 @@ mod tests {
         );
     }
 
+    /// What the packet writer emits, in arrival order: a probe, a full update
+    /// or a kill, each with its local id.
+    fn emitted(feed: &ViewerFeed) -> Vec<(u32, &'static str)> {
+        let mut out = Vec::new();
+        while let Some(update) = feed.take_update() {
+            match update {
+                ViewerUpdate::Probe { local_id, .. } => out.push((local_id, "probe")),
+                ViewerUpdate::Full { part, .. } => out.push((part.local_id, "full")),
+                ViewerUpdate::Kill { local_id } => out.push((local_id, "kill")),
+                ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
+            }
+        }
+        out
+    }
+
+    /// A group whose root carries the physics flag. `IsViewerCachable` reads
+    /// `UsesPhysics` (`SceneObjectGroup.cs` 204 and 510–514), so it is never
+    /// cachable and its re-entry is a fresh update.
+    fn physical_group(uuid: u128, position: [f32; 3]) -> ObjectGroup {
+        let mut group = group_at(uuid, position);
+        group.parts[0].flags |= 1;
+        group
+    }
+
     #[test]
-    fn a_cache_on_reentry_does_not_send_the_full_update() {
-        // Cache on leaves culling off until Q207 wires `CancelKill | UpdateProbe`.
-        // Both parts are offered. The old probe path is idle.
-        let tuned = settings(true, true, 5000.0, 32.0);
-        assert!(!tuned.enabled);
-        let (objects, feed) = feed_of(false, true);
-        feed.configure_culling(tuned);
+    fn a_cache_on_reentry_probes_a_cachable_group_and_sends_the_physical_one_in_full() {
+        // `sendProbes` needs the region cache on and the viewer's empty-cache
+        // bit clear (`LLClientView.cs` 5947).
+        let (objects, feed) = feed_for(
+            vec![
+                group_at(1, [128.0, 128.0, 25.0]),
+                physical_group(2, [10.0, 10.0, 25.0]),
+            ],
+            true,
+            true,
+        );
+        feed.set_handshake_flags(0x5);
         let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
         let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here), false);
         feed.check_groups_in_view(&looker(here), 0, 32.0);
-        let (kills, fulls) = drain(&feed);
-        assert!(kills.is_empty());
+        assert_eq!(emitted(&feed), vec![(near, "probe")]);
         assert_eq!(
-            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-            vec![near, far]
+            feed.handshake_flags(),
+            0x5,
+            "a probe re-entry keeps the bit clear"
+        );
+
+        // The physical group is 167 m away, so this step kills the first and
+        // brings the second in as a fresh update (5925–5943, 5945–5969).
+        let away = [10.0, 10.0, 25.0];
+        feed.publish_pose(away, 32.0);
+        feed.check_groups_in_view(&looker(away), 0, 32.0);
+        let seen = emitted(&feed);
+        assert!(seen.contains(&(near, "kill")), "{seen:?}");
+        assert!(seen.contains(&(far, "full")), "{seen:?}");
+        assert!(!seen.iter().any(|(_, kind)| *kind == "probe"), "{seen:?}");
+    }
+
+    #[test]
+    fn an_empty_cache_reentry_sends_full_and_clears_the_bit_for_the_next_one() {
+        let (objects, feed) = feed_for(vec![group_at(1, [128.0, 128.0, 25.0])], true, true);
+        // `0x7` has the empty-cache bit set, so the first re-entry is a fresh
+        // update and clears bit 2 (5960–5967). The next one probes.
+        feed.set_handshake_flags(0x7);
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        assert_eq!(emitted(&feed), vec![(near, "full")]);
+        assert_eq!(feed.handshake_flags(), 0x5);
+
+        let away = [10.0, 10.0, 25.0];
+        feed.publish_pose(away, 32.0);
+        feed.check_groups_in_view(&looker(away), 0, 32.0);
+        assert_eq!(emitted(&feed), vec![(near, "kill")]);
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        assert_eq!(emitted(&feed), vec![(near, "probe")]);
+    }
+
+    #[test]
+    fn a_cache_off_reentry_still_sends_the_full_update() {
+        let (objects, feed) = feed_for(vec![group_at(1, [128.0, 128.0, 25.0])], true, false);
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        assert_eq!(emitted(&feed), vec![(near, "full")]);
+    }
+
+    #[test]
+    fn a_group_the_update_loop_collects_is_readmitted_with_a_probe() {
+        // The other door at 5795–5807. A group the update loop collects is
+        // marked in view and each part is queued `CancelKill`, plus
+        // `UpdateProbe` for a cachable group under `viewerCache` (5802–5803).
+        // The viewer has not run `CheckGroupsInView`, so the group is inside
+        // the range and out of view when the pass dequeues it, which is the one
+        // state that collects it (5160–5178) rather than delivering it.
+        let (objects, feed) = feed_for(vec![group_at(1, [128.0, 128.0, 25.0])], true, true);
+        feed.set_handshake_flags(0x5);
+        let root = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        assert!(
+            feed.enqueue_flags(4, root, crate::entity_queue::FULL_UPDATE),
+            "the queue refused the group"
+        );
+
+        feed.begin_update_pass();
+        assert_eq!(
+            emitted(&feed),
+            Vec::new(),
+            "out of view, so the pass culls the update"
+        );
+        feed.finish_update_pass();
+        assert_eq!(
+            emitted(&feed),
+            vec![(root, "probe")],
+            "cachable, so 5802–5803 re-admits it with the probe"
+        );
+
+        // In view now, so the same word is a full update and not a probe.
+        assert!(feed.enqueue_flags(4, root, crate::entity_queue::FULL_UPDATE));
+        feed.begin_update_pass();
+        assert_eq!(emitted(&feed), vec![(root, "full")]);
+    }
+
+    #[test]
+    fn a_probe_of_a_group_inside_the_range_is_delivered_and_not_collected() {
+        // `LLClientView.cs` 5175. The distance branch collects a group that is
+        // out of view and inside the range, and frees the update only when the
+        // cache is off or the word carries no `UpdateProbe`; with the cache on
+        // and the bit set it falls through to 5184, which collects it into
+        // `objectUpdateProbes`. So the probe reaches the viewer and the group is
+        // not marked as needing a full update, and the pass queues nothing for
+        // it afterwards.
+        let (objects, feed) = feed_for(vec![group_at(1, [128.0, 128.0, 25.0])], true, true);
+        feed.set_handshake_flags(0x5);
+        let root = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        assert!(
+            feed.enqueue_flags(
+                4,
+                root,
+                crate::entity_queue::CANCEL_KILL | crate::entity_queue::UPDATE_PROBE,
+            ),
+            "the queue refused the group"
+        );
+
+        feed.begin_update_pass();
+        assert_eq!(
+            emitted(&feed),
+            vec![(root, "probe")],
+            "5175 delivers the probe"
+        );
+        feed.finish_update_pass();
+        assert_eq!(
+            emitted(&feed),
+            Vec::new(),
+            "a delivered probe is not collected into GroupsNeedFullUpdate"
         );
     }
 
