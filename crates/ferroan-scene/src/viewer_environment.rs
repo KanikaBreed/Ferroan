@@ -1424,6 +1424,79 @@ mod tests {
     }
 
     #[test]
+    fn a_string_vector_component_parses_like_the_csharp_parse() {
+        // `OSD.AsVector2` and `OSD.AsQuaternion` reach a string component
+        // through `Vector2.Parse` and `Quaternion.Parse`, and the pin's
+        // recorded environment rows carry only the array form, so nothing else
+        // in the fixture exercises this branch. Measured by calling both on
+        // the OpenMetaverse assembly the pin ships (NuGet
+        // UtopiaSkye.OpenMetaverse 1.2.9): a pair takes two components with or
+        // without the angle brackets, a quaternion takes exactly four. Every
+        // value below is distinct from the C# default the field already
+        // carries and exactly representable as an `f32`, so each assertion
+        // shows the string was parsed and stored rather than the default
+        // surviving. docs/found/Q222.md records the measured table.
+        let text = concat!(
+            "<? llsd/notation ?>{'day_cycle':{'name':'n','frames':{",
+            "'s':{'type':'sky','cloud_scroll_rate':'<3,-4>','sun_rotation':'0,0,0,1',",
+            "'moon_rotation':'1,0,0,0'},",
+            "'w':{'type':'water','wave1_direction':'0.5,0.25','wave2_direction':'-1.25,2.5'}",
+            "}},'tracks':[[],[],[],[],[]]}}",
+        );
+        let environment =
+            ViewerEnvironment::from_osd_string(text).expect("the measured strings all parse");
+        let sky = environment
+            .cycle
+            .sky_frames
+            .iter()
+            .find(|(key, _)| key == "s")
+            .map(|(_, frame)| frame)
+            .expect("the sky frame");
+        assert_eq!(sky.cloud_scroll_rate, [3.0, -4.0]);
+        assert_eq!(sky.sun_rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(sky.moon_rotation, [1.0, 0.0, 0.0, 0.0]);
+        let water = environment
+            .cycle
+            .water_frames
+            .iter()
+            .find(|(key, _)| key == "w")
+            .map(|(_, frame)| frame)
+            .expect("the water frame");
+        assert_eq!(water.wave1_direction, [0.5, 0.25]);
+        assert_eq!(water.wave2_direction, [-1.25, 2.5]);
+    }
+
+    #[test]
+    fn a_string_vector_component_that_cannot_parse_fails_the_document() {
+        // The rejecting side of the same measurement: a pair throws on a
+        // non-number, on one component and on three or more, and a quaternion
+        // throws on anything but exactly four. The `FormatException` reaches
+        // `FromOSDString`'s catch-all, so the whole document answers null and
+        // the field keeps no default -- which is what `as_vector2` and
+        // `as_quaternion` turn into `Failed`.
+        let cases = [
+            ("sky", "cloud_scroll_rate", "a,b"),
+            ("sky", "cloud_scroll_rate", "0.5"),
+            ("sky", "cloud_scroll_rate", "0,0,0,1"),
+            ("sky", "sun_rotation", "0,0"),
+            ("sky", "sun_rotation", "0.5,0.25"),
+            ("sky", "sun_rotation", "1,2,3"),
+            ("water", "wave1_direction", "a,b"),
+            ("water", "wave1_direction", "0,0,0,1"),
+            ("water", "wave2_direction", "0.5"),
+        ];
+        for (kind, field, value) in cases {
+            let text = format!(
+                "<? llsd/notation ?>{{'day_cycle':{{'name':'n','frames':{{'f':{{'type':'{kind}','{field}':'{value}'}}}},'tracks':[[],[],[],[],[]]}}}}"
+            );
+            assert!(
+                ViewerEnvironment::from_osd_string(&text).is_none(),
+                "{field} = {value} throws in the pinned Parse, so the document is null"
+            );
+        }
+    }
+
+    #[test]
     fn the_member_env_version_is_kept_until_the_counter_overwrites_it() {
         // FromOSD copies env_version; StoreOnRegion then replaces it with
         // the module counter (store_on_region does that part).
