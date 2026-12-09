@@ -70,12 +70,13 @@
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
 //! host and records the script's last returned value (P4.28a1, P4.28a2,
-//! P4.28a5). The record is private: `ConformanceRun::passes` is the
-//! verdict, the comparison the pinned suite makes, which reads the value up
-//! to its first NUL byte, and `ConformanceRun::value` hands out the whole
-//! record for a probe. The
-//! default library carries neither the command nor the native entry, and
-//! neither does that type.
+//! P4.28a5), and `set_conformance_coroutine_finally` sets the process-wide
+//! coroutine-finally flag the pinned suite's second require configuration
+//! runs under (P4.28a3). The record is private: `ConformanceRun::passes` is
+//! the verdict, the comparison the pinned suite makes, which reads the value
+//! up to its first NUL byte, and `ConformanceRun::value` hands out the whole
+//! record for a probe. The default library carries neither the command nor
+//! the native entries, and neither does that type.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! Refusals stand at the native boundary (Q255). A memory grow request past
@@ -131,7 +132,7 @@ pub use executor::{
     admit_source_len,
 };
 #[cfg(feature = "conformance")]
-pub use executor::{ConformanceCase, ConformanceRun};
+pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};

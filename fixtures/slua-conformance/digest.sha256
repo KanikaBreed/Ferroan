@@ -1,13 +1,14 @@
-# The conformance scripts P4.28a1, P4.28a2 and P4.28a5 run,
+# The conformance scripts P4.28a1, P4.28a2, P4.28a3 and P4.28a5 run,
 # secondlife/slua at
 # a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
 # tests/conformance/<name>, read unedited from the tree the build stages
-# under OUT_DIR. The first eight are the P4.28a1 and P4.28a2 cases, and the
-# expected result of each is the string OK, which
-# tests/SLConformance.test.cpp requires of the bare VM at that pin. The
-# last four are the P4.28a5 memory cases. Each OoM case runs on the
-# Executor host at the limit its pinned setup charged (1213, 1251: 200
-# and 48,000 bytes), and expects the result the Phase 4 plan's
+# under OUT_DIR. The first eight are the P4.28a1 and P4.28a2 cases, the next
+# four the P4.28a3 cases, in the order the pinned suite lists them (1035,
+# 1056, 1061 and 1066), and the last four the P4.28a5 memory cases. The
+# expected result of every case but Weak Table OoM is the string OK, which
+# tests/SLConformance.test.cpp requires of the bare VM at that pin. Each OoM
+# case runs on the Executor host at the limit its pinned setup charged (1213,
+# 1251: 200 and 48,000 bytes), and expects the result the Phase 4 plan's
 # conformance paragraph names for it: Table Clone OoM expects OK, its
 # script's pcall catching the refused clone; Weak Table OoM expects the
 # engine's not enough memory fault. The memory hygiene and ruleset
@@ -20,6 +21,10 @@ aee5be447cc267366ffac03a5602d27ca0f285eb9f3e0d46f11004982f512aa5  integer_bitwis
 4bc77a2e48959fefcabff1d9eaf90afac5a737a34e2ecc6d4c20798773b2b43c  bit32_s32.lua
 ce66829a191845d5c60109d512c1b5e991d37ad6b56e5ef78e1c03eefc5045d1  llbase64.lua
 7a9ab565280fadb9634cb6b61f8f971703a069d22c5e6014beaecab75ede991d  llcompat.lua
+08a26aeb66b9b4b240d32798b7bb34d74cbf20402e810592c094f3c10dd60b9e  dangerouslyexecuterequiredmodule.lua
+2e18477f7eb1a46e574ae05b308222d91a75080a030e52def4958423ed4fd94e  fake_require.lua
+52216e4de427fc64fb3e245d818ae336b8e213f55d9332b185853c3eb0f42df8  sl_ares.lua
+8ce66604d5281d9d874634399abcb529e13b1a271b49714907dcbbf1361cf0cd  ares_scavenger.lua
 4a88b49da1547058e46083893d1c1ad4967c141f7c118721b78752a6652b0e01  memory_hygiene.lua
 ea7cd11a45183b8e5a09c2c01e8c52a4efd0a014296422b6acbeaf092e921bae  table_clone_oom.lua
 3bfc377bdccd6376cce6d140a72682cb5b4d49e62c76a8fb4dba73e554bef6fd  weak_table_oom.lua

@@ -346,25 +346,27 @@ void ferroan_executor_perms_close(FerroanPerms *session);
  * instantiated and its staged main runs under the Resident policy. The
  * test-only part of the shim registers integer, collectgarbage, give_uuid and
  * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
- * conformance_case (the FERROAN_CONFORMANCE_CASE_* values above, P4.28a5)
- * selects the case; a value outside that range is refused without reading the
- * source. The P4.28a5 cases add what their pinned setups register: the two
- * OoM cases register change_memcat, and ruleset_builder_collection interns
- * and fixes its descriptor names, then registers ruleset_apply and
- * ruleset_serialize_rel. Memory hygiene registers nothing. The two OoM cases
- * run at the memory limits their pinned setups charged (200 and 48000
- * bytes); the other cases run at the host's corpus limit. The script's last
- * return value is recorded when it is a string or a number, as the pinned
- * suite checks the last value on the stack. Its bytes are written into result
- * only when they fit result_cap; *result_len is the full length, and the
- * return is 2 when the value does not fit, in which case nothing was written
- * into result. Returns 0 when the script completed, and 1 when it faulted,
- * did not finish, or the source or environment was refused, with the text in
- * err when err is non-null and err_cap is at least 1. A fault's text is the
- * engine's fault string, followed by the engine's extended fault string — the
- * script's own message and the traceback — when that adds to it. The source
- * is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * which the Executor's safe subset withholds (getfenv and setfenv, the
+ * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
+ * stay with the Executor. conformance_case (the FERROAN_CONFORMANCE_CASE_*
+ * values above, P4.28a5) selects the case; a value outside that range is
+ * refused without reading the source. The P4.28a5 cases add what their pinned
+ * setups register: the two OoM cases register change_memcat, and
+ * ruleset_builder_collection interns and fixes its descriptor names, then
+ * registers ruleset_apply and ruleset_serialize_rel. Memory hygiene registers
+ * nothing. The two OoM cases run at the memory limits their pinned setups
+ * charged (200 and 48000 bytes); the other cases run at the host's corpus
+ * limit. The script's last return value is recorded when it is a string or a
+ * number, as the pinned suite checks the last value on the stack. Its bytes
+ * are written into result only when they fit result_cap; *result_len is the
+ * full length, and the return is 2 when the value does not fit, in which case
+ * nothing was written into result. Returns 0 when the script completed, and 1
+ * when it faulted, did not finish, or the source or environment was refused,
+ * with the text in err when err is non-null and err_cap is at least 1. A
+ * fault's text is the engine's fault string, followed by the engine's extended
+ * fault string — the script's own message and the traceback — when that adds
+ * to it. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  *
  * This entry exists only under the crate's `conformance` feature (the build
  * defines FERROAN_CONFORMANCE for it); the default library has neither this
@@ -374,6 +376,21 @@ void ferroan_executor_perms_close(FerroanPerms *session);
 int ferroan_executor_conformance(const uint8_t *source, size_t len, int conformance_case,
                                  uint8_t *result, size_t result_cap, size_t *result_len, char *err,
                                  size_t err_cap);
+
+/*
+ * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host
+ * (P4.28a3). The pinned suite runs dangerouslyexecuterequiredmodule.lua
+ * under both values of the flag (tests/SLConformance.test.cpp 1038-1045):
+ * the flag selects the finish path the yield rejection takes and the
+ * coroutine table's shape at VM open. The flag is a process-wide VM global
+ * the engine never sets itself, so the second configuration runs in its own
+ * test process, which sets the flag before the script thread starts.
+ * Nonzero sets, zero clears.
+ *
+ * This entry exists only under the crate's `conformance` feature, like
+ * ferroan_executor_conformance above.
+ */
+void ferroan_executor_conformance_coroutine_finally(int set);
 #endif
 
 #ifdef __cplusplus
