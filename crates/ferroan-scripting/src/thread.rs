@@ -693,14 +693,18 @@ impl Host {
             return Ok(());
         }
         // A second wake kind for a script already on the heap joins its own
-        // entries; a new script's wake grows the heap and stays under the
-        // cap (P4.6).
-        if self.sleeping.len() >= SLEEP_HEAP && !self.sleeping.iter().any(|entry| entry.id == id) {
+        // entries; a new script's wake grows the heap. The cap counts
+        // distinct scripts, as the docs/LIMITS.md row says, not entries: a
+        // held session's plain sleep beside its armed timer is two entries
+        // for one script, and must not refuse a new script inside the
+        // region-held bound (P4.6).
+        let held = held_scripts(&self.sleeping);
+        if held >= SLEEP_HEAP && !self.sleeping.iter().any(|entry| entry.id == id) {
             refuse(
                 SCRIPT_SLEEP_HEAP,
                 Kind::Hard,
                 count(SLEEP_HEAP),
-                count(self.sleeping.len()).saturating_add(1),
+                count(held).saturating_add(1),
                 "script sleep",
             );
             return Err(ScheduleError::Heap);
@@ -1023,11 +1027,13 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// finished with nothing posted — a settled session keeps its armed timer
 /// wake, as the pin's heap keeps it (`Host::settle`). A paused session is
 /// never put on either. The region sessions' lists hold at most
-/// [`REGION_HELD`] entries, which fits both caps, so a refusal here is not
-/// reachable; it is reported by the list itself, and the session then waits
-/// on the run queue. A drive that left work without sleeping stopped at
-/// [`REGION_START_SLICES`]; that delay is reported once per drive as
-/// `script.region-start-slices`.
+/// [`REGION_HELD`] distinct ids and the sleep heap's cap counts scripts, so
+/// a session that is not itself on the heap leaves at most
+/// [`REGION_HELD`] − 1 others: the cap cannot refuse a region session's
+/// plain sleep. A refusal is still reported by the list itself, and the
+/// session then waits on the run queue. A drive that left work without
+/// sleeping stopped at [`REGION_START_SLICES`]; that delay is reported once
+/// per drive as `script.region-start-slices`.
 fn schedule_held(
     host: &mut Host,
     held_id: u64,
@@ -1231,6 +1237,17 @@ fn earliest(sleeping: &[Entry]) -> Option<usize> {
         .enumerate()
         .min_by_key(|(_, entry)| (entry.ready_on, entry.id))
         .map(|(index, _)| index)
+}
+
+/// The distinct script ids on the sleep heap. The cap counts scripts, not
+/// entries: a script holds at most one entry per wake kind
+/// ([`Host::sleep`]), so several entries can share one id.
+fn held_scripts(sleeping: &[Entry]) -> usize {
+    sleeping
+        .iter()
+        .map(|entry| entry.id)
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 fn count(value: usize) -> u64 {
@@ -3961,6 +3978,105 @@ mod tests {
         thread.sleep(id, 3, Wake::None).unwrap();
         assert_eq!(thread.tick(3).unwrap().running, vec![id]);
         thread.resume_script(id).unwrap();
+    }
+
+    /// The sleep heap's cap counts scripts, not entries (P4.6's review
+    /// fix, the boundary half): 32 scripts carrying both kinds fill the
+    /// 64-entry heap, the 33rd script's wakes still join, 64 distinct
+    /// scripts refuse the 65th, and a script the heap holds keeps one wake
+    /// per kind at the boundary.
+    #[test]
+    fn the_sleep_heap_cap_counts_scripts_not_entries() {
+        let mut thread = ScriptThread::start().unwrap();
+        // 32 scripts × two kinds: 64 entries on a 64-entry heap.
+        for id in 0..32u64 {
+            thread.sleep(id, 1, Wake::Timer).unwrap();
+            thread.sleep(id, 2, Wake::None).unwrap();
+        }
+        // The 33rd script's timer arm and plain sleep join: 32 distinct
+        // scripts are on the heap, under the cap the row in
+        // docs/LIMITS.md describes.
+        thread.sleep(32, 3, Wake::Timer).unwrap();
+        thread.sleep(32, 4, Wake::None).unwrap();
+        // Fill to 64 distinct scripts.
+        for id in 33..64u64 {
+            thread.sleep(id, 5, Wake::None).unwrap();
+        }
+        // The cap's boundary: the 65th distinct script is refused, on both
+        // kinds — the readout's count is the scripts, not the entries.
+        assert!(matches!(
+            thread.sleep(64, 6, Wake::None),
+            Err(ScheduleError::Heap)
+        ));
+        assert!(matches!(
+            thread.sleep(64, 6, Wake::Timer),
+            Err(ScheduleError::Heap)
+        ));
+        // A script the heap holds keeps one wake per kind at the boundary:
+        // its touch wake joins.
+        thread.sleep(32, 7, Wake::Touch).unwrap();
+        thread.stop().unwrap();
+    }
+
+    /// The review's scenario end to end (P4.6): 32 held sessions each
+    /// sleeping with an armed timer hold 64 entries for 32 scripts, and a
+    /// 33rd session's timer arm and its `llSleep` both join — inside the
+    /// region-held bound. Before the fix the entry count refused both
+    /// silently: the arm left the timer unarmed and the sleep fell back to
+    /// the run queue, skipped.
+    #[test]
+    fn the_sleep_heap_refuses_no_session_inside_the_region_bound() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); llSleep(5.0); }\
+        }";
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        for k in 0..32u128 {
+            thread
+                .region_start(
+                    item(300 + k),
+                    asset(300 + k),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    none(),
+                )
+                .unwrap_or_else(|error| panic!("session {k} refused: {error}"));
+        }
+        // The 33rd session: its first drive armed the timer (the region
+        // start applies it) and its sleep holds the session.
+        thread
+            .region_start(
+                item(332),
+                asset(332),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap_or_else(|error| panic!("session 32 refused: {error}"));
+        let state = thread
+            .session_state(item(332))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.interval_ms, 1000);
+        assert_eq!(
+            state.handles, 1,
+            "the 33rd session's timer arm was refused inside the region bound"
+        );
+        assert_eq!(state.armed_at, Some(t0));
+        assert_eq!(
+            state.runstate,
+            RunState::Sleeping,
+            "the 33rd session's sleep was refused inside the region bound"
+        );
+        assert_eq!(
+            state.wake,
+            Some(t0 + 1000),
+            "the heap's earliest wake is not the armed timers'"
+        );
+        thread.stop().unwrap();
     }
 
     #[test]
