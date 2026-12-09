@@ -1083,7 +1083,7 @@ mod tests {
         }
     }
 
-    fn steps_of<'a>(plans: &'a [PartPlan], id: u32) -> &'a PartPlan {
+    fn steps_of(plans: &[PartPlan], id: u32) -> &PartPlan {
         plans.iter().find(|plan| plan.local_id == id).expect("plan")
     }
 

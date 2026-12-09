@@ -531,21 +531,20 @@ impl RuntimeObjects {
     /// root's order, and a root dissolves its whole order, freeing every
     /// member. A solo is untouched (Q71).
     fn dissolve(&mut self, id: u32) {
-        if self.link_order.contains_key(&id) {
-            if let Some(order) = self.link_order.remove(&id) {
-                for member in order {
-                    self.link_of.remove(&member);
-                }
+        if let Some(order) = self.link_order.remove(&id) {
+            for member in order {
+                self.link_of.remove(&member);
             }
         }
         if let Some(&root) = self.link_of.get(&id) {
             self.link_of.remove(&id);
-            if root != id {
-                if let Some(order) = self.link_order.get_mut(&root) {
-                    order.retain(|member| *member != id);
-                    if order.is_empty() {
-                        self.link_order.remove(&root);
-                    }
+            if root == id {
+                return;
+            }
+            if let Some(order) = self.link_order.get_mut(&root) {
+                order.retain(|member| *member != id);
+                if order.is_empty() {
+                    self.link_order.remove(&root);
                 }
             }
         }
@@ -2505,10 +2504,10 @@ impl StoredScene {
                     .unwrap_or((Uuid::nil(), None));
             }
         }
-        if let Some(&index) = self.by_local_id.get(&root) {
-            if let Some(stored) = self.groups.get(self.parts[index].group) {
-                return (stored.from_item_id, stored.rez_parameter.clone());
-            }
+        if let Some(&index) = self.by_local_id.get(&root)
+            && let Some(stored) = self.groups.get(self.parts[index].group)
+        {
+            return (stored.from_item_id, stored.rez_parameter.clone());
         }
         (Uuid::nil(), None)
     }
@@ -2896,10 +2895,10 @@ impl StoredScene {
                 None if runtime.parts.contains_key(&local_id) => Some(local_id),
                 None => None,
             };
-            if let Some(root_local) = root_local {
-                if let Some(prim) = runtime.parts.get(&root_local) {
-                    return prim.part.shape.state;
-                }
+            if let Some(root_local) = root_local
+                && let Some(prim) = runtime.parts.get(&root_local)
+            {
+                return prim.part.shape.state;
             }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
