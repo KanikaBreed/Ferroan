@@ -44,10 +44,15 @@ const INV1: &str = "00000000-0000-4000-8000-000000003001";
 const INV2: &str = "00000000-0000-4000-8000-000000003002";
 const INV3: &str = "00000000-0000-4000-8000-000000003003";
 const INV4: &str = "00000000-0000-4000-8000-000000003004";
+/// Phase 6's own old invite. `cross_deletes` removes `INV1`, so the plugin's
+/// window needs a row of its own to remove or its removal is never proved.
+const INV5: &str = "00000000-0000-4000-8000-000000003005";
 const NOT1: &str = "00000000-0000-4000-8000-000000005001";
 const NOT2: &str = "00000000-0000-4000-8000-000000005002";
 const NOT3: &str = "00000000-0000-4000-8000-000000005003";
 const NOT4: &str = "00000000-0000-4000-8000-000000005004";
+/// Phase 6's own old notice, for the same reason as `INV5`.
+const NOT5: &str = "00000000-0000-4000-8000-000000005005";
 const AGENT: &str = "agent@grid.test";
 const OTHER: &str = "other@grid.test";
 const BANNED: &str = "banned@grid.test";
@@ -1527,6 +1532,41 @@ async fn cross_deletes(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
 /// is a `timestamp`, which the plugin answers through the current culture, so
 /// the comparison is of the instants.
 async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
+    // Phase 5 deleted `INV1` and `NOT1`, so this phase stores old rows of its
+    // own and proves they are there first. Without them the two `is_none()`
+    // asserts below the plugin's window hold whether or not the window removed
+    // anything, and only its "keeps the fresh rows" half would be proved.
+    let old_invite = invitation(INV5, G3, "2020-01-01 00:00:00");
+    assert!(
+        store
+            .store_invitation(&old_invite)
+            .await
+            .expect("store old invite")
+    );
+    let old_notice = notice(G3, NOT5, "1700000000");
+    assert!(
+        store
+            .store_notice(&old_notice)
+            .await
+            .expect("store old notice")
+    );
+    assert!(
+        store
+            .retrieve_invitation(old_invite.invite_id)
+            .await
+            .expect("read old invite")
+            .is_some(),
+        "the old invite was not stored"
+    );
+    assert!(
+        store
+            .retrieve_notice(old_notice.notice_id)
+            .await
+            .expect("read old notice")
+            .is_some(),
+        "the old notice was not stored"
+    );
+
     let fresh_invite = invitation(INV3, G1, "");
     assert!(
         store
@@ -1542,8 +1582,8 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
             .expect("store fresh notice")
     );
 
-    // The plugin's window first: it removes the 2020 invite and the
-    // 1700000000 notice, and keeps the two fresh rows.
+    // The plugin's window first: it removes the two old rows this phase
+    // stored and keeps the two fresh rows.
     csharp(oracle, ado, "delete-old-invites", json!({}));
     csharp(oracle, ado, "delete-old-notices", json!({}));
     assert!(
@@ -1556,7 +1596,7 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
     );
     assert!(
         store
-            .retrieve_invitation(uuid(INV1))
+            .retrieve_invitation(old_invite.invite_id)
             .await
             .expect("read old invite")
             .is_none(),
@@ -1564,7 +1604,7 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &MysqlGroupsStore) {
     );
     assert!(
         store
-            .retrieve_notice(uuid(NOT1))
+            .retrieve_notice(old_notice.notice_id)
             .await
             .expect("read old notice")
             .is_none(),
