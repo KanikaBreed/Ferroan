@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Local test-grid probes of AgentHandlers, Scene.VerifyUserPresence and Robust's
 //! Presence/GridUser HTTP services at Tranquillity f67db54399c027fd74e5aefcb2193905b4dc1646.

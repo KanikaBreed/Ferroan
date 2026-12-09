@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The materials recording (P3.50): the four live setters on one rate-0 scene.
 // The preset tables under both behaviours, the range guards' refusals and

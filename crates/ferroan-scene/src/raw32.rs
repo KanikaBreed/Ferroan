@@ -30,7 +30,7 @@
 //   Source/OpenSim.Framework/TerrainTaintsArray.cs (Set, calclen)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! RAW32 terrain (`.r32`). `LoadStream` sizes a square from the byte length,
 //! in multiples of 256 and at least 256, then reads little-endian floats,

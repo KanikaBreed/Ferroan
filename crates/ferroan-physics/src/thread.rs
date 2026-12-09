@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The physics thread and its request queue.
 //!
@@ -349,6 +349,11 @@ pub enum BodyEdit {
     Rotation([f32; 4]),
     /// Independent hold for a physical root.
     HoldStill(bool),
+    /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1221). The body is made again
+    /// where the object is, carrying the velocity the actor has, and a series of
+    /// plain sets survives it: the prim is kinematic again as soon as it is not
+    /// physical (`JoltPrim.Kinematic.cs` 137–139, `JoltPrim.cs` 558).
+    Physical(bool),
     /// One child of this root. The child has no body of its own.
     Link {
         /// World position, metres.
@@ -899,6 +904,56 @@ impl Physics {
         self.with_scene(move |scene| Ok(locals.iter().map(|l| scene.prim_read(*l)).collect()))
     }
 
+    /// One part's actor readouts: the pose, velocity and spin its `JoltPrim`
+    /// cache holds, its own mass and the mass its body's record holds, and its
+    /// centre of mass (`JoltPrim.cs` 1046–1075, 1228–1237, 1453–1502). None
+    /// for a local the scene does not hold.
+    pub fn scene_prim_state(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::ScenePrimState>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.prim_state(local)))
+    }
+
+    /// The two live counts `Run.Capacity` reports
+    /// (`JoltPhysicsBackend.cs` 4995–4996): the system's body count and the
+    /// shape handle table's live count.
+    pub fn scene_counts(&self) -> Result<crate::SceneCounts, NativeError> {
+        self.with_scene(|scene| Ok(scene.scene_counts()))
+    }
+
+    /// `link` on a part (`JoltPrim.cs` 1993–1996 and 2028–2042): the child
+    /// records its root and the root is marked dirty, so the weld waits for the
+    /// next heartbeat and the child keeps the body, pose and velocity it has
+    /// until then. False for a part the scene does not hold, a root that is
+    /// gone, a part that is not dynamic, and one already welded.
+    pub fn link_scene_prim(&self, child: u32, root: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.link_prim(child, root)))
+    }
+
+    /// `delink` on a welded part (`JoltPrim.cs` 2001–2020): it takes its own
+    /// body where its root has carried it, at the root's velocity plus the
+    /// cross of the root's spin and its offset from the root, and with the
+    /// root's spin. The root's compound is released at the next heartbeat. A
+    /// part whose `link` the drain has not run yet cancels the pending link
+    /// instead and keeps the body it has (2003–2016). False for a part that is
+    /// not welded and not pending, and for one the body table will not admit.
+    pub fn delink_scene_prim(&self, local: u32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.delink_prim(local)))
+    }
+
+    /// `RotationalVelocity` on a part (`JoltPrim.cs` 1594–1605): a script's
+    /// spin reaches the body the engine steps. A spin that is not a number is
+    /// refused and leaves the last one. False for a local the scene does not
+    /// hold.
+    pub fn set_scene_prim_angular(
+        &self,
+        local: u32,
+        angular: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_angular(local, angular)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -908,6 +963,14 @@ impl Physics {
                 .map(|(pose, _)| pose)
                 .collect())
         })
+    }
+
+    /// The backend contact reports the region scene pushed during the
+    /// heartbeats since the last drain, in push order (`PushContact`,
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
+    /// a report past its cap is counted as `physics.contacts` and not held.
+    pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
+        self.with_scene(|scene| Ok(scene.drain_contacts()))
     }
 
     /// Create a static analytic prim with the local identifier used in query replies.
@@ -1024,6 +1087,15 @@ impl Drop for Physics {
 
 impl Engine {
     fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>, stock: bool) -> Self {
+        // `JoltScene.CollisionSteps`, measured on the effective rate: a region
+        // that substeps takes fewer solver slices per step. One backend step
+        // gives every body this count (`JoltPhysicsBackend.cs` 5152), so the body
+        // table and the region scene must not disagree about it.
+        let collision_steps = crate::native::collision_steps_at(
+            loaded.effective_step_rate,
+            loaded.config.collision_steps,
+            loaded.config.physics_step_collision_steps,
+        );
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
@@ -1033,11 +1105,7 @@ impl Engine {
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
                 }),
-            collision_steps: crate::native::collision_steps_at(
-                loaded.effective_step_rate,
-                loaded.config.collision_steps,
-                loaded.config.physics_step_collision_steps,
-            ),
+            collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -1052,7 +1120,7 @@ impl Engine {
                     [0.0, 0.0, loaded.config.gravity],
                     loaded.config.prim_linear_damping,
                     loaded.heartbeat_seconds,
-                    u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                    u32::try_from(collision_steps).unwrap_or(0),
                     body_budget(loaded.config.max_bodies),
                 );
                 owner.jolt = loaded.config.clone();
@@ -1418,6 +1486,13 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             mut reply,
         } => {
             let held = reply.take_held();
+            // `DrainDirtyLinksets` runs before `DrainCameraRays` and the step
+            // (`JoltScene.cs` 2802–2803): a link or a delink recorded since the
+            // last heartbeat welds or releases here, so a ray this heartbeat
+            // casts meets the compound or the parts the recording has them in.
+            if let Some(scene) = engine.scene.as_mut() {
+                scene.drain_dirty_links();
+            }
             // `DrainCameraRays` runs before the pending activation and the
             // step (`JoltScene.cs` 2803 and 3110), so each ray is cast against
             // the region scene as the last heartbeat left it.
@@ -1443,6 +1518,11 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             let bodies = accept_held(engine, held);
             let mut step = engine.take_steps(frame_seconds);
             let owner_dt = engine.step_seconds();
+            if step.count > 0 {
+                // JoltScene.cs 3148 counts the heartbeat once it has taken a step,
+                // and IsRegionLoading is that count at zero.
+                engine.owner.mark_stepped();
+            }
             if engine.owner.has_target() {
                 if step.count <= 0 {
                     engine.owner.simulate(0, owner_dt);
@@ -1563,6 +1643,7 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
                 BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
+                BodyEdit::Physical(physical) => engine.owner.set_physical(index, physical),
                 BodyEdit::Link {
                     position,
                     rotation,

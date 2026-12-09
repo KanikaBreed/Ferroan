@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Robust HTTP forms, XML replies and LLSD bodies.
 //!
@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod client;
+pub mod control_plane;
 mod error;
 mod llsd_http;
 mod nodelay;
@@ -26,7 +27,8 @@ pub use error::HttpError;
 pub use llsd_http::{LlsdBody, llsd_from_http_body, llsd_response, llsd_response_status};
 pub use nodelay::{accepted_nodelay, set_tcp_nodelay};
 pub use query::{
-    build_query_string, parse_query_string, parse_query_string_limited, parse_query_with_list_limit,
+    build_query_string, parse_query_string, parse_query_string_limited,
+    parse_query_with_list_limit, url_decode,
 };
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};

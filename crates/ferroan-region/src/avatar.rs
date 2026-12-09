@@ -30,7 +30,7 @@
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
 //   KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `getavatar` the way `AvatarServicesConnector` calls the C# avatar service.
 //! An empty store is the constructor appearance. A failed call keeps those

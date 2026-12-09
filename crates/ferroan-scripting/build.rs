@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Obtains the pinned SLua sources and builds them under `OUT_DIR` (D151).
 //!
@@ -54,6 +54,7 @@ fn main() -> Result<(), Fail> {
     println!("cargo:rerun-if-env-changed=FERROAN_SLUA_ARCHIVE");
     println!("cargo:rerun-if-env-changed=FERROAN_REF");
     println!("cargo:rerun-if-env-changed=CMAKE_GENERATOR");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_CONFORMANCE");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/executor.cpp");
     println!("cargo:rerun-if-changed=src/ferroan_executor.h");
@@ -90,7 +91,8 @@ fn main() -> Result<(), Fail> {
         fs::write(&stamp_path, &stamp)
             .map_err(|error| Fail(format!("could not write stamp: {error}")))?;
     }
-    compile_shim(&layout, &manifest, &src, &out)?;
+    let conformance = env::var_os("CARGO_FEATURE_CONFORMANCE").is_some();
+    compile_shim(&layout, &manifest, &src, &out, conformance)?;
     link_static(&layout, &build, &out)?;
     Ok(())
 }
@@ -561,14 +563,24 @@ fn host_layout(os: &str, target_env: &str) -> Result<Layout, Fail> {
     }
 }
 
-fn compile_shim(layout: &Layout, manifest: &Path, src: &Path, out: &Path) -> Result<(), Fail> {
+/// Compiles the shim. `conformance` is the crate's `conformance` feature: it
+/// defines `FERROAN_CONFORMANCE`, which carries the test-only conformance
+/// section of `src/executor.cpp` and its header declaration. The default
+/// build leaves both out.
+fn compile_shim(
+    layout: &Layout,
+    manifest: &Path,
+    src: &Path,
+    out: &Path,
+    conformance: bool,
+) -> Result<(), Fail> {
     match layout.kind {
         HostKind::Linux | HostKind::WindowsGnu => {
-            compile_unix(manifest, src, out, "g++", layout.shim)
+            compile_unix(manifest, src, out, "g++", layout.shim, conformance)
         }
-        HostKind::Macos => compile_unix(manifest, src, out, "c++", layout.shim),
+        HostKind::Macos => compile_unix(manifest, src, out, "c++", layout.shim, conformance),
         HostKind::WindowsMsvc { static_crt } => {
-            compile_msvc(manifest, src, out, layout.shim, static_crt)
+            compile_msvc(manifest, src, out, layout.shim, static_crt, conformance)
         }
     }
 }
@@ -579,15 +591,25 @@ fn compile_unix(
     out: &Path,
     compiler: &str,
     shim: &str,
+    conformance: bool,
 ) -> Result<(), Fail> {
     let object = out.join("executor.o");
     let archive = out.join(shim);
     let mut cmd = Command::new(compiler);
+    // The pure-function bodies in the shim (F1.3, Q337) reproduce the pin's
+    // float and double rounding step by step. Clang contracts `a * b + c`
+    // into an FMA by default and GCC does so across statements, on any
+    // target that has one (arm64), so contraction is off for the shim.
+    // MSVC does not contract without `/fp:contract`.
     cmd.arg("-std=c++17")
         .arg("-O2")
+        .arg("-ffp-contract=off")
         .arg("-fPIC")
-        .arg("-DNDEBUG")
-        .arg("-c")
+        .arg("-DNDEBUG");
+    if conformance {
+        cmd.arg("-DFERROAN_CONFORMANCE=1");
+    }
+    cmd.arg("-c")
         .arg(manifest.join("src/executor.cpp"))
         .arg("-o")
         .arg(&object);
@@ -606,6 +628,7 @@ fn compile_msvc(
     out: &Path,
     shim: &str,
     static_crt: bool,
+    conformance: bool,
 ) -> Result<(), Fail> {
     let object = out.join("executor.obj");
     let archive = out.join(shim);
@@ -616,8 +639,11 @@ fn compile_msvc(
         .arg(if static_crt { "/MT" } else { "/MD" })
         .arg("/DNDEBUG")
         .arg("/DFERROAN_SLUA_CPP_LINKAGE")
-        .arg("/EHsc")
-        .arg("/c")
+        .arg("/EHsc");
+    if conformance {
+        cmd.arg("/DFERROAN_CONFORMANCE=1");
+    }
+    cmd.arg("/c")
         .arg(format!("/Fo{}", object.display()))
         .arg(manifest.join("src/executor.cpp"));
     for include in INCLUDES {

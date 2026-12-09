@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract the four Q6 control-plane exchanges from a local test-grid capture.
 //! Only generated identities and test endpoint addresses are substituted. The
