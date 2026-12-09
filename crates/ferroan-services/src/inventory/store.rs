@@ -28,26 +28,35 @@
 //   Source/OpenSim.Data.SQLite/SQLiteXInventoryData.cs
 //   Source/OpenSim.Data.SQLite/SQLiteGenericTableHandler.cs
 //   Source/OpenSim.Data.SQLite/SQLiteFramework.cs
+//   Source/OpenSim.Data.MySQL/MySQLXInventoryData.cs
+//   Source/OpenSim.Data.MySQL/MySQLGenericTableHandler.cs
+//   Source/OpenSim.Data/DBGuids.cs (`FromDB`)
 //   Source/OpenSim.Framework/Util.cs (`TruncateUtf16`)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `IXInventoryData` for the SQLite `XInventoryStore` tables.
+//! `IXInventoryData` for the `inventoryfolders` and `inventoryitems` tables,
+//! on SQLite (`XInventoryStore`) and on MySQL (`InventoryStore` version 8,
+//! whose migrations start at 7). PostgreSQL is P1.5c and [`InventoryStore::open`]
+//! refuses it.
 //!
-//! The store does not run `XInventoryStore` migrations; [`ferroan_db::Pool::open`]
-//! requires the version this build expects. A write is a `REPLACE` of every
-//! column of the row, so storing a folder or an item that is already there
-//! replaces the whole row and then adds one to the parent folder's version. A
-//! read projects the table's columns in the table's order, the measured ones
-//! under a `CASE WHEN` that answers NULL once the row's own text passes the
-//! bound so a refused row's cells are never copied, with one term per
-//! field-list entry, in the order the caller named them, and has no
+//! The store does not run the migrations either backend's plugin runs;
+//! [`ferroan_db::Pool::open`] requires the version this build expects. A write
+//! is a `REPLACE` of every column of the row, so storing a folder or an item
+//! that is already there replaces the whole row and then adds one to the parent
+//! folder's version. A read projects the table's columns in the table's order,
+//! the measured ones under a `CASE WHEN` that answers NULL once the row's own
+//! text passes the bound so a refused row's cells are never copied, with one
+//! term per field-list entry, in the order the caller named them, and has no
 //! `ORDER BY`: the rows come back in whatever order the engine returns.
 //!
-//! `SQLiteXInventoryData` ignores the realm it is given and names
-//! `inventoryfolders` and `inventoryitems` itself, so there is nothing here to
-//! configure. The two tables are fixed.
+//! `SQLiteXInventoryData` and `MySQLXInventoryData` each ignore the realm they
+//! are given and name `inventoryfolders` and `inventoryitems` themselves, so
+//! there is nothing here to configure. The two tables are fixed. The pin's
+//! MySQL folder handler runs the `InventoryStore` migrations when it is
+//! constructed (`MySQLGenericTableHandler.cs` 70-81); this store never does,
+//! and the pool gate has already required the version.
 //!
 //! Two length cuts happen before a write, as they do in the pin. A folder name
 //! is cut to 64 UTF-16 code units with `Substring`, which can end inside a
@@ -58,19 +67,39 @@
 //! the pin, so this does not cut it either; the caller bounds it.
 //!
 //! Every value is bound as text, as the pin's `fi.GetValue(row).ToString()`
-//! does. The integer columns have INTEGER affinity, so SQLite converts the
-//! text on the way in and the stored row holds an integer.
+//! does. The integer columns have INTEGER affinity on SQLite and convert the
+//! text on the way in, so the stored row holds an integer; on MySQL the column
+//! types convert it, and `STRICT_TRANS_TABLES` refuses text that is not a
+//! number where an integer column is, as the pin's own write meets it.
+//!
+//! The two backends differ in four answers, each branch below naming its pin
+//! lines. Active gestures test `flags & 1` on MySQL
+//! (`MySQLXInventoryData.cs` 197) and `flags = 1` on SQLite
+//! (`SQLiteXInventoryData.cs` 210), so an item whose `flags` is 3 or more and
+//! odd is active on MySQL and not on SQLite. Asset permissions are the SQL
+//! `bit_or` of the pin's MySQL statement (218) and a row-by-row OR on SQLite
+//! (225-237). A uuid cell that is not uuid text reads as the zero UUID on
+//! SQLite and fails the read on MySQL, whose converter takes the field from
+//! `DBGuid.FromDB` (TB263). An empty field list answers an empty result on
+//! MySQL, whose `Get` and `Delete` return before building a statement
+//! (`MySQLGenericTableHandler.cs` 162, 353), and is a refused statement on
+//! SQLite. Both backends' `DeleteItems(string, string)` reach the field-list
+//! override and add one to each affected folder's version once; the commented
+//! out call in the one-field override would have counted the first folder
+//! twice (`MySQLXInventoryData.cs` 142-143).
 
 use std::collections::HashSet;
 
 use futures_util::TryStreamExt;
 use sqlx::Row;
+use sqlx::mysql::{MySqlPool, MySqlRow};
 use sqlx::sqlite::{SqlitePool, SqliteRow};
 use uuid::Uuid;
 
 use ferroan_db::{Backend, Pool};
 
 use super::model::{FOLDER_COLUMNS, Folder, ITEM_COLUMNS, Item};
+use crate::dotnet::parse_uuid;
 use crate::groups::omv_uuid;
 
 /// Field-list entries per read or delete (`inventory.fields`).
@@ -86,10 +115,10 @@ pub const MAX_ROWS: usize = 100_000;
 pub const MAX_ROW_BYTES: usize = 64 * 1024 * 1024;
 
 /// The column every read carries for the row bound: the bytes of the row's own
-/// text, measured by SQLite, which `read_rows` checks before it decodes any of
-/// it. The measured columns are projected under a `CASE WHEN` that answers
-/// NULL once the row's own total passes `MAX_ROW_BYTES`, so a refused row's
-/// cells reach the driver as NULL and none of them is copied.
+/// text, measured by the engine, which the row reader checks before it decodes
+/// any of it. The measured columns are projected under a `CASE WHEN` that
+/// answers NULL once the row's own total passes `MAX_ROW_BYTES`, so a refused
+/// row's cells reach the driver as NULL and none of them is copied.
 /// `crates/ferroan-services/src/avatar/store.rs` bounds its read the same way,
 /// with a `CASE WHEN` around each column.
 const TEXT_BYTES: &str = "ferroan_text_bytes";
@@ -117,13 +146,29 @@ const ITEM_MEASURED: &[&str] = &[
 /// columns, for the reason the item's six are in `ITEM_MEASURED`.
 const FOLDER_MEASURED: &[&str] = &["folderName", "folderID", "agentID", "parentFolderID"];
 
-/// The bytes of one row's measured text, as SQLite measures them: the sum of
-/// the byte lengths of the measured cells. `select` carries it as the bound's
+/// The bytes of one row's measured text, as the backend measures them: the sum
+/// of the byte lengths of the measured cells. `select` carries it as the bound's
 /// column and wraps every measured cell in a `CASE WHEN` on it.
-fn measured_bytes(measured: &[&str]) -> String {
+///
+/// SQLite's `length(CAST(... AS BLOB))` is the cell's bytes. MySQL's
+/// `octet_length` is the same measurement, cast to a signed bigint so the sum
+/// is one width the bound's read always decodes. The declared types bound a
+/// cell on MySQL's fixture schema (`varchar(64)`, `char(36)` and the rest in
+/// `fixtures/db/mysql/schema.sql`) and bound none on SQLite's; the measurement
+/// runs on both, because a restored backup or an altered table is outside the
+/// schema this build was checked against.
+fn measured_bytes(backend: Backend, measured: &[&str]) -> String {
     measured
         .iter()
-        .map(|column| format!("coalesce(length(CAST(`{column}` AS BLOB)), 0)"))
+        .map(|column| match backend {
+            Backend::Sqlite => format!("coalesce(length(CAST(`{column}` AS BLOB)), 0)"),
+            Backend::Mysql => {
+                format!("coalesce(CAST(octet_length(`{column}`) AS SIGNED), 0)")
+            }
+            // Unreachable while `open` refuses a PostgreSQL pool; P1.5c
+            // replaces this arm with the dialect its cross-read verifies.
+            Backend::Postgres => format!("coalesce(length(CAST(`{column}` AS BLOB)), 0)"),
+        })
         .collect::<Vec<_>>()
         .join(" + ")
 }
@@ -147,6 +192,60 @@ const FOLDERS: &str = "inventoryfolders";
 const ITEMS: &str = "inventoryitems";
 const ROUTE: &str = "inventory";
 
+/// Read every matching row one at a time, under both read bounds. The bound
+/// walk is one body over two pools, so it is a macro: [`read_rows`] and
+/// [`read_rows_mysql`] are its concrete wrappers, and `$decode` is the row
+/// decoder of the pool the walk runs over.
+macro_rules! read_table_rows {
+    ($pool:expr, $sql:expr, $binds:expr, $decode:expr) => {{
+        let mut stream = bind_all(sqlx::query($sql), $binds).fetch($pool);
+        let mut result = Vec::new();
+        let mut total = 0u64;
+        while let Some(row) = stream.try_next().await? {
+            if result.len() == MAX_ROWS {
+                ferroan_diag::refuse(
+                    ferroan_diag::INVENTORY_ROWS,
+                    ferroan_diag::Kind::Hard,
+                    MAX_ROWS as u64,
+                    (MAX_ROWS + 1) as u64,
+                    ROUTE,
+                );
+                return Err(StoreError::Limit);
+            }
+            // The row's own text, measured by the engine: the projection has
+            // already answered NULL for every measured cell of a row past the
+            // bound, so the driver copied none of it and refusing here loses
+            // nothing the read keeps. The running total counts the same
+            // measurement across the rows of the read, so both bounds cover the
+            // same columns, the uuid cells of both tables included.
+            let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
+            if declared > MAX_ROW_BYTES as i64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::INVENTORY_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_ROW_BYTES as u64,
+                    u64::try_from(declared).unwrap_or(u64::MAX),
+                    ROUTE,
+                );
+                return Err(StoreError::Limit);
+            }
+            total += u64::try_from(declared).unwrap_or(0);
+            if total > MAX_ROW_BYTES as u64 {
+                ferroan_diag::refuse(
+                    ferroan_diag::INVENTORY_ROW_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    MAX_ROW_BYTES as u64,
+                    total,
+                    ROUTE,
+                );
+                return Err(StoreError::Limit);
+            }
+            result.push(($decode)(&row)?);
+        }
+        Ok(result)
+    }};
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("inventory field list is empty, where the pin's statement is a syntax error")]
@@ -165,22 +264,23 @@ pub enum StoreError {
     Row(String),
 }
 
-/// The SQLite `XInventoryStore` inventory tables.
+/// The `inventoryfolders` and `inventoryitems` tables, on SQLite or MySQL.
 pub struct InventoryStore {
     pool: Pool,
 }
 
 impl InventoryStore {
-    /// Open the store over a pool that already holds `XInventoryStore`. This
-    /// does not migrate the database.
+    /// Open the store over a pool that already holds the inventory tables:
+    /// `XInventoryStore` on SQLite, `InventoryStore` on MySQL. This does not
+    /// migrate the database.
     ///
-    /// The pin's SQLite plugin speaks only SQLite, so this refuses the other
-    /// two backends rather than guessing at their dialects.
+    /// The pin's PostgreSQL plugin is P1.5c, so this refuses a PostgreSQL pool
+    /// rather than guessing at its dialect.
     pub fn open(pool: Pool) -> Result<Self, StoreError> {
-        if pool.backend() != Backend::Sqlite {
-            return Err(StoreError::Backend("sqlite"));
+        match pool.backend() {
+            Backend::Sqlite | Backend::Mysql => Ok(Self { pool }),
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
         }
-        Ok(Self { pool })
     }
 
     pub const fn backend(&self) -> Backend {
@@ -197,6 +297,22 @@ impl InventoryStore {
             .ok_or(StoreError::Db(sqlx::Error::PoolClosed))
     }
 
+    fn mysql(&self) -> Result<&MySqlPool, StoreError> {
+        self.pool
+            .mysql()
+            .ok_or(StoreError::Db(sqlx::Error::PoolClosed))
+    }
+
+    /// Run one statement on this store's backend and report whether it changed
+    /// a row.
+    async fn execute(&self, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
+        match self.backend() {
+            Backend::Sqlite => write(self.sqlite()?, sql, values).await,
+            Backend::Mysql => write_mysql(self.mysql()?, sql, values).await,
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
+        }
+    }
+
     /// `GetFolder(field, val)`: the folders whose `field` is `val`.
     pub async fn get_folder(&self, field: &str, val: &str) -> Result<Vec<Folder>, StoreError> {
         self.get_folders(&[field], &[val]).await
@@ -205,35 +321,79 @@ impl InventoryStore {
     /// `GetFolders(fields, vals)`: the folders matching every term.
     ///
     /// A field name is matched against the table's own columns without case,
-    /// as SQLite matches them, and resolved to the column's own spelling, so no
-    /// caller text reaches the statement. Unequal lengths match nothing, as the
-    /// pin's `Get` returns an empty array there.
+    /// as both engines match them, and resolved to the column's own spelling,
+    /// so no caller text reaches the statement. Unequal lengths match nothing,
+    /// as the pin's `Get` returns an empty array there. An empty field list is
+    /// an empty result on MySQL, whose `Get` returns before building a
+    /// statement, and the refused `NoFields` on SQLite, whose statement is a
+    /// syntax error there.
     pub async fn get_folders(
         &self,
         fields: &[&str],
         vals: &[&str],
     ) -> Result<Vec<Folder>, StoreError> {
-        let Some(columns) = plan(FOLDER_COLUMNS, fields, vals)? else {
+        let Some(columns) = plan(self.backend(), FOLDER_COLUMNS, fields, vals)? else {
             return Ok(Vec::new());
         };
-        let pool = self.sqlite()?;
-        let sql = select(
-            FOLDERS,
-            FOLDER_COLUMNS,
-            FOLDER_MEASURED,
-            &where_sql(&columns),
-        );
-        read_rows(pool, &sql, vals, decode_folder).await
+        let terms = where_sql(&columns);
+        match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let sql = select(
+                    Backend::Sqlite,
+                    FOLDERS,
+                    FOLDER_COLUMNS,
+                    FOLDER_MEASURED,
+                    &terms,
+                );
+                read_rows(pool, &sql, vals, decode_folder).await
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let sql = select(
+                    Backend::Mysql,
+                    FOLDERS,
+                    FOLDER_COLUMNS,
+                    FOLDER_MEASURED,
+                    &terms,
+                );
+                read_rows_mysql(pool, &sql, vals, decode_folder_mysql).await
+            }
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
+        }
     }
 
     /// `GetItems(fields, vals)`: the items matching every term.
     pub async fn get_items(&self, fields: &[&str], vals: &[&str]) -> Result<Vec<Item>, StoreError> {
-        let Some(columns) = plan(ITEM_COLUMNS, fields, vals)? else {
+        let Some(columns) = plan(self.backend(), ITEM_COLUMNS, fields, vals)? else {
             return Ok(Vec::new());
         };
-        let pool = self.sqlite()?;
-        let sql = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &where_sql(&columns));
-        read_rows(pool, &sql, vals, decode_item).await
+        let terms = where_sql(&columns);
+        match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let sql = select(
+                    Backend::Sqlite,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    &terms,
+                );
+                read_rows(pool, &sql, vals, decode_item).await
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let sql = select(
+                    Backend::Mysql,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    &terms,
+                );
+                read_rows_mysql(pool, &sql, vals, decode_item_mysql).await
+            }
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
+        }
     }
 
     /// `StoreFolder(folder)`: replace the row, then add one to the parent
@@ -244,7 +404,6 @@ impl InventoryStore {
     /// version increment is a separate statement whose result the pin ignores,
     /// so a missing parent leaves the write successful and unrecorded.
     pub async fn store_folder(&self, folder: &Folder) -> Result<bool, StoreError> {
-        let pool = self.sqlite()?;
         // In column order; the last is the parent the version belongs to.
         let parent = folder.parent_folder_id.to_string();
         let owned = [
@@ -256,11 +415,8 @@ impl InventoryStore {
             parent.clone(),
         ];
         let values: Vec<&str> = owned.iter().map(String::as_str).collect();
-        if !write(pool, &replace_sql(FOLDERS, FOLDER_COLUMNS), &values).await? {
-            return Ok(false);
-        }
-        self.increment_folder_version(pool, &parent).await?;
-        Ok(true)
+        let sql = replace_sql(FOLDERS, FOLDER_COLUMNS);
+        self.replace_and_increment(&sql, &values, &parent).await
     }
 
     /// `StoreItem(item)`: replace the row, then add one to the parent folder's
@@ -270,7 +426,6 @@ impl InventoryStore {
     /// with `Util.TruncateUtf16`. `creatorID` is not cut, as the pin does not
     /// cut it.
     pub async fn store_item(&self, item: &Item) -> Result<bool, StoreError> {
-        let pool = self.sqlite()?;
         // In column order; the parent is the eighteenth, where the version
         // increment reads it again.
         let parent = item.parent_folder_id.to_string();
@@ -298,11 +453,8 @@ impl InventoryStore {
             item.experience_id.to_string(),
         ];
         let values: Vec<&str> = owned.iter().map(String::as_str).collect();
-        if !write(pool, &replace_sql(ITEMS, ITEM_COLUMNS), &values).await? {
-            return Ok(false);
-        }
-        self.increment_folder_version(pool, &parent).await?;
-        Ok(true)
+        let sql = replace_sql(ITEMS, ITEM_COLUMNS);
+        self.replace_and_increment(&sql, &values, &parent).await
     }
 
     /// `DeleteFolders(field, val)`: delete the folders whose `field` is `val`.
@@ -315,27 +467,30 @@ impl InventoryStore {
 
     /// `DeleteFolders(fields, vals)`: delete every folder matching the terms.
     pub async fn delete_folders(&self, fields: &[&str], vals: &[&str]) -> Result<bool, StoreError> {
-        let Some(columns) = plan(FOLDER_COLUMNS, fields, vals)? else {
+        let Some(columns) = plan(self.backend(), FOLDER_COLUMNS, fields, vals)? else {
             return Ok(false);
         };
-        let pool = self.sqlite()?;
         let sql = format!("DELETE FROM {FOLDERS} WHERE {}", where_sql(&columns));
-        Ok(bind_all(sqlx::query(&sql), vals)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            > 0)
+        match self.backend() {
+            Backend::Sqlite => write(self.sqlite()?, &sql, vals).await,
+            Backend::Mysql => write_mysql(self.mysql()?, &sql, vals).await,
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
+        }
     }
 
     /// `DeleteItems(field, val)`: delete every item whose `field` is `val`.
     ///
     /// This adds one to each affected folder's version, like the field-list
-    /// form. The pin's own comment says the one-field call goes on to
-    /// `Delete(string[], string[])`, and that call is the override below, so
-    /// the increment it comments out would have counted the same folders twice.
-    /// The pin reads the matching items twice on this path and once here; the
-    /// second read is the same statement, and only a row deleted between the
-    /// two could tell them apart.
+    /// form, on both backends. The pin's own comment says the one-field call
+    /// goes on to `Delete(string[], string[])`, and that call is the override
+    /// below, so the increment it comments out would have counted the same
+    /// folders twice (`MySQLXInventoryData.cs` 142-143,
+    /// `SQLiteXInventoryData.cs` 157-158; the delegation is
+    /// `MySQLGenericTableHandler.cs` 341-344 and
+    /// `SQLiteGenericTableHandler.cs` 287-290). The pin reads the matching
+    /// items twice on this path and once here; the second read is the same
+    /// statement, and only a row deleted between the two could tell them
+    /// apart.
     pub async fn delete_item(&self, field: &str, val: &str) -> Result<bool, StoreError> {
         self.delete_items(&[field], &[val]).await
     }
@@ -347,46 +502,104 @@ impl InventoryStore {
     /// once. Nothing matching leaves the rows and the versions alone and
     /// answers false.
     pub async fn delete_items(&self, fields: &[&str], vals: &[&str]) -> Result<bool, StoreError> {
-        let Some(columns) = plan(ITEM_COLUMNS, fields, vals)? else {
+        let Some(columns) = plan(self.backend(), ITEM_COLUMNS, fields, vals)? else {
             return Ok(false);
         };
-        let pool = self.sqlite()?;
-        let statement = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &where_sql(&columns));
-        let found = read_rows(pool, &statement, vals, decode_item).await?;
+        let terms = where_sql(&columns);
+        let found = match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let statement =
+                    select(Backend::Sqlite, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
+                read_rows(pool, &statement, vals, decode_item).await?
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let statement =
+                    select(Backend::Mysql, ITEMS, ITEM_COLUMNS, ITEM_MEASURED, &terms);
+                read_rows_mysql(pool, &statement, vals, decode_item_mysql).await?
+            }
+            Backend::Postgres => return Err(StoreError::Backend("sqlite or mysql")),
+        };
         if found.is_empty() {
             return Ok(false);
         }
-        let sql = format!("DELETE FROM {ITEMS} WHERE {}", where_sql(&columns));
-        if !write(pool, &sql, vals).await? {
-            return Ok(false);
+        let sql = format!("DELETE FROM {ITEMS} WHERE {terms}");
+        match self.backend() {
+            Backend::Sqlite => {
+                if !write(self.sqlite()?, &sql, vals).await? {
+                    return Ok(false);
+                }
+            }
+            Backend::Mysql => {
+                if !write_mysql(self.mysql()?, &sql, vals).await? {
+                    return Ok(false);
+                }
+            }
+            Backend::Postgres => return Err(StoreError::Backend("sqlite or mysql")),
         }
-        // A set, as the pin's `HashSet<UUID>` is: a linear scan over the
-        // parents found so far is quadratic in the rows one delete matches,
-        // and the row bound allows 100,000 of them.
+        self.increment_deleted_parents(&found).await?;
+        Ok(true)
+    }
+
+    /// Add one to the version of each folder the deleted items were in. A set,
+    /// as the pin's `HashSet<UUID>` is: a linear scan over the parents found so
+    /// far is quadratic in the rows one delete matches, and the row bound
+    /// allows 100,000 of them.
+    async fn increment_deleted_parents(&self, found: &[Item]) -> Result<(), StoreError> {
         let mut seen: HashSet<Uuid> = HashSet::new();
-        for item in &found {
+        for item in found {
             if !seen.insert(item.parent_folder_id) {
                 continue;
             }
             let parent = item.parent_folder_id.to_string();
-            self.increment_folder_version(pool, &parent).await?;
+            self.increment_folder_version(&parent).await?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// `MoveItem(id, newParentFolderID)`: put one item in another folder.
     ///
-    /// Both ids are text, as the pin binds them, so the lookup is
-    /// case-sensitive and a `new_parent` that names no folder is stored as text
-    /// and its version increment matches nothing. Adds one to the old and to
+    /// Both ids are text, as the pin binds them. Adds one to the old and to
     /// the new parent. An item that is not there answers false and writes
-    /// nothing.
+    /// nothing. On SQLite the lookup is case-sensitive and a `new_parent` that
+    /// names no folder is stored as text and its version increment matches
+    /// nothing; on MySQL the table's collation matches the lookup without
+    /// case, and `STRICT_TRANS_TABLES` refuses a `new_parent` the `char(36)`
+    /// column cannot hold, as the pin's own write meets it.
     pub async fn move_item(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
-        let pool = self.sqlite()?;
-        let statement = select(ITEMS, ITEM_COLUMNS, ITEM_MEASURED, "`inventoryID` = ?");
-        let found = read_rows(pool, &statement, &[id], decode_item).await?;
-        let Some(old) = found.first().map(|item| item.parent_folder_id.to_string()) else {
-            return Ok(false);
+        let old = match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let statement = select(
+                    Backend::Sqlite,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    "`inventoryID` = ?",
+                );
+                let found = read_rows(pool, &statement, &[id], decode_item).await?;
+                match found.first() {
+                    Some(item) => item.parent_folder_id.to_string(),
+                    None => return Ok(false),
+                }
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let statement = select(
+                    Backend::Mysql,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    "`inventoryID` = ?",
+                );
+                let found = read_rows_mysql(pool, &statement, &[id], decode_item_mysql).await?;
+                match found.first() {
+                    Some(item) => item.parent_folder_id.to_string(),
+                    None => return Ok(false),
+                }
+            }
+            Backend::Postgres => return Err(StoreError::Backend("sqlite or mysql")),
         };
         self.apply_move(ITEMS, "inventoryID", id, new_parent, &old)
             .await
@@ -394,16 +607,41 @@ impl InventoryStore {
 
     /// `MoveFolder(id, newParentFolderID)`: put one folder in another folder.
     ///
-    /// Adds one to the old and to the new parent, as `MoveItem` does.
+    /// Adds one to the old and to the new parent, as `MoveItem` does, with the
+    /// same per-backend lookup and write.
     pub async fn move_folder(&self, id: &str, new_parent: &str) -> Result<bool, StoreError> {
-        let pool = self.sqlite()?;
-        let statement = select(FOLDERS, FOLDER_COLUMNS, FOLDER_MEASURED, "`folderID` = ?");
-        let found = read_rows(pool, &statement, &[id], decode_folder).await?;
-        let Some(old) = found
-            .first()
-            .map(|folder| folder.parent_folder_id.to_string())
-        else {
-            return Ok(false);
+        let old = match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let statement = select(
+                    Backend::Sqlite,
+                    FOLDERS,
+                    FOLDER_COLUMNS,
+                    FOLDER_MEASURED,
+                    "`folderID` = ?",
+                );
+                let found = read_rows(pool, &statement, &[id], decode_folder).await?;
+                match found.first() {
+                    Some(folder) => folder.parent_folder_id.to_string(),
+                    None => return Ok(false),
+                }
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let statement = select(
+                    Backend::Mysql,
+                    FOLDERS,
+                    FOLDER_COLUMNS,
+                    FOLDER_MEASURED,
+                    "`folderID` = ?",
+                );
+                let found = read_rows_mysql(pool, &statement, &[id], decode_folder_mysql).await?;
+                match found.first() {
+                    Some(folder) => folder.parent_folder_id.to_string(),
+                    None => return Ok(false),
+                }
+            }
+            Backend::Postgres => return Err(StoreError::Backend("sqlite or mysql")),
         };
         self.apply_move(FOLDERS, "folderID", id, new_parent, &old)
             .await
@@ -412,27 +650,56 @@ impl InventoryStore {
     /// `GetActiveGestures(principalID)`: the principal's gesture items that are
     /// flagged active.
     ///
-    /// Asset type 21 with `flags = 1`, exactly. An item of another type, or a
-    /// gesture that is not flagged, is not returned, and neither is one held by
-    /// another principal.
+    /// Asset type 21 for the principal asked for, and the backend's own test
+    /// of the active flag: MySQL's plugin tests `flags & 1`
+    /// (`MySQLXInventoryData.cs` 197), so a gesture whose `flags` is 3, 5 or
+    /// any other odd value is active there, while SQLite's plugin compares
+    /// `flags = 1` exactly (`SQLiteXInventoryData.cs` 210) and an odd value
+    /// above 1 is not active. An item of another type, or a gesture the test
+    /// refuses, is not returned, and neither is one held by another principal.
     pub async fn get_active_gestures(&self, principal_id: Uuid) -> Result<Vec<Item>, StoreError> {
-        let pool = self.sqlite()?;
-        let sql = select(
-            ITEMS,
-            ITEM_COLUMNS,
-            ITEM_MEASURED,
-            "`avatarID` = ? AND `assetType` = ? AND `flags` = ?",
-        );
         let principal = principal_id.to_string();
         let asset_type = GESTURE_ASSET_TYPE.to_string();
-        let flags = ACTIVE_GESTURE_FLAGS.to_string();
-        read_rows(
-            pool,
-            &sql,
-            &[principal.as_str(), asset_type.as_str(), flags.as_str()],
-            decode_item,
-        )
-        .await
+        match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let sql = select(
+                    Backend::Sqlite,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    "`avatarID` = ? AND `assetType` = ? AND `flags` = ?",
+                );
+                let flags = ACTIVE_GESTURE_FLAGS.to_string();
+                read_rows(
+                    pool,
+                    &sql,
+                    &[principal.as_str(), asset_type.as_str(), flags.as_str()],
+                    decode_item,
+                )
+                .await
+            }
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                let sql = select(
+                    Backend::Mysql,
+                    ITEMS,
+                    ITEM_COLUMNS,
+                    ITEM_MEASURED,
+                    &format!(
+                        "`avatarID` = ? AND `assetType` = ? AND `flags` & {ACTIVE_GESTURE_FLAGS}"
+                    ),
+                );
+                read_rows_mysql(
+                    pool,
+                    &sql,
+                    &[principal.as_str(), asset_type.as_str()],
+                    decode_item_mysql,
+                )
+                .await
+            }
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
+        }
     }
 
     /// `GetAssetPermissions(principalID, assetID)`: the OR of
@@ -440,44 +707,105 @@ impl InventoryStore {
     /// asset.
     ///
     /// No matching row answers 0, and one row answers its own permissions.
+    /// The two plugins compute the OR differently and observably: MySQL's runs
+    /// the SQL `bit_or` of the column, grouped by `assetID`, and reads the one
+    /// group's value (`MySQLXInventoryData.cs` 218-234), so a group whose
+    /// every cell is NULL is a NULL the pin's `Convert.ToInt32` throws on, and
+    /// a value past int32 is its `OverflowException`; SQLite's selects the
+    /// column row by row and ORs in the plugin (`SQLiteXInventoryData.cs`
+    /// 225-237), where a NULL cell is the same throw. This store refuses both
+    /// as a row error, because the pin's read fails on them.
     pub async fn get_asset_permissions(
         &self,
         principal_id: Uuid,
         asset_id: Uuid,
     ) -> Result<i32, StoreError> {
-        let pool = self.sqlite()?;
-        let sql = format!(
-            "SELECT `inventoryCurrentPermissions` FROM {ITEMS} \
-             WHERE `avatarID` = ? AND `assetID` = ?"
-        );
         let principal = principal_id.to_string();
         let asset = asset_id.to_string();
-        let mut stream = sqlx::query(&sql)
-            .bind(principal.as_str())
-            .bind(asset.as_str())
-            .fetch(pool);
-        let mut permissions = 0i32;
-        let mut kept = 0usize;
-        while let Some(row) = stream.try_next().await? {
-            kept += 1;
-            if kept > MAX_ROWS {
-                ferroan_diag::refuse(
-                    ferroan_diag::INVENTORY_ROWS,
-                    ferroan_diag::Kind::Hard,
-                    MAX_ROWS as u64,
-                    (MAX_ROWS + 1) as u64,
-                    ROUTE,
+        match self.backend() {
+            Backend::Sqlite => {
+                let pool = self.sqlite()?;
+                let sql = format!(
+                    "SELECT `inventoryCurrentPermissions` FROM {ITEMS} \
+                     WHERE `avatarID` = ? AND `assetID` = ?"
                 );
-                return Err(StoreError::Limit);
+                let mut stream = sqlx::query(&sql)
+                    .bind(principal.as_str())
+                    .bind(asset.as_str())
+                    .fetch(pool);
+                let mut permissions = 0i32;
+                let mut kept = 0usize;
+                while let Some(row) = stream.try_next().await? {
+                    kept += 1;
+                    if kept > MAX_ROWS {
+                        ferroan_diag::refuse(
+                            ferroan_diag::INVENTORY_ROWS,
+                            ferroan_diag::Kind::Hard,
+                            MAX_ROWS as u64,
+                            (MAX_ROWS + 1) as u64,
+                            ROUTE,
+                        );
+                        return Err(StoreError::Limit);
+                    }
+                    permissions |= cell_int(&row, "inventoryCurrentPermissions")?;
+                }
+                Ok(permissions)
             }
-            permissions |= cell_int(&row, "inventoryCurrentPermissions")?;
+            Backend::Mysql => {
+                let pool = self.mysql()?;
+                // The pin's own aggregate, statement for statement. One group
+                // comes back at most: every matching row has the same
+                // `assetID` under the table's own collation, which also
+                // governs the `GROUP BY`, and the pin reads the first row and
+                // ignores any rest. The bound needs no row cap here because
+                // the statement keeps no row's text: one aggregate cell,
+                // bounded by the column's `int unsigned`.
+                let sql = format!(
+                    "SELECT bit_or(`inventoryCurrentPermissions`) AS `inventoryCurrentPermissions` \
+                     FROM {ITEMS} WHERE `avatarID` = ? AND `assetID` = ? GROUP BY `assetID`"
+                );
+                let row = sqlx::query(&sql)
+                    .bind(principal.as_str())
+                    .bind(asset.as_str())
+                    .fetch_optional(pool)
+                    .await?;
+                let Some(row) = row else {
+                    return Ok(0);
+                };
+                cell_bit_or(&row, "inventoryCurrentPermissions")
+            }
+            Backend::Postgres => Err(StoreError::Backend("sqlite or mysql")),
         }
-        Ok(permissions)
+    }
+
+    /// `Replace` the row, then add one to the parent folder's version, the
+    /// tail both stores share (`MySQLXInventoryData.cs` 239-247 and 283-291,
+    /// `SQLiteXInventoryData.cs` 138-146 and 251-261).
+    async fn replace_and_increment(
+        &self,
+        sql: &str,
+        values: &[&str],
+        parent: &str,
+    ) -> Result<bool, StoreError> {
+        if !self.execute(sql, values).await? {
+            return Ok(false);
+        }
+        self.increment_folder_version(parent).await?;
+        Ok(true)
     }
 
     /// The write both moves share: change the parent, then add one to the old
     /// and to the new. The new parent is the text the caller passed, as the
     /// pin binds it, so a value that names no folder increments nothing.
+    ///
+    /// The pin reads `ExecuteNonQuery(cmd) == 0` as false
+    /// (`MySQLXInventoryData.cs` 181-182, `SQLiteXInventoryData.cs` 196-197),
+    /// and this answers the rows the driver reports the same way. What those
+    /// rows are for a move that changes nothing differs by engine: MySQL
+    /// counts the rows an `UPDATE` changed, so a move to the folder the row is
+    /// already in reports nothing and answers false, where SQLite counts the
+    /// row the statement wrote and answers true. `inventory_mysql_plugins_cross_read`
+    /// compares the two answers on one move each way.
     async fn apply_move(
         &self,
         table: &'static str,
@@ -486,33 +814,42 @@ impl InventoryStore {
         new_parent: &str,
         old_parent: &str,
     ) -> Result<bool, StoreError> {
-        let pool = self.sqlite()?;
         let update = format!("UPDATE {table} SET `parentFolderID` = ? WHERE `{key}` = ?");
-        if !write(pool, &update, &[new_parent, id]).await? {
+        if !self.execute(&update, &[new_parent, id]).await? {
             return Ok(false);
         }
-        self.increment_folder_version(pool, old_parent).await?;
-        self.increment_folder_version(pool, new_parent).await?;
+        self.increment_folder_version(old_parent).await?;
+        self.increment_folder_version(new_parent).await?;
         Ok(true)
     }
 
     /// `IncrementFolderVersion`: one statement whose result the pin ignores, so
     /// a folder that is not there leaves the write successful and unrecorded
-    /// (SQLiteXInventoryData.cs 309-310).
-    async fn increment_folder_version(
-        &self,
-        pool: &SqlitePool,
-        folder_id: &str,
-    ) -> Result<(), StoreError> {
+    /// (`MySQLXInventoryData.cs` 303-333, `SQLiteXInventoryData.cs` 296-313).
+    /// The pin swallows the statement's exceptions there; this propagates a
+    /// database error, because a write that cannot be recorded is a failure
+    /// the caller must see, and the two agree on every statement that runs.
+    async fn increment_folder_version(&self, folder_id: &str) -> Result<(), StoreError> {
         let sql = format!("UPDATE {FOLDERS} SET version = version + 1 WHERE `folderID` = ?");
-        write(pool, &sql, &[folder_id]).await?;
+        self.execute(&sql, &[folder_id]).await?;
         Ok(())
     }
 }
 
-/// Run one statement and report whether it changed a row, which is what the
-/// pin's `ExecuteNonQuery(cmd, connection) > 0` answers.
+/// Run one statement on the SQLite pool and report whether it changed a row,
+/// which is what the pin's `ExecuteNonQuery(cmd, connection) > 0` answers.
 async fn write(pool: &SqlitePool, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
+    Ok(bind_all(sqlx::query(sql), values)
+        .execute(pool)
+        .await?
+        .rows_affected()
+        > 0)
+}
+
+/// The same write on the MySQL pool. What `rows_affected` counts for an
+/// `UPDATE` that changes nothing is engine-specific; [`InventoryStore::apply_move`]
+/// records the difference and its cross-read compares it.
+async fn write_mysql(pool: &MySqlPool, sql: &str, values: &[&str]) -> Result<bool, StoreError> {
     Ok(bind_all(sqlx::query(sql), values)
         .execute(pool)
         .await?
@@ -524,14 +861,21 @@ async fn write(pool: &SqlitePool, sql: &str, values: &[&str]) -> Result<bool, St
 ///
 /// `None` means the lengths do not match, where the pin reads no name at all:
 /// `Get` returns an empty array and `Delete` returns false. An empty list is
-/// refused, because the pin's statement is a syntax error there, and a name
-/// that is not a column is refused, because the pin's statement fails on it.
+/// `None` on MySQL, whose `Get` and `Delete` answer an empty result before
+/// building a statement (`MySQLGenericTableHandler.cs` 162, 353), and the
+/// refused `NoFields` on SQLite, whose statement is a syntax error there. A
+/// name that is not a column is refused on both, because the pin's statement
+/// fails on it.
 fn plan(
+    backend: Backend,
     columns: &'static [&'static str],
     fields: &[&str],
     vals: &[&str],
 ) -> Result<Option<Vec<&'static str>>, StoreError> {
     if fields.is_empty() {
+        if backend == Backend::Mysql {
+            return Ok(None);
+        }
         return Err(StoreError::NoFields);
     }
     if fields.len() > MAX_FIELDS {
@@ -572,12 +916,13 @@ fn plan(
 /// read by name and ignored by the decoders, and the rows and the values of a
 /// kept row are the ones the pin reads.
 fn select(
+    backend: Backend,
     table: &'static str,
     columns: &'static [&'static str],
     measured: &[&str],
     terms: &str,
 ) -> String {
-    let total = measured_bytes(measured);
+    let total = measured_bytes(backend, measured);
     let projection = columns
         .iter()
         .map(|column| {
@@ -610,58 +955,28 @@ fn replace_sql(table: &str, columns: &[&str]) -> String {
     format!("REPLACE INTO {table} ({names}) VALUES ({markers})")
 }
 
-/// Read every matching row one at a time, under both read bounds.
+/// Read every matching row one at a time, under both read bounds, from the
+/// SQLite pool, decoding with [`decode_folder`] and [`decode_item`]. The bound
+/// walk is the [`read_table_rows!`] macro [`read_rows_mysql`] shares.
 async fn read_rows<T>(
     pool: &SqlitePool,
     sql: &str,
     binds: &[&str],
     decode: fn(&SqliteRow) -> Result<T, StoreError>,
 ) -> Result<Vec<T>, StoreError> {
-    let mut stream = bind_all(sqlx::query(sql), binds).fetch(pool);
-    let mut result = Vec::new();
-    let mut total = 0u64;
-    while let Some(row) = stream.try_next().await? {
-        if result.len() == MAX_ROWS {
-            ferroan_diag::refuse(
-                ferroan_diag::INVENTORY_ROWS,
-                ferroan_diag::Kind::Hard,
-                MAX_ROWS as u64,
-                (MAX_ROWS + 1) as u64,
-                ROUTE,
-            );
-            return Err(StoreError::Limit);
-        }
-        // The row's own text, measured by SQLite: the projection has already
-        // answered NULL for every measured cell of a row past the bound, so
-        // the driver copied none of it and refusing here loses nothing the
-        // read keeps. The running total counts the same measurement across
-        // the rows of the read, so both bounds cover the same columns, the
-        // uuid cells of both tables included.
-        let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
-        if declared > MAX_ROW_BYTES as i64 {
-            ferroan_diag::refuse(
-                ferroan_diag::INVENTORY_ROW_BYTES,
-                ferroan_diag::Kind::Hard,
-                MAX_ROW_BYTES as u64,
-                u64::try_from(declared).unwrap_or(u64::MAX),
-                ROUTE,
-            );
-            return Err(StoreError::Limit);
-        }
-        total += u64::try_from(declared).unwrap_or(0);
-        if total > MAX_ROW_BYTES as u64 {
-            ferroan_diag::refuse(
-                ferroan_diag::INVENTORY_ROW_BYTES,
-                ferroan_diag::Kind::Hard,
-                MAX_ROW_BYTES as u64,
-                total,
-                ROUTE,
-            );
-            return Err(StoreError::Limit);
-        }
-        result.push(decode(&row)?);
-    }
-    Ok(result)
+    read_table_rows!(pool, sql, binds, decode)
+}
+
+/// The same read from the MySQL pool, decoding with [`decode_folder_mysql`]
+/// and [`decode_item_mysql`], whose cell readers take the widths the fixture
+/// schema declares.
+async fn read_rows_mysql<T>(
+    pool: &MySqlPool,
+    sql: &str,
+    binds: &[&str],
+    decode: fn(&MySqlRow) -> Result<T, StoreError>,
+) -> Result<Vec<T>, StoreError> {
+    read_table_rows!(pool, sql, binds, decode)
 }
 
 fn bind_all<'a, DB>(
@@ -678,12 +993,22 @@ where
     query
 }
 
-fn cell_text(row: &SqliteRow, column: &str) -> Result<String, StoreError> {
-    match row.try_get::<Option<String>, _>(column) {
-        Ok(Some(text)) => Ok(text),
-        Ok(None) => Err(StoreError::Row(format!("{column} is null"))),
-        Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
-    }
+/// A text column. A NULL cell is a row error on both backends: SQLite's pin
+/// throws there (`SetValue` of a `DBNull`), and MySQL's converter leaves the
+/// field null (`MySQLGenericTableHandler.cs` 231-234), which this model's
+/// `String` cannot carry. No store operation can write one: the pin's `Store`
+/// refuses a null field before it binds (`MySQLGenericTableHandler.cs`
+/// 307-314), and this store's model holds no null. A raw seed can, and the
+/// read refuses it loudly rather than answering a name the pin would not.
+/// A macro, because `try_get` needs the concrete row type of the pool.
+macro_rules! cell_text {
+    ($row:expr, $column:expr) => {{
+        match $row.try_get::<Option<String>, _>($column) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => Err(StoreError::Row(format!("{} is null", $column))),
+            Err(error) => Err(StoreError::Row(format!("{}: {error}", $column))),
+        }
+    }};
 }
 
 fn cell_int(row: &SqliteRow, column: &str) -> Result<i32, StoreError> {
@@ -714,7 +1039,7 @@ fn cell_uuid(row: &SqliteRow, column: &str) -> Uuid {
 
 fn decode_folder(row: &SqliteRow) -> Result<Folder, StoreError> {
     Ok(Folder {
-        folder_name: cell_text(row, "folderName")?,
+        folder_name: cell_text!(row, "folderName")?,
         kind: cell_int(row, "type")?,
         version: cell_int(row, "version")?,
         folder_id: cell_uuid(row, "folderID"),
@@ -727,12 +1052,12 @@ fn decode_item(row: &SqliteRow) -> Result<Item, StoreError> {
     Ok(Item {
         asset_id: cell_uuid(row, "assetID"),
         asset_type: cell_int(row, "assetType")?,
-        inventory_name: cell_text(row, "inventoryName")?,
-        inventory_description: cell_text(row, "inventoryDescription")?,
+        inventory_name: cell_text!(row, "inventoryName")?,
+        inventory_description: cell_text!(row, "inventoryDescription")?,
         inventory_next_permissions: cell_int(row, "inventoryNextPermissions")?,
         inventory_current_permissions: cell_int(row, "inventoryCurrentPermissions")?,
         inv_type: cell_int(row, "invType")?,
-        creator_id: cell_text(row, "creatorID")?,
+        creator_id: cell_text!(row, "creatorID")?,
         inventory_base_permissions: cell_int(row, "inventoryBasePermissions")?,
         inventory_everyone_permissions: cell_int(row, "inventoryEveryOnePermissions")?,
         sale_price: cell_int(row, "salePrice")?,
@@ -749,11 +1074,118 @@ fn decode_item(row: &SqliteRow) -> Result<Item, StoreError> {
     })
 }
 
-/// `String.Substring(0, units)`, the cut `SQLiteXInventoryData.StoreFolder`
-/// makes: the first `units` UTF-16 code units, which can end inside a
-/// surrogate pair. The pin stores that lone high surrogate as UTF-8, where it
-/// becomes U+FFFD (TB82), so the cut returns the same replacement and the two
-/// reach the database with the same bytes.
+/// An integer column of the MySQL tables, read at the width the schema
+/// declares and converted as the pin's converter converts it
+/// (`MySQLGenericTableHandler.cs` 235-253): `Convert.ToInt32` of the typed
+/// value, so a NULL cell — which the converter skips before it converts — is
+/// the field's default, 0, and a value past int32 is its
+/// `OverflowException`. The width is a compile-time fact of each call site's
+/// column; a cell the driver will not give at that width is a row error.
+fn cell_int_mysql<T>(row: &MySqlRow, column: &str) -> Result<i32, StoreError>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::mysql::MySql> + sqlx::Type<sqlx::mysql::MySql> + Send,
+    i32: TryFrom<T>,
+{
+    match row.try_get::<Option<T>, _>(column) {
+        Ok(Some(value)) => i32::try_from(value)
+            .map_err(|_| StoreError::Row(format!("{column} is outside an int32"))),
+        Ok(None) => Ok(0),
+        Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
+    }
+}
+
+/// A UUID column of the MySQL tables, read the way its converter reads it:
+/// `DBGuid.FromDB(reader[name])` (`MySQLGenericTableHandler.cs` 240-242). A
+/// NULL cell never reaches `FromDB` — the converter skips it — and the field
+/// keeps the struct default, which is the zero UUID (probed: `default(UUID)`
+/// equals `UUID.Zero` in UtopiaSkye.OpenMetaverse.Types 1.2.9), so a NULL
+/// cell reads as nil here. Text that is not UUID text is TB263: the repo
+/// recorded that the same converter's answer for one fails the whole read
+/// (`fixtures/mutelist/service-mysql.json`), and this port refuses such a row
+/// rather than answer an id the pin's field does not hold. [`parse_uuid`] is
+/// the recorded rule of that `UUID.TryParse`: dashed or compact hex with
+/// ASCII space padding only; a braced, `urn:uuid:` or tab-padded cell does
+/// not parse. The cell's bytes are counted by the row bound before this runs.
+fn cell_uuid_mysql(row: &MySqlRow, column: &str) -> Result<Uuid, StoreError> {
+    match row.try_get::<Option<String>, _>(column) {
+        Ok(Some(text)) => parse_uuid(&text).ok_or_else(|| {
+            StoreError::Row(format!("{column} is not uuid text, where the pin's field is null (TB263)"))
+        }),
+        Ok(None) => Ok(Uuid::nil()),
+        Err(error) => Err(StoreError::Row(format!("{column}: {error}"))),
+    }
+}
+
+/// The `bit_or` aggregate of `GetAssetPermissions` on MySQL, read as the
+/// pin's `Convert.ToInt32(reader[...])` reads it
+/// (`MySQLXInventoryData.cs` 226-233): no group answers 0 before this runs,
+/// a NULL group is the throw on `DBNull`, and a value past int32 is the
+/// `OverflowException`. The server answers the aggregate at one of the two
+/// integer widths; both decode to the same answer.
+fn cell_bit_or(row: &MySqlRow, column: &str) -> Result<i32, StoreError> {
+    let outside = || StoreError::Row(format!("{column} is outside an int32"));
+    let null = || {
+        StoreError::Row(format!(
+            "{column} is null, where the pin's Convert.ToInt32 throws"
+        ))
+    };
+    match row.try_get::<Option<i64>, _>(column) {
+        Ok(Some(value)) => i32::try_from(value).map_err(|_| outside()),
+        Ok(None) => Err(null()),
+        Err(first) => match row.try_get::<Option<u64>, _>(column) {
+            Ok(Some(value)) => i32::try_from(value).map_err(|_| outside()),
+            Ok(None) => Err(null()),
+            Err(_) => Err(StoreError::Row(format!("{column}: {first}"))),
+        },
+    }
+}
+
+fn decode_folder_mysql(row: &MySqlRow) -> Result<Folder, StoreError> {
+    Ok(Folder {
+        folder_name: cell_text!(row, "folderName")?,
+        // `smallint` and `int` in the fixture schema.
+        kind: cell_int_mysql::<i16>(row, "type")?,
+        version: cell_int_mysql::<i32>(row, "version")?,
+        folder_id: cell_uuid_mysql(row, "folderID")?,
+        agent_id: cell_uuid_mysql(row, "agentID")?,
+        parent_folder_id: cell_uuid_mysql(row, "parentFolderID")?,
+    })
+}
+
+fn decode_item_mysql(row: &MySqlRow) -> Result<Item, StoreError> {
+    Ok(Item {
+        asset_id: cell_uuid_mysql(row, "assetID")?,
+        asset_type: cell_int_mysql::<i32>(row, "assetType")?,
+        inventory_name: cell_text!(row, "inventoryName")?,
+        inventory_description: cell_text!(row, "inventoryDescription")?,
+        inventory_next_permissions: cell_int_mysql::<u32>(row, "inventoryNextPermissions")?,
+        inventory_current_permissions:
+            cell_int_mysql::<u32>(row, "inventoryCurrentPermissions")?,
+        inv_type: cell_int_mysql::<i32>(row, "invType")?,
+        creator_id: cell_text!(row, "creatorID")?,
+        inventory_base_permissions: cell_int_mysql::<u32>(row, "inventoryBasePermissions")?,
+        inventory_everyone_permissions:
+            cell_int_mysql::<u32>(row, "inventoryEveryOnePermissions")?,
+        sale_price: cell_int_mysql::<i32>(row, "salePrice")?,
+        sale_type: cell_int_mysql::<i8>(row, "saleType")?,
+        creation_date: cell_int_mysql::<i32>(row, "creationDate")?,
+        group_id: cell_uuid_mysql(row, "groupID")?,
+        group_owned: cell_int_mysql::<i8>(row, "groupOwned")?,
+        flags: cell_int_mysql::<u32>(row, "flags")?,
+        inventory_id: cell_uuid_mysql(row, "inventoryID")?,
+        parent_folder_id: cell_uuid_mysql(row, "parentFolderID")?,
+        avatar_id: cell_uuid_mysql(row, "avatarID")?,
+        inventory_group_permissions: cell_int_mysql::<u32>(row, "inventoryGroupPermissions")?,
+        experience_id: cell_uuid_mysql(row, "experienceID")?,
+    })
+}
+
+/// `String.Substring(0, units)`, the cut `StoreFolder` makes on both backends
+/// (`SQLiteXInventoryData.cs` 74-75, `MySQLXInventoryData.cs` 68-69): the
+/// first `units` UTF-16 code units, which can end inside a surrogate pair.
+/// The pin stores that lone high surrogate as UTF-8, where it becomes
+/// U+FFFD (TB82), so the cut returns the same replacement and the two reach
+/// the database with the same bytes.
 fn substring_units(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
         return text.to_owned();
