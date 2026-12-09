@@ -50,7 +50,7 @@ const string RewriteChild = "88888888-8888-8888-8888-888888888882";
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
     return 2;
 }
 
@@ -90,6 +90,33 @@ try
             return 0;
         case "settings-load" when args.Length == 4:
             LoadSettings(args[1], args[2], args[3]);
+            return 0;
+        case "settings-store" when args.Length == 4:
+            SettingsStore(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "settings-read" when args.Length == 4:
+            SettingsRead(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "settings-resave" when args.Length == 4:
+            SettingsResave(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
+            return 0;
+        case "mysql-settings-store" when args.Length == 4:
+            SettingsStore(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "mysql-settings-read" when args.Length == 4:
+            SettingsRead(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "mysql-settings-resave" when args.Length == 4:
+            SettingsResave(new MySQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-store" when args.Length == 4:
+            SettingsStore(new PGSQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-read" when args.Length == 4:
+            SettingsRead(new PGSQLSimulationData(), args[1], args[2], args[3]);
+            return 0;
+        case "postgres-settings-resave" when args.Length == 4:
+            SettingsResave(new PGSQLSimulationData(), args[1], args[2], args[3]);
             return 0;
         case "serialize" when args.Length == 4:
             Serialize(args[1], args[2], args[3]);
@@ -163,7 +190,7 @@ try
             ScaleProbe.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | settings-store <db> <region-uuid> <pin> | settings-read <db> <region-uuid> <pin> | settings-resave <db> <region-uuid> <pin> | mysql-settings-store <ado> <region-uuid> <pin> | mysql-settings-read <ado> <region-uuid> <pin> | mysql-settings-resave <ado> <region-uuid> <pin> | postgres-settings-store <ado> <region-uuid> <pin> | postgres-settings-read <ado> <region-uuid> <pin> | postgres-settings-resave <ado> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
             return 2;
     }
 }
@@ -2594,6 +2621,223 @@ static void EnvironmentRemove(ISimulationDataStore store, string connection, str
         store.Dispose();
     }
     WriteEnvironment(pin, region.ToString(), settings ?? "");
+}
+
+// The writer evidence for P2.0e4.w2. The decoy differs from the fresh
+// RegionSettings in every settable field. FixedSun, SunPosition and SunVector
+// are inert properties (RegionSettings.cs 377-381, 397-401, 403-407): the assignments below
+// change nothing, the store receives the getter constants, and a writer that
+// kept a legacy row's sun columns instead of those constants would differ.
+static RegionSettings DecoySettings(UUID region)
+{
+    RegionSettings settings = new RegionSettings { RegionUUID = region };
+    settings.CacheID = new UUID("e7000000-0000-4000-8000-000000000001");
+    settings.BlockTerraform = true;
+    settings.BlockFly = true;
+    settings.AllowDamage = true;
+    settings.RestrictPushing = true;
+    settings.AllowLandResell = false;
+    settings.AllowLandJoinDivide = false;
+    settings.BlockShowInSearch = true;
+    settings.AgentLimit = 23;
+    settings.ObjectBonus = 3.5;
+    settings.Maturity = 18;
+    settings.DisableScripts = true;
+    settings.DisableCollisions = true;
+    settings.DisablePhysics = true;
+    settings.TerrainTexture1 = new UUID("e1000000-0000-4000-8000-000000000001");
+    settings.TerrainTexture2 = new UUID("e1000000-0000-4000-8000-000000000002");
+    settings.TerrainTexture3 = new UUID("e1000000-0000-4000-8000-000000000003");
+    settings.TerrainTexture4 = new UUID("e1000000-0000-4000-8000-000000000004");
+    settings.TerrainPBR1 = new UUID("e2000000-0000-4000-8000-000000000001");
+    settings.TerrainPBR2 = new UUID("e2000000-0000-4000-8000-000000000002");
+    settings.TerrainPBR3 = new UUID("e2000000-0000-4000-8000-000000000003");
+    settings.TerrainPBR4 = new UUID("e2000000-0000-4000-8000-000000000004");
+    settings.Elevation1SW = 12.5;
+    settings.Elevation1NW = 13.5;
+    settings.Elevation1SE = 14.5;
+    settings.Elevation1NE = 15.5;
+    settings.Elevation2SW = 62.5;
+    settings.Elevation2NW = 63.5;
+    settings.Elevation2SE = 64.5;
+    settings.Elevation2NE = 65.5;
+    settings.WaterHeight = 52.5;
+    settings.TerrainRaiseLimit = 150;
+    settings.TerrainLowerLimit = -150;
+    settings.UseEstateSun = false;
+    settings.Sandbox = true;
+    settings.Covenant = new UUID("e3000000-0000-4000-8000-000000000001");
+    settings.CovenantChangedDateTime = 1700000123;
+    settings.TerrainImageID = new UUID("e4000000-0000-4000-8000-000000000001");
+    settings.TelehubObject = new UUID("e5000000-0000-4000-8000-000000000001");
+    settings.ParcelImageID = new UUID("e6000000-0000-4000-8000-000000000001");
+    settings.GodBlockSearch = true;
+    settings.Casino = true;
+    settings.LoadedCreationDateTime = 1700000456;
+    settings.LoadedCreationID = "decoy-original-region";
+    settings.FixedSun = true;
+    settings.SunPosition = 1.25;
+    settings.SunVector = new Vector3(0.25f, -0.5f, 0.75f);
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = 0.5f, Pitch = 0.25f, Distance = 3.0f });
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = -1.0f, Pitch = 0.125f, Distance = 8.5f });
+    settings.AddSpawnPoint(new SpawnPoint { Yaw = 12.25f, Pitch = -0.5f, Distance = 7.75f });
+    // The classic-texture setter substitutes the shipped default for zero and
+    // the elevation, water and limit setters clamp. Verify the decoy survived
+    // them, so a pin change fails here instead of comparing clamped values.
+    if (!settings.TerrainTexture1.Equals(new UUID("e1000000-0000-4000-8000-000000000001"))
+        || settings.WaterHeight != 52.5 || settings.Elevation1SW != 12.5
+        || settings.Elevation2NE != 65.5 || settings.TerrainRaiseLimit != 150
+        || settings.TerrainLowerLimit != -150 || settings.ObjectBonus != 3.5
+        || settings.AgentLimit != 23 || settings.Maturity != 18
+        || settings.SpawnPoints().Count != 3)
+        throw new InvalidOperationException("the decoy did not survive its setters");
+    // The inert properties hold their getter constants whatever was assigned.
+    if (settings.FixedSun || settings.SunPosition != 0
+        || settings.SunVector.X != 0 || settings.SunVector.Y != 0 || settings.SunVector.Z != 0)
+        throw new InvalidOperationException("the sun properties are not inert");
+    return settings;
+}
+
+// StoreRegionSettings wrote the decoy. Dump the object the store was asked to
+// hold; `settings-read` dumps what the store's own load sees in the row.
+static void SettingsStore(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings decoy = DecoySettings(region);
+    try
+    {
+        store.Initialise(connection);
+        store.StoreRegionSettings(decoy);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), decoy);
+}
+
+// LoadRegionSettings read the row, however either implementation wrote it.
+static void SettingsRead(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings settings;
+    try
+    {
+        store.Initialise(connection);
+        settings = store.LoadRegionSettings(region);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), settings);
+}
+
+// The cited call site: a load wires OnSave to StoreRegionSettings, and the
+// OAR path calls Save() on the loaded object (ArchiveReadRequest.cs 775 and
+// 1251). Resave through that wiring; the dump is the loaded object, and the
+// row effect is what Ferroan's own load-then-write must reproduce.
+static void SettingsResave(ISimulationDataStore store, string connection, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings settings;
+    try
+    {
+        store.Initialise(connection);
+        settings = store.LoadRegionSettings(region);
+        settings.Save();
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    WriteSettingsDump(pin, region.ToString(), settings);
+}
+
+static void WriteSettingsDump(string pin, string region, RegionSettings settings)
+{
+    JsonArray spawns = new JsonArray();
+    foreach (SpawnPoint point in settings.SpawnPoints())
+    {
+        spawns.Add(new JsonObject
+        {
+            ["yaw"] = JsonValue.Create((double)point.Yaw),
+            ["pitch"] = JsonValue.Create((double)point.Pitch),
+            ["distance"] = JsonValue.Create((double)point.Distance),
+        });
+    }
+    JsonObject dump = new JsonObject
+    {
+        ["pin"] = pin,
+        ["region"] = region,
+        ["cache_id"] = JsonValue.Create(settings.CacheID.ToString()),
+        ["terrain_textures"] = new JsonArray
+        {
+            JsonValue.Create(settings.TerrainTexture1.ToString()),
+            JsonValue.Create(settings.TerrainTexture2.ToString()),
+            JsonValue.Create(settings.TerrainTexture3.ToString()),
+            JsonValue.Create(settings.TerrainTexture4.ToString()),
+        },
+        ["terrain_pbr"] = new JsonArray
+        {
+            JsonValue.Create(settings.TerrainPBR1.ToString()),
+            JsonValue.Create(settings.TerrainPBR2.ToString()),
+            JsonValue.Create(settings.TerrainPBR3.ToString()),
+            JsonValue.Create(settings.TerrainPBR4.ToString()),
+        },
+        ["terrain_start_heights"] = new JsonArray
+        {
+            JsonValue.Create(settings.Elevation1SW),
+            JsonValue.Create(settings.Elevation1NW),
+            JsonValue.Create(settings.Elevation1SE),
+            JsonValue.Create(settings.Elevation1NE),
+        },
+        ["terrain_height_ranges"] = new JsonArray
+        {
+            JsonValue.Create(settings.Elevation2SW),
+            JsonValue.Create(settings.Elevation2NW),
+            JsonValue.Create(settings.Elevation2SE),
+            JsonValue.Create(settings.Elevation2NE),
+        },
+        ["water_height"] = JsonValue.Create(settings.WaterHeight),
+        ["allow_damage"] = JsonValue.Create(settings.AllowDamage),
+        ["block_terraform"] = JsonValue.Create(settings.BlockTerraform),
+        ["block_fly"] = JsonValue.Create(settings.BlockFly),
+        ["restrict_pushing"] = JsonValue.Create(settings.RestrictPushing),
+        ["allow_land_resell"] = JsonValue.Create(settings.AllowLandResell),
+        ["allow_land_join_divide"] = JsonValue.Create(settings.AllowLandJoinDivide),
+        ["block_show_in_search"] = JsonValue.Create(settings.BlockShowInSearch),
+        ["sandbox"] = JsonValue.Create(settings.Sandbox),
+        ["casino"] = JsonValue.Create(settings.Casino),
+        ["god_block_search"] = JsonValue.Create(settings.GodBlockSearch),
+        ["disable_scripts"] = JsonValue.Create(settings.DisableScripts),
+        ["disable_collisions"] = JsonValue.Create(settings.DisableCollisions),
+        ["disable_physics"] = JsonValue.Create(settings.DisablePhysics),
+        ["fixed_sun"] = JsonValue.Create(settings.FixedSun),
+        ["sun_vector"] = new JsonArray
+        {
+            JsonValue.Create((double)settings.SunVector.X),
+            JsonValue.Create((double)settings.SunVector.Y),
+            JsonValue.Create((double)settings.SunVector.Z),
+        },
+        ["sun_position"] = JsonValue.Create(settings.SunPosition),
+        ["agent_limit"] = JsonValue.Create(settings.AgentLimit),
+        ["object_bonus"] = JsonValue.Create(settings.ObjectBonus),
+        ["maturity"] = JsonValue.Create(settings.Maturity),
+        ["terrain_raise_limit"] = JsonValue.Create(settings.TerrainRaiseLimit),
+        ["terrain_lower_limit"] = JsonValue.Create(settings.TerrainLowerLimit),
+        ["use_estate_sun"] = JsonValue.Create(settings.UseEstateSun),
+        ["covenant"] = JsonValue.Create(settings.Covenant.ToString()),
+        ["covenant_datetime"] = JsonValue.Create(settings.CovenantChangedDateTime),
+        ["map_tile_id"] = JsonValue.Create(settings.TerrainImageID.ToString()),
+        ["telehub_object"] = JsonValue.Create(settings.TelehubObject.ToString()),
+        ["parcel_tile_id"] = JsonValue.Create(settings.ParcelImageID.ToString()),
+        ["loaded_creation_datetime"] = JsonValue.Create(settings.LoadedCreationDateTime),
+        ["loaded_creation_id"] = JsonValue.Create(settings.LoadedCreationID ?? ""),
+        ["spawn_points"] = spawns,
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
+    Console.Out.WriteLine();
 }
 
 sealed class RawPrim
