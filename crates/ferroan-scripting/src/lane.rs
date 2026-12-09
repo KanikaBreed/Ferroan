@@ -807,9 +807,20 @@ impl LaneCore {
     /// cap, [`SERVICE_CALL_THREADS`] service threads plus [`ASYNC_WORKERS`]
     /// async workers, and each one exits by itself once its body returns.
     pub fn stop_and_join(&self) {
-        self.stopping.store(true, Ordering::Release);
-        // Rouse the idle service workers so they see the stop and exit.
-        self.service_signal.notify_all();
+        // The store and the rouse take the queue lock the workers check
+        // `stopping` under before they wait on the signal. A worker that has
+        // just read the flag clear and has not yet started its wait would
+        // otherwise miss the rouse below and sleep the whole 30 s idle
+        // timeout: the join would then spend its budget, abandon a thread that
+        // was one notification away from exiting, and report `script.lane-join`
+        // for it. `notify_all` does not block, so holding the lock across it
+        // cannot deadlock.
+        {
+            let _queue = lane_lock(&self.service_queue);
+            self.stopping.store(true, Ordering::Release);
+            // Rouse the idle service workers so they see the stop and exit.
+            self.service_signal.notify_all();
+        }
         let workers = std::mem::take(&mut *lane_lock(&self.workers));
         // One budget for the whole join, as the pin gives its own thread join
         // one 5000 ms rather than a fresh wait per thread.
