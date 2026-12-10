@@ -15519,19 +15519,26 @@ mod tests {
         );
     }
 
-    /// Q145: the gravity scale does nothing while flying. The recording is the
-    /// harness's `avatar-fly` with an attachment's buoyancy on the actor
-    /// (`desc_buoyancy 3F800000`, `intent_flying 1`): the flying branch reads
-    /// no `gz` (4148-4164), the late gravity needs a `falling` the flying
-    /// branch never sets (4266-4273) and `stick` short-circuits on `Flying`
-    /// (4249). The replay closes it bit for bit and then runs the same
-    /// scenario with buoyancy zero, which the port answers identically — so
-    /// the pin's flight and this port's are both buoyancy-inert.
+    /// Q145: the gravity scale does nothing while flying, measured on both sides
+    /// rather than read off the source. The pin's harness ran `avatar-fly` twice
+    /// — once with an attachment's buoyancy set on the actor and once with none
+    /// ever set — and the two recordings agree in every one of their 426 lines
+    /// but the line that records the buoyancy, which is the pin's inertness: the
+    /// flying branch reads no `gz` (4148-4164), the late gravity needs a
+    /// `falling` the flying branch never sets (4266-4273) and `stick`
+    /// short-circuits on `Flying` (4249). A single run at buoyancy 1 could not
+    /// tell "reads no `gz`" from "reads a `gz` that is zero there", so the row
+    /// records the second run. The port then closes each recording through the
+    /// thread API, descriptor block included, and answers the same positions
+    /// either way.
     #[test]
     fn a_flying_avatar_ignores_buoyancy() {
-        let spec = |buoyancy: f32, compare_desc: bool| AvatarSpec {
+        const WITH: &str = include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy.txt");
+        const WITHOUT: &str =
+            include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy-0.txt");
+        let spec = |fixture: &'static str, buoyancy: f32| AvatarSpec {
             name: "avatar-fly",
-            fixture: include_str!("../../../fixtures/jolt-record/avatar-fly-buoyancy.txt"),
+            fixture,
             // `Harness.cs` 1209-1216: 30 m over `Course.Ground`, flying east
             // at the fly request.
             spawn: Some(30.0),
@@ -15544,15 +15551,51 @@ mod tests {
             intent_beat: None,
             ledge: false,
             steady_path: true,
-            compare_desc,
+            compare_desc: true,
         };
-        // The recorded run closes the descriptor block, the buoyancy included.
-        let with = run_avatar_channel(spec(1.0, true));
-        // The same scenario with no buoyancy closes the same state and sample
-        // lines, so the port's flight answers one way either way.
-        let without = run_avatar_channel(spec(0.0, false));
+        // The pin's two runs differ in the recorded buoyancy and nowhere else.
+        let with: Vec<&str> = WITH.lines().collect();
+        let without: Vec<&str> = WITHOUT.lines().collect();
         assert_eq!(
-            with.positions, without.positions,
+            with.len(),
+            without.len(),
+            "the two flight recordings differ in length"
+        );
+        let differing: Vec<(usize, &str, &str)> = with
+            .iter()
+            .zip(without.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| *a != *b)
+            .map(|(i, (a, b))| (i, *a, *b))
+            .collect();
+        assert_eq!(
+            differing.len(),
+            1,
+            "the two flight recordings differ in {} lines, the first four: {:?}",
+            differing.len(),
+            differing
+                .iter()
+                .take(4)
+                .map(|(i, a, b)| (*i, *a, *b))
+                .collect::<Vec<_>>()
+        );
+        let (line, a, b) = differing[0];
+        assert_eq!(
+            a,
+            "desc_buoyancy 3F800000",
+            "line {} of the buoyancy-1 recording",
+            line + 1
+        );
+        assert_eq!(
+            b,
+            "desc_buoyancy 00000000",
+            "the same line of the zero-buoyancy recording"
+        );
+        // The port closes each recording, its own descriptor block included.
+        let buoyant = run_avatar_channel(spec(WITH, 1.0));
+        let plain = run_avatar_channel(spec(WITHOUT, 0.0));
+        assert_eq!(
+            buoyant.positions, plain.positions,
             "the flight with no buoyancy moved differently"
         );
     }

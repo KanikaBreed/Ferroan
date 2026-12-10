@@ -247,6 +247,7 @@ static partial class RecordOracle
         manifest.Append("avatar-buoyancy-1").Append('\n');
         manifest.Append("avatar-buoyancy-half").Append('\n');
         manifest.Append("avatar-fly-buoyancy").Append('\n');
+        manifest.Append("avatar-fly-buoyancy-0").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -388,6 +389,9 @@ static partial class RecordOracle
         string avatarFlyBuoyancy = AvatarFlyBuoyancyText();
         RejectMachinePaths(avatarFlyBuoyancy, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy.txt"), avatarFlyBuoyancy);
+        string avatarFlyNoBuoyancy = AvatarFlyNoBuoyancyText();
+        RejectMachinePaths(avatarFlyNoBuoyancy, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-fly-buoyancy-0.txt"), avatarFlyNoBuoyancy);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);

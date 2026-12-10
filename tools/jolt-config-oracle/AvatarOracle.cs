@@ -52,14 +52,15 @@
 // Rust unit test compares every recorded bit.
 // Two reads must match. The pinned checkout is not modified.
 //
-// Q145 (P3.13b) adds four more channels, all harness scenarios and all with
+// Q145 (P3.13b) adds five more channels, all harness scenarios and all with
 // the same two-read rule: `avatar-run` (the run's intent and its distinct
 // reported speed), `avatar-buoyancy-1` and `avatar-buoyancy-half` (the ledge,
-// at the gravity scale's two non-zero points) and `avatar-fly-buoyancy`
-// (avatar-fly with an attachment's buoyancy on the actor, which the flying
-// branch must ignore). Each harness-channel recording also carries the pin's
-// own steady-speed measurement (`steady`, `steady_horizontal`, from
-// Harness.Summarise 2149-2154) and the record's buoyancy (`desc_buoyancy`).
+// at the gravity scale's two non-zero points) and `avatar-fly-buoyancy` with
+// `avatar-fly-buoyancy-0` (one flight with an attachment's buoyancy on the
+// actor and one with none, which the flying branch must ignore either way).
+// Each harness-channel recording also carries the pin's own steady-speed
+// measurement (`steady`, `steady_horizontal`, from Harness.Summarise
+// 2149-2154) and the record's buoyancy (`desc_buoyancy`).
 
 using System.Globalization;
 using System.Reflection;
@@ -131,12 +132,16 @@ static partial class RecordOracle
     // across the air, and -Gravity.Z / 2 at buoyancy 0.5, so it falls at half
     // gravity (AvatarBuoyancyHoverVelocityTests.cs 121-139 measures both).
     //
-    // avatar-fly-buoyancy is the harness's avatar-fly scenario with an
-    // attachment's buoyancy set on the actor: the flying branch (4148-4164)
-    // reads no gz, so this run and the same scenario with none set must agree
-    // bit for bit. That agreement is what proves the scale does nothing while
-    // flying; the Rust replay closes this run and re-runs the same scenario
-    // with buoyancy 0, which the port must answer identically.
+    // avatar-fly-buoyancy and avatar-fly-buoyancy-0 are the harness's
+    // avatar-fly scenario, the first with an attachment's buoyancy set on the
+    // actor and the second with none. The flying branch (4148-4164) reads no
+    // gz, the late gravity (4266-4273) needs a falling flag that branch never
+    // sets, and stick (4249) short-circuits on Flying, so the two runs must
+    // agree in every line but the recorded buoyancy. Recording both is what
+    // measures that: one run at buoyancy 1 cannot tell "reads no gz" from
+    // "reads a gz that happens to be zero", and the Rust replay closes each of
+    // the two against the port, so the scale's inertness in flight is evidence
+    // from the pin and not a reading of its source.
     static string AvatarRunText()
     {
         string first = CaptureAvatar("avatar-run");
@@ -161,6 +166,18 @@ static partial class RecordOracle
         string second = CaptureAvatar("avatar-fly", 1f);
         if (!string.Equals(first, second, StringComparison.Ordinal))
             throw new InvalidOperationException("avatar-fly-buoyancy recording differed between two reads");
+        return first;
+    }
+
+    // The same scenario with no buoyancy ever set on the actor, which leaves the
+    // record's own field at zero (5567) and asks the full gz. The two recordings
+    // must differ in that one field and nowhere else.
+    static string AvatarFlyNoBuoyancyText()
+    {
+        string first = CaptureAvatar("avatar-fly");
+        string second = CaptureAvatar("avatar-fly");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-fly-buoyancy-0 recording differed between two reads");
         return first;
     }
 
