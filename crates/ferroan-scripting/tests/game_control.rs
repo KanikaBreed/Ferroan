@@ -147,7 +147,8 @@ fn says(notes: &[RegionNote]) -> Vec<HostSay> {
 
 /// The whole run against the pin: every say in order — the three getters'
 /// answers for both argument kinds, the two not-implemented shouts on
-/// DEBUG_CHANNEL between the says that follow them, and the two floater calls
+/// DEBUG_CHANNEL, each immediately before the say that follows its own
+/// call, and the two floater calls
 /// silent — with the start finishing and no fault or kill note. The two shouts
 /// carry the pin's text, so a binding that shouted nothing, or different text,
 /// or stopped the script where the pin goes on, fails here.

@@ -14,9 +14,10 @@
 //     the lines carry the integer and the list's length, the two things a
 //     script can read of the three answers (-1, an empty list and 0).
 //   after pointat / after stoppointat  the script reached the say after each
-//     call, so neither stopped it; the two `Command not implemented` shouts
+//     call, so neither stopped it; each `Command not implemented` shout
 //     (LSLSystemAPI.cs 11328-11329, through NotImplemented 278 and
-//     ShoutError 658-662) are the two DEBUG_CHANNEL lines between them.
+//     ShoutError 658-662) is the DEBUG_CHANNEL line immediately before the
+//     say that follows its own call.
 //   after openfloater / after closefloater  the script reached the say after
 //     each, and no line arrived for either call: llOpenFloater sends the
 //     granter's viewer a LoadURL only when the granter is a present, non-child
