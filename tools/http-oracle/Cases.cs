@@ -115,12 +115,15 @@ static class Cases
         QueryParse("query-bmp-raw", "n=\u00E9\u00FC");
         // Q583. The XML 1.0 `Char` production rejects a control character in
         // text, in CDATA and in a numeric reference, and the pin answers an
-        // empty map for each.
+        // empty map for each. An attribute value follows the same production;
+        // these two cases measure it.
         XmlParse("xml-control-text", "<ServerResponse><a>\u0001x</a></ServerResponse>");
         XmlParse("xml-cdata-control", "<ServerResponse><a><![CDATA[\u0001]]></a></ServerResponse>");
         XmlParse("xml-entity-control", "<ServerResponse><a>&#1;</a></ServerResponse>");
         XmlParse("xml-comment-in-text", "<ServerResponse><a>x<!-- c -->y</a></ServerResponse>");
         XmlParse("xml-cdata-then-sibling", "<ServerResponse><a><![CDATA[x<y]]></a><b>2</b></ServerResponse>");
+        XmlParse("xml-attribute-control", "<ServerResponse><a type=\"\u0001\">x</a></ServerResponse>");
+        XmlParse("xml-attribute-list-control", "<ServerResponse><a type=\"List\" note=\"\u0001\"><b>1</b></a></ServerResponse>");
 
         return cases;
     }

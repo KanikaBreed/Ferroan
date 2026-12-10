@@ -496,7 +496,11 @@ impl<'a> Cursor<'a> {
     /// document being 1. Tranquillity's `ReadToFollowing` does not recurse and
     /// so has no cap of its own; following the nesting here without one uses
     /// the stack without one, so this refuses past `max_depth` with the same
-    /// `http.xml-depth` the reader reports for list nesting.
+    /// `http.xml-depth` the reader reports for list nesting. Neither this site
+    /// nor the reader's calls `ferroan_diag::refuse`: both return `Fail::Limit`,
+    /// and `parse_xml_response_limited` reports the id in the one match arm that
+    /// turns it into the error. `crates/ferroan-http/tests/xml_depth_readout.rs`
+    /// measures one readout per refusal.
     fn skip_element(&mut self, depth: usize) -> Result<(), Fail> {
         if depth > self.max_depth {
             return Err(Fail::Limit);

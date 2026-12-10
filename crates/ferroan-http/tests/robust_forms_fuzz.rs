@@ -1173,6 +1173,8 @@ fn edge_case_inputs_are_refused_or_parsed_and_never_panic() {
         "<a>é</a><ServerResponse><b>🦊</b></ServerResponse>",
         "\u{feff}<ServerResponse><a>1</a></ServerResponse>",
         "<ServerResponse>\u{0}a</ServerResponse>",
+        "<ServerResponse><a type=\"\u{1}\">x</a></ServerResponse>",
+        "<ServerResponse><a type=\"List\" note=\"\u{1}\"><b>1</b></a></ServerResponse>",
         "<ServerResponse><a>]]&gt;</a></ServerResponse>",
     ];
     for doc in documents {
@@ -1319,9 +1321,10 @@ fn the_generators_stop_at_the_input_cap() {
 ///
 /// `query.rs` keeps a built query inside `BUILT_QUERY_BUDGET` and reports the
 /// hit as `http.built-bytes`, which is the only bound here no generated input
-/// reaches: the campaign's maps are a few kilobytes, and a list parsed from a
-/// reply cannot exceed `http.query-bytes`. So the cap is exercised directly,
-/// and two properties matter that a map small enough to build cannot show.
+/// reaches: the campaign's maps are a few kilobytes, and every production
+/// caller of the builder hands it scalars it built itself. So the cap is
+/// exercised directly, and two properties matter that a map small enough to
+/// build cannot show.
 ///
 /// The refusal is the structured `HttpError::Limit` the module documents, not a
 /// panic and not a silent truncation. And the length it reports is the one at
@@ -1350,7 +1353,7 @@ fn a_built_query_past_its_cap_is_refused_reported_and_stops_inside_the_list() {
     let built = build_query_string(&map);
     // No other family in this file builds past the cap: the generated bodies
     // and maps are at most `MAX_INPUT` and `random_map`'s four levels of keys,
-    // and a parsed reply cannot carry a list that large.
+    // and no family parses a document into a map it then builds.
     let reported = refuse_hits(ferroan_diag::HTTP_BUILT_BYTES).saturating_sub(before);
 
     let error = match built {

@@ -71,3 +71,5 @@ xml-cdata-control
 xml-entity-control
 xml-comment-in-text
 xml-cdata-then-sibling
+xml-attribute-control
+xml-attribute-list-control
