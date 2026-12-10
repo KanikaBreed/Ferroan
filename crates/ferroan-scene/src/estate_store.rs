@@ -1609,6 +1609,68 @@ mod tests {
         assert_eq!(access.managers.len(), 2);
     }
 
+    /// The entry point startup calls: `open_stored_estate_on` opens its own
+    /// pool from the connection string instead of taking one the caller holds,
+    /// and its row is what `RegionInfoModel::new` reads. The narrower
+    /// `open_estate` above is the same shape, but this is the read the
+    /// `RegionInfo` packet's estate fields come from, and it had no test that
+    /// touched a real store.
+    #[tokio::test]
+    async fn open_stored_estate_on_reads_the_seeded_row_through_its_own_pool() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-open-on");
+        let path = dir.path().join("estate.db");
+        let region = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0001);
+        let estate = sample(region);
+        {
+            let pool = open_pool(&path).await;
+            let sqlite = pool.sqlite().unwrap();
+            sqlx::query("INSERT INTO estate_settings (EstateID) VALUES (?)")
+                .bind(i64::from(estate.estate_id))
+                .execute(sqlite)
+                .await
+                .unwrap();
+            write_estate(&pool, &estate).await.unwrap();
+            link_region(&pool, region, estate.estate_id).await.unwrap();
+            pool.close().await;
+        }
+        let connection = format!("Data Source={};Version=3", path.display());
+        let loaded = crate::estate::open_stored_estate_on(
+            &connection,
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+        )
+        .await
+        .unwrap()
+        .expect("the seeded row");
+        assert_eq!(loaded, estate);
+        // The three lists are the ones a short read would silently drop.
+        assert_eq!(loaded.managers, estate.managers);
+        assert_eq!(loaded.bans, estate.bans);
+        assert_eq!(loaded.regions, vec![region]);
+
+        // A region with no `estate_map` row is `None`, not an error.
+        let unmapped = Uuid::from_u128(0x0e57_a7e3_0000_4000_8000_0000_0000_0002);
+        let none = crate::estate::open_stored_estate_on(
+            &connection,
+            crate::objects::ObjectStoreKind::Sqlite,
+            unmapped,
+        )
+        .await
+        .unwrap();
+        assert!(none.is_none());
+
+        // A missing SQLite file is `None`, decided before any pool is opened.
+        let absent = dir.path().join("absent.db");
+        let missing = crate::estate::open_stored_estate_on(
+            &format!("Data Source={};Version=3", absent.display()),
+            crate::objects::ObjectStoreKind::Sqlite,
+            region,
+        )
+        .await
+        .unwrap();
+        assert!(missing.is_none());
+    }
+
     #[tokio::test]
     async fn an_unset_or_oversized_estate_id_is_refused() {
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-zero");

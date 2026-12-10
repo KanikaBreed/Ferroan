@@ -530,8 +530,17 @@ impl RegionInfoModel {
 /// write a count past the one byte the template gives the field. Ferroan cuts
 /// at the same 255 here and reports the cut through `region.info-text`, so a
 /// long region name leaves a readout instead of a packet whose length byte
-/// cannot hold it. That is the one place this module is stricter than the pin;
-/// `docs/TRANQUILLITY_BUGS.md` records it.
+/// cannot hold it.
+///
+/// This module is stricter than the pin in **two** places, and TB298 records
+/// both. The second is the U+0000 stop below. The one-argument overload counts
+/// the whole UTF-8 text and appends one NUL, so it does not stop at an
+/// embedded NUL even though the two-argument form beside it cuts; Ferroan
+/// stops both of its fields at the first U+0000 and reports that under the
+/// same limit id, because a region name carrying a NUL is an operator's typo
+/// rather than text a viewer depends on. A field with no U+0000 and no more
+/// than 254 bytes of UTF-8 is the only case that encodes exactly as the pin
+/// does.
 fn text_field(text: &str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
@@ -539,8 +548,10 @@ fn text_field(text: &str) -> Vec<u8> {
     let room = TEXT_MAX_WITH_NUL - 1;
     let mut out = Vec::new();
     let mut cut = false;
+    let mut stopped_at_nul = false;
     for ch in text.chars() {
         if ch == '\0' {
+            stopped_at_nul = true;
             break;
         }
         let mut buf = [0_u8; 4];
@@ -551,7 +562,7 @@ fn text_field(text: &str) -> Vec<u8> {
         }
         out.extend_from_slice(encoded.as_bytes());
     }
-    if cut {
+    if cut || stopped_at_nul {
         hit(&Hit {
             id: REGION_INFO_TEXT,
             kind: Kind::Hard,
@@ -1070,11 +1081,16 @@ mod tests {
     }
 
     /// The text fields: the NUL cut, the 254-byte character boundary, the
-    /// appended NUL and the empty field. `RegionInfo2.ProductName` goes
-    /// through the pin's own 255 cap; `RegionInfo.SimName` goes through the
-    /// same cut because the template gives it a one-byte length.
+    /// appended NUL, the empty field, and the readout each cut leaves.
+    /// `RegionInfo2.ProductName` goes through the pin's own 255 cap;
+    /// `RegionInfo.SimName` goes through the same cut because the template
+    /// gives it a one-byte length, and also stops at a U+0000 the pin's
+    /// one-argument overload does not.
     #[test]
     fn the_text_fields_are_cut_like_stringtobytes() {
+        // Held for the whole test: the counter below is process-global and
+        // cargo runs one binary's tests in parallel.
+        let _limits = crate::parcels::limits_lock();
         let mut model = plain();
         model.sim_name = String::new();
         model.region_type = String::new();
@@ -1082,9 +1098,23 @@ mod tests {
         assert!(packet.region_info.sim_name.is_empty(), "an empty field");
         assert!(packet.region_info2.product_name.is_empty());
 
+        // The U+0000 stop reports too. The pin's one-argument overload counts
+        // the whole text and appends one NUL without stopping at an embedded
+        // one, so this is a departure from it and a bound has to leave a
+        // readout. The name is short, so the length cut cannot be what raised
+        // the counter, and this is the only test in the crate that raises
+        // `region.info-text`: the frame tests build their model from "Q616a
+        // Test" and "Basic", both under the cap and free of U+0000. The delta
+        // is therefore exactly this one stop, and deleting `stopped_at_nul`
+        // from the report turns it red.
+        let before = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
         model.sim_name = "ab\0cd".to_owned();
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info.sim_name, vec![b'a', b'b', 0]);
+        assert!(
+            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate") > before,
+            "the NUL stop reports region.info-text"
+        );
 
         model.sim_name = "x".repeat(300);
         let packet = model.packet(Uuid::nil(), Uuid::nil());
