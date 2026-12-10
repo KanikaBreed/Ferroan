@@ -665,7 +665,9 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
         );
         assert_eq!(
             content_type,
-            recorded["contentType"].as_str().expect("the recorded content type"),
+            recorded["contentType"]
+                .as_str()
+                .expect("the recorded content type"),
             "{label}: the pin answered the content type the record names"
         );
         assert_eq!(
