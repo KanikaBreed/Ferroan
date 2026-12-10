@@ -41,4 +41,5 @@ resize-cells
 landing-ray
 rez-ray
 hull-fallback
+float-on-water
 ray-budgets
