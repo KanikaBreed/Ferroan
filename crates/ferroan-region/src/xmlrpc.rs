@@ -560,13 +560,35 @@ pub fn parse_call(body: &[u8]) -> Result<XmlRpcCall, XmlRpcError> {
     })
 }
 
-/// Read the first parameter struct of a `methodResponse`: what
-/// `SendRequest` (752-780) deserializes and then reads `StringValue`, `IntValue`
-/// and the two fault members out of. A reply that is not a `methodResponse`, or
-/// whose first parameter is not a struct, is [`XmlRpcError::NotAMethodCall`] —
-/// which the pin surfaces as the exception its catch (783-788) turns into
-/// `Sdata`, so a caller passes that to [`apply_outbound_result`] as
-/// [`OutboundResult::Failed`].
+/// Read the parameter struct of a `methodResponse` that `SendRequest`
+/// (752-780) deserializes and then reads `StringValue`, `IntValue` and the two
+/// fault members out of.
+///
+/// The pin takes the struct from either reply shape its deserializer delivers
+/// (753-762): a `Hashtable` value directly, and otherwise `(ArrayList)
+/// resp.Value` with its element `[0]` cast to one. The handler answers with
+/// the array shape — `response.Value = parameters`, an `ArrayList` of one
+/// struct (492-499) — so `params/param/value/struct` and
+/// `params/param/value/array/data/value[0]/struct` are both read here, and
+/// the oracle case `send-array-reply` feeds the handler's own bytes back
+/// through `SendRemoteData` to pin what the script then sees.
+///
+/// A standard `<fault>` element is read too, and that is measured, not
+/// reasoned: the oracle case `send-fault-element` feeds one through
+/// `SendRemoteData` and records `sdata-is-boom=True idata=-1`, so
+/// `XmlRpcResponseDeserializer` delivers its `faultCode`/`faultString` struct
+/// as the `Hashtable` value the 753-755 branch reads. The pin's own
+/// serializer never writes a `<fault>` element — TB257 records it writes an
+/// ordinary struct — so the shape arrives from a peer that follows the
+/// specification, which is what a cross-grid `llSendRemoteData` meets.
+///
+/// A reply that is not a `methodResponse`, or whose first parameter is neither
+/// shape, is [`XmlRpcError::NotAMethodCall`] — which the pin surfaces as the
+/// exception its catch (783-788) turns into `Sdata`, so a caller passes that
+/// to [`apply_outbound_result`] as [`OutboundResult::Failed`]. An array whose
+/// first value is not a struct, and an empty one, are in that set: the pin
+/// throws `InvalidCastException` and `IndexOutOfRangeException` there and the
+/// catch answers the same way.
 pub fn parse_reply_members(body: &[u8]) -> Result<Vec<(String, XmlValue)>, XmlRpcError> {
     bound(
         body.len(),
@@ -578,15 +600,44 @@ pub fn parse_reply_members(body: &[u8]) -> Result<Vec<(String, XmlValue)>, XmlRp
     if root.name != "methodResponse" {
         return Err(XmlRpcError::NotAMethodCall);
     }
-    let Some(param) = root
+    // `<fault><value><struct>`: the deserializer delivers the two fault
+    // members as the `Hashtable` value, measured by `send-fault-element`.
+    // A fault whose value is not a struct is the error below, as the pin's
+    // cast on element `[0]` would be.
+    if let Some(fault) = root.child("fault") {
+        let param = fault.child("value").and_then(|value| value.child("struct"));
+        return match param {
+            Some(param) => read_members(param),
+            None => Err(XmlRpcError::NotAMethodCall),
+        };
+    }
+    let Some(value) = root
         .child("params")
         .and_then(|params| params.child("param"))
         .and_then(|param| param.child("value"))
-        .and_then(|value| value.child("struct"))
     else {
         return Err(XmlRpcError::NotAMethodCall);
     };
-    read_members(param)
+    // The typed child of the `<value>` names the reply shape, the rule
+    // `parse_value` applies to one member's value.
+    match value.elements().next() {
+        // `respParms = (Hashtable) resp.Value` (753-755).
+        Some(element) if element.name == "struct" => read_members(element),
+        // `ArrayList respData = (ArrayList) resp.Value` and
+        // `respParms = (Hashtable) respData[0]` (757-761): the shape the
+        // handler itself answers with (492-499).
+        Some(element) if element.name == "array" => {
+            let first = element
+                .child("data")
+                .and_then(|data| data.child("value"))
+                .and_then(|value| value.child("struct"));
+            match first {
+                Some(param) => read_members(param),
+                None => Err(XmlRpcError::NotAMethodCall),
+            }
+        }
+        _ => Err(XmlRpcError::NotAMethodCall),
+    }
 }
 
 /// Every `<member>` of one struct, each name and value text charged before it
@@ -1352,8 +1403,11 @@ impl XmlRpcModule {
     /// `SendRemoteData` (383-400) with `SendRemoteDataRequest` (633-817).
     ///
     /// A destination the filter refuses answers `UUID.Zero` and nothing is sent
-    /// (385-389). A destination `Uri.TryCreate` cannot read is not filtered at
-    /// all, because the pin's `&&` short-circuits and the request is sent.
+    /// (385-389), whatever its scheme: `Uri.TryCreate` accepts ftp and the
+    /// rest, and `CheckAllowed` resolves the host and judges the port for all
+    /// of them, so `ftp://127.0.0.1/x` is refused like an http one. A
+    /// destination `Uri.TryCreate` cannot read is not filtered at all, because
+    /// the pin's `&&` short-circuits and the request is sent.
     /// `send` is the transport and it answers **inline**. This calls it, applies
     /// what it returns exactly the way `SendRequest` (749-788) applies it, and
     /// `apply_outbound_result` then marks the entry finished — so a closure that
@@ -1389,14 +1443,16 @@ impl XmlRpcModule {
             )?;
         }
         {
-            // `Uri.TryCreate(dest, UriKind.Absolute)` and `CheckAllowed`:
-            // `None` is the destination the pin does not filter, and
-            // `Some(true)` is the lookup failure its catch allows.
+            // `Uri.TryCreate(dest, UriKind.Absolute)` (385) and `CheckAllowed`
+            // (OutboundUrlFilter.cs 432-463): every scheme is gated, so
+            // `ftp://127.0.0.1/x` is refused like an http one and answers
+            // `UUID.Zero`. `None` is the text the pin does not filter at this
+            // gate, and `Some(true)` is the lookup failure its catch allows.
             let mut filter = self
                 .filter
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            if filter.check_allowed(dest, dns) == Some(false) {
+            if filter.check_allowed_absolute(dest, dns) == Some(false) {
                 tracing::warn!(
                     target: "xmlrpc",
                     "[XML RPC MODULE]: llSendRemoteData to {dest} from item {item} disallowed by filter"
