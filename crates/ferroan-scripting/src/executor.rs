@@ -182,6 +182,72 @@ pub const REGION_START_SLICES: u32 = 8;
 /// `fixtures/region-start/start.txt` records both at the pin.
 pub const CHANGED_REGION_START: i32 = 0x400;
 
+/// One event a drive ran to completion, in the order the drive ran them
+/// (P4.6): the recording's event trace. A resumed handler keeps the event it
+/// started, so its completion lands on the drive that finished it, as the
+/// pin's completion callback does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RanEvent {
+    /// `state_entry` ran to completion.
+    StateEntry,
+    /// `state_exit` ran to completion.
+    StateExit,
+    /// `changed` ran to completion.
+    Changed,
+    /// The `timer` of a fired timer wake ran to completion.
+    Timer,
+    /// A posted listen event ran to completion.
+    Listen,
+}
+
+impl RanEvent {
+    /// The event a wire code names. `None` for a code the shim never writes
+    /// (the drive's own completion list only carries these five). The codes
+    /// are `ferroan_executor.h`'s ran-event codes.
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            1 => Some(Self::StateEntry),
+            2 => Some(Self::StateExit),
+            3 => Some(Self::Changed),
+            4 => Some(Self::Timer),
+            5 => Some(Self::Listen),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for RanEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::StateEntry => "STATE_ENTRY",
+            Self::StateExit => "STATE_EXIT",
+            Self::Changed => "CHANGED",
+            Self::Timer => "TIMER",
+            Self::Listen => "LISTEN",
+        })
+    }
+}
+
+/// What a drive did with the posted event it was handed (the front of the
+/// session's posted queue, P4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeadOutcome {
+    /// The drive did not reach the posted event: it stays queued for a later
+    /// drive.
+    #[default]
+    Stays,
+    /// The drive delivered it to its handler, which started.
+    Delivered,
+    /// The current state has no handler for it, and the event is dropped, as
+    /// the pin's delivery drops an event `FindEventHandler` finds no handler
+    /// for (`PhloxExecutionScheduler.cs` 1811).
+    Dropped,
+    /// A timer request recorded during the drive removed the queued timer
+    /// event before it could run (`SetTimer`'s `RemovePendingTimerEvent`,
+    /// `PhloxExecutionScheduler.cs` 1248).
+    Replaced,
+}
+
 /// One fresh region start of a loaded prim's LSL item, and the session that
 /// keeps it.
 ///
@@ -221,6 +287,21 @@ pub struct RegionStart {
     /// `PauseForParcel`, and `ProcessEnableDisable` removing it from the run
     /// queue at 2782).
     pub paused: bool,
+    /// This drive's events that ran to completion, in order (P4.6): the
+    /// recording's event trace. `ran_state_entry` and `ran_changed` stay the
+    /// session-cumulative start-sequence readouts; this list is the drive's
+    /// own.
+    pub ran: Vec<RanEvent>,
+    /// What this drive did with the posted event it was handed (P4.6).
+    pub head_outcome: HeadOutcome,
+    /// The `llSetTimerEvent` request this drive recorded (P4.6): the raw LSL
+    /// seconds of its last request. The thread applies it after the drive, as
+    /// the pin's `SetTimer` runs on the scheduler's state
+    /// (`PhloxExecutionScheduler.cs` 1231-1256) — the region start applies
+    /// the first drive's request itself, because the next drive's
+    /// `begin_drive` clears the recorded request in the shim; `None` when
+    /// the drive made no request.
+    pub timer_request: Option<f64>,
 }
 
 /// Bytes one script's memory account may grow to.
@@ -621,8 +702,21 @@ fn read_start(
     ran_changed: i32,
     sleep: f32,
     finished: i32,
+    timer_requested: i32,
+    timer_seconds: f64,
+    ran_codes: &[i32],
+    head_outcome: i32,
 ) -> Result<RegionStart, ExecError> {
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
+    let mut ran = Vec::with_capacity(ran_codes.len());
+    for &code in ran_codes {
+        // The shim writes only the five codes it has; a code outside them is
+        // the boundary's own bound being crossed, and the event is skipped
+        // rather than guessed.
+        if let Some(event) = RanEvent::from_code(code) {
+            ran.push(event);
+        }
+    }
     Ok(RegionStart {
         queued_state_entry: queued_state_entry != 0,
         queued_changed: queued_changed != 0,
@@ -633,6 +727,14 @@ fn read_start(
         sleep,
         finished: finished != 0,
         paused: false,
+        ran,
+        head_outcome: match head_outcome {
+            1 => HeadOutcome::Delivered,
+            2 => HeadOutcome::Dropped,
+            3 => HeadOutcome::Replaced,
+            _ => HeadOutcome::Stays,
+        },
+        timer_request: (timer_requested != 0).then_some(timer_seconds),
     })
 }
 
@@ -736,6 +838,12 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
     let mut err = [0u8; ERR_BYTES];
     // SAFETY:
@@ -754,7 +862,9 @@ pub(crate) fn region_open(
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `says.len()` is `SAYS_BUFFER`,
     // the outbox cap the shim packs into. `err.len()` is the capacity the
-    // shim writes.
+    // shim writes. `ran_codes` is the ran-event array,
+    // and its length crosses the boundary as the fill capacity
+    // (`ran_count`), the way `says_cap` and `err_cap` do.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -777,6 +887,10 @@ pub(crate) fn region_open(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
             &mut compile_refused,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
@@ -797,6 +911,7 @@ pub(crate) fn region_open(
             killed: killed != 0,
         });
     }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
     let start = read_start(
         &says,
         says_len,
@@ -810,6 +925,10 @@ pub(crate) fn region_open(
         ran_changed,
         sleep,
         finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
     );
     match start {
         Ok(start) => Ok((
@@ -833,14 +952,17 @@ pub(crate) fn region_open(
 ///
 /// The scheduler served the sleep: the shim clears it before the window,
 /// resumes any handler in flight, commits a pending state change and runs
-/// the pending state bits and the posted changed. A drive that stops with
-/// `sleep` above zero parked the script again; `finished` says the sequence
-/// ran to its end. The script thread owns the session. A drive that faults
-/// reports the says it made before the fault with it ([`RegionFault`]),
-/// and a kill reports itself as one.
+/// the pending state bits and the posted changed. `head` is the front of the
+/// session's posted queue (P4.6): the shim delivers it when the session
+/// reaches its delivery point and reports the outcome in the record. A drive
+/// that stops with `sleep` above zero parked the script again; `finished`
+/// says the sequence ran to its end. The script thread owns the session. A
+/// drive that faults reports the says it made before the fault with it
+/// ([`RegionFault`]), and a kill reports itself as one.
 pub(crate) fn region_continue(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
+    head: Option<crate::events::PostRef<'_>>,
 ) -> Result<RegionStart, RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
@@ -854,24 +976,87 @@ pub(crate) fn region_continue(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut head_outcome = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
     let mut err = [0u8; 512];
+    // The posted head: the front of the session's queue, handed to the drive
+    // to deliver. The listen payload stays in the queue for the call's
+    // duration; the shim reads it only while the engine sets up the handler's
+    // arguments.
+    let (
+        head_kind,
+        head_channel,
+        head_name,
+        head_name_len,
+        head_key,
+        head_message,
+        head_message_len,
+    );
+    match head {
+        Some(crate::events::PostRef::Listen(listen)) => {
+            head_kind = 2;
+            head_channel = listen.channel;
+            head_name = listen.name.as_ptr();
+            head_name_len = listen.name.len();
+            head_key = listen.key.as_ptr();
+            head_message = listen.message.as_ptr();
+            head_message_len = listen.message.len();
+        }
+        Some(crate::events::PostRef::Timer) => {
+            head_kind = 1;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+        }
+        None => {
+            head_kind = 0;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+        }
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
-    // the shim copies the record into `says`.
+    // the shim copies the record into `says`. The head's payload bytes are
+    // borrowed from the session's posted queue, which outlives the call.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
-    // call only, and does not keep `source` (there is none here).
+    // call only, does not keep `source` (there is none here), and does not
+    // keep the head's payload: the engine reads it while it sets up the
+    // handler's arguments, inside this call.
     // Threading: the script thread is the caller and owns this value; it is
     // not `Send`. A say callback runs on this same thread, and the shim
     // flags a say from another.
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
-    // writes.
+    // writes. The head's lengths are at the caps the shim refuses a longer
+    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES`), checked when the
+    // event was posted. `ran_codes` is the ran-event array,
+    // and its length crosses the boundary as the fill capacity
+    // (`ran_count`), the way `says_cap` and `err_cap` do.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
             clock.sim_fps,
             clock.time_dilation,
+            head_kind,
+            head_channel,
+            head_name,
+            head_name_len,
+            head_key,
+            head_message,
+            head_message_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -885,6 +1070,11 @@ pub(crate) fn region_continue(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut head_outcome,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -901,6 +1091,7 @@ pub(crate) fn region_continue(
             killed: code == 3,
         });
     }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
     read_start(
         &says,
         says_len,
@@ -914,6 +1105,10 @@ pub(crate) fn region_continue(
         ran_changed,
         sleep,
         finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        head_outcome,
     )
     .map_err(RegionFault::from)
 }
@@ -1088,6 +1283,9 @@ pub(crate) fn region_restore(
     }
     // A restored session posts nothing and has run nothing: the queued and
     // ran flags stay false, and the says are empty until a drive makes them.
+    // The posted queue and the timer are host state, which the payload does
+    // not carry (P4.27b), so a restore opens with neither: no event has run,
+    // no posted event was delivered and no request was recorded.
     let start = RegionStart {
         queued_state_entry: false,
         queued_changed: false,
@@ -1098,6 +1296,9 @@ pub(crate) fn region_restore(
         sleep,
         finished: finished != 0,
         paused: false,
+        ran: Vec::new(),
+        head_outcome: HeadOutcome::Stays,
+        timer_request: None,
     };
     Ok((
         RegionSession {
@@ -2469,6 +2670,10 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
         compile_refused: *mut i32,
         err: *mut c_char,
         err_cap: usize,
@@ -2477,6 +2682,13 @@ unsafe extern "C" {
         region: *mut FerroanRegion,
         sim_fps: f32,
         time_dilation: f32,
+        head_kind: c_int,
+        head_channel: i32,
+        head_name: *const u8,
+        head_name_len: usize,
+        head_key: *const u8,
+        head_message: *const u8,
+        head_message_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -2490,6 +2702,11 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        head_outcome: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -2805,6 +3022,32 @@ static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+// SAFETY: the shim's C side of the same observation for the hash family
+// (P4.F1.9's review fix): `ferroan_hash_scopes_in_flight` in `executor.cpp`
+// counts the std::string scopes the hash entries hold, and a scope a VM
+// refusal's longjmp skips leaves the count above its baseline.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_hash_scopes_in_flight() -> u64;
+}
+
+/// Test-only: the hash family's string scopes alive right now. Other
+/// tests' script threads can be mid-entry when this is read, so the leak
+/// test compares the count over many refused pushes, where one skipped
+/// guard per push outweighs any transient scope.
+///
+/// # Safety
+/// The declaration matches the shim's `extern "C"` definition in
+/// `executor.cpp`, which the build always compiles; the call reads one
+/// process-global atomic the shim updates on its script thread and touches
+/// nothing else.
+#[cfg(test)]
+fn hash_scopes_in_flight() -> u64 {
+    // SAFETY: as documented above — one atomic read against a matching
+    // `extern "C"` definition, no pointer crosses the boundary.
+    unsafe { ferroan_hash_scopes_in_flight() }
 }
 
 /// One pure function call. `func` is a [`PURE_*`] id; the argument block
@@ -5843,6 +6086,66 @@ seen = 1
         assert!(
             delta < 8,
             "refused closure pushes held blocks: {before} in flight, {after} after {pushes} pushes"
+        );
+    }
+
+    /// The hash family's refused push holds no string (P4.F1.9's review
+    /// fix): a std::string alive at a push the VM refuses is skipped by the
+    /// VM's longjmp and its copy leaks — the review's finding, whose scenario
+    /// is a script at its memory limit calling `llMD5String(s, 0)`. The
+    /// entries compute the hex into a stack buffer and end every string
+    /// scope before they push (`digest_hex`'s comment in `executor.cpp`), so
+    /// the longjmp finds nothing C++-owned alive. The script fills its heap
+    /// with a string that leaves the hex push over the limit, then calls
+    /// ll.MD5String: the run dies with the engine's memory error, the says
+    /// before it are kept, and the shim's scope count returns to its
+    /// baseline — one string alive across the refused push leaves its guard
+    /// behind, and the count would move by the number of pushes. N is the
+    /// middle of the window a scan found for this source: 128437 and below
+    /// the whole run succeeds, 128486 and above `string.rep` itself is
+    /// refused, and between them (the scan's 128438 to 128485) the MD5 hex
+    /// push is the refusal — the scan ran twice, once with the push moved
+    /// back inside its scope, and the count moved by one per run in exactly
+    /// that window, which is also the mutation that proves this test. The
+    /// say between `string.rep` and the hash call is the window detector:
+    /// the refusal point is not otherwise observable — a run refused at
+    /// `string.rep` faults with the same engine error and holds no string
+    /// either — so without it a platform whose accounting moves the window
+    /// would pass this test with the leak restored and the scope order
+    /// untested. The missing say fails the test instead.
+    #[test]
+    fn a_refused_hash_push_holds_no_string() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local big = string.rep(\"a\", 128461)\n\
+                       ll.Say(7, \"mid\")\n\
+                       local out = ll.MD5String(big, 0)\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = hash_scopes_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(
+                run.says.len(),
+                2,
+                "the say before the hash call is kept; the refusal reached it only when \
+                 `string.rep` succeeded — a missing \"mid\" means the refusal window moved \
+                 and this run proves nothing about the scope order"
+            );
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"mid");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = hash_scopes_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused hash pushes held strings: {before} in flight, {after} after {pushes} pushes"
         );
     }
 

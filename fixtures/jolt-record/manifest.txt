@@ -47,4 +47,5 @@ avatar-stand
 avatar-walk
 avatar-stand-up-inside
 avatar-pushes
+sit-ray
 shape-type
