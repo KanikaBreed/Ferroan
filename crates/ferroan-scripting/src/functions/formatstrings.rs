@@ -349,7 +349,7 @@ fn utf16_len(text: &str) -> usize {
 fn cut_units(text: &str, units: usize) -> String {
     let mut out = String::with_capacity(text.len());
     let mut taken = 0;
-    let mut units_iter = text.encode_utf16();
+    let mut units_iter = text.encode_utf16().peekable();
     while taken < units {
         let Some(unit) = units_iter.next() else { break };
         if (0xD800..=0xDBFF).contains(&unit) {
@@ -360,24 +360,34 @@ fn cut_units(text: &str, units: usize) -> String {
                 // the same place (the module doc's divergence note).
                 out.push('\u{FFFD}');
                 taken += 1;
-            } else if let Some(low) = units_iter
-                .next()
-                .filter(|low| (0xDC00..=0xDFFF).contains(low))
-            {
-                // The pair fits inside the cut: take its low half with it.
-                out.push(
-                    char::from_u32(
-                        0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00),
-                    )
-                    .unwrap_or('\u{FFFD}'),
-                );
-                taken += 2;
             } else {
-                // A lone high half at the end of the text — a valid Rust
-                // string cannot hold one; the defensive reading is the
-                // crossing's.
-                out.push('\u{FFFD}');
-                taken += 1;
+                // The pair fits inside the cut: take its low half with it,
+                // and only when it is one — a unit that is not a low half
+                // stays for its own iteration.
+                let low = match units_iter.peek() {
+                    Some(&next) if (0xDC00..=0xDFFF).contains(&next) => units_iter.next(),
+                    _ => None,
+                };
+                match low {
+                    Some(low) => {
+                        out.push(
+                            char::from_u32(
+                                0x10000
+                                    + ((u32::from(unit) - 0xD800) << 10)
+                                    + (u32::from(low) - 0xDC00),
+                            )
+                            .unwrap_or('\u{FFFD}'),
+                        );
+                        taken += 2;
+                    }
+                    None => {
+                        // A lone high half at the end of the text — a valid
+                        // Rust string cannot hold one; the defensive reading
+                        // is the crossing's.
+                        out.push('\u{FFFD}');
+                        taken += 1;
+                    }
+                }
             }
         } else {
             out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'));
@@ -442,16 +452,25 @@ pub(crate) fn transcode_text(
         index += width;
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = units.into_iter();
+    let mut rest = units.into_iter().peekable();
     while let Some(unit) = rest.next() {
         if (0xD800..=0xDBFF).contains(&unit) {
-            match rest.next() {
-                Some(low) if (0xDC00..=0xDFFF).contains(&low) => {
+            // Only a following low surrogate joins the pair, and the peek
+            // takes it only when it is one: the lone high unit answers
+            // U+FFFD where the crossing puts it, and the unit after it stays
+            // its own — an ordinary character stays a character, and another
+            // lone half answers its own U+FFFD.
+            let low = match rest.peek() {
+                Some(&next) if (0xDC00..=0xDFFF).contains(&next) => rest.next(),
+                _ => None,
+            };
+            match low {
+                Some(low) => {
                     let point =
                         0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
                     out.push(char::from_u32(point).unwrap_or('\u{FFFD}'));
                 }
-                _ => out.push('\u{FFFD}'),
+                None => out.push('\u{FFFD}'),
             }
         } else {
             out.push(char::from_u32(u32::from(unit)).unwrap_or('\u{FFFD}'));
@@ -778,5 +797,58 @@ mod tests {
         assert_eq!(cut_units("a\u{1F980}b", 10), "a\u{1F980}b");
         assert_eq!(cut_units("a\u{1F980}b", 2), "a\u{FFFD}");
         assert_eq!(utf16_len("a\u{1F980}"), 3);
+    }
+
+    /// The boundary's surrogate repair: the engine hands a lone unit as the
+    /// surrogate three-byte sequence (the Q361 probe's
+    /// `llGetSubString(llChar(128512), 0, 0)` form). A pair becomes the
+    /// character it names; a lone half becomes U+FFFD where the VM's crossing
+    /// puts it — with the unit after it staying its own, one U+FFFD per lone
+    /// half, and the unit count the pin's bounds read unchanged.
+    #[test]
+    fn the_transcode_keeps_the_unit_after_a_lone_half() {
+        // A lone high half (U+D83D in the engine's three-byte form) followed
+        // by an ordinary character: the character survives.
+        let lone_high = [0xED, 0xA0, 0xBD, b'x'];
+        assert_eq!(
+            transcode_text(&lone_high)
+                .expect("the surrogate form transcodes")
+                .as_ref(),
+            "\u{FFFD}x",
+            "the lone high half answers U+FFFD and the character stays"
+        );
+        // Two lone high halves: the crossing writes one U+FFFD for each.
+        let two_lone_high = [0xED, 0xA0, 0xBD, 0xED, 0xA0, 0xBD];
+        assert_eq!(
+            transcode_text(&two_lone_high)
+                .expect("the surrogate form transcodes")
+                .as_ref(),
+            "\u{FFFD}\u{FFFD}"
+        );
+        // A lone low half likewise answers one U+FFFD, and the character
+        // after it stays.
+        let lone_low = [0xED, 0xB0, 0x80, b'y'];
+        assert_eq!(
+            transcode_text(&lone_low)
+                .expect("the surrogate form transcodes")
+                .as_ref(),
+            "\u{FFFD}y"
+        );
+        // The pair the two halves name stays the character it names.
+        let pair = [0xED, 0xA0, 0xBD, 0xED, 0xB0, 0x80];
+        assert_eq!(
+            transcode_text(&pair)
+                .expect("the surrogate form transcodes")
+                .as_ref(),
+            "\u{1F400}"
+        );
+        // The unit count the pin's bounds read is the count the answer has:
+        // each lone half is one U+FFFD, one unit of the Rust text.
+        assert_eq!(utf16_len("\u{FFFD}x"), 2);
+        // Valid UTF-8 passes through borrowed and unchanged.
+        let valid = transcode_text(b"plain {0} text").expect("valid UTF-8 transcodes");
+        assert!(matches!(valid, std::borrow::Cow::Borrowed(_)));
+        // A byte that is neither valid UTF-8 nor a surrogate sequence refuses.
+        assert_eq!(transcode_text(&[0xC3, 0x28]), Err(FormatTranscodeError));
     }
 }
