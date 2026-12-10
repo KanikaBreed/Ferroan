@@ -5708,6 +5708,77 @@ async fn the_groups_store_refuses_a_batch_past_the_byte_bound() {
     raw.close().await;
 }
 
+/// The byte bound across a batch read's *chunks*: `RetrieveGroupsByID` dedupes
+/// the ids and cuts them at `BATCH_SIZE` keys per statement
+/// (`IGroupsData.cs` 182-188), so one logical read keeps several chunks' rows,
+/// and the bound covers the read's total and not one statement's. The first
+/// `BATCH_SIZE` rows here measure 130,056 bytes each — a 36-character `GroupID`,
+/// a 20-character `Name` and a 130,000-character `Charter` — so the chunk
+/// carries 65,028,000 of them, admitted whole under the 67,108,864 bound, and
+/// the row past the boundary adds 5,000,056 to push the carried total over it.
+/// Before the total was carried from one chunk to the next every chunk started
+/// at zero, this read would have answered 501 rows, and no bound would have
+/// refused it: the row bound is a hundred thousand rows away.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_across_chunks_past_the_byte_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    // `hex(zeroblob(n))` answers `2n` ASCII `0` characters, so every seeded cell
+    // is text SQLite measures in bytes with no blob-to-text conversion, and the
+    // seeder allocates nothing but the statement.
+    let chunk_cell = 65_000;
+    let last_cell = 2_500_000;
+    let count = (BATCH_SIZE + 1) as i64;
+    sqlx::query(
+        "INSERT INTO os_groups_groups (GroupID, Location, Name, Charter) \
+         SELECT printf('00000000-0000-4000-8000-a577%08x', n), '', \
+                printf('q577-xchunk-%08d', n), \
+                CASE WHEN n <= ? THEN hex(zeroblob(?)) ELSE hex(zeroblob(?)) END \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(BATCH_SIZE as i64)
+    .bind(chunk_cell as i64)
+    .bind(last_cell as i64)
+    .bind(count)
+    .execute(&raw)
+    .await
+    .expect("seed the cross-chunk groups");
+    let ids: Vec<Uuid> = (1..=count).map(|n| bound_id(n as u32)).collect();
+    // The admitted half first: one whole chunk is under the bound, so the read
+    // answers and reports nothing. Without it the refusal below could come from
+    // inside the first chunk and prove nothing about the carried total.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_groups_by_id(&ids[..BATCH_SIZE])
+        .await
+        .expect("one chunk under the byte bound is admitted");
+    assert_eq!(admitted.len(), BATCH_SIZE);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        before,
+        "a chunk under the byte bound reports no refusal"
+    );
+    drop(admitted);
+    // The row past the boundary: the first chunk's total is already carried into
+    // the second chunk's read, so its first row refuses.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups_by_id(&ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried text total refuses past the byte bound"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the carried total reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
 /// The byte bound on three paths: one cell past the bound, the running total
 /// of rows each under it, and an id cell past it. The pin decodes every cell of
 /// every row it keeps (`SQLiteGenericTableHandler.cs` 173-233), so one corrupt

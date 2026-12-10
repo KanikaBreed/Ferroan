@@ -746,11 +746,14 @@ impl GroupsStore {
     ) -> Result<Vec<GroupData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&GROUPS, "GroupID", chunk).await?;
-            // The batch is one logical read, so the row bound covers what it
-            // keeps across its chunks, not only what one statement answers
-            // (Q577, `groups.store-rows`).
+            // The batch is one logical read, so both bounds cover what it keeps
+            // across its chunks, not only what one statement answers (Q577,
+            // `groups.store-rows` and `groups.store-row-bytes`): the text total
+            // goes into the chunk's read and comes back out of it.
+            let (rows, carried) = self.get_in(&GROUPS, "GroupID", chunk, bytes).await?;
+            bytes = carried;
             if found.len() + rows.len() > MAX_STORE_ROWS {
                 ferroan_diag::refuse(
                     ferroan_diag::GROUPS_STORE_ROWS,
@@ -776,10 +779,13 @@ impl GroupsStore {
     ) -> Result<Vec<RoleData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
-            let rows = self.get_in(&ROLES, "GroupID", chunk).await?;
-            // As `retrieve_groups_by_id`: the row bound covers the batch's
-            // kept rows across its chunks (Q577, `groups.store-rows`).
+            // As `retrieve_groups_by_id`: both bounds cover the batch's kept
+            // rows and text across its chunks (Q577, `groups.store-rows` and
+            // `groups.store-row-bytes`).
+            let (rows, carried) = self.get_in(&ROLES, "GroupID", chunk, bytes).await?;
+            bytes = carried;
             if found.len() + rows.len() > MAX_STORE_ROWS {
                 ferroan_diag::refuse(
                     ferroan_diag::GROUPS_STORE_ROWS,
@@ -854,13 +860,16 @@ impl GroupsStore {
     }
 
     /// `Get(field, keys)`: the rows whose column is any of these keys, one
-    /// statement per chunk (`SQLiteGenericTableHandler.cs` 128-145).
+    /// statement per chunk (`SQLiteGenericTableHandler.cs` 128-145). The text
+    /// byte total of the read so far goes in and the total including this chunk
+    /// comes back, so a batch read's chunks share one byte bound.
     async fn get_in(
         &self,
         spec: &Table,
         field: &str,
         keys: &[String],
-    ) -> Result<Vec<SqliteRow>, StoreError> {
+        total: u64,
+    ) -> Result<(Vec<SqliteRow>, u64), StoreError> {
         let marks = vec!["?"; keys.len()].join(", ");
         let sql = format!(
             "SELECT {} FROM `{}` WHERE `{field}` IN ({marks})",
@@ -868,7 +877,7 @@ impl GroupsStore {
             self.table(spec)
         );
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        self.read_bounded(&sql, &refs).await
+        self.read_bounded_from(&sql, &refs, total).await
     }
 
     /// One projection statement, read one row at a time under both store
@@ -884,6 +893,21 @@ impl GroupsStore {
     /// restored `os_groups_Store` file decides how many rows and how large
     /// the cells are.
     async fn read_bounded(&self, sql: &str, binds: &[&str]) -> Result<Vec<SqliteRow>, StoreError> {
+        let (rows, _) = self.read_bounded_from(sql, binds, 0).await?;
+        Ok(rows)
+    }
+
+    /// [`Self::read_bounded`] carrying one read's text-byte total in and out. A
+    /// batch read is one logical read cut into chunks, so the byte bound covers
+    /// every chunk it keeps and not only the bytes of one statement (Q577,
+    /// `groups.store-row-bytes`): the caller threads the total it has kept and
+    /// takes back the total including this chunk's.
+    async fn read_bounded_from(
+        &self,
+        sql: &str,
+        binds: &[&str],
+        mut total: u64,
+    ) -> Result<(Vec<SqliteRow>, u64), StoreError> {
         let pool = self.pool.sqlite().ok_or(StoreError::Backend("sqlite"))?;
         let mut query = sqlx::query(sql);
         for value in binds {
@@ -891,7 +915,6 @@ impl GroupsStore {
         }
         let mut stream = query.fetch(pool);
         let mut rows = Vec::new();
-        let mut total = 0u64;
         while let Some(row) = stream.try_next().await? {
             if rows.len() == MAX_STORE_ROWS {
                 ferroan_diag::refuse(
@@ -932,7 +955,7 @@ impl GroupsStore {
             }
             rows.push(row);
         }
-        Ok(rows)
+        Ok((rows, total))
     }
 
     /// `Store`: `REPLACE` of the declared fields and the `Data` keys that

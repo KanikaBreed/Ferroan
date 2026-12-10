@@ -877,12 +877,15 @@ impl PgGroupsStore {
     ) -> Result<Vec<GroupData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
-            let rows = self.get_in(&GROUPS, "GroupID", &binds).await?;
-            // The batch is one logical read, so the row bound covers what it
-            // keeps across its chunks, not only what one statement answers
-            // (Q577, `groups.store-rows`).
+            // The batch is one logical read, so both bounds cover what it keeps
+            // across its chunks, not only what one statement answers (Q577,
+            // `groups.store-rows` and `groups.store-row-bytes`): the text total
+            // goes into the chunk's read and comes back out of it.
+            let (rows, carried) = self.get_in(&GROUPS, "GroupID", &binds, bytes).await?;
+            bytes = carried;
             if found.len() + rows.len() > MAX_STORE_ROWS {
                 ferroan_diag::refuse(
                     ferroan_diag::GROUPS_STORE_ROWS,
@@ -908,11 +911,14 @@ impl PgGroupsStore {
     ) -> Result<Vec<RoleData>, StoreError> {
         let ids = batch_ids(group_ids);
         let mut found = Vec::new();
+        let mut bytes = 0u64;
         for chunk in ids.chunks(BATCH_SIZE) {
             let binds: Vec<Bind> = chunk.iter().map(|id| Bind::Uuid(*id)).collect();
-            let rows = self.get_in(&ROLES, "GroupID", &binds).await?;
-            // As `retrieve_groups_by_id`: the row bound covers the batch's
-            // kept rows across its chunks (Q577, `groups.store-rows`).
+            // As `retrieve_groups_by_id`: both bounds cover the batch's kept
+            // rows and text across its chunks (Q577, `groups.store-rows` and
+            // `groups.store-row-bytes`).
+            let (rows, carried) = self.get_in(&ROLES, "GroupID", &binds, bytes).await?;
+            bytes = carried;
             if found.len() + rows.len() > MAX_STORE_ROWS {
                 ferroan_diag::refuse(
                     ferroan_diag::GROUPS_STORE_ROWS,
@@ -991,9 +997,10 @@ impl PgGroupsStore {
         spec: &Table,
         field: &str,
         keys: &[Bind<'_>],
-    ) -> Result<Vec<PgRow>, StoreError> {
+        total: u64,
+    ) -> Result<(Vec<PgRow>, u64), StoreError> {
         if keys.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), total));
         }
         let marks = (1..=keys.len())
             .map(|index| format!("${index}"))
@@ -1005,7 +1012,7 @@ impl PgGroupsStore {
             self.table(spec),
             quote(field)
         );
-        self.fetch_rows(&sql, keys).await
+        self.fetch_rows_from(&sql, keys, total).await
     }
 
     /// `Store` (366-470): the `UPDATE` of the declared fields and the `Data`
@@ -1190,6 +1197,21 @@ impl PgGroupsStore {
     /// database is outside input. The two `count(*)` statements answer one
     /// row and go through [`Self::fetch_single`].
     async fn fetch_rows(&self, sql: &str, binds: &[Bind<'_>]) -> Result<Vec<PgRow>, StoreError> {
+        let (rows, _) = self.fetch_rows_from(sql, binds, 0).await?;
+        Ok(rows)
+    }
+
+    /// [`Self::fetch_rows`] carrying one read's text-byte total in and out. A
+    /// batch read is one logical read cut into chunks, so the byte bound covers
+    /// every chunk it keeps and not only the bytes of one statement (Q577,
+    /// `groups.store-row-bytes`): the caller threads the total it has kept and
+    /// takes back the total including this chunk's.
+    async fn fetch_rows_from(
+        &self,
+        sql: &str,
+        binds: &[Bind<'_>],
+        mut total: u64,
+    ) -> Result<(Vec<PgRow>, u64), StoreError> {
         let pool = self
             .pool
             .postgres()
@@ -1197,7 +1219,6 @@ impl PgGroupsStore {
         let query = bind_all(sqlx::query(sql), binds);
         let mut stream = query.fetch(pool);
         let mut rows = Vec::new();
-        let mut total = 0u64;
         while let Some(row) = stream.try_next().await? {
             if rows.len() == MAX_STORE_ROWS {
                 ferroan_diag::refuse(
@@ -1238,7 +1259,7 @@ impl PgGroupsStore {
             }
             rows.push(row);
         }
-        Ok(rows)
+        Ok((rows, total))
     }
 
     /// One statement that answers a single `count(*)` row: the engine answers

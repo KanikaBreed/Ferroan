@@ -57,8 +57,8 @@ use std::time::Duration;
 
 use ferroan_db::Pool;
 use ferroan_services::groups::{
-    GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, PgGroupsStore, StoreError, TABLES,
-    escape_like, omv_uuid, search_pattern,
+    BATCH_SIZE, GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, PgGroupsStore, StoreError,
+    TABLES, escape_like, omv_uuid, search_pattern,
 };
 use uuid::Uuid;
 
@@ -1078,6 +1078,18 @@ fn the_pure_functions_never_panic_on_seeded_text() {
 
 // ------------------------------------------------------------- PostgreSQL
 
+/// The two PostgreSQL tests below share one database, and the bound probe leaves
+/// rows past both bounds in it for the length of its body — a
+/// `MAX_STORE_ROW_BYTES + 1` `Charter` and two at half the bound, all
+/// `ShowInList = 1` — which the rounds test's unfiltered `retrieve_groups("")`
+/// scan would then refuse with `StoreError::Limit`, and its `expect` on that
+/// read would panic. libtest runs the two tests in parallel, so both hold this
+/// mutex for their whole body, as the crate's own SQLite bound probes hold
+/// `BOUNDS_SERIAL`. The counter deltas need no serialisation of their own: no
+/// other test in this binary moves a `groups.store-` counter.
+static PG_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 /// The PostgreSQL rounds over the same corpus shape, when
 /// `FERROAN_POSTGRES_URL` names a database carrying the version 6 schema. The
 /// engine's own types bound the id and integer columns there — a `uuid` column
@@ -1086,7 +1098,8 @@ fn the_pure_functions_never_panic_on_seeded_text() {
 /// every read answers `Ok` with the round's cells, except `groups_count`,
 /// whose `"Location" = ""` statement PostgreSQL 16 refuses on both sides (the
 /// recorded Q33c TB row). Seeded rows are deleted by their ids; the round
-/// never wipes a table, so the database can be shared.
+/// never wipes a table, so the database can be shared with the bound probe
+/// below, which holds `PG_SERIAL` across the rows it leaves past a bound.
 #[tokio::test]
 async fn the_postgres_rounds_answer_structured() {
     let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
@@ -1097,6 +1110,8 @@ async fn the_postgres_rounds_answer_structured() {
         eprintln!("FERROAN_POSTGRES_URL is empty; groups PostgreSQL fuzz was not run");
         return;
     }
+    // Serialised against the sibling PostgreSQL test; see PG_SERIAL.
+    let _pg = PG_SERIAL.lock().await;
     let pool = Pool::connect_sqlx_url(&url)
         .await
         .expect("connect the PostgreSQL database");
@@ -1563,16 +1578,20 @@ async fn pg_clear_bound_ids(seed: &sqlx::postgres::PgPool, group: Uuid) {
 
 /// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
 /// carrying the version 6 schema: one read past the row count, a batch read
-/// past it, one cell past the byte bound, and a read whose rows are each under
-/// the byte bound but whose running total is past it. The pin's `Get` keeps
+/// past it, one cell past the byte bound, a read whose rows are each under the
+/// byte bound but whose running total is past it, and a batch read whose
+/// carried text total across its chunks is past it. The pin's `Get` keeps
 /// every row a `select` matches and decodes every cell
 /// (`PGSQLGenericTableHandler.cs` 227-258, whose `DoQuery` 260-327 keeps
 /// them), so each of
 /// these is a Ferroan-side refusal listed in `docs/LIMITS.md`. The seeds run on
 /// their own connection with the commits skipping the WAL flush, as in
-/// `pg_seed_round`, and every row is deleted again by its own id. No other test
-/// in this binary moves a `groups.store-` counter, so the probes need no
-/// serialisation against each other.
+/// `pg_seed_round`, and every row is deleted again by its own id. The rows this
+/// probe leaves in the database while it runs — a cell past the byte bound and
+/// two at half of it, all `ShowInList = 1` — would refuse a sibling's
+/// unfiltered scan, so both PostgreSQL tests hold `PG_SERIAL` for their whole
+/// body; the counter deltas need no serialisation of their own, because no
+/// other test in this binary moves a `groups.store-` counter.
 #[tokio::test]
 async fn the_postgres_reads_refuse_past_the_bounds() {
     let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
@@ -1583,6 +1602,8 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         eprintln!("FERROAN_POSTGRES_URL is empty; groups PostgreSQL bound probes were not run");
         return;
     }
+    // Serialised against the sibling PostgreSQL test; see PG_SERIAL.
+    let _pg = PG_SERIAL.lock().await;
     let pool = Pool::connect_sqlx_url(&url)
         .await
         .expect("connect the PostgreSQL database");
@@ -1760,6 +1781,84 @@ async fn the_postgres_reads_refuse_past_the_bounds() {
         .execute(&seed)
         .await
         .expect("unseed the batch family");
+
+    // The byte bound across a batch read's *chunks*: the ids are cut at
+    // `BATCH_SIZE` keys per statement, so one logical read keeps several
+    // chunks' rows, and the bound covers the read's total and not one
+    // statement's. The first `BATCH_SIZE` rows each carry a 130,000-byte
+    // `Charter`, so the chunk keeps 65,000,000 bytes of them plus each row's
+    // empty `Location` and thirteen-to-fifteen-character `Name` — the `uuid`
+    // and `integer` cells are not measured at all, PostgreSQL bounding them by
+    // their type — which sits about 2 MiB under the 67,108,864 bound and the
+    // read below proves by answering it, while the row past the boundary adds
+    // 5,000,000 to push the carried total over. Before the total was carried
+    // from one chunk to the next every chunk started at zero, this read would
+    // have answered 501 rows and no bound would have refused it.
+    let chunk_first = bound_id(200_000);
+    let chunk_last = bound_id(200_000 + BATCH_SIZE as u32);
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(chunk_first)
+        .bind(chunk_last)
+        .execute(&seed)
+        .await
+        .expect("clear the cross-chunk family");
+    let chunk_rows = (BATCH_SIZE + 1) as i32;
+    sqlx::query(
+        r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
+           SELECT ('00000000-0000-4000-8000-a577' || lpad(to_hex(n + $2), 8, '0'))::uuid, '',
+                  'q577-pg-xchunk-' || n,
+                  CASE WHEN n < $3 THEN repeat('x', $4) ELSE repeat('x', $5) END,
+                  '00000000-0000-0000-0000-000000000000',
+                  '00000000-0000-0000-0000-000000000000', 0,
+                  '00000000-0000-0000-0000-000000000000'
+           FROM generate_series(0, $1 - 1) n"#,
+    )
+    .bind(chunk_rows)
+    .bind(200_000i32)
+    .bind(BATCH_SIZE as i32)
+    .bind(130_000i32)
+    .bind(5_000_000i32)
+    .execute(&seed)
+    .await
+    .expect("seed the cross-chunk groups");
+    let chunk_ids: Vec<Uuid> = (200_000..200_000 + chunk_rows as u32)
+        .map(bound_id)
+        .collect();
+    // The admitted half first: one whole chunk is under the bound, so the read
+    // answers and reports nothing. Without it the refusal below could come from
+    // inside the first chunk and prove nothing about the carried total.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    let admitted = store
+        .retrieve_groups_by_id(&chunk_ids[..BATCH_SIZE])
+        .await
+        .expect("one chunk under the byte bound is admitted");
+    assert_eq!(admitted.len(), BATCH_SIZE);
+    assert_eq!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES),
+        before,
+        "a chunk under the byte bound reports no refusal"
+    );
+    drop(admitted);
+    // The row past the boundary: the first chunk's total is already carried into
+    // the second chunk's read, so its first row refuses.
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_groups_by_id(&chunk_ids).await,
+            Err(StoreError::Limit)
+        ),
+        "the batch's carried text total refuses past the byte bound"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the carried total reports through groups.store-row-bytes"
+    );
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(chunk_first)
+        .bind(chunk_last)
+        .execute(&seed)
+        .await
+        .expect("unseed the cross-chunk family");
     ferroan_db::close_sqlx_pool(&seed).await;
     store.close().await;
 }
