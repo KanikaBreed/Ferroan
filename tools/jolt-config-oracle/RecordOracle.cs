@@ -225,6 +225,7 @@ static partial class RecordOracle
         manifest.Append("materials").Append('\n');
         manifest.Append("landing-ray").Append('\n');
         manifest.Append("rez-ray").Append('\n');
+        manifest.Append("hull-fallback").Append('\n');
         manifest.Append("float-on-water").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -330,6 +331,9 @@ static partial class RecordOracle
         string rezRay = RezRayText();
         RejectMachinePaths(rezRay, reference);
         File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
+        string hullFallback = HullFallbackText();
+        RejectMachinePaths(hullFallback, reference);
+        File.WriteAllText(Path.Combine(directory, "hull-fallback.txt"), hullFallback);
         string floatOnWater = FloatOnWaterText();
         RejectMachinePaths(floatOnWater, reference);
         File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
