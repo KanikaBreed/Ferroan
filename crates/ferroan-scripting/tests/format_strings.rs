@@ -724,3 +724,78 @@ fn the_engine_throttle_switch_reaches_the_binding() {
     );
     worker.stop().unwrap();
 }
+
+/// The quanta session's entry: the scheduled and quanta runs build their
+/// environment from `populate_print`, the third site `register_formatstrings`
+/// installs at (`src/executor.cpp`), beside the default-script run's and the
+/// region start's — the site the replays above do not cover. Both quanta
+/// entries compile their source as Luau (`run_quanta`'s contract, the
+/// `compileAssetOrThrow` path), and the install puts the two bindings on the
+/// global `ossl` and `iw` tables, so the calls below name them the way the
+/// tables carry them. An install that dropped them here fails: the globals
+/// hold no such field, and the call answers `attempt to call a nil value`
+/// (the registration gap the JSON getters' fix carries in
+/// `tests/json_host.rs`).
+fn quanta_format_source() -> &'static [u8] {
+    br#"print(tostring(ossl.osFormatString("value: {0}", {"hello"})))
+print(tostring(iw.iwFormatString("{0}-{1}", {"a", "b"})))
+"#
+}
+
+/// The expected printed lines: the composite format renders the member and
+/// the replacement walk joins its two holes.
+const QUANTA_FORMAT_LINES: [&str; 2] = ["value: hello", "a-b"];
+
+#[test]
+fn a_quanta_script_sees_the_format_strings() {
+    let mut worker = ScriptThread::start().unwrap();
+    // The walk's throttle is off, so the call writes no sleep and the first
+    // resume finishes the slice.
+    worker
+        .set_engine_throttles(EngineThrottles {
+            format_string_throttle: false,
+            chat_throttle: false,
+        })
+        .unwrap();
+    let run = worker
+        .run_quanta(quanta_format_source(), 0.001, 1.0)
+        .unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the script did not finish: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(lines, QUANTA_FORMAT_LINES, "printed: {:?}", run.printed);
+    worker.stop().unwrap();
+}
+
+/// The scheduled entry: `begin_script` and `resume_script` build their
+/// sessions on the second quanta entry (`ferroan_executor_quanta_open`), the
+/// other consumer of `populate_print`.
+#[test]
+fn a_scheduled_script_sees_the_format_strings() {
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_engine_throttles(EngineThrottles {
+            format_string_throttle: false,
+            chat_throttle: false,
+        })
+        .unwrap();
+    let mut slice = worker
+        .begin_script(1, quanta_format_source(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines, QUANTA_FORMAT_LINES, "printed: {:?}", slice.printed);
+    worker.stop().unwrap();
+}
