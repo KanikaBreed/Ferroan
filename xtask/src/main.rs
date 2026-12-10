@@ -30,6 +30,11 @@
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
 //!
+//! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
+//! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
+//! the outbound request bodies it sends to a loopback listener. Neither starts
+//! a region or a Robust server.
+//!
 //! `throttle generate` and `throttle verify` read the pinned category token
 //! buckets and compare `fixtures/throttle/rates.json`. They also record the
 //! child-agent distance scale in `fixtures/throttle/child.json`. Neither
@@ -467,6 +472,18 @@ fn main() -> ExitCode {
             "login",
             "LoginOracle.csproj",
             &repo_root().join("fixtures/login"),
+            "verify",
+        ),
+        ["xmlrpc", "generate"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
+            "generate",
+        ),
+        ["xmlrpc", "verify"] => fixture_oracle::run(
+            "xmlrpc",
+            "XmlRpcOracle.csproj",
+            &repo_root().join("fixtures/xmlrpc"),
             "verify",
         ),
         ["throttle", "generate"] => fixture_oracle::run(

@@ -1,0 +1,142 @@
+[
+  {
+    "id": "channel-close-then-reopen",
+    "line": "channel-close-then-reopen | returned=00000000-0000-4000-8000-00000000000b reopened=True"
+  },
+  {
+    "id": "channel-delete-by-item",
+    "line": "channel-delete-by-item | kept=none dropped=none"
+  },
+  {
+    "id": "channel-proposed",
+    "line": "channel-proposed | returned=00000000-0000-4000-8000-00000000000a"
+  },
+  {
+    "id": "channel-random",
+    "line": "channel-random | not-zero=True well-formed=True same-item-returns-first=True other-item-differs=True"
+  },
+  {
+    "id": "gate-port-missing",
+    "line": "gate-port-missing | enabled=False port=0"
+  },
+  {
+    "id": "gate-port-negative",
+    "line": "gate-port-negative | enabled=False port=-1"
+  },
+  {
+    "id": "gate-port-set",
+    "line": "gate-port-set | enabled=True port=9100"
+  },
+  {
+    "id": "gate-port-unparsable",
+    "line": "gate-port-unparsable | enabled=False port=0"
+  },
+  {
+    "id": "gate-port-zero",
+    "line": "gate-port-zero | enabled=False port=0"
+  },
+  {
+    "id": "int-value-from-string",
+    "line": "int-value-from-string | int-value=5 fault=none"
+  },
+  {
+    "id": "outcome-channel-garbage",
+    "line": "outcome-channel-garbage | fault=exception threw=FormatException bytes=0"
+  },
+  {
+    "id": "outcome-malformed-empty-struct",
+    "line": "outcome-malformed-empty-struct | fault=none threw=none bytes=112"
+  },
+  {
+    "id": "outcome-malformed-int-value-not-a-number",
+    "line": "outcome-malformed-int-value-not-a-number | fault=exception threw=FormatException bytes=0"
+  },
+  {
+    "id": "outcome-malformed-no-channel",
+    "line": "outcome-malformed-no-channel | fault=none threw=none bytes=112"
+  },
+  {
+    "id": "outcome-malformed-no-intvalue",
+    "line": "outcome-malformed-no-intvalue | fault=none threw=none bytes=112"
+  },
+  {
+    "id": "outcome-malformed-no-stringvalue",
+    "line": "outcome-malformed-no-stringvalue | fault=none threw=none bytes=112"
+  },
+  {
+    "id": "outcome-timeout",
+    "line": "outcome-timeout | fault=-1 Script timeout drained=True waited-at-least-9000=True"
+  },
+  {
+    "id": "outcome-unknown-channel",
+    "line": "outcome-unknown-channel | fault=-1 Invalid channel threw=none bytes=288"
+  },
+  {
+    "id": "queue-next-request",
+    "line": "queue-next-request | local-id=11 item-id=00000000-0000-4000-8000-000000000001 channel=00000000-0000-4000-8000-000000000010 str-val=ping int-value=5 message-id-not-zero=True"
+  },
+  {
+    "id": "queue-remove-completed-unknown",
+    "line": "queue-remove-completed-unknown | has-requests-before=False drained=True logs=Error OpenSim.Region.CoreModules.Scripting.XMLRPC.XMLRPCModule [XML RPC MODULE]: UNABLE TO REMOVE COMPLETED REQUEST"
+  },
+  {
+    "id": "reply-by-channel",
+    "line": "reply-by-channel | fault=none pending-after=False"
+  },
+  {
+    "id": "reply-by-message-id",
+    "line": "reply-by-message-id | fault=none pending-after=False logs=0"
+  },
+  {
+    "id": "reply-escaped",
+    "line": "reply-escaped | fault=none"
+  },
+  {
+    "id": "reply-garbage-keys",
+    "line": "reply-garbage-keys | threw=FormatException logs=none"
+  },
+  {
+    "id": "reply-not-found",
+    "line": "reply-not-found | logs=Warning OpenSim.Region.CoreModules.Scripting.XMLRPC.XMLRPCModule [XML RPC MODULE]: Channel or message_id not found ; Warning OpenSim.Region.CoreModules.Scripting.XMLRPC.XMLRPCModule [XML RPC MODULE]: Channel or message_id not found"
+  },
+  {
+    "id": "send-allowed",
+    "line": "send-allowed | id-not-zero=True id-matches=True finished=True sdata=pong idata=7 http=POST xml-rpc=llRemoteData"
+  },
+  {
+    "id": "send-channel-as-method",
+    "line": "send-channel-as-method | xml-rpc=myRemoteMethod"
+  },
+  {
+    "id": "send-connection-refused",
+    "line": "send-connection-refused | finished=True sdata-nonempty=True idata=3"
+  },
+  {
+    "id": "send-escaped",
+    "line": "send-escaped | xml-rpc=llRemoteData"
+  },
+  {
+    "id": "send-fault-reply",
+    "line": "send-fault-reply | sdata=boom idata=-1 finished=True"
+  },
+  {
+    "id": "send-refused-loopback",
+    "line": "send-refused-loopback | id-zero=True sent=0 drained=False"
+  },
+  {
+    "id": "send-refused-metadata",
+    "line": "send-refused-metadata | id-zero=True sent=0 drained=False"
+  },
+  {
+    "id": "send-refused-private",
+    "line": "send-refused-private | id-zero=True sent=0 drained=False"
+  },
+  {
+    "id": "srd-cancel-and-remove",
+    "line": "srd-cancel-and-remove | id-not-zero=True cancel-threw=none cancelled-drains-null=True redrained-sdata=pong logs=none"
+  },
+  {
+    "id": "uuid-constructor-spellings",
+    "line": "uuid-constructor-spellings | hyphenated ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | upper ctor=00000000-0000-4000-8000-00000000000a try=00000000-0000-4000-8000-00000000000a | simple ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | braced ctor=FormatException try=False | urn ctor=FormatException try=False | lead-space ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | trail-space ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | both-space ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | tab ctor=FormatException try=False | short ctor=FormatException try=False | long ctor=00000000-0000-4000-8000-000000000001 try=False | non-hex ctor=FormatException try=False | empty ctor=FormatException try=False | nil ctor=00000000-0000-0000-0000-000000000000 try=00000000-0000-0000-0000-000000000000 | two-lead-space ctor=00000000-0000-4000-8000-000000000001 try=00000000-0000-4000-8000-000000000001 | hyphen-wrong-slot ctor=FormatException try=False | simple-trail-junk ctor=FormatException try=False | simple-33 ctor=00000000-0000-4000-8000-000000000001 try=False | hyphenated-38-junk ctor=00000000-0000-4000-8000-000000000001 try=False"
+  }
+]

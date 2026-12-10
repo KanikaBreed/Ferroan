@@ -1,0 +1,932 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+using System.Collections;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Xml;
+using Microsoft.Extensions.Logging;
+using Nini.Config;
+using Nwc.XmlRpc;
+using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Framework.Console;
+using OpenSim.Region.CoreModules.Scripting.XMLRPC;
+using OpenSim.Region.Framework.Interfaces;
+
+/// <summary>
+/// The XML-RPC remote-data bodies the pinned <c>XMLRPCModule</c> produces
+/// (Q568, P4.36). <c>Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs</c>
+/// is compiled from the pin into this program, not copied into Ferroan, and the
+/// real class runs here: <c>Initialise</c> reads <c>[XMLRPC] XmlRpcPort</c>, and
+/// the channel map, the inbound queue, the reply match and <c>SendRemoteData</c>
+/// are the module's own methods.
+/// <para>
+/// An inbound case is a wire body read with <c>XmlRpcRequestDeserializer</c> and
+/// given to <c>XmlRpcRemoteData</c> the way <c>BaseHttpServer.HandleXmlRpcRequests</c>
+/// (1175-1287) does: the caller endpoint, the request URI and the
+/// X-Forwarded-For value are appended to <c>Params</c>, and the reply is written
+/// with <c>XmlRpcResponseSerializer</c> on an unformatted UTF-8 writer with no
+/// byte-order mark. The script side pumps <c>GetNextCompletedRequest</c> and
+/// answers with <c>RemoteDataReply</c> from this thread while the handler waits,
+/// as a region's script engine does.
+/// </para>
+/// <para>
+/// An outbound case points <c>SendRemoteData</c> at a loopback listener this
+/// program runs, with that endpoint in
+/// <c>[Network] OutboundDisallowForUserScriptsExcept</c> so the pin's own
+/// <c>OutboundUrlFilter</c> lets it through. The listener records the request
+/// body the module put on the wire.
+/// </para>
+/// <para>
+/// A struct's member order is not reproducible from the pin: the module fills a
+/// <c>Hashtable</c>, and .NET randomizes string hashes per process, so the live
+/// server writes members in an order that changes every run. Replies are
+/// therefore recorded with members in ordinal key order, the canonicalization
+/// <c>tools/login-oracle</c> uses, and every literal line names its members.
+/// </para>
+/// </summary>
+static class Program
+{
+    static readonly CultureInfo HarnessCulture = CultureInfo.GetCultureInfo("en-US");
+    static readonly LogSink Log = new();
+    static readonly SortedDictionary<string, string> Lines = new(StringComparer.Ordinal);
+    static readonly SortedDictionary<string, byte[]> Files = new(StringComparer.Ordinal);
+
+    static int Main(string[] args)
+    {
+        var writing = false;
+        var revision = "";
+        var fixtures = "";
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "generate")
+                writing = true;
+            else if (args[i] == "verify")
+                writing = false;
+            else if (args[i] == "--revision" && i + 1 < args.Length)
+                revision = args[++i];
+            else if (!args[i].StartsWith("--"))
+                fixtures = args[i];
+        }
+        if (fixtures.Length == 0 || revision.Length == 0)
+        {
+            Console.Error.WriteLine("usage: XmlRpcOracle generate|verify <dir> --revision <sha>");
+            return 2;
+        }
+
+        // This suite records no runtime-specific text: no exception message, no
+        // culture-formatted number, no wall-clock value. The siblings that do
+        // name one runtime exactly; here the recorded runtime goes into
+        // digest.json, so a run on another patch that changes a byte fails
+        // verify on the digest rather than silently.
+        var description = RuntimeInformation.FrameworkDescription;
+        if (!description.Contains(".NET 10.", StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("runtime " + description);
+            return 1;
+        }
+
+        CultureInfo.CurrentCulture = HarnessCulture;
+        CultureInfo.CurrentUICulture = HarnessCulture;
+        // WorkManager's type initializer registers a console command (55-72).
+        MainConsole.Instance ??= new MockConsole();
+        LoggerProvider.LoggerFactory = Log.Factory;
+
+        try
+        {
+            Gate();
+            Channels();
+            Inbound();
+            Outbound();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("xmlrpc: " + ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+        finally
+        {
+            WebUtil.SharedSocketsHttpHandlerNoRedir = null;
+            WebUtil.SharedSocketsHttpHandler = null;
+        }
+
+        var canonical = new StringBuilder();
+        foreach (var line in Lines.Values)
+        {
+            canonical.Append(line);
+            canonical.Append('\n');
+        }
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())))
+            .ToLowerInvariant();
+
+        Files["digest.json"] = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["runtime"] = description,
+            ["pin"] = revision,
+            ["culture"] = "en-US",
+            ["module"] = "Source/OpenSim.Region.CoreModules/Scripting/XMLRPC/XMLRPCModule.cs",
+            ["cases"] = Lines.Count,
+            ["digest"] = digest,
+        }, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+        Files["literals.json"] = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
+            Lines.Select(entry => new Dictionary<string, string>
+            {
+                ["id"] = entry.Key,
+                ["line"] = entry.Value,
+            }).ToList(), new JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+        Directory.CreateDirectory(fixtures);
+        var failed = false;
+        foreach (var (name, bytes) in Files)
+        {
+            var path = Path.Combine(fixtures, name);
+            if (writing)
+            {
+                File.WriteAllBytes(path, bytes);
+                Console.WriteLine($"xmlrpc: wrote {path}");
+            }
+            else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+            {
+                Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
+                failed = true;
+            }
+        }
+        if (!failed)
+            Console.WriteLine($"xmlrpc: {Lines.Count} cases, digest {digest}");
+        return failed ? 1 : 0;
+    }
+
+    // ---------------------------------------------------------------- cases
+
+    /// <summary>`[XMLRPC] XmlRpcPort` and the `IsEnabled` gate (86-90, 102-125, 189-192).</summary>
+    static void Gate()
+    {
+        foreach (var (id, port) in new[]
+                 {
+                     ("gate-port-zero", "0"),
+                     ("gate-port-set", "9100"),
+                     ("gate-port-negative", "-1"),
+                     ("gate-port-unparsable", "not-a-number"),
+                 })
+        {
+            var module = Module(port);
+            Line(id, $"enabled={module.IsEnabled()} port={module.Port}");
+        }
+
+        var absent = new IniConfigSource();
+        absent.AddConfig("Network");
+        var missing = new XMLRPCModule();
+        missing.Initialise(absent);
+        Line("gate-port-missing", $"enabled={missing.IsEnabled()} port={missing.Port}");
+    }
+
+    /// <summary>`OpenXMLRPCChannel`, `CloseXMLRPCChannel`, `DeleteChannels` (212-270, 317-321).</summary>
+    static void Channels()
+    {
+        var item = new UUID("00000000-0000-4000-8000-000000000001");
+        var other = new UUID("00000000-0000-4000-8000-000000000002");
+
+        var module = Module("9100");
+        var first = module.OpenXMLRPCChannel(7, item, UUID.Zero);
+        var second = module.OpenXMLRPCChannel(7, item, new UUID("00000000-0000-4000-8000-000000000009"));
+        var elsewhere = module.OpenXMLRPCChannel(7, other, UUID.Zero);
+        Line("channel-random",
+            $"not-zero={first != UUID.Zero} well-formed={first.ToString().Length == 36} "
+            + $"same-item-returns-first={second.Equals(first)} other-item-differs={!elsewhere.Equals(first)}");
+
+        module = Module("9100");
+        var proposed = new UUID("00000000-0000-4000-8000-00000000000a");
+        Line("channel-proposed", $"returned={module.OpenXMLRPCChannel(3, item, proposed)}");
+
+        module = Module("9100");
+        var closed = new UUID("00000000-0000-4000-8000-00000000000b");
+        module.OpenXMLRPCChannel(3, item, closed);
+        module.CloseXMLRPCChannel(closed);
+        var reopened = module.OpenXMLRPCChannel(3, item, closed);
+        Line("channel-close-then-reopen", $"returned={reopened} reopened={reopened.Equals(closed)}");
+
+        // `DeleteChannels` (249-270) adds the *item* id to its list and then
+        // removes that id from `m_openChannels`, which is keyed by *channel* id,
+        // so it deletes nothing unless an item id happens to be a channel key.
+        // An answered channel is an open one and a closed channel faults
+        // `Invalid channel` at once, so this records both answers without
+        // waiting for either handler's 9 s timeout.
+        module = Module("9100");
+        var kept = new UUID("00000000-0000-4000-8000-00000000000c");
+        var dropped = new UUID("00000000-0000-4000-8000-00000000000d");
+        module.OpenXMLRPCChannel(3, item, kept);
+        module.OpenXMLRPCChannel(3, other, dropped);
+        module.DeleteChannels(item);
+        var answer = new Action<XMLRPCModule, IXmlRpcRequestInfo>((m, info) =>
+            m.RemoteDataReply(info.GetChannelKey().ToString(), info.GetMessageID().ToString(), "pong", 7));
+        var keptRan = Handler(module, Request(kept, "5", "ping"), answer);
+        var droppedRan = Handler(module, Request(dropped, "5", "ping"), answer);
+        Line("channel-delete-by-item", $"kept={FaultOf(keptRan)} dropped={FaultOf(droppedRan)}");
+    }
+
+    /// <summary>
+    /// `XmlRpcRemoteData` (456-515), the reply match (279-308), the queue drain
+    /// (324-380) and the three outcomes the row names.
+    /// </summary>
+    static void Inbound()
+    {
+        var item = new UUID("00000000-0000-4000-8000-000000000001");
+        var channel = new UUID("00000000-0000-4000-8000-000000000010");
+
+        // A queued request the script side drains, then answers by message id.
+        var module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        Log.Lines.Clear();
+        var ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(), info.GetMessageID().ToString(), "pong", 7));
+        var queued = ran.Queued;
+        Line("queue-next-request",
+            $"local-id={queued?.GetLocalID()} item-id={queued?.GetItemID()} channel={queued?.GetChannelKey()} "
+            + $"str-val={queued?.GetStrVal()} int-value={queued?.GetIntValue()} "
+            + $"message-id-not-zero={queued != null && queued.GetMessageID() != UUID.Zero}");
+        Files["reply-by-message-id.xml"] = ran.Bytes;
+        Line("reply-by-message-id",
+            $"fault={FaultOf(ran)} pending-after={module.hasRequests()} logs={Log.Lines.Count}");
+
+        // The same request answered with a zero message id: matched by channel.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(), UUID.Zero.ToString(), "pong", 7));
+        Files["reply-by-channel.xml"] = ran.Bytes;
+        Line("reply-by-channel", $"fault={FaultOf(ran)} pending-after={module.hasRequests()}");
+
+        // What the reply serializer writes for text carrying the five entities.
+        // `XmlTextWriter` escapes `&`, `<` and `>` in content and leaves a quote;
+        // Ferroan's `xml::escape` writes all five, so this decides which one the
+        // fixture records.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(),
+                info.GetMessageID().ToString(), "a<b>&\"c'd", 7));
+        Files["reply-escaped.xml"] = ran.Bytes;
+        Line("reply-escaped", $"fault={FaultOf(ran)}");
+
+        // An `IntValue` that arrives as text rather than an `<i4>`.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Call(Member("Channel", "string", channel.ToString())
+                + Member("IntValue", "string", "5") + Member("StringValue", "string", "ping")),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(), info.GetMessageID().ToString(), "pong", 7));
+        Line("int-value-from-string",
+            $"int-value={ran.Queued?.GetIntValue()} fault={FaultOf(ran)}");
+
+        // A reply that matches neither message id nor channel logs the warning.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        Log.Lines.Clear();
+        module.RemoteDataReply(UUID.Zero.ToString(), UUID.Zero.ToString(), "x", 0);
+        module.RemoteDataReply(channel.ToString(), "00000000-0000-4000-8000-0000000000ff", "x", 0);
+        Line("reply-not-found", $"logs={Join(Log.Lines)}");
+
+        // `RemoteDataReply` builds both keys with `new UUID(string)` (281-282),
+        // a constructor rather than `TryParse`. Record what a text that is not a
+        // UUID does, in the reply and in the request's `Channel` member.
+        var garbage = "not-a-uuid";
+        string replyThrew;
+        try
+        {
+            module.RemoteDataReply(garbage, garbage, "x", 0);
+            replyThrew = "none";
+        }
+        catch (Exception ex)
+        {
+            replyThrew = ex.GetType().Name;
+        }
+        Line("reply-garbage-keys", $"threw={replyThrew} logs={Join(Log.Lines.Skip(2))}");
+
+        // `new UUID(string)` is a constructor, not `TryParse`, so the spellings
+        // it accepts are not the ones `SendRemoteDataRequest` tests with at 708.
+        // Probe them here: the value recorded for an accepted spelling is what
+        // the constructor normalized it to.
+        var spellings = new (string Name, string Text)[]
+        {
+            ("hyphenated", "00000000-0000-4000-8000-000000000001"),
+            ("upper", "00000000-0000-4000-8000-00000000000A"),
+            ("simple", "00000000000040008000000000000001"),
+            ("braced", "{00000000-0000-4000-8000-000000000001}"),
+            ("urn", "urn:uuid:00000000-0000-4000-8000-000000000001"),
+            ("lead-space", " 00000000-0000-4000-8000-000000000001"),
+            ("trail-space", "00000000-0000-4000-8000-000000000001 "),
+            ("both-space", " 00000000-0000-4000-8000-000000000001 "),
+            ("tab", "\t00000000-0000-4000-8000-000000000001"),
+            ("short", "00000000-0000-4000-8000-00000000000"),
+            ("long", "00000000-0000-4000-8000-0000000000011"),
+            ("non-hex", "00000000-0000-4000-8000-00000000000z"),
+            ("empty", ""),
+            ("nil", "00000000-0000-0000-0000-000000000000"),
+            // The discriminating spellings: a hyphen one slot early, a non-hex
+            // digit in the flat spelling, one digit too many in each spelling,
+            // and two leading spaces. These are what tell the constructor's
+            // rule apart from `TryParse`'s, which the first pass could not.
+            ("two-lead-space", "  00000000-0000-4000-8000-000000000001"),
+            ("hyphen-wrong-slot", "0000000-00000-4000-8000-000000000001"),
+            ("simple-trail-junk", "0000000000004000800000000000000X"),
+            ("simple-33", "000000000000400080000000000000011"),
+            ("hyphenated-38-junk", "00000000-0000-4000-8000-0000000000011z"),
+        };
+        var spellings_out = new List<string>();
+        foreach (var (name, text) in spellings)
+        {
+            // The constructor at 281-282 and 466, and `TryParse` at 708: the
+            // module uses both, so both rules are recorded rather than one
+            // being assumed to cover the other.
+            string ctor;
+            try
+            {
+                ctor = new UUID(text).ToString();
+            }
+            catch (Exception ex)
+            {
+                ctor = ex.GetType().Name;
+            }
+            string attempt;
+            try
+            {
+                attempt = UUID.TryParse(text, out var parsed) ? parsed.ToString() : "False";
+            }
+            catch (Exception ex)
+            {
+                attempt = ex.GetType().Name;
+            }
+            spellings_out.Add($"{name} ctor={ctor} try={attempt}");
+        }
+        Line("uuid-constructor-spellings", string.Join(" | ", spellings_out));
+
+        // `hasRequests` before a post, and `RemoveCompletedRequest` on an unknown id.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        var before = module.hasRequests();
+        ran = Handler(module, Request(channel, "5", "ping"),
+            (m, info) => m.RemoteDataReply(info.GetChannelKey().ToString(), info.GetMessageID().ToString(), "pong", 7));
+        Log.Lines.Clear();
+        module.RemoveCompletedRequest(new UUID("00000000-0000-4000-8000-0000000000fe"));
+        Line("queue-remove-completed-unknown",
+            $"has-requests-before={before} drained={ran.Queued != null} logs={Join(Log.Lines)}");
+
+        // The three outcomes the row names, and the malformed structs.
+        var unlisted = new UUID("00000000-0000-4000-8000-0000000000ee");
+        Outcome("unknown-channel", Request(unlisted, "5", "ping"), open: false);
+        // `new UUID((string) requestData["Channel"])` (466) on text that is not a
+        // UUID: recorded, not assumed.
+        Outcome("channel-garbage", Call(Member("Channel", "string", "not-a-uuid")
+            + Member("IntValue", "i4", "5") + Member("StringValue", "string", "ping")), open: false);
+        Outcome("malformed-no-intvalue",
+            Call(Member("Channel", "string", channel.ToString()) + Member("StringValue", "string", "ping")));
+        Outcome("malformed-no-channel",
+            Call(Member("IntValue", "i4", "5") + Member("StringValue", "string", "ping")));
+        Outcome("malformed-no-stringvalue",
+            Call(Member("Channel", "string", channel.ToString()) + Member("IntValue", "i4", "5")));
+        Outcome("malformed-empty-struct", Call(""));
+        Outcome("malformed-int-value-not-a-number",
+            Call(Member("Channel", "string", channel.ToString())
+                 + Member("IntValue", "string", "abc") + Member("StringValue", "string", "ping")));
+
+        // The timeout: a registered channel the script never answers.
+        module = Module("9100");
+        module.OpenXMLRPCChannel(11, item, channel);
+        ran = Handler(module, Request(channel, "5", "ping"), null, 20000);
+        Files["reply-timeout.xml"] = ran.Bytes;
+        Line("outcome-timeout",
+            $"fault={FaultOf(ran)} drained={ran.Queued != null} waited-at-least-9000={ran.ElapsedMs >= 9000}");
+    }
+
+    /// <summary>`SendRemoteData` and `SendRemoteDataRequest` (383-452, 633-816).</summary>
+    static void Outbound()
+    {
+        var item = new UUID("00000000-0000-4000-8000-000000000001");
+        var channel = new UUID("00000000-0000-4000-8000-000000000010");
+        // SendRemoteDataRequest.Process runs on WorkManager, whose shared
+        // handlers the module copies (726-747). Null means no proxy, so the
+        // request goes direct to the listener.
+        WebUtil.SetupHTTPClients(false, false, null, 4);
+
+        foreach (var (name, dest) in new[]
+                 {
+                     ("private", "http://10.0.0.1/rpc"),
+                     ("loopback", "http://127.0.0.1:9/rpc"),
+                     ("metadata", "http://169.254.169.254/latest/meta-data/"),
+                 })
+        {
+            var module = Module("9100");
+            using var listener = Listener();
+            var id = module.SendRemoteData(1, item, channel.ToString(), dest, 3, "ping");
+            Thread.Sleep(400);
+            Line("send-refused-" + name,
+                $"id-zero={id == UUID.Zero} sent={listener.Requests.Count} "
+                + $"drained={module.GetNextCompletedSRDRequest() != null}");
+        }
+
+        // An allowed destination: the listener records what went out.
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            var id = module.SendRemoteData(1, item, channel.ToString(),
+                $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            var captured = Only(listener);
+            Line("send-allowed",
+                $"id-not-zero={id != UUID.Zero} id-matches={done?.ReqID.Equals(id)} finished={done?.Finished} "
+                + $"sdata={done?.Sdata} idata={done?.Idata} http={captured.Method} xml-rpc={XmlRpcMethod(captured.Body)}");
+            Files["sent-allowed.xml"] = CanonicalRequest(captured.Body);
+            Files["sent-allowed-raw.xml"] = captured.Body;
+        }
+
+        // A channel that is not a UUID becomes the method name and is not a member.
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, "myRemoteMethod", $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            Drain(module);
+            var captured = Only(listener);
+            Line("send-channel-as-method", $"xml-rpc={XmlRpcMethod(captured.Body)}");
+            Files["sent-channel-method.xml"] = CanonicalRequest(captured.Body);
+        }
+
+        // The same text on the way out: `SendRemoteDataRequest.SendRequest` (713)
+        // puts `Sdata` in the struct and `XmlRpcRequestSerializer` writes it.
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(),
+                $"http://127.0.0.1:{listener.Port}/rpc", 3, "a<b>&\"c'd");
+            Drain(module);
+            var captured = Only(listener);
+            Line("send-escaped", $"xml-rpc={XmlRpcMethod(captured.Body)}");
+            Files["sent-escaped.xml"] = CanonicalRequest(captured.Body);
+        }
+
+        // A fault reply answers Sdata and Idata (772-779).
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml", Encoding.UTF8.GetBytes(
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>"
+                + "<member><name>faultCode</name><value><i4>-1</i4></value></member>"
+                + "<member><name>faultString</name><value><string>boom</string></value></member>"
+                + "</struct></value></param></params></methodResponse>"));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(), $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            Line("send-fault-reply", $"sdata={done?.Sdata} idata={done?.Idata} finished={done?.Finished}");
+        }
+
+        // An allowed destination nothing listens on: the exception text becomes Sdata.
+        var refused = Module("9100", "127.0.0.1:1");
+        refused.SendRemoteData(1, item, channel.ToString(), "http://127.0.0.1:1/rpc", 3, "ping");
+        var failed = Drain(refused);
+        Line("send-connection-refused",
+            $"finished={failed?.Finished} sdata-nonempty={!string.IsNullOrEmpty(failed?.Sdata)} idata={failed?.Idata}");
+
+        // `CancelSRDRequests` and `RemoveCompletedSRDRequest` (427-452).
+        using (var listener = Listener())
+        {
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Reply("pong", "7")));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            var id = module.SendRemoteData(1, item, channel.ToString(),
+                $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            // `CancelSRDRequests` (439-452) removes from `m_pendingSRDResponses`
+            // inside a `foreach` over its `Values`, so whether it throws depends
+            // on the enumerator's version check. Record it rather than assume.
+            string cancel;
+            try
+            {
+                module.CancelSRDRequests(item);
+                cancel = "none";
+            }
+            catch (Exception ex)
+            {
+                cancel = ex.GetType().Name;
+            }
+            Thread.Sleep(600);
+            var cancelled = module.GetNextCompletedSRDRequest();
+            module.SendRemoteData(1, item, channel.ToString(),
+                $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var again = Drain(module);
+            module.RemoveCompletedSRDRequest(again?.ReqID ?? UUID.Zero);
+            Log.Lines.Clear();
+            module.RemoveCompletedSRDRequest(UUID.Zero);
+            Line("srd-cancel-and-remove",
+                $"id-not-zero={id != UUID.Zero} cancel-threw={cancel} cancelled-drains-null={cancelled == null} "
+                + $"redrained-sdata={again?.Sdata} logs={Join(Log.Lines)}");
+        }
+    }
+
+    // ------------------------------------------------------------- inbound
+
+    static void Outcome(string id, string body, bool open = true)
+    {
+        var channel = new UUID("00000000-0000-4000-8000-000000000010");
+        var module = Module("9100");
+        if (open)
+            module.OpenXMLRPCChannel(11, new UUID("00000000-0000-4000-8000-000000000001"), channel);
+        var ran = Handler(module, body, null, 20000);
+        Files["reply-" + id + ".xml"] = ran.Bytes;
+        Line("outcome-" + id,
+            $"fault={FaultOf(ran)} threw={ran.Thrown?.GetType().Name ?? "none"} bytes={ran.Bytes.Length}");
+    }
+
+    /// <summary>
+    /// One inbound request through the module, with the script side pumping the
+    /// queue while the handler waits, as every region's engine does.
+    /// </summary>
+    static Ran Handler(XMLRPCModule module, string body, Action<XMLRPCModule, IXmlRpcRequestInfo> onQueued,
+        int budgetMs = 15000)
+    {
+        var caller = new IPEndPoint(IPAddress.Parse("192.0.2.10"), 50000);
+        var request = Deserialize(body);
+        request.Params.Add(caller); // Param[1]
+        request.Params.Add(new Uri("http://192.0.2.1:9100/")); // Param[2]
+        request.Params.Add(null); // Param[3]: no X-Forwarded-For
+
+        var ran = new Ran();
+        var watch = Stopwatch.StartNew();
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var response = module.XmlRpcRemoteData(request, caller);
+                ran.Response = response;
+                ran.Bytes = response == null ? Array.Empty<byte>() : Serialize(response);
+            }
+            catch (Exception ex)
+            {
+                ran.Thrown = ex;
+            }
+        });
+        thread.Start();
+
+        while (thread.IsAlive && watch.ElapsedMilliseconds < budgetMs)
+        {
+            var info = module.GetNextCompletedRequest();
+            if (info != null)
+            {
+                ran.Queued = info;
+                onQueued?.Invoke(module, info);
+                break;
+            }
+            Thread.Sleep(20);
+        }
+        thread.Join(Math.Max(1000, budgetMs - (int)watch.ElapsedMilliseconds));
+        ran.ElapsedMs = watch.ElapsedMilliseconds;
+        return ran;
+    }
+
+    static string FaultOf(Ran ran) => ran.Thrown != null ? "exception" : FaultText(ran.Response);
+
+    /// <summary>The fault the reply carries, as code and text, or `none`.</summary>
+    static string FaultText(XmlRpcResponse response)
+    {
+        if (response?.Value is not Hashtable table)
+            return "none";
+        if (!table.Contains("faultCode") && !table.Contains("faultString"))
+            return "none";
+        var code = table.Contains("faultCode") ? Convert.ToString(table["faultCode"]) : "";
+        var text = table.Contains("faultString") ? Convert.ToString(table["faultString"]) : "";
+        return $"{code} {text}";
+    }
+
+    static XmlRpcRequest Deserialize(string body)
+    {
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return (XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader);
+    }
+
+    static string Request(UUID channel, string intvalue, string stringvalue) =>
+        Call(Member("Channel", "string", channel.ToString())
+             + Member("IntValue", "i4", intvalue)
+             + Member("StringValue", "string", stringvalue));
+
+    static string Call(string members) =>
+        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName><params><param><value><struct>"
+        + members + "</struct></value></param></params></methodCall>";
+
+    static string Member(string name, string type, string value) =>
+        "<member><name>" + name + "</name><value><" + type + ">" + value + "</" + type + "></value></member>";
+
+    static string Reply(string sdata, string idata) =>
+        "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>"
+        + "<member><name>StringValue</name><value><string>" + sdata + "</string></value></member>"
+        + "<member><name>IntValue</name><value><i4>" + idata + "</i4></value></member>"
+        + "</struct></value></param></params></methodResponse>";
+
+    // ------------------------------------------------------------ outbound
+
+    static SendRemoteDataRequest Drain(XMLRPCModule module)
+    {
+        var watch = Stopwatch.StartNew();
+        while (watch.ElapsedMilliseconds < 15000)
+        {
+            if (module.GetNextCompletedSRDRequest() is SendRemoteDataRequest done)
+                return done;
+            Thread.Sleep(20);
+        }
+        return null;
+    }
+
+    static RecordingListener Listener()
+    {
+        var listener = new RecordingListener();
+        listener.Start();
+        return listener;
+    }
+
+    static RecordingListener.Received Only(RecordingListener listener)
+    {
+        lock (listener.Requests)
+        {
+            if (listener.Requests.Count != 1)
+                throw new InvalidOperationException($"expected one request, saw {listener.Requests.Count}");
+            return listener.Requests[0];
+        }
+    }
+
+    /// <summary>The XML-RPC method name of a captured request body.</summary>
+    static string XmlRpcMethod(byte[] body)
+    {
+        using var stream = new MemoryStream(body);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return ((XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader)).MethodName;
+    }
+
+    /// <summary>
+    /// The bytes the pin put on the wire, with the struct members in ordinal key
+    /// order. <c>XmlRpcRequest.Send</c> writes a <c>Hashtable</c> whose order
+    /// changes every process, so the raw capture is kept beside this one and the
+    /// two are compared with members sorted: that check is what says the
+    /// canonical form carries the content the module actually sent.
+    /// </summary>
+    static byte[] CanonicalRequest(byte[] body)
+    {
+        XmlRpcRequest request;
+        using (var stream = new MemoryStream(body))
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            request = (XmlRpcRequest)new XmlRpcRequestDeserializer().Deserialize(reader);
+        var ordered = new ArrayList();
+        foreach (var parameter in request.Params)
+            ordered.Add(Ordered(parameter));
+        using var outs = new MemoryStream(64 * 1024);
+        using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            new XmlRpcRequestSerializer().Serialize(writer, new XmlRpcRequest(request.MethodName, ordered));
+            writer.Flush();
+        }
+        return outs.ToArray();
+    }
+
+    // --------------------------------------------------------------- shared
+
+    static XMLRPCModule Module(string port, string except = null)
+    {
+        var config = new IniConfigSource();
+        config.AddConfig("XMLRPC").Set("XmlRpcPort", port);
+        if (except != null)
+            config.AddConfig("Network").Set("OutboundDisallowForUserScriptsExcept", except);
+        var module = new XMLRPCModule();
+        module.Initialise(config);
+        return module;
+    }
+
+    static string Join(IEnumerable<string> lines)
+    {
+        var items = lines.ToList();
+        return items.Count == 0 ? "none" : string.Join(" ; ", items);
+    }
+
+    static void Line(string id, string line)
+    {
+        if (Lines.ContainsKey(id))
+            throw new InvalidOperationException("duplicate case " + id);
+        Lines[id] = id + " | " + line;
+    }
+
+    /// <summary>Serialize as `BaseHttpServer.HandleXmlRpcRequests` (1271-1282) does.</summary>
+    static byte[] Serialize(XmlRpcResponse response)
+    {
+        if (response.Value is Hashtable table && table is not OrderedTable)
+            response.Value = Ordered(table);
+        using var outs = new MemoryStream(64 * 1024);
+        using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            new XmlRpcResponseSerializer().Serialize(writer, response);
+            writer.Flush();
+        }
+        return outs.ToArray();
+    }
+
+    static object Ordered(object value)
+    {
+        switch (value)
+        {
+            case Hashtable table:
+                var ordered = new OrderedTable();
+                foreach (DictionaryEntry entry in table)
+                    ordered[entry.Key] = Ordered(entry.Value);
+                return ordered;
+            case ArrayList list:
+                var copy = new ArrayList();
+                foreach (var item in list)
+                    copy.Add(Ordered(item));
+                return copy;
+            default:
+                return value;
+        }
+    }
+
+    sealed class Ran
+    {
+        public XmlRpcResponse Response;
+        public byte[] Bytes = Array.Empty<byte>();
+        public Exception Thrown;
+        public IXmlRpcRequestInfo Queued;
+        public long ElapsedMs;
+    }
+}
+
+/// <summary>A Hashtable that enumerates its keys in ordinal order.</summary>
+sealed class OrderedTable : Hashtable
+{
+    List<DictionaryEntry> Entries()
+    {
+        var entries = new List<DictionaryEntry>();
+        var keys = new List<string>();
+        foreach (var key in base.Keys)
+            keys.Add((string)key);
+        keys.Sort(StringComparer.Ordinal);
+        foreach (var key in keys)
+            entries.Add(new DictionaryEntry(key, base[key]));
+        return entries;
+    }
+
+    public override ICollection Keys => Entries().Select(entry => entry.Key).ToList();
+
+    public override ICollection Values => Entries().Select(entry => entry.Value).ToList();
+
+    public override IDictionaryEnumerator GetEnumerator() => new Enumerator(Entries());
+
+    sealed class Enumerator : IDictionaryEnumerator
+    {
+        readonly List<DictionaryEntry> m_entries;
+        int m_index = -1;
+
+        public Enumerator(List<DictionaryEntry> entries) => m_entries = entries;
+        public DictionaryEntry Entry => m_entries[m_index];
+        public object Key => Entry.Key;
+        public object Value => Entry.Value;
+        public object Current => Entry;
+        public bool MoveNext() => ++m_index < m_entries.Count;
+        public void Reset() => m_index = -1;
+    }
+}
+
+/// <summary>Collects the log lines the module writes, so a warning is evidence.</summary>
+sealed class LogSink
+{
+    public readonly List<string> Lines = new();
+
+    public ILoggerFactory Factory => new SinkFactory(this);
+
+    sealed class SinkFactory : ILoggerFactory
+    {
+        readonly LogSink m_sink;
+
+        public SinkFactory(LogSink sink) => m_sink = sink;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public ILogger CreateLogger(string categoryName) => new Logger(m_sink, categoryName);
+
+        public void Dispose()
+        {
+        }
+    }
+
+    sealed class Logger : ILogger
+    {
+        readonly LogSink m_sink;
+        readonly string m_category;
+
+        public Logger(LogSink sink, string category)
+        {
+            m_sink = sink;
+            m_category = category;
+        }
+
+        public IDisposable BeginScope<TState>(TState state) => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, EventId eventId, TState state,
+            Exception exception, Func<TState, Exception, string> formatter)
+            => m_sink.Lines.Add($"{logLevel} {m_category} {formatter(state, exception)}");
+    }
+}
+
+/// <summary>A loopback listener that records what the module sent and answers it.</summary>
+sealed class RecordingListener : IDisposable
+{
+    public sealed record Received(string Method, string Target, byte[] Body);
+
+    public sealed record Reply(int Status, string ContentType, byte[] Body);
+
+    readonly HttpListener mListener = new();
+    readonly Thread m_thread;
+    public readonly List<Received> Requests = new();
+    public int Port { get; }
+    public Func<Received, Reply> Responder { get; set; }
+
+    public RecordingListener()
+    {
+        Port = FreePort();
+        m_thread = new Thread(Loop) { IsBackground = true };
+    }
+
+    public void Start()
+    {
+        mListener.Prefixes.Add($"http://127.0.0.1:{Port}/");
+        mListener.Start();
+        m_thread.Start();
+    }
+
+    static int FreePort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
+
+    void Loop()
+    {
+        while (mListener.IsListening)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = mListener.GetContext();
+            }
+            catch (Exception)
+            {
+                return;
+            }
+            byte[] body;
+            using (var buffer = new MemoryStream())
+            {
+                context.Request.InputStream.CopyTo(buffer);
+                body = buffer.ToArray();
+            }
+            var received = new Received(context.Request.HttpMethod, context.Request.Url?.ToString(), body);
+            lock (Requests)
+                Requests.Add(received);
+            var reply = Responder?.Invoke(received) ?? new Reply(200, "text/xml", Array.Empty<byte>());
+            try
+            {
+                context.Response.StatusCode = reply.Status;
+                context.Response.ContentType = reply.ContentType;
+                context.Response.OutputStream.Write(reply.Body);
+                context.Response.Close();
+            }
+            catch (Exception)
+            {
+                // The module gave up on the request; the recording stands.
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            mListener.Close();
+        }
+        catch (Exception)
+        {
+        }
+    }
+}
