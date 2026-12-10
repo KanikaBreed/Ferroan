@@ -17,18 +17,26 @@
 //!   the heartbeat steps. That scene refuses a non-finite descriptor a layer
 //!   up and answers `NativeError::Bounds` before it reaches the world, on a
 //!   wider rule than the world's: it covers the box's gravity factor too.
+//! * [`Physics::sync_scene_prims`], where the frame's restored prims enter the
+//!   same scene, and the five script-value setters. Those refuse on the pin's
+//!   whole `NonFiniteGuard` rule — a position, an orientation, a size, a spin
+//!   and a gravity factor — which is wider than the create descriptor's six
+//!   floats, so they report `physics.prim-finite` and not `physics.body-finite`
+//!   ([`the_scene_path_reports_a_refused_prim_input`] and
+//!   [`the_script_value_setters_report_a_refused_value`] below).
 //!
-//! The contract both owe is the pin's, and it is quoted rather than invented
-//! here. Pin9 `CreateBody` refuses a descriptor whose position is not finite
-//! before it builds any creation settings (`JoltPhysicsBackend.cs`
+//! The contract all four owe is the pin's, and it is quoted rather than
+//! invented here. Pin9 `CreateBody` refuses a descriptor whose position is not
+//! finite before it builds any creation settings (`JoltPhysicsBackend.cs`
 //! 2066-2070, with `IsFinite` at 2033); the size rule is
 //! `NonFiniteGuard.OkSize`, "a prim size: finite and strictly positive on
 //! every axis" (`NonFiniteGuard.cs` 52-53), applied at the size setter
-//! (`JoltPrim.cs` 1146). A create past the configured table is refused and
-//! counted rather than recorded as a live handle (`JoltPhysicsBackend.cs`
-//! 2131-2138). [`pin_verdict`] below is that rule transcribed, and every
-//! expectation in this file comes from it or from the limit ids the refusals
-//! report.
+//! (`JoltPrim.cs` 1146), and the position, orientation, velocity and scalar
+//! setters apply `NonFiniteGuard.Ok` (1051, 1071, 1576, 1599 and 1297, 1387,
+//! 1397, 1441). A create past the configured table is refused and counted
+//! rather than recorded as a live handle (`JoltPhysicsBackend.cs` 2131-2138).
+//! [`pin_verdict`] below is that rule transcribed, and every expectation in
+//! this file comes from it or from the limit ids the refusals report.
 //!
 //! Every input comes from [`Rng`] seeded with a fixed constant, or from the
 //! literal table [`EDGE_BITS`], so a failure names the same input on every
@@ -47,7 +55,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use ferroan_config::Config;
-use ferroan_physics::{FlagBody, NativeError, Physics, PlacedBody};
+use ferroan_physics::{
+    AnalyticShape, FlagBody, NativeError, Physics, PlacedBody, PrimDynamics, ScenePrim,
+    ScenePrimShape,
+};
 
 /// Iterations of the seeded descriptor fuzz on each surface. Fixed, so a run
 /// is reproducible.
@@ -650,5 +661,358 @@ fn every_edge_value_is_decided_the_same_way_on_both_surfaces() {
     assert!(
         limit_hits("physics.body-finite") - reported_before >= refusals as u64,
         "the bound reported fewer refusals than the edge table made"
+    );
+}
+
+/// One physical part of the region scene, the shape the frame's restored prims
+/// carry: a box whose half extents are `half`, at `position`, dynamic, and its
+/// own linkset root. The size the scene refuses is twice `half`, which
+/// `cook_inputs` derives from the shape as `JoltPrim.Size` derives `_size`.
+fn scene_prim(local: u32, position: [f32; 3], half: [f32; 3]) -> ScenePrim {
+    ScenePrim {
+        local,
+        shape: ScenePrimShape::Analytic(AnalyticShape::Box { half }),
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        sensor: false,
+        phantom: false,
+        physical: true,
+        convex: false,
+        dynamics: Some(PrimDynamics {
+            density: 1000.0,
+            gravity_modifier: 1.0,
+            buoyancy: 0.0,
+        }),
+        link_root: local,
+        friction: 0.6,
+        restitution: 0.5,
+    }
+}
+
+/// The pin's verdict on one part of the scene, on the size the two sides agree
+/// on.
+///
+/// `NonFiniteGuard.OkSize` is applied to a prim's *size* (`JoltPrim.cs` 1146),
+/// and a scene part carries half extents: `cook_inputs` doubles them into the
+/// size, as `JoltPrim.Size` halves `_size` into them. Applying [`pin_verdict`]
+/// to that derived size keeps the expectation the pin's rather than Ferroan's,
+/// and it decides the one case where the two could differ — a half extent whose
+/// double is not finite is a size the pin refuses too.
+fn scene_verdict(position: [f32; 3], half: [f32; 3]) -> bool {
+    pin_verdict(position, [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0])
+}
+
+/// The locals the two tests below seat, distinct from the descriptor surfaces'
+/// so a failure names the path.
+const SCENE_CONTROL_LOCAL: u32 = 7101;
+const SCENE_FUZZ_LOCAL: u32 = 7102;
+const SETTER_LOCAL: u32 = 7201;
+
+/// The region scene's own prim path, `sync_scene_prims`, where the frame's
+/// restored prims enter (`Physics::sync_scene_prims` -> `RegionScene::sync_prims`
+/// -> `place_prim`), and the wood box's gravity factor, the one field this rule
+/// covers that a create descriptor does not carry.
+///
+/// Both refused a prim input the pin's `NonFiniteGuard` refuses and left no
+/// readout: `sync_prims` skips the prim on `place_prim(prim).is_ok()` with no
+/// else branch and `recook_prims` does the same in its rebuild branch, so the
+/// only trace was the frame's aggregate "N of M prims are in the physics scene"
+/// warning, which carries no id and cannot be told apart from a
+/// `physics.scene-bodies` stop. Pin9 logs every one of those refusals through
+/// `NonFiniteGuard.Rejected`, naming the actor and the property (`JoltPrim.cs`
+/// 1051 Position, 1071 Orientation, 1146 Size, 1441 GravModifier), so the
+/// expectation is `physics.prim-finite` moving by one per refusal and the part
+/// not being seated.
+#[test]
+fn the_scene_path_reports_a_refused_prim_input() {
+    let _lock = refusal_lock();
+    let worker = worker(DESCRIPTOR_TABLE);
+
+    // The positive control first: an admissible part is seated and draws no
+    // report, so a boundary that refused everything could not pass. The counter
+    // is process-global and the other tests in this binary raise it, so the
+    // control compares against the count it started from, as they do.
+    let control_before = limit_hits("physics.prim-finite");
+    let control = worker
+        .sync_scene_prims(
+            Vec::new(),
+            vec![scene_prim(
+                SCENE_CONTROL_LOCAL,
+                ADMISSIBLE_POSITION,
+                ADMISSIBLE_HALF,
+            )],
+        )
+        .expect("the scene answers");
+    assert_eq!(1, control, "the admissible control seated nothing");
+    assert_eq!(
+        1,
+        worker.scene_counts().expect("the counts").bodies,
+        "the control took no body"
+    );
+    assert_eq!(
+        control_before,
+        limit_hits("physics.prim-finite"),
+        "the admissible control drew a report from this bound"
+    );
+
+    let mut rng = Rng::new(0x0001_080B_D3F7);
+    let mut refused = 0usize;
+    let mut admitted = 0usize;
+    let mut seated_parts = 0usize;
+    for iteration in 0..DESCRIPTOR_ITERATIONS {
+        let position = rng.vec3();
+        let half = rng.vec3();
+        let admissible = scene_verdict(position, half);
+        // One local every time, so the part replaces itself and the scene's
+        // count cannot drift into the table's cap.
+        let before = limit_hits("physics.prim-finite");
+        let answer = catch_unwind(AssertUnwindSafe(|| {
+            worker.sync_scene_prims(
+                Vec::new(),
+                vec![scene_prim(SCENE_FUZZ_LOCAL, position, half)],
+            )
+        }));
+        let after = limit_hits("physics.prim-finite");
+        let counts = worker.scene_counts().expect("the scene counts");
+        assert!(
+            counts.bodies <= DESCRIPTOR_TABLE as usize,
+            "iteration {iteration}: the scene holds {} bodies past a {}-body table",
+            counts.bodies,
+            DESCRIPTOR_TABLE
+        );
+        match answer {
+            Ok(Ok(seated)) => {
+                assert!(
+                    seated <= 1,
+                    "iteration {iteration}: one sync seated {seated} parts"
+                );
+                // A part the cook refuses is skipped too, and silently: that is
+                // not this bound, so only a seated part has to be admissible.
+                if seated == 1 {
+                    assert!(
+                        admissible,
+                        "iteration {iteration}: the pin refuses position {position:?} half \
+                         {half:?} and the scene seated it"
+                    );
+                    seated_parts += 1;
+                }
+            }
+            Ok(Err(error)) => panic!(
+                "iteration {iteration}: the scene sync answered {error:?} for position \
+                 {position:?} half {half:?}, which is not a bound this path owns"
+            ),
+            Err(_) => panic!(
+                "iteration {iteration}: the scene sync panicked for position {position:?} \
+                 half {half:?}"
+            ),
+        }
+        if admissible {
+            assert_eq!(
+                before, after,
+                "iteration {iteration}: physics.prim-finite reported an admissible part \
+                 (position {position:?} half {half:?})"
+            );
+            admitted += 1;
+        } else {
+            assert_eq!(
+                before + 1,
+                after,
+                "iteration {iteration}: the pin refuses position {position:?} half \
+                 {half:?} and physics.prim-finite moved by {}",
+                after.saturating_sub(before)
+            );
+            refused += 1;
+        }
+    }
+
+    // The gravity factor. Its rule is `NonFiniteGuard.Ok` on one float — finite,
+    // so signed zero stays (`NonFiniteGuard.cs` 44) — at the `GravModifier`
+    // setter (`JoltPrim.cs` 1441). Every case here holds an admissible half
+    // extent and position, so the factor is the only thing that can refuse.
+    let mut gravity_refused = 0usize;
+    for &factor in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let before = limit_hits("physics.prim-finite");
+        let answer = worker.add_scene_box(ADMISSIBLE_HALF, ADMISSIBLE_POSITION, true, factor);
+        assert_eq!(
+            Err(NativeError::Bounds),
+            answer,
+            "the wood box took a gravity factor that is not a number ({factor:?})"
+        );
+        assert_eq!(
+            before + 1,
+            limit_hits("physics.prim-finite"),
+            "the gravity factor {factor:?} drew no report from physics.prim-finite"
+        );
+        gravity_refused += 1;
+    }
+    for &factor in &[1.0f32, -0.0] {
+        let before = limit_hits("physics.prim-finite");
+        let answer = worker.add_scene_box(ADMISSIBLE_HALF, ADMISSIBLE_POSITION, true, factor);
+        assert!(
+            !matches!(answer, Err(NativeError::Bounds)),
+            "the wood box refused a finite gravity factor ({factor:?}) with the finite bound"
+        );
+        assert_eq!(
+            before,
+            limit_hits("physics.prim-finite"),
+            "a finite gravity factor ({factor:?}) drew a report from this bound"
+        );
+    }
+
+    assert!(refused > 0, "the fuzz generated no part the pin refuses");
+    assert!(admitted > 0, "the fuzz generated no admissible part");
+    assert!(
+        seated_parts > 0,
+        "the fuzz seated no admissible part, so the path's own seating was only \
+         proved by the control"
+    );
+    assert_eq!(
+        3, gravity_refused,
+        "the gravity-factor cases were not all run"
+    );
+    assert!(
+        limit_hits("physics.prim-finite") - control_before
+            >= refused as u64 + gravity_refused as u64,
+        "the bound reported fewer refusals than this test made"
+    );
+}
+
+/// One script-value setter's refusal of a value that is not a number: the call
+/// answers and finds its part, the part's state is untouched, and
+/// `physics.prim-finite` moved by exactly one.
+fn refuses_and_reports(
+    worker: &Physics,
+    local: u32,
+    named: &str,
+    call: impl FnOnce() -> Result<usize, NativeError>,
+) {
+    let before = limit_hits("physics.prim-finite");
+    let held = worker
+        .scene_prim_state(local)
+        .expect("the state call answers")
+        .expect("the seated part");
+    let found = call().expect("the setter call answers");
+    assert_eq!(1, found, "the refused {named} did not find its part");
+    assert_eq!(
+        before + 1,
+        limit_hits("physics.prim-finite"),
+        "the non-finite {named} drew no report from physics.prim-finite"
+    );
+    let after = worker
+        .scene_prim_state(local)
+        .expect("the state call answers")
+        .expect("the seated part");
+    assert_eq!(held, after, "a refused {named} changed the part");
+}
+
+/// The five script-value setters, each on a value that is not a number.
+///
+/// Pin9 refuses those at the `JoltPrim` property setter and logs it through
+/// `NonFiniteGuard.Rejected`, leaving the stored value (`JoltPrim.cs` 1297
+/// Density, 1387 Friction, 1397 Restitution, 1441 GravModifier, 1599
+/// RotationalVelocity). Ferroan refused them too, with a call-trace note and no
+/// limit id, so a script that kept sending a NaN left no readout at all. The
+/// expectation is one report per refusal and the part's state untouched.
+#[test]
+fn the_script_value_setters_report_a_refused_value() {
+    let _lock = refusal_lock();
+    let worker = worker(DESCRIPTOR_TABLE);
+    // The counter is process-global and the other tests in this binary raise
+    // it, so every claim below is a delta on the count this test started from.
+    let seated_before = limit_hits("physics.prim-finite");
+    let placed = worker
+        .sync_scene_prims(
+            Vec::new(),
+            vec![scene_prim(
+                SETTER_LOCAL,
+                ADMISSIBLE_POSITION,
+                ADMISSIBLE_HALF,
+            )],
+        )
+        .expect("the scene answers");
+    assert_eq!(1, placed, "the control part was not seated");
+    assert_eq!(
+        seated_before,
+        limit_hits("physics.prim-finite"),
+        "seating an admissible part drew a report from this bound"
+    );
+
+    for &value in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let named = format!("{value:?}");
+        refuses_and_reports(&worker, SETTER_LOCAL, &format!("friction {named}"), || {
+            worker.set_scene_prim_friction(vec![(SETTER_LOCAL, value)])
+        });
+        refuses_and_reports(
+            &worker,
+            SETTER_LOCAL,
+            &format!("restitution {named}"),
+            || worker.set_scene_prim_restitution(vec![(SETTER_LOCAL, value)]),
+        );
+        refuses_and_reports(&worker, SETTER_LOCAL, &format!("density {named}"), || {
+            worker.set_scene_prim_density(vec![(SETTER_LOCAL, value)])
+        });
+        refuses_and_reports(
+            &worker,
+            SETTER_LOCAL,
+            &format!("gravity modifier {named}"),
+            || worker.set_scene_prim_gravity_modifiers(vec![(SETTER_LOCAL, value)]),
+        );
+        // The spin's own answer tells the two cases apart: `true` for a number
+        // the part takes and `false` for one it refuses.
+        let before = limit_hits("physics.prim-finite");
+        let held = worker
+            .scene_prim_state(SETTER_LOCAL)
+            .expect("the state call answers")
+            .expect("the seated part");
+        assert!(
+            !worker
+                .set_scene_prim_angular(SETTER_LOCAL, [value; 3])
+                .expect("the spin call answers"),
+            "a spin that is not a number ({named}) was taken"
+        );
+        assert_eq!(
+            before + 1,
+            limit_hits("physics.prim-finite"),
+            "the non-finite spin {named} drew no report from physics.prim-finite"
+        );
+        let after = worker
+            .scene_prim_state(SETTER_LOCAL)
+            .expect("the state call answers")
+            .expect("the seated part");
+        assert_eq!(held, after, "a refused spin {named} changed the part");
+    }
+
+    // The positive control on the one setter whose answer distinguishes the
+    // two cases: a finite spin is taken, and draws no report.
+    let before = limit_hits("physics.prim-finite");
+    assert!(
+        worker
+            .set_scene_prim_angular(SETTER_LOCAL, [0.0, 2.0, 0.0])
+            .expect("the spin call answers"),
+        "an admissible spin was refused"
+    );
+    assert_eq!(
+        before,
+        limit_hits("physics.prim-finite"),
+        "an admissible spin drew a report from this bound"
+    );
+    // And one on a scalar setter: a finite density the part does not hold is
+    // taken, and draws no report.
+    admissible_draws_no_report("density 1500.0", || {
+        worker.set_scene_prim_density(vec![(SETTER_LOCAL, 1500.0)])
+    });
+}
+
+/// One admissible value: the call answers, finds its part, and draws no report
+/// from `physics.prim-finite`. Without it a setter that refused every value,
+/// reported or not, would pass the test above.
+fn admissible_draws_no_report(named: &str, call: impl FnOnce() -> Result<usize, NativeError>) {
+    let before = limit_hits("physics.prim-finite");
+    let found = call().expect("the setter call answers");
+    assert_eq!(1, found, "the admissible {named} did not find its part");
+    assert_eq!(
+        before,
+        limit_hits("physics.prim-finite"),
+        "the admissible {named} drew a report from physics.prim-finite"
     );
 }

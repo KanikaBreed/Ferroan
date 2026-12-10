@@ -987,7 +987,18 @@ impl StepOwner {
         let Some(current) = self.reply_at(index, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // `JoltPrim.Size`'s guard (`JoltPrim.cs` 1146, `NonFiniteGuard.OkSize`
+        // at `NonFiniteGuard.cs` 52-53): a size that is not finite and
+        // strictly positive leaves the body as it was. The reply the caller
+        // gets back is the unchanged one and says nothing about why, so the
+        // refusal is reported (`physics.prim-finite`) as Pin9 logs it.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
@@ -1043,10 +1054,20 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !position.iter().all(|axis| axis.is_finite())
-            || !rotation.iter().all(|component| component.is_finite())
-            || !size.iter().all(|axis| axis.is_finite() && *axis > 0.0)
-        {
+        // The linked part's pose, rotation and size on the pin's rule: the
+        // position and the orientation by `NonFiniteGuard.Ok` (`JoltPrim.cs`
+        // 1051 and 1071) and the size by `OkSize` (1146). A refusal leaves the
+        // root as it was and is reported, as `NonFiniteGuard.Rejected` reports
+        // it in Pin9, because the unchanged reply says nothing about why.
+        let failed = crate::native::unusable_floats(&position, false)
+            + crate::native::unusable_floats(&rotation, false)
+            + crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                (position.len() + rotation.len() + size.len()) as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let count = self.links[root].len() as u64 + 2;
@@ -1083,7 +1104,14 @@ impl StepOwner {
         let Some(current) = self.reply_at(root, false) else {
             return self.missing_resize();
         };
-        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+        // As [`Self::set_size`]: the linked child's size on the same rule.
+        let failed = crate::native::unusable_floats(&size, true);
+        if failed > 0 {
+            crate::native::report_prim_finite(
+                size.len() as u64,
+                failed as u64,
+                crate::native::ROUTE_BODY_EDIT,
+            );
             return current;
         }
         let Some(child) = self.links[root].get_mut(part) else {
