@@ -415,7 +415,9 @@ mod tests {
 
     /// A chunk stream whose first chunk fails: the transport error a client
     /// that went away mid-request produces, and not a breach of the bound.
-    fn failing() -> impl Stream<Item = Result<Bytes, std::io::Error>> {
+    /// `Send` because `axum::body::Body::from_stream` asks for it, which is
+    /// what lets the test below drive a real body and not a bare stream.
+    fn failing() -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
         futures_util::stream::once(async {
             Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionReset,
@@ -467,11 +469,20 @@ mod tests {
     /// A read the stream failed is the bound's failure nowhere: it is the
     /// logged 500 and NOT the bound's refusal, so the counter must not move
     /// for a client that went away.
+    ///
+    /// Driven through a real `axum::body::Body` and not a bare stream, so
+    /// what is proved is the router's own path: axum's router boxes hyper's
+    /// request body with `Body::new`, whose `B::Error: Into<BoxError>` bound
+    /// keeps the error, `Body`'s error type is `axum_core::Error` and not
+    /// `Infall`, and the data stream's `poll_next` propagates a frame error
+    /// with a `?`. A transport failure therefore arrives at this read as an
+    /// `Err` and not as a close, and `axum::body::Body::from_stream` boxes
+    /// this one the same way.
     #[tokio::test]
     async fn a_failed_read_is_the_logged_500_and_not_a_refusal() {
         let _counter = COUNTER.lock().await;
         let before = refuse_hits();
-        let failure = read_wire_body(failing())
+        let failure = read_body(Body::from_stream(failing()))
             .await
             .expect_err("the stream failed");
         assert!(matches!(failure, BodyFailure::Failed), "{failure:?}");
