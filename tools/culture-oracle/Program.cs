@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The completely ignorable code points of the server culture en-US, recorded
 // for the pin's culture-sensitive base64 repair strip (Q342). The pin's
