@@ -40,9 +40,11 @@
 //!   answer `Ok` or a `StoreError::Row`/`Db` refusal, never panic.
 //!
 //! The id and key columns stay text so a round's rows are unique and its
-//! cleanup deletes by text; the bound probes — a read past the row count and a
-//! cell past the byte bound — live with the bounds themselves in
-//! `src/groups/store.rs` and `src/groups/postgres.rs`, because a fuzz corpus
+//! cleanup deletes by text. The bound probes — a read past the row count, a
+//! batch past it, one cell past the byte bound, and a read whose rows are each
+//! under it but whose running total is past it — are not part of the corpus:
+//! the SQLite probes live with the store's own tests in `src/groups/tests.rs`,
+//! and the PostgreSQL probes are at the end of this file, because a fuzz corpus
 //! cannot seed past a bound that does not exist yet.
 
 use std::collections::BTreeMap;
@@ -51,7 +53,8 @@ use std::time::Duration;
 
 use ferroan_db::Pool;
 use ferroan_services::groups::{
-    GroupsStore, PgGroupsStore, StoreError, escape_like, omv_uuid, search_pattern,
+    GroupsStore, MAX_STORE_ROWS, MAX_STORE_ROW_BYTES, PgGroupsStore, StoreError, escape_like,
+    omv_uuid, search_pattern,
 };
 use uuid::Uuid;
 
@@ -1102,6 +1105,14 @@ async fn pg_seed_round(url: &str, rng: &mut Rng, run: &str, round: usize) -> PgR
         .connect(url)
         .await
         .expect("connect for the seed");
+    // The seed's commits need not put the WAL on disk: this host's fsync is
+    // ~300 ms, and 24 rounds of eight inserts would otherwise spend the whole
+    // test waiting on it (the SQLite seeding pool sets the same pragmas for
+    // the same reason). The rows are deleted again by `pg_unseed`.
+    sqlx::query("SET synchronous_commit = OFF")
+        .execute(&pool)
+        .await
+        .expect("the seed's commits skip the WAL flush");
     let group = rng.uuid();
     let role = rng.uuid();
     let notice = rng.uuid();
@@ -1424,6 +1435,11 @@ async fn pg_unseed(url: &str, round: &PgRound) {
         .connect(url)
         .await
         .expect("connect for the cleanup");
+    // As in the seed: the deletes need not flush the WAL (Q577).
+    sqlx::query("SET synchronous_commit = OFF")
+        .execute(&pool)
+        .await
+        .expect("the cleanup's commits skip the WAL flush");
     // The seven tables keyed on the group; the principals table is keyed on
     // the principal alone and deletes below.
     for table in [
@@ -1447,4 +1463,224 @@ async fn pg_unseed(url: &str, round: &PgRound) {
         .await
         .expect("unseed the PG principal");
     ferroan_db::close_sqlx_pool(&pool).await;
+}
+
+// ------------------------------------------------------------- the bounds
+
+/// How many times a limit id has refused, read from the diagnostics counters.
+fn limit_hits(id: &str) -> u64 {
+    ferroan_diag::metrics()
+        .lines()
+        .find(|line| {
+            line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .and_then(|(_, count)| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The bound probes' ids: the `a577` family the SQLite probes use, as `Uuid`s
+/// the seed statement and the queried list agree on. The family is disjoint
+/// from every id the schema's own rows and the other tests use, so a probe may
+/// clear it by range before it seeds and delete it again after.
+fn bound_id(n: u32) -> Uuid {
+    Uuid::from_u128(0x0000_0000_0000_4000_8000_a577_0000_0000 | u128::from(n))
+}
+
+/// The PostgreSQL bound probes, when `FERROAN_POSTGRES_URL` names a database
+/// carrying the version 6 schema: one read past the row count, a batch read
+/// past it, one cell past the byte bound, and a read whose rows are each under
+/// the byte bound but whose running total is past it. The pin's `Get` keeps
+/// every row a `select` matches and decodes every cell
+/// (`PGSQLGenericTableHandler.cs` 227-258, whose `DoQuery` 260-327 keeps
+/// them), so each of
+/// these is a Ferroan-side refusal listed in `docs/LIMITS.md`. The seeds run on
+/// their own connection with the commits skipping the WAL flush, as in
+/// `pg_seed_round`, and every row is deleted again by its own id. No other test
+/// in this binary moves a `groups.store-` counter, so the probes need no
+/// serialisation against each other.
+#[tokio::test]
+async fn the_postgres_reads_refuse_past_the_bounds() {
+    let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
+        eprintln!(
+            "FERROAN_POSTGRES_URL is unset; groups PostgreSQL bound probes were not run"
+        );
+        return;
+    };
+    if url.is_empty() {
+        eprintln!("FERROAN_POSTGRES_URL is empty; groups PostgreSQL bound probes were not run");
+        return;
+    }
+    let pool = Pool::connect_sqlx_url(&url)
+        .await
+        .expect("connect the PostgreSQL database");
+    pool.require_stores(&["os_groups_Store"])
+        .await
+        .expect("the os_groups_Store version");
+    let store = PgGroupsStore::open(pool).expect("the PG store");
+    let seed = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("connect for the bound seeds");
+    sqlx::query("SET synchronous_commit = OFF")
+        .execute(&seed)
+        .await
+        .expect("the bound seeds skip the WAL flush");
+    let mut rng = Rng(SEED ^ 0x8000_0000_0000_0577);
+    // One run-unique prefix, so a probe's `Name` cannot collide with a row an
+    // interrupted earlier run left behind.
+    let run = rng.uuid().as_simple().to_string();
+
+    // The row bound on one read: a hundred thousand member rows under one
+    // group, seeded engine-side so the seeder allocates nothing.
+    let group = rng.uuid();
+    sqlx::query(
+        r#"INSERT INTO os_groups_membership ("GroupID", "PrincipalID", "SelectedRoleID", "Contribution", "ListInProfile", "AcceptNotices", "AccessToken")
+           SELECT $1, 'q577-pg-bound-' || n, '00000000-0000-0000-0000-000000000000', 7, 1, 1,
+                  '00000000-0000-0000-0000-000000000000'
+           FROM generate_series(1, $2) n"#,
+    )
+    .bind(group)
+    .bind((MAX_STORE_ROWS + 1) as i32)
+    .execute(&seed)
+    .await
+    .expect("seed the row bomb");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(matches!(
+        store.retrieve_members(group).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the row bound reports through groups.store-rows"
+    );
+    sqlx::query(r#"DELETE FROM os_groups_membership WHERE "GroupID" = $1"#)
+        .bind(group)
+        .execute(&seed)
+        .await
+        .expect("unseed the row bomb");
+
+    // One cell past the byte bound: the row refuses on its own. The projection
+    // has already answered NULL for its cells, so the oversized text reaches
+    // neither the driver nor a Rust `String`.
+    let group = rng.uuid();
+    sqlx::query(
+        r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
+           VALUES ($1, '', $2, repeat('x', $3), '00000000-0000-0000-0000-000000000000',
+                   '00000000-0000-0000-0000-000000000000', 1,
+                   '00000000-0000-0000-0000-000000000000')"#,
+    )
+    .bind(group)
+    .bind(format!("q577-pg-huge-{run}"))
+    .bind((MAX_STORE_ROW_BYTES + 1) as i32)
+    .execute(&seed)
+    .await
+    .expect("seed the cell bomb");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(matches!(
+        store.retrieve_group(group).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "one cell past the bound reports through groups.store-row-bytes"
+    );
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" = $1"#)
+        .bind(group)
+        .execute(&seed)
+        .await
+        .expect("unseed the cell bomb");
+
+    // Two rows each under the byte bound: every row reads on its own, and the
+    // read that keeps both refuses on the running total.
+    let mut halves = Vec::new();
+    for suffix in ["a", "b"] {
+        let group = rng.uuid();
+        sqlx::query(
+            r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
+               VALUES ($1, '', $2, repeat('x', $3), '00000000-0000-0000-0000-000000000000',
+                       '00000000-0000-0000-0000-000000000000', 1,
+                       '00000000-0000-0000-0000-000000000000')"#,
+        )
+        .bind(group)
+        .bind(format!("q577-pg-half-{run}-{suffix}"))
+        .bind((MAX_STORE_ROW_BYTES / 2 + 1) as i32)
+        .execute(&seed)
+        .await
+        .expect("seed the half-wide group");
+        let row = store
+            .retrieve_group(group)
+            .await
+            .expect("a row under the bound reads")
+            .expect("the row is found");
+        assert_eq!(
+            row.data.get("Charter").map(String::len),
+            Some(MAX_STORE_ROW_BYTES / 2 + 1),
+            "the row under the bound keeps its own cell"
+        );
+        halves.push(group);
+    }
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(matches!(
+        store
+            .retrieve_groups(&format!("q577-pg-half-{run}"))
+            .await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the running total reports through groups.store-row-bytes"
+    );
+    for group in halves {
+        sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" = $1"#)
+            .bind(group)
+            .execute(&seed)
+            .await
+            .expect("unseed the half-wide group");
+    }
+
+    // The row bound across a batch read: `RetrieveGroupsByID` chunks the ids at
+    // `BATCH_SIZE` keys per statement, so one logical read keeps more rows than
+    // any single statement answers. The family is cleared first: an
+    // interrupted run would otherwise collide on the primary key.
+    let seeded = MAX_STORE_ROWS + 1;
+    let first = bound_id(0);
+    let last = bound_id(seeded as u32);
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(first)
+        .bind(last)
+        .execute(&seed)
+        .await
+        .expect("clear the batch family");
+    sqlx::query(
+        r#"INSERT INTO os_groups_groups ("GroupID", "Location", "Name", "Charter", "InsigniaID", "FounderID", "ShowInList", "OwnerRoleID")
+           SELECT ('00000000-0000-4000-8000-a577' || lpad(to_hex(n), 8, '0'))::uuid, '',
+                  'q577-pg-batch-' || n, '', '00000000-0000-0000-0000-000000000000',
+                  '00000000-0000-0000-0000-000000000000', 0,
+                  '00000000-0000-0000-0000-000000000000'
+           FROM generate_series(1, $1) n"#,
+    )
+    .bind(seeded as i32)
+    .execute(&seed)
+    .await
+    .expect("seed the batch groups");
+    let ids: Vec<Uuid> = (1..=seeded).map(|n| bound_id(n as u32)).collect();
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(matches!(
+        store.retrieve_groups_by_id(&ids).await,
+        Err(StoreError::Limit)
+    ));
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the batch's kept rows report through groups.store-rows"
+    );
+    sqlx::query(r#"DELETE FROM os_groups_groups WHERE "GroupID" BETWEEN $1 AND $2"#)
+        .bind(first)
+        .bind(last)
+        .execute(&seed)
+        .await
+        .expect("unseed the batch family");
+    ferroan_db::close_sqlx_pool(&seed).await;
+    store.close().await;
 }
