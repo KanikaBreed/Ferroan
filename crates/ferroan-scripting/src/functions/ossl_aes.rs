@@ -426,11 +426,15 @@ fn aes_decrypt_string(
         .map_err(|_| AesFailure::Internal)?;
     match decryptor.decrypt_padded_vec::<Pkcs7>(&buffer) {
         Ok(plain) => {
-            // The StreamReader (1478): one leading UTF-8 BOM stripped, bytes
-            // that are not valid UTF-8 replaced the way .NET's decoder
-            // replaces them (Rust's lossy conversion is the same maximal
-            // subpart rule; the invalid-byte paths are unreachable through
-            // the API — docs/found/Q353.md).
+            // The StreamReader (1478): one leading UTF-8 BOM stripped, then
+            // bytes that are not valid UTF-8 replaced. The port uses Rust's
+            // lossy conversion, one U+FFFD per maximal invalid subsequence;
+            // .NET's decoder replaces the same bytes and the two agree on
+            // every recorded plaintext, but the exact count for a broken
+            // sequence beyond the BOM case was not probed (docs/found/Q353.md).
+            // Every recorded plaintext is valid UTF-8, so the replacement
+            // never fires in the recording; a wrong-key or crafted decrypt
+            // that happens to carry valid padding reaches it.
             let body = if plain.starts_with(&UTF8_BOM) {
                 &plain[UTF8_BOM.len()..]
             } else {
@@ -558,8 +562,14 @@ fn os_utf8_get_bytes_count(units: &[u16]) -> (usize, usize) {
         nbytes += 3;
     }
     // `if (i > 0 && lastc == 0) { --nbytes; --i; }` (2437-2441): one
-    // trailing NUL is the terminator the "NoTerm" name drops.
-    if i > 0 && lastc == 0 {
+    // trailing NUL is the terminator the "NoTerm" name drops. The guard also
+    // needs `nbytes > 0`: when every unit was an unpaired surrogate none set
+    // `lastc` or `nbytes`, so the count stands at 0 and the reference's
+    // `--nbytes` runs on it — a negative array length its `StringToBytesNoTerm`
+    // slips past (its guard is `nbytes == 0`) and throws. The port drops
+    // nothing on an empty count, which is what the fixed C# would do
+    // (docs/found/Q353.md).
+    if i > 0 && lastc == 0 && nbytes > 0 {
         return (nbytes - 1, i - 1);
     }
     (nbytes, i)
@@ -1010,6 +1020,45 @@ mod tests {
         iv.extend_from_slice(b"v");
         let enc2 = text(ossl_aes_encrypt_to(b"s", b"x", &iv));
         assert_eq!(enc2, text(ossl_aes_encrypt_to(b"s", b"x", b"i")));
+    }
+
+    #[test]
+    fn a_surrogate_only_secret_and_iv_count_zero_bytes_without_underflowing() {
+        // A secret or IV string whose every unit is an unpaired surrogate
+        // counts zero bytes. The reference's `--nbytes` runs on that zero
+        // count and its `StringToBytesNoTerm` guards `nbytes == 0`, which the
+        // -1 slips past, so the C# allocates `new byte[-1]` and throws; the
+        // port guards the drop on `nbytes > 0`, so an empty count drops
+        // nothing and the empty material is what hashes — what the fixed C#
+        // would do (docs/found/Q353.md). Before the guard the count
+        // underflowed a `usize`: a panic under debug and overflow-checks, a
+        // wrap to `usize::MAX` and an abort in release.
+        let sur = lone_sur(0xD800).to_vec();
+
+        // The empty-material key: a NUL-only secret also counts zero bytes
+        // and the empty guard does not fire on it (one byte), so the
+        // surrogate-only secret and the NUL-only secret hash the same empty
+        // bytes and give the same deterministic text under a fixed IV string.
+        assert_eq!(
+            text(ossl_aes_encrypt_to(&sur, b"x", b"iv")),
+            text(ossl_aes_encrypt_to(b"\0", b"x", b"iv")),
+        );
+
+        // The fixed-IV text round-trips under the same surrogate-only secret.
+        let enc = text(ossl_aes_encrypt_to(&sur, b"x", b"iv"));
+        assert!(!enc.is_empty());
+        assert_eq!(text(ossl_aes_decrypt_from(&sur, &enc, b"iv")), b"x");
+
+        // A surrogate-only IV string takes the same zero-count path on the IV
+        // side: the IV is MD5 of the empty bytes and the text still round-trips.
+        let enc2 = text(ossl_aes_encrypt_to(b"s", b"x", &sur));
+        assert!(!enc2.is_empty());
+        assert_eq!(text(ossl_aes_decrypt_from(b"s", &enc2, &sur)), b"x");
+
+        // The random-IV `osAESEncrypt` and its `osAESDecrypt` answer too.
+        let enc3 = text(ossl_aes_encrypt(&sur, b"x"));
+        assert!(!enc3.is_empty());
+        assert_eq!(text(ossl_aes_decrypt(&sur, &enc3)), b"x");
     }
 
     #[test]
