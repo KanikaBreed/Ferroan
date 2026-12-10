@@ -73,6 +73,30 @@ const NULL_ITEM: &str = "aaaaaaaa-8888-4888-8888-000000000001";
 /// store writes.
 const NULL_INT_AGENT: &str = "66666666-9999-4999-8999-666666666666";
 const NULL_INT_ITEM: &str = "66666666-9999-4999-8999-666666666601";
+/// The char(36) phase's agent: its items hang from this `avatarID` like every
+/// other phase's, and its rows carry the `char(36)` uuid cells the connector's
+/// two Guid modes answer differently.
+const CHAR36_AGENT: &str = "dddddddd-4444-4444-8444-dddddddddddd";
+/// A valid dashed `char(36)` parent the phase's control rows carry, and the
+/// phase's folder row, found by `agentID`.
+const CHAR36_PARENT: &str = "dddddddd-7777-4777-8777-dddddddddddd";
+const CHAR36_FOLDER: &str = "dddddddd-5555-4555-8555-dddddddddddd";
+/// A valid, non-zero `experienceID`, so the decode's answer is not the zero
+/// UUID by default and a wrong decode cannot pass by answering the default.
+const CHAR36_EXPERIENCE: &str = "dddddddd-9999-4999-8999-dddddddddddd";
+/// The compact 32-hex spelling of `ASSET`, which `omv_uuid` parses and the
+/// connector's Guid mode throws on.
+const CHAR36_COMPACT: &str = "2a4880b6b7a3690a2049bfbe38eafb9f";
+/// The phase's five item rows, by their `inventoryID`s: an invalid `parentFolderID`,
+/// an empty `experienceID`, the compact `parentFolderID`, an invalid
+/// 36-character `inventoryID`, and the all-valid control.
+const CHAR36_ITEMS: [&str; 5] = [
+    "dddddddd-6666-4666-8666-000000000001",
+    "dddddddd-6666-4666-8666-000000000002",
+    "dddddddd-6666-4666-8666-000000000003",
+    "zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz",
+    "dddddddd-6666-4666-8666-000000000005",
+];
 /// The agent the row bound's rows hang from, and the shape of those rows: the
 /// fixture schema's widest legal text, which is what carries the running total
 /// past 64 MiB under the 100,000-row cap. 50 batches of 900 rows are 45,000
@@ -114,17 +138,19 @@ fn limit_hits(id: &str) -> u64 {
 }
 /// The agents every row this run writes carries — a folder's `agentID` or an
 /// item's `avatarID` — the pin's rows included, which the oracle writes with
-/// `AGENT`, the folder Rust replaces, which carries `OTHER`, and the bound
-/// test's 45,000 rows, which carry `BOUND_AGENT`. The cleanup
+/// `AGENT`, the folder Rust replaces, which carries `OTHER`, the char(36)
+/// phase's rows, which carry `CHAR36_AGENT`, and the bound test's 45,000 rows,
+/// which carry `BOUND_AGENT`. The cleanup
 /// deletes exactly these rows before and after the phases, so a run neither
 /// leaves its rows behind nor touches a row another writer owns.
-const OWNED_AGENTS: [&str; 7] = [
+const OWNED_AGENTS: [&str; 8] = [
     AGENT,
     OTHER,
     SPELLING_AGENT,
     PERM_AGENT,
     NULL_AGENT,
     NULL_INT_AGENT,
+    CHAR36_AGENT,
     BOUND_AGENT,
 ];
 
@@ -421,6 +447,51 @@ async fn seed_null_int_row(raw: &sqlx::mysql::MySqlPool, id: &str) {
     .execute(raw)
     .await
     .expect("seed the NULL-integer row");
+}
+
+/// One raw item row whose `char(36)` uuid cells carry the spellings the
+/// char(36) phase varies, for the connector's two Guid modes. `avatarID` — the
+/// query's own field — stays the probe agent's valid dashed spelling so both
+/// readers find the row, and every column the phase does not vary holds a
+/// value the store writes too.
+async fn seed_char36_item_row(
+    raw: &sqlx::mysql::MySqlPool,
+    id: &str,
+    parent_folder_id: &str,
+    experience_id: &str,
+) {
+    sqlx::query(
+        "INSERT INTO inventoryitems (assetID, assetType, inventoryName, inventoryDescription, \
+         inventoryNextPermissions, inventoryCurrentPermissions, invType, creatorID, \
+         inventoryBasePermissions, inventoryEveryOnePermissions, salePrice, saleType, \
+         creationDate, groupID, groupOwned, flags, inventoryID, parentFolderID, avatarID, \
+         inventoryGroupPermissions, experienceID) \
+         VALUES (?, 1, 'n', 'd', 0, 0, 0, 'c', 0, 0, 99, 0, 2000, ?, 0, 0, ?, ?, ?, 0, ?)",
+    )
+    .bind(ASSET)
+    .bind(ZERO)
+    .bind(id)
+    .bind(parent_folder_id)
+    .bind(CHAR36_AGENT)
+    .bind(experience_id)
+    .execute(raw)
+    .await
+    .expect("seed a raw char(36) item row");
+}
+
+/// The char(36) phase's folder row, whose `parentFolderID` is the invalid
+/// spelling; the pin's folder handler reads the same `char(36)` columns
+/// through the same converter.
+async fn seed_char36_folder_row(raw: &sqlx::mysql::MySqlPool) {
+    sqlx::query(
+        "INSERT INTO inventoryfolders (folderName, type, version, folderID, agentID, \
+         parentFolderID) VALUES ('char36 probe', 1, 7, ?, ?, 'not-a-uuid')",
+    )
+    .bind(CHAR36_FOLDER)
+    .bind(CHAR36_AGENT)
+    .execute(raw)
+    .await
+    .expect("seed the raw char(36) folder row");
 }
 
 /// `cargo xtask inventory cross mysql` runs this. Rust writes rows and the
@@ -1258,6 +1329,179 @@ async fn inventory_mysql_plugins_cross_read() {
             "the NULL assetID cell reads as the zero uuid"
         );
     }
+
+    // The char(36) uuid columns and the connector's two Guid modes. The phase
+    // above seeds the two `varchar(36)` columns, whose text the connector reads
+    // as text under either mode; the seven `char(36)` columns — the item's
+    // `inventoryID`, `avatarID`, `parentFolderID` and `experienceID`, the
+    // folder's `folderID`, `agentID` and `parentFolderID` — are mapped to
+    // `Guid` under MySqlConnector's default GuidFormat (`Old Guids` unset),
+    // which throws on text that is not dashed hex and fails the whole read,
+    // and come back as text under `Old Guids=true`, where the pin answers what
+    // this store answers. The store reads every uuid column as text in either
+    // mode, so this phase records both pin answers against the same rows: the
+    // default mode's failure and the text mode's parse. The divergence from
+    // the default mode is recorded in the module doc and left to the manager
+    // (`docs/found/Q28b.md`).
+    let ado_lower = ado.to_lowercase();
+    assert!(
+        !ado_lower.contains("old guid") && !ado_lower.contains("oldguids"),
+        "the char(36) phase needs the connector's default Guid mode; FERROAN_INVENTORY_ADO_MYSQL carries an Old Guids key, which must be absent for the phase's first leg"
+    );
+    let ado_text = format!("{ado};Old Guids=true");
+    for (id, parent, experience) in [
+        (CHAR36_ITEMS[0], "not-a-uuid", ZERO),
+        (CHAR36_ITEMS[1], CHAR36_PARENT, ""),
+        (CHAR36_ITEMS[2], CHAR36_COMPACT, ZERO),
+        (CHAR36_ITEMS[3], CHAR36_PARENT, ZERO),
+        (CHAR36_ITEMS[4], CHAR36_PARENT, CHAR36_EXPERIENCE),
+    ] {
+        seed_char36_item_row(&raw, id, parent, experience).await;
+    }
+    seed_char36_folder_row(&raw).await;
+    let store = open_store().await;
+    let rust_char36_items = store
+        .get_items(&["avatarID"], &[CHAR36_AGENT])
+        .await
+        .expect("the rust char(36) items");
+    let rust_char36_folders = store
+        .get_folders(&["agentID"], &[CHAR36_AGENT])
+        .await
+        .expect("the rust char(36) folders");
+    store.close().await;
+    assert_eq!(
+        rust_char36_items.len(),
+        CHAR36_ITEMS.len(),
+        "the store reads all five char(36) rows"
+    );
+    assert_eq!(rust_char36_folders.len(), 1, "the store reads the folder row");
+    let mut rust_by_id: BTreeMap<String, &Item> = BTreeMap::new();
+    for row in &rust_char36_items {
+        let previous = rust_by_id.insert(row.inventory_id.to_string(), row);
+        assert!(
+            previous.is_none(),
+            "the store read two rows under one inventoryID"
+        );
+    }
+    assert_eq!(
+        rust_by_id[CHAR36_ITEMS[0]].parent_folder_id,
+        uuid(ZERO),
+        "the store reads the invalid char(36) parentFolderID as the zero UUID"
+    );
+    assert_eq!(
+        rust_by_id[CHAR36_ITEMS[1]].experience_id,
+        uuid(ZERO),
+        "the store reads the empty char(36) experienceID as the zero UUID"
+    );
+    assert_eq!(
+        rust_by_id[CHAR36_ITEMS[2]].parent_folder_id,
+        uuid(ASSET),
+        "the store parses the compact char(36) parentFolderID"
+    );
+    assert_eq!(
+        rust_by_id[ZERO].parent_folder_id,
+        uuid(CHAR36_PARENT),
+        "the row whose invalid 36-character char(36) inventoryID read as the zero UUID keeps its other cells"
+    );
+    assert_eq!(
+        rust_by_id[CHAR36_ITEMS[4]].experience_id,
+        uuid(CHAR36_EXPERIENCE),
+        "the store keeps the valid non-zero char(36) experienceID"
+    );
+    assert_eq!(
+        rust_char36_folders[0].parent_folder_id,
+        uuid(ZERO),
+        "the store reads the folder's invalid char(36) parentFolderID as the zero UUID"
+    );
+    // The pin under the connector's default: the whole read fails on the first
+    // `char(36)` cell that is not dashed hex, in either table — the probe's
+    // exact exception, which names the offending text.
+    let char36_items = csharp_status(
+        &oracle,
+        &ado,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [CHAR36_AGENT]}),
+    );
+    assert!(
+        !char36_items.status.success(),
+        "the pin's default Guid mode fails the whole item read: {}",
+        scrub(&char36_items.stdout)
+    );
+    assert!(
+        scrub(&char36_items.stderr).contains("Could not parse CHAR(36) value as Guid"),
+        "the pin threw the connector's CHAR(36) FormatException: {}",
+        scrub(&char36_items.stderr)
+    );
+    let char36_folders = csharp_status(
+        &oracle,
+        &ado,
+        "get-folders",
+        &json!({"fields": ["agentID"], "vals": [CHAR36_AGENT]}),
+    );
+    assert!(
+        !char36_folders.status.success(),
+        "the pin's default Guid mode fails the whole folder read: {}",
+        scrub(&char36_folders.stdout)
+    );
+    assert!(
+        scrub(&char36_folders.stderr).contains("Could not parse CHAR(36) value as Guid"),
+        "the pin threw the connector's CHAR(36) FormatException on the folder read: {}",
+        scrub(&char36_folders.stderr)
+    );
+    // The pin under `Old Guids=true`: the column comes back as text, `FromDB`'s
+    // `UUID.TryParse` branch runs, and the pin answers what the store answered
+    // — each cell held to the pin's own parse, as the phase above holds the
+    // `varchar(36)` cells to theirs.
+    let pin_text_items = csharp(
+        &oracle,
+        &ado_text,
+        "get-items",
+        &json!({"fields": ["avatarID"], "vals": [CHAR36_AGENT]}),
+    );
+    assert_same_rows(&pin_text_items, &rust_char36_items, item_json, "inventoryID");
+    let pin_by_id = rows_by(&pin_text_items, "inventoryID");
+    assert_eq!(
+        pin_by_id[CHAR36_ITEMS[0]]["parentFolderID"],
+        json!(ZERO),
+        "the pin's text mode reads the invalid char(36) parentFolderID as the zero UUID"
+    );
+    assert_eq!(
+        pin_by_id[CHAR36_ITEMS[1]]["experienceID"],
+        json!(ZERO),
+        "the pin's text mode reads the empty char(36) experienceID as the zero UUID"
+    );
+    assert_eq!(
+        pin_by_id[CHAR36_ITEMS[2]]["parentFolderID"],
+        json!(ASSET),
+        "the pin's text mode parses the compact char(36) parentFolderID"
+    );
+    assert_eq!(
+        pin_by_id[ZERO]["parentFolderID"],
+        json!(CHAR36_PARENT),
+        "the pin's text mode keeps the other cells of the row whose invalid char(36) inventoryID read as the zero UUID"
+    );
+    assert_eq!(
+        pin_by_id[CHAR36_ITEMS[4]]["experienceID"],
+        json!(CHAR36_EXPERIENCE),
+        "the pin's text mode keeps the valid non-zero char(36) experienceID"
+    );
+    let pin_text_folders = csharp(
+        &oracle,
+        &ado_text,
+        "get-folders",
+        &json!({"fields": ["agentID"], "vals": [CHAR36_AGENT]}),
+    );
+    assert_same_rows(
+        &pin_text_folders,
+        &rust_char36_folders,
+        folder_json,
+        "folderID",
+    );
+    assert_eq!(
+        pin_text_folders["rows"][0]["parentFolderID"],
+        json!(ZERO),
+        "the pin's text mode reads the folder's invalid char(36) parentFolderID as the zero UUID"
+    );
 
     // The `bit_or` aggregate's four answers: two rows OR, a value past int32
     // the pin's `Convert.ToInt32` throws on, a group whose cells are partly
