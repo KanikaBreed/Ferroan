@@ -419,6 +419,11 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             .unwrap(),
         "a re-store under another scope answers false"
     );
+    // The by-UUID read carries the same clause when the scope it is asked for
+    // is not zero (`MySQLRegionData.cs` 147, 150–151), so the row answers under
+    // its own scope and under the zero one, which reads no clause, and under no
+    // other. The plugin checks these same three answers on the same row in its
+    // `read-rust` phase.
     assert!(store.get_by_id(scoped, scope).await.unwrap().is_some());
     assert!(
         store
@@ -433,7 +438,8 @@ async fn cross_realm(db: &Pool, pool: &MySqlPool, dll: &std::ffi::OsStr, custom:
             .get_by_id(scoped, other_scope)
             .await
             .unwrap()
-            .is_none()
+            .is_none(),
+        "another non-zero scope does not read the row"
     );
 
     // A row written behind the provider's back, with no position at all. Both

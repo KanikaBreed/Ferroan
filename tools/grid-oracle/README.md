@@ -59,7 +59,10 @@ a row under another scope, a delete that hits and one that misses, the escaped
 `LIKE` patterns, `GetSpecific`, both position searches and the range search
 that only the `MaximumRegionSize` widening can answer, and the five flag lists.
 The Rust provider then writes two rows and four rows behind its back, and the
-plugin reads them, deletes one, and the Rust provider confirms both. One row has
+plugin reads them, deletes one, and the Rust provider confirms both. The row the
+Rust provider wrote under a scope is read back under that scope, under the zero
+scope which reads no `ScopeID` clause, and under a second non-zero scope, which
+answers nothing on both sides. One row has
 no position at all, and both sides refuse it: the plugin throws
 `InvalidCastException` out of `RunCommand` and Ferroan answers
 `RegionStoreError::Row` (TB271). Three rows have a `uuid` cell that is not a

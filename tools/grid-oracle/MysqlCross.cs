@@ -272,6 +272,12 @@ static class MysqlCross
                     "Rust wrote a row under a scope");
                 Check(scopedRow != null && scopedRow.ScopeID == scope, "the row carries that scope");
                 Check(store.Get(Id(15), UUID.Zero) != null, "a zero scope reads no ScopeID clause");
+                // The by-UUID read carries the clause for a scope that is not
+                // zero (147, 150–151), so the row answers under its own scope
+                // and under the zero one and under no other: a second non-zero
+                // scope reads nothing here, as it does on the Rust side.
+                Check(store.Get(Id(15), Id(16)) == null,
+                    "another non-zero scope does not read the row");
                 Check(!store.Store(Row(Id(15), "Scoped Region", 8000, 5000, 256, 256, Id(16),
                                           Fields("4398046542720", 0))),
                     "a re-store under another scope answers false");
