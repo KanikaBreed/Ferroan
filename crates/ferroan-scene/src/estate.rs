@@ -147,10 +147,10 @@ pub async fn open_estate_on(
 /// against `LIST_ROWS` (4096) and the text cells against `TEXT_BYTES`, and a
 /// list or a cell past its cap reports `estate.list-rows` or
 /// `estate.text-bytes` through ferroan-diag and answers [`EstateError::Limit`].
-/// Both ids have a [docs/LIMITS.md](../../LIMITS.md) row. Startup treats that
-/// error as "no estate row", warns, and keeps the C# fresh `EstateSettings`
-/// defaults, so a store whose lists are past the cap starts the region rather
-/// than refusing it.
+/// Both ids have a [docs/LIMITS.md](../../../docs/LIMITS.md) row. Startup
+/// treats that error as "no estate row", warns, and keeps the C# fresh
+/// `EstateSettings` defaults, so a store whose lists are past the cap
+/// starts the region rather than refusing it.
 pub async fn open_stored_estate_on(
     connection: &str,
     kind: ObjectStoreKind,
