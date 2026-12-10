@@ -402,8 +402,7 @@ P5.57 (Q672) "The terrain heightmap."; P5.59 (Q675) "Pin9's map service."; P5.61
 P5.65 (Q679) "The asset service."; P5.67 (Q682) "The inventory service." and "P2.0e4.5a
 for the owner rewrite."; P5.70 (Q608) "The media face the object reader already stores.";
 P5.72 (Q610) "The sound asset."; P5.74 (Q688) "The region HTTP server."; P5.76a (Q694)
-"Pin9's account service." Each carries its prose on its TASKS.md row and reads `READY`
-with no `after` in the queue. Queue rule 1 also requires a row's TASKS.md dependencies to
+"Pin9's account service." Seven of the sixteen carry only that prose and so read `READY` with no `after` in the queue: P5.40, P5.48, P5.55, P5.57, P5.70, P5.72 and P5.74. The other nine also have a dependency that resolves to a queue id, so they carry an `after` list and only their prose half is unchecked: Q629 after Q628, Q630 after Q241 and Q628, Q671 after Q645, Q675 after Q674, Q602 after Q333, Q678 after Q676, Q679 after Q678, Q682 after Q218 and Q694 after Q688. Queue rule 1 also requires a row's TASKS.md dependencies to
 be DONE, so a prose prerequisite that is a real row does gate the work, but one that is
 not a row cannot be checked at all. **Question:** resolve each to a queue id, or leave the
 prose? Q582 left them as this plan writes them.
