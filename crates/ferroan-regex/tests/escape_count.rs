@@ -6,41 +6,53 @@
 //! The escape set is the one `RegexParser.IndexOfMetachar` scans at
 //! dotnet/runtime v10.0.14: the characters at or below `|` whose `Category`
 //! entry is nonzero, with `\n`, `\r`, `\t` and `\f` written as their
-//! two-character forms. The count is `MatchCollection`'s: `RunSingleMatch`
-//! once per match, every run re-reading the 250 ms deadline, the walk past
-//! an empty match one unit and a stop at the subject's end — the same walk
-//! `captures` records for `Match` and `NextMatch`.
+//! two-character forms. The eighteen were measured on the runtime as well
+//! as read from the source: `Regex.Escape` over every ASCII character and
+//! seventy non-ASCII ones changes exactly those, and leaves the vertical
+//! tab, the null, the backspace, U+0085, U+2028, U+2029 and U+FEFF alone.
+//! RECORDED below holds that measurement. The count is `MatchCollection`'s:
+//! `RunSingleMatch` once per match, every run re-reading the 250 ms
+//! deadline, the walk past an empty match one unit and a stop at the
+//! subject's end — the same walk `captures` records for `Match` and
+//! `NextMatch`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_regex::{MatchError, escape, match_count, parse};
 
-/// The eighteen metacharacters `s_metachars` holds, each mapped to its
-/// escaped form.
+/// The eighteen metacharacters .NET escapes, each with the form
+/// `Regex.Escape` gives it. This is a recording and not a restatement of the
+/// crate's table: `only_the_metacharacters_change` below puts every ASCII
+/// character through it, so a character the port escapes that the recording
+/// does not name is red on its own and not only on a count.
+/// `docs/found/Q347.md` holds the probe, its seventy non-ASCII controls and
+/// the runtime it ran on.
+const RECORDED: [(char, &str); 18] = [
+    ('\t', "\\t"),
+    ('\n', "\\n"),
+    ('\u{0c}', "\\f"),
+    ('\r', "\\r"),
+    (' ', "\\ "),
+    ('#', "\\#"),
+    ('$', "\\$"),
+    ('(', "\\("),
+    (')', "\\)"),
+    ('*', "\\*"),
+    ('+', "\\+"),
+    ('.', "\\."),
+    ('?', "\\?"),
+    ('[', "\\["),
+    ('\\', "\\\\"),
+    ('^', "\\^"),
+    ('{', "\\{"),
+    ('|', "\\|"),
+];
+
+/// Every recorded metacharacter gains its backslash, in the recorded form.
 #[test]
 fn every_metacharacter_gains_its_backslash() {
-    let cases = [
-        ('\t', "\\t"),
-        ('\n', "\\n"),
-        ('\u{0c}', "\\f"),
-        ('\r', "\\r"),
-        (' ', "\\ "),
-        ('#', "\\#"),
-        ('$', "\\$"),
-        ('(', "\\("),
-        (')', "\\)"),
-        ('*', "\\*"),
-        ('+', "\\+"),
-        ('.', "\\."),
-        ('?', "\\?"),
-        ('[', "\\["),
-        ('\\', "\\\\"),
-        ('^', "\\^"),
-        ('{', "\\{"),
-        ('|', "\\|"),
-    ];
-    assert_eq!(cases.len(), 18, "the runtime's set has eighteen");
-    for (ch, escaped) in cases {
+    assert_eq!(RECORDED.len(), 18, "the runtime's set has eighteen");
+    for (ch, escaped) in RECORDED {
         assert_eq!(escape(&ch.to_string()), escaped, "escape of {ch:?}");
     }
 }
@@ -77,20 +89,45 @@ fn only_the_metacharacters_change() {
         "é",
         "中",
         "\u{1f98a}",
+        // The rest of the non-ASCII code points the probe covered: the
+        // next-line control, the no-break space, the zero-width space, the
+        // line and paragraph separators, the byte-order mark, the fullwidth
+        // reverse solidus and the last code point of Unicode.
+        "\u{0085}",
+        "\u{00a0}",
+        "\u{200b}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{feff}",
+        "\u{ff3c}",
+        "\u{10ffff}",
     ] {
         assert_eq!(escape(plain), plain, "escape of {plain:?}");
     }
-    // The whole ASCII range: exactly the eighteen above are metacharacters.
-    let mut escaped = Vec::new();
+    // The whole ASCII range, each character against the recording: the
+    // eighteen take the recorded form and the other hundred and ten pass
+    // through as they stand. The expectation is RECORDED and not `escape`, so
+    // a character the port escapes that the recording does not name is red
+    // here and not merely in the count.
+    let mut changed = Vec::new();
     for code in 0u32..128 {
         let Some(ch) = char::from_u32(code) else {
             continue;
         };
-        if escape(&ch.to_string()) != ch.to_string() {
-            escaped.push(ch);
+        let text = ch.to_string();
+        match RECORDED.iter().find(|(recorded, _)| *recorded == ch) {
+            Some((_, form)) => {
+                assert_eq!(escape(&text), *form, "the recorded escape of {ch:?}");
+                changed.push(ch);
+            }
+            None => assert_eq!(escape(&text), text, "{ch:?} is not a metacharacter"),
         }
     }
-    assert_eq!(escaped.len(), 18, "the escaped ASCII set: {escaped:?}");
+    assert_eq!(
+        changed.len(),
+        RECORDED.len(),
+        "the characters that change: {changed:?}"
+    );
 }
 
 /// A mixed pattern escapes character by character, and the result compiles
