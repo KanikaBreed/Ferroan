@@ -458,6 +458,13 @@ static class Program
         "water_fog_density", "wave1_dir", "wave2_dir", "name",
     ];
 
+    /// <summary>The seven fields `ViewerSky.cs` 377-393 reads from the haze sub-map.</summary>
+    static readonly string[] Haze =
+    [
+        "ambient", "blue_density", "blue_horizon", "density_multiplier",
+        "distance_multiplier", "haze_density", "haze_horizon",
+    ];
+
     static readonly string[] Coefs = ["abscoef_a", "abscoef_b"];
 
     static List<object> SkyAssetCases(
@@ -548,6 +555,18 @@ static class Program
         cases.Add(Read("cloud-color-element-string", "sky_default", "Star",
             new OSDMap { ["cloud_color"] = new OSDArray { "not a number", 301f, 302f } },
                 false, false, ["cloud_color"]));
+
+        // 377 matches with `is OSDMap` rather than casting the value, so a
+        // legacy_haze that is not a map is skipped and the seven fields inside
+        // it keep whatever the frame held; 379-392 then read each key present.
+        // No recorded body put a non-map or an empty map here.
+        cases.Add(Read("legacy-haze-string", "sky_default", "Haze",
+            new OSDMap { ["legacy_haze"] = "not haze" }, false, false, Haze));
+        cases.Add(Read("legacy-haze-empty-map", "sky_default", "Haze",
+            new OSDMap { ["legacy_haze"] = new OSDMap() }, false, false, Haze));
+        cases.Add(Read("legacy-haze-ambient-string", "sky_default", "Haze",
+            new OSDMap { ["legacy_haze"] = new OSDMap { ["ambient"] = "not a vector" } },
+                false, false, Haze));
 
         cases.Add(Read("empty-map", "sky_default", "Empty", new OSDMap(), false, false, SkyAll));
 

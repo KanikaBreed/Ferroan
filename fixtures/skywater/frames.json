@@ -1521,6 +1521,76 @@
       "error": null
     },
     {
+      "name": "legacy-haze-string",
+      "start": "sky_default",
+      "frame_name": "Haze",
+      "form": "asset",
+      "input": "{\u0027legacy_haze\u0027:\u0027not haze\u0027}",
+      "fields": {
+        "ambient": [
+          1.047,
+          1.047,
+          1.047
+        ],
+        "blue_density": [
+          0.2447,
+          0.4487,
+          0.76
+        ],
+        "blue_horizon": [
+          0.4954,
+          0.4954,
+          0.64
+        ],
+        "density_multiplier": 0.00018,
+        "distance_multiplier": 0.8,
+        "haze_density": 0.7,
+        "haze_horizon": 0.19
+      },
+      "again": "{\u0027absorption_config\u0027:[{\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r0,\u0027exp_term\u0027:r0,\u0027linear_term\u0027:r0,\u0027width\u0027:r25000},{\u0027constant_term\u0027:r1,\u0027exp_scale\u0027:r0,\u0027exp_term\u0027:r0,\u0027linear_term\u0027:r-6.666666740784422e-05,\u0027width\u0027:r0}],\u0027bloom_id\u0027:u3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef,\u0027cloud_color\u0027:[r0.4099999964237213,r0.4099999964237213,r0.4099999964237213],\u0027cloud_id\u0027:u1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b,\u0027cloud_pos_density1\u0027:[r1,r0.5260000228881836,r1],\u0027cloud_pos_density2\u0027:[r1,r0.5260000228881836,r0.11999999731779099],\u0027cloud_scale\u0027:r0.41999998688697815,\u0027cloud_scroll_rate\u0027:[r0.20000000298023224,r0.010999999940395355],\u0027cloud_shadow\u0027:r0.27000001072883606,\u0027cloud_variance\u0027:r0,\u0027dome_offset\u0027:r0.9599999785423279,\u0027dome_radius\u0027:r15000,\u0027droplet_radius\u0027:r800,\u0027gamma\u0027:r1,\u0027glow\u0027:[r5,r0.0010000000474974513,r-0.47999998927116394],\u0027halo_id\u0027:u12149143-f599-91a7-77ac-b52a3c0f59cd,\u0027ice_level\u0027:r0,\u0027legacy_haze\u0027:{\u0027ambient\u0027:[r1.0470000505447388,r1.0470000505447388,r1.0470000505447388],\u0027blue_density\u0027:[r0.24469999969005585,r0.4487000107765198,r0.7599999904632568],\u0027blue_horizon\u0027:[r0.49540001153945923,r0.49540001153945923,r0.6399999856948853],\u0027density_multiplier\u0027:r0.00018000000272877514,\u0027distance_multiplier\u0027:r0.800000011920929,\u0027haze_density\u0027:r0.699999988079071,\u0027haze_horizon\u0027:r0.1899999976158142},\u0027max_y\u0027:r1605,\u0027moisture_level\u0027:r0,\u0027moon_brightness\u0027:r0.5,\u0027moon_id\u0027:uec4b9f0b-d008-45c6-96a4-01dd947ac621,\u0027moon_rotation\u0027:[r0,r0.9239556789398193,r0,r0.38249948620796204],\u0027moon_scale\u0027:r1,\u0027planet_radius\u0027:r6360,\u0027rainbow_id\u0027:u11b4c57c-56b3-04ed-1f82-2004363882e4,\u0027sky_bottom_radius\u0027:r6360,\u0027sky_top_radius\u0027:r6420,\u0027star_brightness\u0027:r0,\u0027sun_arc_radians\u0027:r0.00044999999227002263,\u0027sun_id\u0027:u00000000-0000-0000-0000-000000000000,\u0027sun_rotation\u0027:[r0,r-0.38249948620796204,r0,r0.9239556789398193],\u0027sun_scale\u0027:r1,\u0027sunlight_color\u0027:[r0.7342000007629395,r0.781499981880188,r0.8999999761581421,r0.30000001192092896],\u0027mie_config\u0027:[{\u0027anisotropy\u0027:r0.800000011920929,\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r-0.0008333332953043282,\u0027exp_term\u0027:r1,\u0027linear_term\u0027:r0,\u0027width\u0027:r0}],\u0027rayleigh_config\u0027:[{\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r-0.0001250000059371814,\u0027exp_term\u0027:r1,\u0027linear_term\u0027:r0,\u0027width\u0027:r0}],\u0027type\u0027:\u0027sky\u0027}",
+      "error": null
+    },
+    {
+      "name": "legacy-haze-empty-map",
+      "start": "sky_default",
+      "frame_name": "Haze",
+      "form": "asset",
+      "input": "{\u0027legacy_haze\u0027:{}}",
+      "fields": {
+        "ambient": [
+          1.047,
+          1.047,
+          1.047
+        ],
+        "blue_density": [
+          0.2447,
+          0.4487,
+          0.76
+        ],
+        "blue_horizon": [
+          0.4954,
+          0.4954,
+          0.64
+        ],
+        "density_multiplier": 0.00018,
+        "distance_multiplier": 0.8,
+        "haze_density": 0.7,
+        "haze_horizon": 0.19
+      },
+      "again": "{\u0027absorption_config\u0027:[{\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r0,\u0027exp_term\u0027:r0,\u0027linear_term\u0027:r0,\u0027width\u0027:r25000},{\u0027constant_term\u0027:r1,\u0027exp_scale\u0027:r0,\u0027exp_term\u0027:r0,\u0027linear_term\u0027:r-6.666666740784422e-05,\u0027width\u0027:r0}],\u0027bloom_id\u0027:u3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef,\u0027cloud_color\u0027:[r0.4099999964237213,r0.4099999964237213,r0.4099999964237213],\u0027cloud_id\u0027:u1dc1368f-e8fe-f02d-a08d-9d9f11c1af6b,\u0027cloud_pos_density1\u0027:[r1,r0.5260000228881836,r1],\u0027cloud_pos_density2\u0027:[r1,r0.5260000228881836,r0.11999999731779099],\u0027cloud_scale\u0027:r0.41999998688697815,\u0027cloud_scroll_rate\u0027:[r0.20000000298023224,r0.010999999940395355],\u0027cloud_shadow\u0027:r0.27000001072883606,\u0027cloud_variance\u0027:r0,\u0027dome_offset\u0027:r0.9599999785423279,\u0027dome_radius\u0027:r15000,\u0027droplet_radius\u0027:r800,\u0027gamma\u0027:r1,\u0027glow\u0027:[r5,r0.0010000000474974513,r-0.47999998927116394],\u0027halo_id\u0027:u12149143-f599-91a7-77ac-b52a3c0f59cd,\u0027ice_level\u0027:r0,\u0027legacy_haze\u0027:{\u0027ambient\u0027:[r1.0470000505447388,r1.0470000505447388,r1.0470000505447388],\u0027blue_density\u0027:[r0.24469999969005585,r0.4487000107765198,r0.7599999904632568],\u0027blue_horizon\u0027:[r0.49540001153945923,r0.49540001153945923,r0.6399999856948853],\u0027density_multiplier\u0027:r0.00018000000272877514,\u0027distance_multiplier\u0027:r0.800000011920929,\u0027haze_density\u0027:r0.699999988079071,\u0027haze_horizon\u0027:r0.1899999976158142},\u0027max_y\u0027:r1605,\u0027moisture_level\u0027:r0,\u0027moon_brightness\u0027:r0.5,\u0027moon_id\u0027:uec4b9f0b-d008-45c6-96a4-01dd947ac621,\u0027moon_rotation\u0027:[r0,r0.9239556789398193,r0,r0.38249948620796204],\u0027moon_scale\u0027:r1,\u0027planet_radius\u0027:r6360,\u0027rainbow_id\u0027:u11b4c57c-56b3-04ed-1f82-2004363882e4,\u0027sky_bottom_radius\u0027:r6360,\u0027sky_top_radius\u0027:r6420,\u0027star_brightness\u0027:r0,\u0027sun_arc_radians\u0027:r0.00044999999227002263,\u0027sun_id\u0027:u00000000-0000-0000-0000-000000000000,\u0027sun_rotation\u0027:[r0,r-0.38249948620796204,r0,r0.9239556789398193],\u0027sun_scale\u0027:r1,\u0027sunlight_color\u0027:[r0.7342000007629395,r0.781499981880188,r0.8999999761581421,r0.30000001192092896],\u0027mie_config\u0027:[{\u0027anisotropy\u0027:r0.800000011920929,\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r-0.0008333332953043282,\u0027exp_term\u0027:r1,\u0027linear_term\u0027:r0,\u0027width\u0027:r0}],\u0027rayleigh_config\u0027:[{\u0027constant_term\u0027:r0,\u0027exp_scale\u0027:r-0.0001250000059371814,\u0027exp_term\u0027:r1,\u0027linear_term\u0027:r0,\u0027width\u0027:r0}],\u0027type\u0027:\u0027sky\u0027}",
+      "error": null
+    },
+    {
+      "name": "legacy-haze-ambient-string",
+      "start": "sky_default",
+      "frame_name": "Haze",
+      "form": "asset",
+      "input": "{\u0027legacy_haze\u0027:{\u0027ambient\u0027:\u0027not a vector\u0027}}",
+      "fields": null,
+      "again": null,
+      "error": "FormatException: Invalid Vector3"
+    },
+    {
       "name": "empty-map",
       "start": "sky_default",
       "frame_name": "Empty",
