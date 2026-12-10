@@ -95,7 +95,7 @@
 //! The prefix walk rejects a match that ends inside a code point's own
 //! decomposition (`"éX".StartsWith("e")` is false: the runtime keeps a
 //! combining mark with its base) and one the next non-ignorable code point
-//! rejects ([`REJECT_AFTER`], the same 1793-entry scan Q362's search uses);
+//! rejects ([`REJECT_AFTER`], the same 1793-code-point scan Q362's search uses);
 //! an all-ignorable pattern matches vacuously. The suffix walk has neither
 //! rejection: it consumes the target from its end against the source's
 //! decompositions from theirs, and a target that runs out with the code
