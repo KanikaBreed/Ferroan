@@ -13781,6 +13781,55 @@ mod tests {
         panic!("analytic-envelope.txt carries no box-dynamic shape line");
     }
 
+    /// The record mass [`materials.txt`]'s `init slab` leg records for a
+    /// static part — the zero the backend's record holds for a body it was
+    /// never given a mass to (`JoltPhysicsBackend.cs` `float mass = 0f`,
+    /// 2113–2123, `rec.Mass` at 2150–2158) — read out of the recording rather
+    /// than written as a literal here. The leg is `MaterialsOracle`'s
+    /// `AppendDensityLine`/init writer over `MaterialsMass(state.Record)`,
+    /// the pin's own record readout.
+    fn recorded_static_record_mass_bits() -> u32 {
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/materials.txt")).expect("materials");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"init") || words.get(1) != Some(&"slab") {
+                continue;
+            }
+            let bits = words
+                .iter()
+                .position(|word| *word == "recmass")
+                .and_then(|at| words.get(at + 1))
+                .expect("the init slab line carries a recmass")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded recmass is hex");
+        }
+        panic!("materials.txt carries no init slab line");
+    }
+
+    /// The density [`materials.txt`]'s `slab density` leg records as stored on
+    /// a static part — 500, the pin's own setter call
+    /// (`JoltPrim.cs` 1292–1309) — read out of the recording rather than
+    /// written as a literal here. The writer is `AppendDensityLine`, whose
+    /// columns are the requested value, `actor.Density` after the set and
+    /// the record mass, so the stored density is the fourth word.
+    fn recorded_slab_density_bits() -> u32 {
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/materials.txt")).expect("materials");
+        for line in text.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.first() != Some(&"slab") || words.get(1) != Some(&"density") {
+                continue;
+            }
+            let bits = words
+                .get(3)
+                .expect("the slab density line carries the stored density")
+                .to_string();
+            return u32::from_str_radix(&bits, 16).expect("the recorded density is hex");
+        }
+        panic!("materials.txt carries no slab density line");
+    }
+
     /// Q136 (P3.40b): the two branches [`toggle-cells.txt`] does not carry, so
     /// a wrong implementation there would still match the recording.
     ///
@@ -14398,21 +14447,36 @@ mod tests {
     /// density and gravity modifier a live set moved, toggled on with no
     /// descriptor, builds at what the actor holds and not at the placement
     /// (`JoltPrim.cs` 585, 592, 1292–1311, 1436–1447, 1813–1819). The
-    /// density 500 is the materials recording's `slab density 43FA0000` leg —
-    /// the pin storing 500 on a static part — and the mass rule is its
-    /// `init load` leg's: 1.25 for a 0.5 m box at density 1000, so a 1 m box
-    /// at `PhysicalDensity` 500 × 0.01 = 5.0 (exact in f32, `JoltPrim.cs` 64
-    /// and 1311) weighs 5.0 through `ComputeMass`
-    /// (`JoltPhysicsBackend.cs` 2192–2199).
+    /// expectations are read out of the recordings rather than written from
+    /// the build's own formula: the density is what the `slab density` leg
+    /// records stored on a static part, the mass is what
+    /// [`analytic-envelope.txt`] records for a one-metre dynamic box at the
+    /// default density scaled by that density over 1000 — exact in f32, as
+    /// the recorded ratio and the recorded 10.0 are — and the static zero is
+    /// what the `init slab` leg records for the record a static body holds.
+    /// The materials recording's own `init load` (1.25 at density 1000)
+    /// against `weight density` (1.875 at 1500) legs carry the same
+    /// volume-times-density rule the pin's `ComputeMass` applies
+    /// (`JoltPrim.cs` 64 and 1311, `JoltPhysicsBackend.cs` 2192–2199).
     #[test]
     fn a_density_and_gravity_edit_reaches_the_body_a_toggle_builds() {
         let _hold = hold_jolt();
         run_scene(|scene| {
+            // The recordings' anchors for this scenario, read rather than
+            // written: the density the pin stored on a static part, the mass
+            // the pin recorded for a one-metre dynamic box at the default
+            // density, and the zero a static body's record holds. The ratio
+            // 500 over 1000 and the product with the recorded 10.0 are both
+            // exact in f32.
+            let density = f32::from_bits(recorded_slab_density_bits());
+            let toggled_mass =
+                f32::from_bits(recorded_dynamic_box_mass_bits()) * (density / BODY_DEFAULT_DENSITY);
+            let static_zero = f32::from_bits(recorded_static_record_mass_bits());
             // A static one-metre box placed without a descriptor: the actor
             // starts at the SOP defaults and the static body's record holds
             // the zero a static body records (`JoltPhysicsBackend.cs`
-            // `float mass = 0f`; the materials recording's `init slab` leg
-            // reads `recmass 00000000`).
+            // `float mass = 0f`, which the `init slab` leg's `recmass`
+            // records).
             let part = crate::ScenePrim {
                 local: 7601,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -14431,11 +14495,16 @@ mod tests {
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             let before = scene.prim_read(7601).expect("the part reads");
-            assert_eq!(before.mass, Some(0.0), "a static body records no mass");
-            // The frame's material edits, which the live setters store on the
-            // actor only: density 500 and gravity modifier 0.
             assert_eq!(
-                scene.set_prim_density(7601, 500.0),
+                before.mass,
+                Some(static_zero),
+                "a static body records no mass"
+            );
+            // The frame's material edits, which the live setters store on the
+            // actor only: the density the `slab density` leg records and
+            // gravity modifier 0.
+            assert_eq!(
+                scene.set_prim_density(7601, density),
                 PrimSet::Applied,
                 "a static part stores the density and takes no mass"
             );
@@ -14454,21 +14523,28 @@ mod tests {
             let after = scene.prim_read(7601).expect("the part reads");
             assert_eq!(
                 after.mass,
-                Some(5.0),
+                Some(toggled_mass),
                 "the body was built at density 500, not the placement's 1000"
+            );
+            // The mass is the one the body was created with, read back from
+            // the backend's motion properties as the sibling test measures.
+            assert_eq!(
+                scene.prim_mass(7601),
+                Some(toggled_mass),
+                "the built body holds the recorded mass"
             );
             assert_eq!(
                 after.gravity_factor.to_bits(),
                 0.0f32.to_bits(),
                 "the body was built at gravity factor 0, not the placement's 1"
             );
-            assert_eq!(after.sim_density.to_bits(), 500.0f32.to_bits());
+            assert_eq!(after.sim_density.to_bits(), recorded_slab_density_bits());
             assert_eq!(after.gravity_modifier.to_bits(), 0.0f32.to_bits());
             // The descriptor mirrors the actor the body was built from.
             assert_eq!(
                 scene.prims[&7601].prim.dynamics,
                 Some(PrimDynamics {
-                    density: 500.0,
+                    density,
                     gravity_modifier: 0.0,
                     buoyancy: 0.0,
                 }),
@@ -14510,10 +14586,19 @@ mod tests {
     fn a_supplied_toggle_stores_its_material_on_the_actor() {
         let _hold = hold_jolt();
         run_scene(|scene| {
+            // The recordings' anchors, read rather than written: the mass
+            // the pin recorded for a one-metre dynamic box at the default
+            // density, the density the `slab density` leg stored on a static
+            // part, and the zero a static body's record holds. The ratio 500
+            // over 1000 and the product with the recorded 10.0 are exact in
+            // f32.
+            let density = f32::from_bits(recorded_slab_density_bits());
+            let box_mass = f32::from_bits(recorded_dynamic_box_mass_bits());
+            let static_zero = f32::from_bits(recorded_static_record_mass_bits());
+            let stored_mass = box_mass * (density / BODY_DEFAULT_DENSITY);
             // A physical one-metre box placed at the SOP defaults: the body
-            // is dynamic at `PhysicalDensity` 10.0, and its record holds
-            // 10.0 — the materials recording's `init load` rule (1.25 for a
-            // 0.5 m box at 1000) at twice the volume.
+            // is dynamic at `PhysicalDensity` 10.0, and its record holds the
+            // mass the envelope recording measured for that same box.
             let part = crate::ScenePrim {
                 local: 7602,
                 shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
@@ -14537,8 +14622,13 @@ mod tests {
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             assert_eq!(
                 scene.prim_read(7602).expect("the part reads").mass,
-                Some(10.0),
+                Some(box_mass),
                 "the placed body's record"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the placement built holds it"
             );
             // An off toggle leaves the static body's zero in the cache, not
             // the removed dynamic body's mass.
@@ -14550,17 +14640,23 @@ mod tests {
             );
             assert_eq!(
                 scene.prim_read(7602).expect("the part reads").mass,
-                Some(0.0),
+                Some(static_zero),
                 "a static body's record holds the zero"
             );
-            // An on toggle the frame supplies: density 500 and modifier 0.
+            assert_eq!(
+                scene.prim_mass(7602),
+                None,
+                "a static body reads no mass: it has no motion properties"
+            );
+            // An on toggle the frame supplies: the density the `slab density`
+            // leg records and modifier 0.
             assert!(
                 scene
                     .set_prim_physical(
                         7602,
                         true,
                         Some(PrimDynamics {
-                            density: 500.0,
+                            density,
                             gravity_modifier: 0.0,
                             buoyancy: 0.0,
                         })
@@ -14569,8 +14665,17 @@ mod tests {
                     .applied
             );
             let after = scene.prim_read(7602).expect("the part reads");
-            assert_eq!(after.mass, Some(5.0), "the body was built at 500");
-            assert_eq!(after.sim_density.to_bits(), 500.0f32.to_bits(), "the actor");
+            assert_eq!(after.mass, Some(stored_mass), "the body was built at 500");
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(stored_mass),
+                "and the body the toggle built holds it"
+            );
+            assert_eq!(
+                after.sim_density.to_bits(),
+                recorded_slab_density_bits(),
+                "the actor"
+            );
             assert_eq!(
                 after.gravity_modifier.to_bits(),
                 0.0f32.to_bits(),
@@ -14579,7 +14684,7 @@ mod tests {
             assert_eq!(
                 scene.prims[&7602].prim.dynamics,
                 Some(PrimDynamics {
-                    density: 500.0,
+                    density,
                     gravity_modifier: 0.0,
                     buoyancy: 0.0,
                 }),
@@ -14589,7 +14694,7 @@ mod tests {
             // an equal set is the pin's early return, and the placement's
             // old value is a real change again.
             assert_eq!(
-                scene.set_prim_density(7602, 500.0),
+                scene.set_prim_density(7602, density),
                 PrimSet::Unchanged,
                 "the body already holds 500"
             );
@@ -14605,8 +14710,13 @@ mod tests {
             );
             assert_eq!(
                 scene.prim_read(7602).expect("the part reads").mass,
-                Some(10.0),
+                Some(box_mass),
                 "the applied mass followed the set"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the set re-weighed holds it"
             );
             // The refusal leg: a non-finite supply is refused onto the actor
             // and leaves it (`JoltPrim.cs` 1297, 1441), and the body is built
@@ -14636,8 +14746,13 @@ mod tests {
             let after_refusal = scene.prim_read(7602).expect("the part reads");
             assert_eq!(
                 after_refusal.mass,
-                Some(10.0),
+                Some(box_mass),
                 "the refused supply built the body at the actor's density, not the fallback's"
+            );
+            assert_eq!(
+                scene.prim_mass(7602),
+                Some(box_mass),
+                "and the body the refusal rebuilt holds the recorded mass"
             );
             assert_eq!(
                 after_refusal.gravity_factor.to_bits(),
@@ -14646,7 +14761,7 @@ mod tests {
             );
             assert_eq!(
                 after_refusal.sim_density.to_bits(),
-                1000.0f32.to_bits(),
+                BODY_DEFAULT_DENSITY.to_bits(),
                 "the refusal left the actor's stored density"
             );
             assert_eq!(
@@ -14657,7 +14772,7 @@ mod tests {
             assert_eq!(
                 scene.prims[&7602].prim.dynamics,
                 Some(PrimDynamics {
-                    density: 1000.0,
+                    density: BODY_DEFAULT_DENSITY,
                     gravity_modifier: 0.0,
                     buoyancy: 0.0,
                 }),
