@@ -46,7 +46,7 @@ mod tests;
 pub use model::{
     BATCH_SIZE, BanData, DEFAULT_REALM, GroupData, InvitationData, MembershipData, NoticeData,
     OLD_ROWS_SECONDS, PrincipalData, RoleData, RoleMembershipData, TABLES, Table, escape_like,
-    omv_uuid, search_pattern,
+    omv_uuid, omv_uuid_parsed, search_pattern,
 };
 pub use postgres::PgGroupsStore;
 pub use store::{GroupsStore, StoreError};

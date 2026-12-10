@@ -750,7 +750,12 @@ fn display(value: &LslValue) -> String {
 /// under the invariant culture, whose column the grid probe carries and the
 /// recording comparison no longer reads (the float delimiter, 16528, is
 /// en-US). A negative zero is "-0".
-fn single_text(value: f32, en_us: bool) -> String {
+///
+/// `crate::json`'s setter reads the same text for a float specifier and for
+/// the components of a vector and rotation specifier, because the pin keys
+/// those members with `spec.ToString()` under the same culture
+/// (`LSLSystemAPI.cs` 18066–18069, 18108, 18120).
+pub(crate) fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }

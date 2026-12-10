@@ -3,7 +3,9 @@ simulated false
 native unloaded
 clock injected
 masked rss process-threads
-body_queries not_called
+body_queries scripted
+terrain script edge 256
+diagnostics not_loaded
 case register 590
 module Physics
 shared false
@@ -195,6 +197,300 @@ trace_at_until true
 trace_past false
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] [charframe]+[charjump] on for ~20s (until step 231). Walk/jump now; trace goes to the log at Debug.
+case terrain-terraintest-256 1838
+region 256x256
+casts 6
+cast 0 filter=All mask=0000001F origin=3F800000,3F800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=3F800000,3F800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 1 filter=All mask=0000001F origin=43000000,43000000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43000000,43000000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 2 filter=All mask=0000001F origin=437F0000,437F0000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=437F0000,437F0000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 3 filter=All mask=0000001F origin=437F8000,437F8000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=437F8000,437F8000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 4 filter=All mask=0000001F origin=43800000,43800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43800000,43800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 5 filter=All mask=0000001F origin=43804000,43804000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] terrain raycast probes (region 256x256; (N+1) field spans [0,256] m):
+  (    1.0,    1.0) -> HIT  z=25.063  n.z=0.92
+  (  128.0,  128.0) -> HIT  z=25.063  n.z=0.92
+  (  255.0,  255.0) -> HIT  z=25.063  n.z=0.92
+  (  255.5,  255.5) -> HIT  z=25.063  n.z=0.92
+  (  256.0,  256.0) -> HIT  z=25.063  n.z=0.92
+  (  256.5,  256.5) -> miss
+  interior + (n-0.5) must HIT at the flat Z; (n) exact vertex may graze; (n+0.5) beyond region misses.
+case terrain-terraintest-257 1558
+region 257x256
+casts 6
+cast 0 filter=All mask=0000001F origin=3F800000,3F800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=3F800000,3F800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 1 filter=All mask=0000001F origin=43008000,43008000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43008000,43008000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 2 filter=All mask=0000001F origin=43800000,43800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43800000,43800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 3 filter=All mask=0000001F origin=43804000,43804000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+cast 4 filter=All mask=0000001F origin=43808000,43808000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+cast 5 filter=All mask=0000001F origin=4380C000,4380C000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] terrain raycast probes (region 257x256; (N+1) field spans [0,257] m):
+  (    1.0,    1.0) -> HIT  z=25.063  n.z=0.92
+  (  128.5,  128.5) -> HIT  z=25.063  n.z=0.92
+  (  256.0,  256.0) -> HIT  z=25.063  n.z=0.92
+  (  256.5,  256.5) -> miss
+  (  257.0,  257.0) -> miss
+  (  257.5,  257.5) -> miss
+  interior + (n-0.5) must HIT at the flat Z; (n) exact vertex may graze; (n+0.5) beyond region misses.
+case terrain-terraintest-extra 1838
+region 256x256
+casts 6
+cast 0 filter=All mask=0000001F origin=3F800000,3F800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=3F800000,3F800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 1 filter=All mask=0000001F origin=43000000,43000000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43000000,43000000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 2 filter=All mask=0000001F origin=437F0000,437F0000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=437F0000,437F0000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 3 filter=All mask=0000001F origin=437F8000,437F8000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=437F8000,437F8000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 4 filter=All mask=0000001F origin=43800000,43800000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=43800000,43800000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+cast 5 filter=All mask=0000001F origin=43804000,43804000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] terrain raycast probes (region 256x256; (N+1) field spans [0,256] m):
+  (    1.0,    1.0) -> HIT  z=25.063  n.z=0.92
+  (  128.0,  128.0) -> HIT  z=25.063  n.z=0.92
+  (  255.0,  255.0) -> HIT  z=25.063  n.z=0.92
+  (  255.5,  255.5) -> HIT  z=25.063  n.z=0.92
+  (  256.0,  256.0) -> HIT  z=25.063  n.z=0.92
+  (  256.5,  256.5) -> miss
+  interior + (n-0.5) must HIT at the flat Z; (n) exact vertex may graze; (n+0.5) beyond region misses.
+case terrain-probe-hit 366
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (30.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-miss 213
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=43960000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (300.0,40.0) -> miss
+case terrain-probe-comma 214
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=44800000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (1024.0,40.0) -> miss
+case terrain-probe-comma-short 367
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=42CC0000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=42CC0000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (102.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-exp 366
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=41C80000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41C80000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (25.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-space 366
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (30.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-nul 366
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (30.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-nan 210
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (NaN,NaN) -> miss
+case terrain-probe-nan-nul 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-nan-nbsp 211
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (NaN,40.0) -> miss
+case terrain-probe-nan-ideo 211
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=FFC00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (NaN,40.0) -> miss
+case terrain-probe-inf 216
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=7F800000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (Infinity,40.0) -> miss
+case terrain-probe-inf-nul 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-huge 286
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=7E967699,7E967699,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (100000000000000000000000000000000000000.0,100000000000000000000000000000000000000.0) -> miss
+case terrain-probe-tiny 364
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=000116C2,000116C2,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=000116C2,000116C2,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (0.0,0.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-neg 213
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=C1480000,41200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (-12.5,10.0) -> miss
+case terrain-probe-negzero 366
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=80000000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=80000000,42200000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (-0.0,40.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-dot 364
+region 256x256
+casts 1
+cast 0 filter=All mask=0000001F origin=3F000000,40A00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=3F000000,40A00000,41C88000 normal=BE000000,3EC00000,3F6C0000 distance=459B7780
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] (0.5,5.0) -> HIT z=25.063 normal=(-0.13,0.38,0.92)
+case terrain-probe-one-coord 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-bad 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-probe-nbsp-number 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case terrain-heights-in 636
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00
+reads 1
+read 0 x=30 y=40
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (30.0,40.0):
+  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)
+  (b) OpenSim scene heightmap  : 7720.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-round 633
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=40200000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=40200000,42200000,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00
+reads 1
+read 0 x=2 y=40
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (2.5,40.0):
+  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)
+  (b) OpenSim scene heightmap  : 552.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-out 614
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=437FB333,41200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=437FB333,41200000,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (255.7,10.0):
+  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 0.000
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-out-y 615
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=41F00000,437FB333,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,437FB333,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (30.0,255.7):
+  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-neg-y 502
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=41F00000,C0B00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (30.0,-5.5):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-neg-x 502
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=C0B00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (-5.5,40.0):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-nan 517
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=FFC00000,FFC00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 1
+read 0 x=0 y=0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (NaN,NaN):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : 0.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-nan-x 520
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=FFC00000,41F00000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 1
+read 0 x=0 y=30
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (NaN,30.0):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : 30.000
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-null 614
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=41F00000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 hit body=0 user_data=0 child_user_data=0 point=41F00000,42200000,41A40000 normal=00000000,00000000,3F800000 distance=459B9C00
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (30.0,40.0):
+  (a) Jolt heightfield raycast : HIT z=20.500 (n.z=1.00)
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-miss 503
+region 256x256
+casts 1
+cast 0 filter=Terrain mask=00000001 origin=43960000,42200000,459C4000 direction=00000000,00000000,BF800000 max=461C4000 miss
+reads 0
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] heights at (300.0,40.0):
+  (a) Jolt heightfield raycast : MISS - NO terrain collision here
+  (b) OpenSim scene heightmap  : NaN
+  (d) region water height      : 12.500
+  read: (a)==(b) => cook matches OpenSim; box rest (c) should ~= (a)+halfHeight. (c)~water while (a)!=water => box not on terrain.
+case terrain-heights-bad 236
+region 256x256
+casts 0
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
 case usage-unknown 213
 [JOLT SCENE] --- region 'North' ---
 Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
@@ -202,4 +498,4 @@ case no-backend 24
 [JOLT SCENE] no backend.
 case wrong-scene 0
 
-digest 7F8CDB7CC2280852B71F5561D8F6EE0358C7C6A04DB45BD7CE0E1FB544532993
+digest BCB26970106B5F09A35D5C07C5FA5FFFD91D910FC4B42F40CE2203C30B3210A0

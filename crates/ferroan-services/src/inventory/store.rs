@@ -145,7 +145,7 @@ pub const ITEM_DESCRIPTION_UNITS: usize = 128;
 
 const FOLDERS: &str = "inventoryfolders";
 const ITEMS: &str = "inventoryitems";
-const ROUTE: &str = "inventory";
+pub(crate) const ROUTE: &str = "inventory";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -534,7 +534,7 @@ async fn write(pool: &SqlitePool, sql: &str, values: &[&str]) -> Result<bool, St
 /// `Get` returns an empty array and `Delete` returns false. An empty list is
 /// refused, because the pin's statement is a syntax error there, and a name
 /// that is not a column is refused, because the pin's statement fails on it.
-fn plan(
+pub(crate) fn plan(
     columns: &'static [&'static str],
     fields: &[&str],
     vals: &[&str],
@@ -762,7 +762,7 @@ fn decode_item(row: &SqliteRow) -> Result<Item, StoreError> {
 /// surrogate pair. The pin stores that lone high surrogate as UTF-8, where it
 /// becomes U+FFFD (TB82), so the cut returns the same replacement and the two
 /// reach the database with the same bytes.
-fn substring_units(text: &str, units: usize) -> String {
+pub(crate) fn substring_units(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
         return text.to_owned();
     }
@@ -791,7 +791,7 @@ fn substring_units(text: &str, units: usize) -> String {
 /// `Util.TruncateUtf16` (`Source/OpenSim.Framework/Util.cs` 2338): at most
 /// `units` UTF-16 code units, leaving out a character that would not fit whole
 /// instead of storing half of it.
-fn truncate_utf16(text: &str, units: usize) -> String {
+pub(crate) fn truncate_utf16(text: &str, units: usize) -> String {
     if text.encode_utf16().count() <= units {
         return text.to_owned();
     }
