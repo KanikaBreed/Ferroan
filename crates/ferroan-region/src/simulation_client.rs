@@ -3331,7 +3331,7 @@ mod tests {
         }
     }
 
-    /// Seeded fuzz (Q77): the reply parsers under bodies a neighbour region
+    /// Seeded fuzz (Q579): the reply parsers under bodies a neighbour region
     /// or a failed connection can produce. `parse_create` and `parse_query`
     /// answer a structured outcome or refuse; `object_reply_success` answers
     /// one boolean. None of them may panic, and the boolean keeps the pin's
@@ -3402,7 +3402,7 @@ mod tests {
         out
     }
 
-    /// Seeded fuzz (Q77): the crossing writer's two halves must agree on
+    /// Seeded fuzz (Q579): the crossing writer's two halves must agree on
     /// every string. `object_post_bound` charges `json_string_bound` per
     /// stored string and refuses a post whose bound passes
     /// [`MAX_OBJECT_POST`](super::MAX_OBJECT_POST) before the body is built;

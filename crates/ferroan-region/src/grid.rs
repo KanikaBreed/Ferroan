@@ -1666,7 +1666,7 @@ mod tests {
         }
     }
 
-    /// Seeded fuzz (Q77): the grid reply readers under random maps. A grid
+    /// Seeded fuzz (Q579): the grid reply readers under random maps. A grid
     /// server answers `get_region_by_position` with a result map, and
     /// `parse_located`, `located_host`, `taken_u32` and `endpoint_port` read
     /// it. Every map carries the nine keys the reader knows, sometimes with

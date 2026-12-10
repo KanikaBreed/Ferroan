@@ -723,7 +723,7 @@ mod tests {
         }
     }
 
-    /// Seeded fuzz (Q77): the crossing arithmetic under random coordinates
+    /// Seeded fuzz (Q579): the crossing arithmetic under random coordinates
     /// and a random neighbour. The target is a viewer position (outside
     /// bytes once the frame carries it), the neighbour is a grid reply, and
     /// `destination_point` and `entry_position` feed both to a grid lookup
