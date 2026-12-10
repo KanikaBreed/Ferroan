@@ -1590,18 +1590,11 @@ fn the_weather_reads_match_the_pin() {
     // (WindModule.cs 424-430). A refusal of any other key, or the loss of one
     // of these, changes this list and the comparison below goes red.
     let warnings = [
-        count_warning(
-            "max_volumes_region",
-            "1_0",
-            defaults.max_volumes_region,
-        ),
+        count_warning("max_volumes_region", "1_0", defaults.max_volumes_region),
         number_warning("max_radius", "1_0.5", defaults.max_radius),
         number_warning("max_speed", "1_0e1", defaults.max_speed),
     ];
-    out.push(format!(
-        "weather reads done warnings {}",
-        warnings.len()
-    ));
+    out.push(format!("weather reads done warnings {}", warnings.len()));
     for warning in warnings {
         out.push(format!("warning|{warning}"));
     }
