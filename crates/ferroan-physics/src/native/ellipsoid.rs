@@ -1390,4 +1390,413 @@ mod tests {
             }
         });
     }
+
+    /// Q143: the gate the weld's private re-cook reads, on the recorded part's
+    /// own cooked shape — `OwnDensityMargin` and `NeedsOwnDensity`
+    /// (`JoltPrim.cs` 381-385) and `MakeShapePrivate` (389-397).
+    ///
+    /// No recording reaches the arm, and this test says why. The gate turns on
+    /// the part's `_massFactor`, its real volume over its cells', and the cells
+    /// stand in for the solid to within `MESH_OVER_CELLS_TOLERANCE`
+    /// (`JoltScene.cs` 1934-1948), so every part in `fixtures/jolt-record`
+    /// weighs its cells' volume: the eight `mass` lines across all of them
+    /// carry the factor `3F800000` and `3F800001`, and this row's 2 m cut
+    /// child — the one part whose shape the weld has to replace, because a
+    /// scaled record takes no density — carries `3F800000` too. The recorded
+    /// child therefore answers `NeedsOwnDensity` false and its `MayShareShape`
+    /// (378-380) turns on the density comparison alone, which is why dropping
+    /// the root's re-cook or the child's leaves the replay green: the arm
+    /// cannot be reached from the scene the recording describes.
+    ///
+    /// So this reads the gate itself, on the shape the production cells cook
+    /// leaves that part — the scaled record over the unit cells, a decorated
+    /// type, the one shape the pin's `IsSharedShape` (`JoltScene.cs`
+    /// 1842-1846) gives back and re-cooks — with the recorded weight and then
+    /// with weights either side of the margin. It checks the re-cook against
+    /// the identity the recording says it keeps: the same hulls, the same real
+    /// volume, the same factor and the same weight
+    /// (`LinksetCellsOracle.cs` 295-296, and the fixture's two `mass 7602`
+    /// lines are the one line), and that a part which may share comes back the
+    /// shape it has. The one-metre leg is the same part at the unit size, the
+    /// basis `CookPrimCellsShared` registers (`prim-cells.txt` 7501 records it
+    /// as two hulls); its cells compound is already the part's own, so the
+    /// guard that reads the type leaves it alone however the weight stands.
+    #[test]
+    fn the_welds_recook_gate_reads_its_margin_on_the_recorded_part() {
+        let _hold = hold_cooks();
+        /// One `mass` line's four measured fields, as their bits.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct MassBits {
+            hulls: usize,
+            volume_bits: u64,
+            factor_bits: u32,
+            shapevol_bits: u32,
+        }
+        /// The recorded cut child's placement and its two identical mass lines.
+        #[derive(Clone, Copy)]
+        struct Recorded {
+            size: [f32; 3],
+            begin: u16,
+            hollow: u16,
+            profile_curve: u8,
+            path_curve: u8,
+            scale_x: u8,
+            scale_y: u8,
+            hulls: usize,
+            volume_bits: u64,
+            factor_bits: u32,
+            shapevol_bits: u32,
+        }
+        let recorded = {
+            let mut local = 0u32;
+            let mut size = [0.0f32; 3];
+            let mut begin = 0u16;
+            let mut hollow = 0u16;
+            let mut profile_curve = 0u8;
+            let mut path_curve = 0u8;
+            let mut scale_x = 0u8;
+            let mut scale_y = 0u8;
+            let mut saw_shape = false;
+            // The child's own `mass` lines, so the root's are not read as
+            // theirs: the recording writes the pair after both placements.
+            let mut masses: Vec<MassBits> = Vec::new();
+            for line in LINKSET_CELLS.lines() {
+                if let Some(rest) = line.strip_prefix("shape ") {
+                    let words: Vec<&str> = rest.split_whitespace().collect();
+                    let at = |name: &str| words.iter().position(|w| *w == name).expect(name) + 1;
+                    if words[at("kind")] != "cut-box" {
+                        continue;
+                    }
+                    assert!(!saw_shape, "the recording places one cut child");
+                    saw_shape = true;
+                    local = words[0].parse().expect("local");
+                    size = [
+                        f32::from_bits(hex(words[at("size")])),
+                        f32::from_bits(hex(words[at("size") + 1])),
+                        f32::from_bits(hex(words[at("size") + 2])),
+                    ];
+                    begin = words[at("begin")].parse().expect("begin");
+                    hollow = words[at("hollow")].parse().expect("hollow");
+                    profile_curve = words[at("profile")].parse().expect("profile");
+                    path_curve = words[at("path")].parse().expect("path");
+                    scale_x = words[at("scale")].parse().expect("scale x");
+                    scale_y = words[at("scale") + 1].parse().expect("scale y");
+                } else if let Some(rest) = line.strip_prefix("mass ") {
+                    // mass <local> hulls <n> volume <d16> factor <f8> shapevol <f8> kind ...
+                    let words: Vec<&str> = rest.split_whitespace().collect();
+                    if words[0].parse::<u32>().expect("local") != local {
+                        continue;
+                    }
+                    masses.push(MassBits {
+                        hulls: words[2].parse().expect("hulls"),
+                        volume_bits: hex64(words[4]),
+                        factor_bits: hex(words[6]),
+                        shapevol_bits: hex(words[8]),
+                    });
+                }
+            }
+            assert!(saw_shape, "the recording places a cut child");
+            assert_eq!(masses.len(), 2, "a mass line before and after");
+            assert_eq!(masses[0], masses[1], "the weld kept its identity");
+            Recorded {
+                size,
+                begin,
+                hollow,
+                profile_curve,
+                path_curve,
+                scale_x,
+                scale_y,
+                hulls: masses[0].hulls,
+                volume_bits: masses[0].volume_bits,
+                factor_bits: masses[0].factor_bits,
+                shapevol_bits: masses[0].shapevol_bits,
+            }
+        };
+        assert_eq!((recorded.begin, recorded.hollow), (9375, 0));
+        assert_eq!(recorded.hulls, 2, "the Q191 wedge splits into two cells");
+        assert_eq!(
+            recorded.size,
+            [2.0, 2.0, 2.0],
+            "twice the root on every side"
+        );
+        on_physics(move || {
+            let profile = super::super::ProfilePrim {
+                profile_begin: recorded.begin,
+                profile_end: 0,
+                path_begin: 0,
+                path_end: 0,
+                profile_curve: recorded.profile_curve,
+                path_curve: recorded.path_curve,
+                profile_hollow: recorded.hollow,
+                path_scale_x: recorded.scale_x,
+                path_scale_y: recorded.scale_y,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                size: recorded.size,
+            };
+            // The production cells cook at the recorded size. The shared path
+            // leaves a part whose sides are at least `MesherMinSide` the unit
+            // cells scaled to it (`CookPrimCellsShared`, `JoltScene.cs`
+            // 1418-1431), and two metres is one of those.
+            let (shape, mass) = cook_profile(&profile, ProfileCook::Cells).expect("the cells cook");
+            let mass = mass.expect("the recorded part weighs a volume");
+            assert_eq!(mass.to_bits(), recorded.volume_bits, "_massVolume bits");
+            // SAFETY:
+            // Ownership: this wrapper owns the one native reference the cook
+            // returned and nothing else holds it; the re-cook far below is its
+            // one destroy.
+            // Lifetime: the owner thread runs this, `shape` outlives the read,
+            // and no body holds it yet.
+            // Threading: the physics thread this runs on owns the shapes it
+            // cooks and no step runs against them here.
+            // Bounds: the type read takes no reference and no index.
+            let cooked_type = unsafe { oxijolt_sys::JPH_Shape_GetType(shape) };
+            assert_eq!(
+                cooked_type,
+                oxijolt_sys::JPH_ShapeType_Decorated,
+                "the shared cook left the scaled record the weld may not keep"
+            );
+            // SAFETY: as above; the volume read takes no reference and no
+            // index, and returns a stack local Jolt fills before it returns.
+            let cooked_volume = unsafe { oxijolt_sys::JPH_Shape_GetVolume(shape) };
+            assert_eq!(
+                cooked_volume.to_bits(),
+                recorded.shapevol_bits,
+                "shapevol bits"
+            );
+            // The pin's own literal (`JoltPrim.cs` 381: `OwnDensityMargin =
+            // 0.02f`), so a ported margin that drifts from it is red here and
+            // not only in the two legs below.
+            assert_eq!(
+                super::super::OWN_DENSITY_MARGIN.to_bits(),
+                0.02f32.to_bits(),
+                "the pin's OwnDensityMargin"
+            );
+            // The recorded part does not need a density of its own: its cells
+            // stand in for its solid, which is the whole reason no recording
+            // reaches the arm.
+            // SAFETY:
+            // Ownership: this wrapper owns the one reference the cook returned;
+            // neither read takes one or frees one.
+            // Lifetime: `shape` is live until the re-cook below destroys it and
+            // outlives both calls.
+            // Threading: the physics thread owns these shapes and no step runs
+            // against them here.
+            // Bounds: the factor is the shape's own volume against a `double`
+            // the cook returned; no index and no length.
+            let factor = unsafe { super::super::mass_factor(shape, mass) };
+            assert_eq!(factor.to_bits(), recorded.factor_bits, "factor bits");
+            // SAFETY: as above; `NeedsOwnDensity` (382-385) is that reading
+            // against the margin.
+            let recorded_needs = unsafe { super::super::needs_own_density(shape, mass) };
+            assert!(
+                !recorded_needs,
+                "the recorded child weighs its cells' volume"
+            );
+            // Either side of the margin, on the one shape and the one set of
+            // cells: half of it in is the same place in the linkset's compound,
+            // one and a half times it out is a part that needs hulls of its own
+            // for its density to land on.
+            let inside = mass * f64::from(1.0 + super::super::OWN_DENSITY_MARGIN * 0.5);
+            let outside = mass * f64::from(1.0 + super::super::OWN_DENSITY_MARGIN * 1.5);
+            // SAFETY: as above; both weigh the shape's own volume against a
+            // `double` this scope computed from the cook's, taking no
+            // reference.
+            let inside_needs = unsafe { super::super::needs_own_density(shape, inside) };
+            assert!(
+                !inside_needs,
+                "inside the margin the part keeps the shared shape"
+            );
+            // SAFETY: as above.
+            let outside_needs = unsafe { super::super::needs_own_density(shape, outside) };
+            assert!(
+                outside_needs,
+                "outside the margin the part needs a density of its own"
+            );
+            // A part that may share comes back the shape it has, untouched:
+            // `MakeShapePrivate` returns at 390-391 before it cooks, so nothing
+            // is destroyed and the record's second shape is still the part's.
+            // SAFETY:
+            // Ownership: the guard returns before any destroy, so this scope
+            // still owns the one reference `shape` holds and the call takes no
+            // second one.
+            // Lifetime: `shape`, `mass` and `profile` all outlive the call and
+            // the tuple it returns is copied scalars and the pointer back.
+            // Threading: the physics thread holds these shapes and no step,
+            // weld or destroy runs against them here.
+            // Bounds: the cook is not reached on this leg; on the legs below it
+            // bounds the cells by `MAX_CELLS` and every point by the ring
+            // generator, and the size is the recorded one, finite and positive.
+            let (shared, shared_mass, shared_scaled) = unsafe {
+                super::super::make_shape_private(
+                    shape,
+                    mass,
+                    /* scaled_base = */ true,
+                    /* may_share = */ true,
+                    Some(&profile),
+                )
+            };
+            assert!(
+                std::ptr::eq(shared, shape),
+                "a part that may share keeps the shape it has"
+            );
+            assert_eq!(shared_mass.to_bits(), mass.to_bits(), "and its weight");
+            assert!(shared_scaled, "and keeps the record's second shape");
+            // A part that may not share takes cells of its own at its own size
+            // (`CookPrimCellsCopy`, `JoltScene.cs` 1463-1495), and the
+            // recording says the re-cook keeps the cook's identity.
+            // SAFETY:
+            // Ownership: the re-cook destroys the record `shape` held exactly
+            // once, after the new compound exists, and the compound takes its
+            // own reference to each hull it is built from, so `own` is the one
+            // live shape this scope owns afterwards and `shape` is not read
+            // again.
+            // Lifetime: `shape`, `profile` and the size live until `Drop`; the
+            // tuple the call returns is a pointer and two copied scalars.
+            // Threading: the physics thread holds `system_lock` in production
+            // and owns these shapes; no step, weld or destroy runs against them
+            // here, and no body holds either.
+            // Bounds: the cells are bounded by `MAX_CELLS`, every point by the
+            // ring generator, and the size is the recorded one — finite and
+            // positive, which `cook_cells_copy` checks before it cooks.
+            let (own, own_mass, own_scaled) = unsafe {
+                super::super::make_shape_private(
+                    shape,
+                    outside,
+                    /* scaled_base = */ true,
+                    /* may_share = */ false,
+                    Some(&profile),
+                )
+            };
+            assert!(
+                !std::ptr::eq(own, shape),
+                "the re-cook replaced the scaled record"
+            );
+            // SAFETY:
+            // Ownership: `own` is the one reference the re-cook returned; the
+            // record it replaced was destroyed inside the call, and nothing
+            // else points at either.
+            // Lifetime: the owner thread owns it until the destroy below, and
+            // the out values are stack locals Jolt fills before the call
+            // returns.
+            // Threading: the physics thread owns these shapes and no step runs
+            // against them here.
+            // Bounds: the type and volume reads take no reference and no index;
+            // the sub-shape count is the compound's own, bounded by
+            // `MAX_CELLS`, and the cast is the shape's true type once the type
+            // read has said it is a compound.
+            let own_type = unsafe { oxijolt_sys::JPH_Shape_GetType(own) };
+            // SAFETY: as above; the volume read takes no reference and no
+            // index.
+            let own_volume = unsafe { oxijolt_sys::JPH_Shape_GetVolume(own) };
+            // SAFETY: as above; the count is the compound's own, bounded by
+            // `MAX_CELLS`, and the cast is the shape's true type once `own_type`
+            // has said it is a compound.
+            let own_hulls =
+                unsafe { oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(own.cast()) } as usize;
+            assert_eq!(
+                own_type,
+                oxijolt_sys::JPH_ShapeType_Compound,
+                "the cells copy is a compound of hulls, not a record"
+            );
+            assert_eq!(
+                own_volume.to_bits(),
+                recorded.shapevol_bits,
+                "the re-cook keeps the cells' volume"
+            );
+            assert_eq!(
+                own_hulls, recorded.hulls,
+                "the re-cook keeps the hull count"
+            );
+            assert_eq!(
+                own_mass.to_bits(),
+                recorded.volume_bits,
+                "the re-cook keeps the part's weight"
+            );
+            assert!(!own_scaled, "a cells compound is one live shape");
+            // SAFETY: as above; the factor is the re-cook's own reading of the
+            // shape it left, as `CookOwnShape` gives the pin's, and takes no
+            // reference.
+            let own_factor = unsafe { super::super::mass_factor(own, own_mass) };
+            assert_eq!(
+                own_factor.to_bits(),
+                recorded.factor_bits,
+                "the re-cook keeps the factor"
+            );
+            // SAFETY: this scope owns the one reference the re-cook returned,
+            // and the record it replaced was destroyed inside the call; the
+            // owner thread destroys it here and no body holds it.
+            unsafe { JPH_Shape_Destroy(own) };
+            // The unit-size leg: the same part at the size the basis is cooked
+            // at. Its cells compound is not a record, so the guard that reads
+            // the type leaves it alone however the weight stands — a density
+            // write on it is what the pin's hull-list path does anyway.
+            let unit_profile = super::super::ProfilePrim {
+                size: [1.0; 3],
+                ..profile
+            };
+            let (unit, unit_mass) =
+                cook_profile(&unit_profile, ProfileCook::Cells).expect("the unit cells cook");
+            // SAFETY:
+            // Ownership: this wrapper owns the one reference the cook returned
+            // and nothing else holds it; the guard below does not reach a cook
+            // and the destroy at the end is its one destroy.
+            // Lifetime: the owner thread owns it until that destroy, and the
+            // read fills a stack local.
+            // Threading: the physics thread owns these shapes and no step runs
+            // against them here; no body holds it.
+            // Bounds: the type read takes no reference and no index.
+            let unit_type = unsafe { oxijolt_sys::JPH_Shape_GetType(unit) };
+            assert_ne!(
+                unit_type,
+                oxijolt_sys::JPH_ShapeType_Decorated,
+                "one metre is the basis, which no scale wraps"
+            );
+            // The weight is eight times the part's own, so its factor is far
+            // outside the margin and the guard that answers is the type's, not
+            // the weight's.
+            let unit_weight = unit_mass.unwrap_or(0.0);
+            // SAFETY:
+            // Ownership: the type guard returns before any cook or destroy, so
+            // this scope still owns the one reference `unit` holds and the call
+            // takes no second one.
+            // Lifetime: `unit` and `unit_profile` outlive the call, which
+            // returns the pointer back and two copied scalars.
+            // Threading: as above; the physics thread owns the shape and no
+            // step or destroy runs against it here.
+            // Bounds: as above; the cook is not reached on this leg.
+            let (kept, kept_mass, kept_scaled) = unsafe {
+                super::super::make_shape_private(
+                    unit,
+                    unit_weight * 8.0,
+                    /* scaled_base = */ false,
+                    /* may_share = */ false,
+                    Some(&unit_profile),
+                )
+            };
+            assert!(
+                std::ptr::eq(kept, unit),
+                "a part whose shape is not a record keeps it"
+            );
+            assert!(
+                !kept_scaled,
+                "and still costs the one live shape its cook gave"
+            );
+            assert_eq!(
+                kept_mass.to_bits(),
+                (unit_weight * 8.0).to_bits(),
+                "and keeps the weight the guard handed it"
+            );
+            // SAFETY: this scope owns the one reference the cook returned; the
+            // owner thread destroys it here.
+            unsafe { JPH_Shape_Destroy(unit) };
+        });
+    }
 }

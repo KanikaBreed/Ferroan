@@ -13382,6 +13382,58 @@ mod tests {
                 }
             }
         }
+        // The deferred-link beat, which the recording reads no line at. The
+        // `link` just applied is `JoltPrim.link` (1993-1996) and `LinkChild`
+        // (2028-2042): it records the membership and marks the root, and the
+        // weld waits for the drain, so until then the child is still the part
+        // it was placed as, with the body, the pose and the velocity it has.
+        // Its shape is the one the cook left, so `GetShapeDensity`
+        // (`JoltPhysicsBackend.cs` 2744-2756) answers what the recording read
+        // for it at beat 0 — a scaled record over the unit cells takes no
+        // density at all — the root's is still its one hull at the default,
+        // and the live counts are still beat 0's, because the compound does
+        // not exist yet. Every value below is a number the recording carries
+        // at the beat either side of the window; what the window adds is the
+        // accessor's own half of the contract, that a local the scene holds
+        // answers some density rather than none.
+        let density_at = |beat: usize, local: u32| -> Option<u32> {
+            beats[beat].iter().find_map(|event| match event {
+                Beat::Density(recorded) if recorded.local == local => Some(recorded.bits),
+                _ => None,
+            })
+        };
+        let counts_at = |beat: usize| -> Option<(usize, usize)> {
+            beats[beat].iter().find_map(|event| match event {
+                Beat::Count(recorded) => Some((recorded.bodies, recorded.shapes)),
+                _ => None,
+            })
+        };
+        for local in [root, child] {
+            let Some(want) = density_at(0, local) else {
+                note!("beat 0 recorded no shape density for {local}");
+                continue;
+            };
+            let got = physics.scene_shape_density(local).expect("density");
+            match got {
+                Some(density) if bits(density) == want => {}
+                other => note!(
+                    "the deferred-link beat: {local} density got {:08X} ({other:?}) want {want:08X}",
+                    other.map(bits).unwrap_or(0)
+                ),
+            }
+        }
+        if let Some((bodies, shapes)) = counts_at(0) {
+            let counts = physics.scene_counts().expect("counts");
+            if counts.bodies != bodies || counts.shapes != shapes {
+                note!(
+                    "the deferred-link beat counts: got bodies {} shapes {} want bodies {} shapes {}",
+                    counts.bodies,
+                    counts.shapes,
+                    bodies,
+                    shapes
+                );
+            }
+        }
         // The first simulate: its drain welds the linkset and its step runs
         // (rate 0, buoyancy 1, so nothing moves).
         physics.heartbeat(f64::from(dt)).expect("heartbeat");
@@ -13583,6 +13635,26 @@ mod tests {
                 }
                 other => note!("unknown ray {other}"),
             }
+        }
+        // The accessor's other arm, through the real removal path.
+        // `RemovePrim` on a welded child is `UnlinkChild` (`JoltPrim.cs`
+        // 1003-1005 and 2044-2055): the part leaves its root's list, its shape
+        // is released and the root is marked for a rebuild without it, so the
+        // local then names nothing the scene holds. A local the scene never
+        // placed names nothing either. Both must answer none rather than a
+        // density, and neither may panic: the doc's "None for a local the
+        // scene does not hold" is the whole of the accessor's contract, and the
+        // re-cook the weld ran is what leaves the part it replaced behind.
+        let never = physics.scene_shape_density(u32::MAX).expect("read");
+        if never.is_some() {
+            note!("a local the scene never placed answered a shape density");
+        }
+        physics
+            .sync_scene_prims(vec![child], Vec::new())
+            .expect("remove");
+        let gone = physics.scene_shape_density(child).expect("read");
+        if gone.is_some() {
+            note!("a part the scene removed still answered a shape density");
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
