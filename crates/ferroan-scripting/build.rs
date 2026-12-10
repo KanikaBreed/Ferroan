@@ -51,8 +51,7 @@ const SOURCES_FINGERPRINT: &str =
     "bc0f0eb932ea37ae6c5f37ef6b488fbcf6c5a1264386d6bdbc4533f2dd727f22";
 
 /// The patch files, under `slua-patch/` in this crate, in fingerprint order.
-const PATCH_FILES: &[&str] =
-    &["ossl-builtins.txt", "ll-builtins.txt", "ossl-routing.patch"];
+const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ll-builtins.txt", "ossl-routing.patch"];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
 const PATCH_FINGERPRINT: &str = "6e90583aaef9b143ff42bd838b8122e9b9b8bf45976043bfd5599632f66e8e91";

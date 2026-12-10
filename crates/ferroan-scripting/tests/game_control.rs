@@ -88,7 +88,10 @@ fn recording() -> Recording {
         match key {
             "pin" => assert_eq!(rest, PIN, "gamecontrol.txt is not the recording at the pin"),
             "engine" => {
-                assert_eq!(rest, "InWorldz.Phlox", "gamecontrol.txt is not Phlox's recording")
+                assert_eq!(
+                    rest, "InWorldz.Phlox",
+                    "gamecontrol.txt is not Phlox's recording"
+                )
             }
             "script" => recording.script = Some(rest.to_owned()),
             "asset" => recording.asset = Some(rest.to_owned()),
@@ -180,7 +183,10 @@ fn the_game_control_run_matches_the_phlox_recording() {
             test_routing(),
         )
         .map(|_| ());
-    assert!(result.is_ok(), "the region start did not finish: {result:?}");
+    assert!(
+        result.is_ok(),
+        "the region start did not finish: {result:?}"
+    );
     let notes = notes(&rx);
     assert!(
         notes.iter().all(|note| matches!(note, RegionNote::Says(_))),
@@ -256,11 +262,24 @@ print("after floaters")
 "#;
     let mut worker = ScriptThread::start().unwrap();
     let run = worker.run_quanta(source, 0.001, 1.0).unwrap();
-    assert_eq!(run.first_status, 0, "the script did not finish: {}", run.printed);
+    assert_eq!(
+        run.first_status, 0,
+        "the script did not finish: {}",
+        run.printed
+    );
     let lines: Vec<&str> = run.printed.lines().collect();
     assert_eq!(
         lines,
-        ["-1", "-1", "0", "0", "0", "0", "after pointat", "after floaters"],
+        [
+            "-1",
+            "-1",
+            "0",
+            "0",
+            "0",
+            "0",
+            "after pointat",
+            "after floaters"
+        ],
         "printed: {:?}",
         run.printed
     );
