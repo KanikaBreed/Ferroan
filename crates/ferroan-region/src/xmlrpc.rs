@@ -134,6 +134,20 @@ pub const REMOVE_COMPLETED_WARNING: &str = "[XML RPC MODULE]: UNABLE TO REMOVE C
 
 /// Ferroan cap on the open-channel map. The pin's `m_openChannels` (84) has
 /// none: `OpenXMLRPCChannel` adds one entry per item with no bound.
+///
+/// This cap has no reclaim, and unlike [`PENDING_CAP`] that is deliberate. A
+/// deleted script's channel stays open, because `DeleteChannels` (249-270) is
+/// the pin's own defect and `delete_channels` matches it (TB276), so 4,096 of
+/// them make the refusal permanent. What separates the two is that nothing
+/// here identifies the dead entry: a pending one is a request this module's
+/// own handler has already answered, an outbound one is a reply the pin
+/// reclaims through `CancelSRDRequests` (439-452) on a call the engine makes,
+/// and a channel is a registration an outside post still reaches. Dropping one
+/// would answer a peer posting to it `-1 Invalid channel` where the pin queues
+/// a request that waits the full timeout, which is a TB276 behaviour change
+/// and needs a decision of its own. Nothing calls `open_channel` until
+/// P4.G5.1 lands, so the state is unreachable today. Recorded in
+/// [docs/found/Q568.md](../../../docs/found/Q568.md).
 pub const CHANNEL_CAP: usize = 4_096;
 /// Ferroan cap on the requests one inbound post can retain: `m_rpcPending` (92)
 /// and `m_rpcPendingResponses` (93) counted together. The pin caps neither.
