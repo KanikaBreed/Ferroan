@@ -49,7 +49,7 @@
 //! `TrustedHypergridHooks.Classify`, called from the two gatekeeper XML-RPC
 //! handlers and from nowhere else (`HypergridHandlers.cs` 117, 151), so
 //! `GridTrustContext.Current` is null on `POST /xinventory` and the pin serves
-//! every request under the value (`ServiceAuth.cs` 49-62). Refusing it would
+//! every request under the value (`ServiceAuth.cs` 49-63). Refusing it would
 //! refuse a configuration the pin serves, and adding a check of our own would
 //! add one the pin does not have. `BasicHttpAuthentication`, which asks for
 //! credentials this route has no way to check, and any other value still refuse

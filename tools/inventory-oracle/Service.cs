@@ -212,7 +212,7 @@ static class InventoryServiceCases
         /// record varies the other key.
         ///
         /// `ServiceAuth.Create` adds `TrustedGridAuthentication` for that value
-        /// (`ServiceAuth.cs` 49-62), and on this transport nothing can make it
+        /// (`ServiceAuth.cs` 49-63), and on this transport nothing can make it
         /// refuse a request: its `Authenticate` refuses only a `GridTrustContext`
         /// whose tier is Blocked and answers OK otherwise
         /// (`TrustedGridAuthentication.cs` 89-102), the only publisher of a
@@ -241,7 +241,7 @@ static class InventoryServiceCases
         /// snapshot says. A write of its own is not possible here however
         /// tidy: the pin's SQLite handler opens one static connection and never
         /// disposes a reader (`SQLiteGenericTableHandler.cs` 175, its
-        /// `CloseCommand` commented out at 228), so once a step has read, a
+        /// `CloseCommand` commented out at 230), so once a step has read, a
         /// second connection writing to the file is refused with "database is
         /// locked". The replay seeds the same row itself and compares.
         JsonObject TrustedGridAuth()

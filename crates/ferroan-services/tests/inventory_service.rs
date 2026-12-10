@@ -682,7 +682,7 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
 }
 
 /// `AuthType = TrustedGridAuthentication`, the value `ServiceAuth.Create` adds
-/// to the compound (`ServiceAuth.cs` 49-62). The pin serves every request under
+/// to the compound (`ServiceAuth.cs` 49-63). The pin serves every request under
 /// it, so `inventory/open.rs` accepts the value instead of refusing a
 /// configuration the pin serves: the authenticator refuses only a
 /// `GridTrustContext` whose tier is Blocked and answers OK otherwise
@@ -870,6 +870,19 @@ async fn open_refuses_a_configuration_that_is_not_the_inventory_service() {
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
     cfg.set("InventoryService", "AuthType", "None");
+
+    // The same value under `[Network]`, which `ServiceAuth.Create` reads first
+    // and `auth_type` walks in the same order: the leg the case above cannot
+    // reach, and the one a walk that skipped `[Network]` would accept. It is a
+    // second config, because the one above now carries `AuthType = None` in the
+    // service section and the later section overwrites (`Util.cs` 2154-2174),
+    // so with that key present the `[Network]` value is not what resolves.
+    let mut network_cfg = config("Data Source=/nonexistent/inventory.db;Version=3;");
+    network_cfg.set("Network", "AuthType", "BasicHttpAuthentication");
+    let Err(error) = InventoryHttp::open(&network_cfg).await else {
+        panic!("basic auth under [Network] was accepted");
+    };
+    assert!(error.to_string().contains("AuthType"), "{error}");
 
     cfg.set(
         "InventoryService",
