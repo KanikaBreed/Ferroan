@@ -89,15 +89,16 @@ use ferroan_diag::{
     UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentThrottle, AgentUpdate,
-    AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest, MultipleObjectUpdate,
-    ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect,
-    ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
+    AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
+    DeRezObject, DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDescription, ObjectDeselect,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectMaterial, ObjectName,
+    ObjectPermissions, ObjectSelect, ObjectShape, PacketAck, ParcelOverlay,
+    ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -364,6 +365,11 @@ pub enum SceneCall {
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
+    /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
+    /// (`Client_OnSetAppearance`). One inbound slot, no answer. A refused post
+    /// waits on the circuit (the latest only) and is posted again, because a
+    /// viewer sends its bake once and does not resend.
+    SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -882,6 +888,11 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
+    /// sends it once per bake and does not resend, so a refused post would
+    /// lose the look until the next outfit change; only the newest is worth
+    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
+    pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -1006,6 +1017,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -1402,6 +1414,41 @@ impl State {
                     .unwrap_or_else(crate::viewer_bakes::BakeSnapshot::constructor),
             );
         }
+    }
+
+    /// `HandlerAgentSetAppearance` (`LLClientView.cs` 9332): read the size, the
+    /// visual-parameter bytes and the texture entry, and post them to the frame
+    /// as `Client_OnSetAppearance`. `SerialNum` is not read (C# ignores it) and
+    /// `WearableData` is not read here (it feeds `UpdateBakedTextureCache`,
+    /// which is not ported — D171; see `docs/found/Q52.md`). The packet is bounded by
+    /// the datagram and zero-expansion limits, and the texture entry again by
+    /// `texture.bytes` when the frame applies it.
+    ///
+    /// A full inbound queue keeps the latest post instead of dropping it, as it
+    /// keeps [`Self::always_run`] and [`Self::pending_update`] (D39: a refused
+    /// no-answer post waits on its circuit, the latest only). C# never drops it:
+    /// `HandlerAgentSetAppearance` invokes `OnSetAppearance` from the packet
+    /// handler, and a viewer sends `AgentSetAppearance` once per bake and does
+    /// not resend, so a drop would leave the grey or Ruth avatar this row exists
+    /// to fix until the next outfit change.
+    fn forward_set_appearance(&mut self, expect: &CircuitExpect, appearance: &AgentSetAppearance) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        let size = appearance.agent_data.size;
+        self.pending_set_appearance = Some((
+            expect.agent_id,
+            ferroan_scene::set_appearance::SetAppearanceInput {
+                size: [size.x, size.y, size.z],
+                visual_params: appearance
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect(),
+                texture_entry: appearance.object_data.texture_entry.clone(),
+            },
+        ));
+        self.flush_motion();
     }
 
     /// `Client_OnRequestWearables` starts one delayed reply. Past eight waiting
@@ -2152,6 +2199,10 @@ impl State {
             }
         } else if packet.id == AgentCachedTexture::ID {
             self.answer_cached_texture(expect, packet)?;
+        } else if packet.id == AgentSetAppearance::ID {
+            if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
+                self.forward_set_appearance(expect, &appearance);
+            }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
                 && code.circuit_code.code == expect.circuit_code
@@ -2399,10 +2450,12 @@ impl State {
     }
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
-    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
-    /// `AgentUpdate`. The update stays while the always-run is still refused,
-    /// so it never applies with the old speed. An animation post does not
-    /// wait behind that always-run: a stop has to land.
+    /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
+    /// `SetAlwaysRun`, and the waiting `AgentUpdate`. The update stays while
+    /// the always-run is still refused, so it never applies with the old speed.
+    /// An animation post does not wait behind that always-run: a stop has to
+    /// land. Neither does the appearance: it goes before the always-run, whose
+    /// refusal returns early here, and it has no ordering relation to it.
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -2412,6 +2465,15 @@ impl State {
             && !scene(agent, SceneCall::HandshakeReply(flags)).refused()
         {
             self.handshake_reply = None;
+        }
+        // `SetAppearanceInput` is not `Copy`, unlike the two posts above, and a
+        // refused post has to keep the latest, so the attempt posts a clone and
+        // the field is cleared only once the frame took it. The clone is bounded
+        // by the datagram the packet arrived in.
+        if let Some((agent, input)) = self.pending_set_appearance.clone()
+            && !scene(agent, SceneCall::SetAppearance(input)).refused()
+        {
+            self.pending_set_appearance = None;
         }
         if let Some((agent, always_run)) = self.always_run {
             if scene(agent, SceneCall::AlwaysRun(always_run)).refused() {
@@ -4637,6 +4699,7 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
+                | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)

@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// One entry for two LSL functions (P4.F1.7, Q341). The compiler strips the
-// first two characters of a builtin name, so `llSubStringIndex` and
-// `iwSubStringIndex` both import `ll.SubStringIndex` (LSLCompiler.cpp
-// 2066-2071). The arity tells them apart: two arguments are
-// `llSubStringIndex(source, pattern)`, four are
+// One entry for two LSL functions (P4.F1.7, Q341). `llSubStringIndex`
+// imports `ll.SubStringIndex` (the compiler cuts `ll`, LSLCompiler.cpp
+// 2066-2071) and `iwSubStringIndex` imports `iw.iwSubStringIndex` (D167);
+// register_iw binds this same entry there. The arity tells them apart: two
+// arguments are `llSubStringIndex(source, pattern)`, four are
 // `iwSubStringIndex(source, pattern, offset, isCaseSensitive)`. The
 // builtins file declares those signatures, and a call with another count is
 // not a call to either function. The two ids carry one trampoline and one

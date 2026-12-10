@@ -539,16 +539,19 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
 #[test]
 fn the_iw_table_carries_the_entries_the_markers_name() {
     // `register_iw` creates the `iw` global the engine does not make (D124)
-    // and registers the four `iw` entries on it by hand, so it sits outside
-    // both the generated registration and the tie above, which parses
-    // `register_pure(L, "…")` only. An `iw` entry dropped from it, or a
+    // and writes its entries by hand, so it sits outside both the generated
+    // registration and the tie above, which parses `register_pure(L, "…")`
+    // only. Since D167 (Q418) each `iw` function sits under two keys: the
+    // cut name SLua scripts call and the full name the patched LSL compiler
+    // imports (`iw.iwReverseString`). An entry dropped from it, or a
     // marker's `lsl` or `cfn` renamed, leaves the `iw` namespace silently
     // short with nothing to catch it. The two sides are tied here: the
-    // entries `register_iw` writes are the (lsl, cfn) pairs of the markers
-    // whose symbolic name carries the `IW_` prefix — the convention the four
-    // P4.F1.7 entries follow, and the only field that says an entry belongs
-    // on the second namespace — and the table installs where the pure
-    // bindings do.
+    // entries `register_iw` writes are, for every marker whose symbolic name
+    // carries the `IW_` prefix — the convention the four P4.F1.7 entries
+    // follow, and the only field that says an entry belongs on the second
+    // namespace — the (lsl, cfn) pair and the pair whose name prefixes the
+    // cut name with `iw`, the full name the compiler imports, and the table
+    // installs where the pure bindings do.
     let cpp = executor_cpp();
     let lines: Vec<&str> = cpp.lines().collect();
     let entries = register_iw_entries(&lines);
@@ -564,6 +567,11 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
             if marker.name.starts_with("IW_") {
                 iw_names.push(marker.name.as_str());
                 expected.push((marker.lsl.clone(), marker.cfn.clone()));
+                // D167: the compiler strips two characters from an `iw*`
+                // name to import it, so the full name the patched compiler
+                // imports is the cut name prefixed with `iw`, and
+                // register_iw binds the same trampoline under it.
+                expected.push((format!("iw{}", marker.lsl), marker.cfn.clone()));
             }
         }
     }
@@ -582,7 +590,8 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     );
 
     // A setup that drops `register_iw` leaves its SLua scripts without the
-    // four names, in the same three environments the pure bindings install.
+    // `iw` names the markers carry, in the same three environments the pure
+    // bindings install.
     let iw_sites = call_sites(&lines, "register_iw(L)");
     let mut iw_functions: Vec<&str> = iw_sites.iter().map(|site| site.function.as_str()).collect();
     iw_functions.sort();
