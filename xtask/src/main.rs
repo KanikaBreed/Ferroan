@@ -196,6 +196,7 @@ mod nodelay;
 mod oar;
 mod oracle;
 mod oracle_reference;
+mod ossl_builtins;
 mod owner_lookups;
 mod persist;
 mod personal_paths;
@@ -331,6 +332,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
+       cargo xtask oar-settings generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -423,6 +425,12 @@ fn main() -> ExitCode {
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
+        ["oar-settings", "generate"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", true)
+        }
+        ["oar-settings", "verify"] => {
+            access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -619,6 +627,8 @@ fn main() -> ExitCode {
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["ossl-builtins", "generate"] => ossl_builtins::generate(),
+        ["ossl-builtins", "verify"] => ossl_builtins::verify(),
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
         ["yengine-values", "write-check"] => yengine_values::write_check(),

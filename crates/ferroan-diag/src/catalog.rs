@@ -108,6 +108,7 @@ pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
+pub const REGION_ENVIRONMENT_FRAMES: &str = "region.environment-frames";
 pub const ROOT_AGENTS: &str = "region.root-agents";
 pub const ROOT_BYPASS: &str = "region.root-bypass";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";

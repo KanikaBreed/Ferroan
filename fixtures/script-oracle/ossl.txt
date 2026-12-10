@@ -1,0 +1,43 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+section disabled
+script 3bd0d3c6a0499db297475414a661da75e0fd65aeed9d9797857127199a4a9ca8
+asset 00000000-0000-0000-0000-000000006666
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303636363620656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+section unimplemented
+script d46262c8e355b63ddc9404a08e193c43493e58ddbba74de9d21c02eed4c67322
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a20436f6d6d616e64206e6f7420696d706c656d656e7465643a20697752657a5072696d
+said 0 61667465722030303030303030302d303030302d303030302d303030302d303030303030303030303030
+run-state Waiting
+section compile
+case ll_say compiled
+case slerp_rotation compiled
+case slerp_vector compiled
+case slerp_vector_integer_amount compiled
+case slerp_vector_as_rotation refused
+case slerp_rotation_as_vector refused
+case slerp_mixed refused
+case slerp_two_arguments refused
+case approx_floats compiled
+case approx_integers compiled
+case approx_vectors_margin compiled
+case approx_rotations compiled
+case pen_color_string compiled
+case pen_color_vector compiled
+case pen_color_vector_alpha compiled
+case npc_say_channel compiled
+case prim_count_none compiled
+case prim_count_key compiled
+case match_string_pair compiled
+case match_string_os_as_integer refused
+case match_string_iw_as_list refused
+case iw_rez_prim compiled
+case iw_name2key_deferred compiled
+case sha256 compiled
+case undeclared_made_up refused
+case undeclared_yengine_only refused
+case undeclared_without_prefix refused

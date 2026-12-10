@@ -82,7 +82,8 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::{
-    EngineLayout, ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread,
+    EngineLayout, ExecError, HostSay, OsslGate, RegionClock, RegionSink, RezError, RezRouting,
+    ScriptThread,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1481,6 +1482,11 @@ impl TerrainFrame {
             parcels.update_geometry(map.as_ref());
         }
         let parcels = parcels.map(Arc::new);
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251) reads the gate
+        // from the region's config before anything runs; a value the gate
+        // refuses throws out of the module's `Initialise`, and the region
+        // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
+        let ossl = OsslGate::new(&frame_physics.config)?;
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -1573,6 +1579,7 @@ impl TerrainFrame {
                     frame_wake,
                     ready_tx,
                     frame_physics,
+                    ossl,
                 )
             })
             .map_err(|_| TerrainError::Thread)?;
@@ -4299,12 +4306,25 @@ fn restore_held(
     }
 }
 
+/// Put the region's OSSL gate in front of the script thread before any
+/// script starts on it (Q418, D167): the pin's engine holds the gate it read
+/// at `Initialise` and every `os*` call meets it. The thread is fresh and
+/// the denial text is the gate's own, so the only refusals left are a
+/// stopped thread or a full command queue, neither possible before the first
+/// command; either is logged.
+fn install_ossl_gate(thread: &ScriptThread, gate: &OsslGate) {
+    if let Err(error) = thread.set_ossl_gate(gate) {
+        log::error!("ferroan-scene: the OSSL gate did not reach the script thread: {error}");
+    }
+}
+
 /// The region's ini, plus the stock drop when a test opts into that box.
 struct FramePhysics {
     config: Config,
     stock_heartbeat: Option<f32>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -4313,6 +4333,7 @@ fn run(
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
     frame_physics: FramePhysics,
+    ossl: OsslGate,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
@@ -4353,6 +4374,7 @@ fn run(
     *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
     match ScriptThread::start() {
         Ok(thread) => {
+            install_ossl_gate(&thread, &ossl);
             let thread = Arc::new(thread);
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
@@ -7885,6 +7907,135 @@ mod tests {
             .blocking_wait()
             .unwrap();
         assert_eq!(gone, RegionScriptOutcome::Stopped);
+    }
+
+    /// One stored running LSL item in a frame opened on `ini`, the region's
+    /// own ini as `ferroan-region` passes it, then the item's region start
+    /// with `source` and every note the script thread hands the sink.
+    fn region_start_on_ini(
+        ini: &str,
+        source: &[u8],
+    ) -> (RegionScriptOutcome, Vec<ferroan_scripting::RegionNote>) {
+        let part_id = Uuid::from_u128(0x4180_0051);
+        let item_id = Uuid::from_u128(0x4180_0053);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        let mut item_row = crate::xml::blank_item(1);
+        item_row.item_id = item_id;
+        item_row.inv_type = INV_TYPE_LSL;
+        item_row.running = true;
+        part.items.push(item_row);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            ferroan_config::Config::parse(ini).unwrap(),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let outcome = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
+                shipped_layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut notes = Vec::new();
+        while let Ok(note) = rx.recv_timeout(Duration::from_millis(500)) {
+            notes.push(note);
+        }
+        (outcome, notes)
+    }
+
+    /// The region's `[OSSL] AllowOSFunctions = false` reaches the scripts
+    /// through the frame's own startup, not a test call (Q418): an `os*`
+    /// call in a region start stops the script with the pin's text, the one
+    /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
+    /// the start is refused with it. With the switch on, the same script
+    /// runs past the call.
+    #[test]
+    fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
+        let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
+        let recorded = include_str!("../../../fixtures/script-oracle/ossl.txt");
+        let stop = recorded
+            .lines()
+            .find_map(|line| line.split_once(" terminated=").map(|(_, text)| text))
+            .expect("the recording holds the stop");
+        assert_eq!(
+            stop,
+            "OSSL Permission Error: All unsafe OSSL funtions disabled"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+            source,
+        );
+        assert_eq!(outcome, RegionScriptOutcome::Refused(stop.to_owned()));
+        assert!(
+            matches!(
+                notes.last(),
+                Some(ferroan_scripting::RegionNote::Killed { message }) if message == stop
+            ),
+            "the last note is not the pin's stop: {notes:?}"
+        );
+
+        let (outcome, notes) = region_start_on_ini(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            source,
+        );
+        assert!(
+            matches!(outcome, RegionScriptOutcome::Started { .. }),
+            "{outcome:?}"
+        );
+        assert!(
+            !notes
+                .iter()
+                .any(|note| matches!(note, ferroan_scripting::RegionNote::Killed { .. })),
+            "the open gate stopped the script: {notes:?}"
+        );
+    }
+
+    /// A master switch that is neither `true` nor `false` fails the frame's
+    /// start, as the pin's `PhloxEngine.Initialise` throws and the region
+    /// does not start.
+    #[test]
+    fn an_unreadable_ossl_switch_fails_the_frame_start() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n",
+        )
+        .unwrap();
+        let started = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            config,
+        );
+        assert!(
+            matches!(started, Err(TerrainError::Ossl(_))),
+            "the frame started with an unreadable OSSL switch"
+        );
     }
 
     /// The live continuation: a start that sleeps is answered at once, and
