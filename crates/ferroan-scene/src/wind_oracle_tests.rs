@@ -1532,6 +1532,14 @@ fn the_module_param_gate_matches_the_pin() {
         Err(message) => out.push(format!("set unknown {message}")),
     }
 
+    // The console rate setter, in the order the oracle calls it. The first line
+    // is the underscore refusal: `int.TryParse` (WindModule.cs 349) and Rust's
+    // `parse` both reject a digit separator, as the `nini` section's `1_0` and
+    // `1_000` keys record. The last line names the rate the accepted line put.
+    for rate in ["1_000", "7", "0"] {
+        out.push(format!("rate {rate} |{}", module.set_update_rate(rate)));
+    }
+
     assert_eq!(fixture.len(), out.len(), "every fixture line was replayed");
     for (want, got) in fixture.iter().zip(&out) {
         if let Some(rest) = want.strip_prefix("set unknown ") {

@@ -1012,6 +1012,15 @@ static class Program
             {
                 scenario.Lines.Add($"set unknown {Throw(error)}|{error.Message}");
             }
+
+            // The console rate setter parses with `int.TryParse`
+            // (WindModule.cs 349), the grammar Nini's `GetInt` uses and the one
+            // the `nini` section records refusing `1_0` and `1_000`. The three
+            // lines keep their order: the refusal, an accepted rate, and the
+            // below-1 text, which names the rate the accepted line installed.
+            scenario.Lines.Add("rate 1_000 |" + module.SetUpdateRate("1_000"));
+            scenario.Lines.Add("rate 7 |" + module.SetUpdateRate("7"));
+            scenario.Lines.Add("rate 0 |" + module.SetUpdateRate("0"));
         }
         finally
         {

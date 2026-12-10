@@ -5016,7 +5016,10 @@
         "set negative_infinity 40200000 warnings 1",
         "warning|[WIND] SimpleRandomWind: refused strength = -Infinity, which is not a finite number; the value is unchanged.",
         "set finite_again 40f00000 warnings 0",
-        "set unknown throw:Exception|Could not find plugin NoSuchWind"
+        "set unknown throw:Exception|Could not find plugin NoSuchWind",
+        "rate 1_000 |Invalid value 1_000 specified for wind_update_rate",
+        "rate 7 |wind_update_rate set to 7",
+        "rate 0 |wind_update_rate must be at least 1 frame; the rate stays 7."
       ]
     }
   ],
