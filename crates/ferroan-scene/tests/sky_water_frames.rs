@@ -257,13 +257,21 @@ fn one_digit_apart(left: &str, right: &str) -> bool {
             .is_some_and(|a| right[last].to_digit(10).is_some_and(|b| a.abs_diff(b) == 1))
 }
 
+/// The one `f64` this comparator tolerates a last-digit difference on: the exact
+/// widening of `f32` `0x3f34f280`, whose shortest decimal ends in a 5 and which
+/// .NET and `ferroan_llsd` spell differently (`…62` against `…63`).
+/// `docs/found/Q569a.md` records the value, the count and why the fix is not in
+/// this item. Naming the value is what keeps the comparison byte-for-byte
+/// everywhere else: a general "one last digit may differ" allowance would also
+/// pass any future one-digit spelling difference in a real nobody expected to
+/// differ, and this would not catch it.
+const TIE_BITS: u64 = 0x3fe6_9e50_0000_0000;
+
 /// Compares two notations. Every byte that is not a real has to match, and so
 /// does the count of reals; each real has to be the same `f64`. The one
-/// difference the two sides are allowed is the tie `docs/found/Q569a.md`
-/// records: `ferroan_llsd`'s shortest real text and .NET's break an exact tie
-/// the other way, so a real whose exact decimal ends in a 5 at the shortest
-/// length prints one digit apart while naming the same value. Anything else
-/// fails, including a `-0` against a `0`.
+/// difference the two sides are allowed is the tie above, and it is allowed only
+/// on that value: anything else fails, including a `-0` against a `0`, a
+/// different value, and a one-digit spelling difference in any other real.
 fn assert_notation(got: &str, want: &str, what: &str) {
     if got == want {
         return;
@@ -296,6 +304,12 @@ fn assert_notation(got: &str, want: &str, what: &str) {
             got_value.to_bits(),
             want_value.to_bits(),
             "{what}: the pin's {want} and the port's {got} are not the same real"
+        );
+        assert_eq!(
+            got_value.to_bits(),
+            TIE_BITS,
+            "{what}: the pin's {want} and the port's {got} are the same real, but not the one \
+             value this comparator tolerates a last-digit difference on"
         );
         assert!(
             one_digit_apart(got, want),
