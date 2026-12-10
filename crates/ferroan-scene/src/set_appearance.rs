@@ -83,7 +83,7 @@ const TEXTURE_COUNT: usize = ferroan_types::MAX_FACES;
 /// Where C#'s decoder reads an absent variable entirely as `null` and the
 /// `NullReferenceException` its handler catches skips the whole update, this
 /// empty list applies the size and visual parameters with no texture change
-/// (D166).
+/// (D171).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetAppearanceInput {
     /// `AgentData.Size`, the avatar size the viewer asks for.

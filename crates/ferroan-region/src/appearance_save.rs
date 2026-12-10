@@ -56,7 +56,7 @@
 //! inventory resolution changes nothing, and the row it writes is the row C#
 //! writes. The two flows part company when the presence's outfit differs from
 //! the stored row — an agent who changed outfit on a C# region and teleported
-//! here — and D166 records that gap and the rest of the appearance path's
+//! here — and D171 records that gap and the rest of the appearance path's
 //! unported pin behaviour. A failed read or write is logged and the worker keeps
 //! draining, as C# ignores the `SetAppearance` result. Shutdown abandons a write
 //! in flight, as it abandons a take copy.

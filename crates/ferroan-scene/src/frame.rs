@@ -171,11 +171,11 @@ pub const SCENE_INBOUND: usize = 256;
 
 /// `AvatarFactoryModule.m_sendtime`: seconds before `QueueAppearanceSend`'s
 /// broadcast fires. The shipped default; `[Appearance] DelayBeforeAppearanceSend`
-/// overrides it in C# and is not read here (D166).
+/// overrides it in C# and is not read here (D171).
 pub const APPEARANCE_SEND_DELAY: Duration = Duration::from_secs(2);
 /// `AvatarFactoryModule.m_savetime`: seconds before `QueueAppearanceSave`'s
 /// row write fires. The shipped default; `[Appearance] DelayBeforeAppearanceSave`
-/// overrides it in C# and is not read here (D166).
+/// overrides it in C# and is not read here (D171).
 pub const APPEARANCE_SAVE_DELAY: Duration = Duration::from_secs(5);
 /// Appearance save jobs the frame has made due and the region's save worker has
 /// not taken (`region.appearance-saves`). One job is one agent's deferred row
@@ -4828,7 +4828,7 @@ impl Scene {
         // The outer `SetAppearance` calls `SetSize` after the inner one; the
         // deferred save reads the height when it fires, so only the look needs
         // it now. The physics body resize (`ScenePresence.SetSize`) is not
-        // here, and neither are the clamped X and Y (D166).
+        // here, and neither are the clamped X and Y (D171).
         let (_size, height) = apply_size(input.size);
         viewer.link.look = Arc::new(AvatarLook {
             first_name: current.first_name.clone(),
