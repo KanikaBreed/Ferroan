@@ -1927,6 +1927,22 @@ int format_invoke(lua_State *L, int32_t func) {
     if (format == nullptr || format_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
         luaL_error(L, "%s: format is not a usable string", name);
     }
+    // The closure goes on before the marshalling, not merely before the Rust
+    // call: the VM can refuse the push with LUA_ERRMEM — the closure's own
+    // allocation runs the script's `beforeallocate` check (luaF_newCclosure
+    // through luaM_newgco_, lfunc.cpp 166-168, lmem.cpp 725-729) and the
+    // debug name's interning runs the same refusal (lstring.cpp 201-206) —
+    // and that refusal is the VM's longjmp, which skips C++ destructors. The
+    // marshalled containers below are heap-owning, so the push has to fire
+    // while only Lua stack values are live. The member list is read by
+    // absolute index 2, so the earlier push does not disturb it; the
+    // marshal's own raising calls — the JSON class recorded in
+    // docs/found/Q348.md — cross only the closure, a GC object the VM owns;
+    // and the stack is back at the closure by the result push, the marshal
+    // and the shout path both being net-zero on it. `top` stays the height
+    // found before the push, so the refusal helper's restore is unchanged.
+    int top = lua_gettop(L);
+    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
     std::vector<FerroanFormatMember> members;
     std::deque<std::string> rendered;
     if (!marshal_format_members(L, 2, format_len, members, rendered)) {
@@ -1938,11 +1954,6 @@ int format_invoke(lua_State *L, int32_t func) {
         luaL_error(L, "%s: the call is over the script.format-bytes budget", name);
         return 0;
     }
-    // The closure goes on before the Rust call, the way `pure_invoke` orders
-    // it: a refused closure push is the VM's longjmp, and nothing Rust-owned
-    // may exist when it fires.
-    int top = lua_gettop(L);
-    lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
     FerroanFormatOut out = {};
     char err[512];
     err[0] = '\0';
