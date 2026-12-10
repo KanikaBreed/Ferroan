@@ -4310,16 +4310,24 @@ mod tests {
     /// the script thread inside one `set_region_clock` command with
     /// `region_start`, `post_listen`, `derez` and `stop` queued behind it.
     /// [`REGION_PUMP_DRIVES`] is the work half of the bound, and this pins
-    /// its boundary: four never-ending sessions reach it at a quarter of the
-    /// pass cap, so the drain that stopped is the one bounded by work and the
-    /// readout names it.
+    /// its boundary: four never-ending sessions reach it at about a quarter of
+    /// the pass cap, so the drain that stopped is the one bounded by work and
+    /// the readout names it.
     ///
-    /// The four sessions must all stay runnable for the arithmetic to be
-    /// exact — each drive of each leaves its start unfinished, so each goes
-    /// back on the run queue and every pass runs four drives. A session the
-    /// engine parked (a window that overran three times its quanta, slua
-    /// `Script.cpp` `tryYield`) would make the passes uneven; the script's
-    /// windows are open for microseconds, as in the pass-cap test above.
+    /// Every session staying runnable is what made the pass count exact, and
+    /// the count is no longer asserted. Each drive of each leaves its start
+    /// unfinished, so each goes back on the run queue and a pass runs four
+    /// drives; but a session the engine parked (a window that overran three
+    /// times its quanta, slua `Script.cpp` `tryYield`) leaves the run queue
+    /// partway and makes the passes uneven, which has been observed once — 137
+    /// passes against 128 expected, 4 × 101 + 3 × 36 = 512 drives, one session
+    /// short for 36 of them. The script's windows are open for microseconds, as
+    /// in the pass-cap test above, so this is rare rather than impossible, and
+    /// rare is enough to turn a required check into a load-sensitive one. What
+    /// the assertion below holds to is the half the engine cannot take away: no
+    /// pass drives more sessions than there are. The exact count is recorded
+    /// here rather than asserted, and the two bounds that stopped the drain are
+    /// the ones asserted.
     #[test]
     fn a_frozen_drain_stops_at_the_drive_cap() {
         const SESSIONS: u128 = 4;
@@ -4366,10 +4374,24 @@ mod tests {
             report.drives, REGION_PUMP_DRIVES,
             "the drain did not stop at the work bound"
         );
-        assert_eq!(
+        // Bounded, not pinned: a pass drives every *runnable* session once, so
+        // no pass can drive more than `SESSIONS` of them and `drives` cannot
+        // exceed `passes * SESSIONS`. The equality this replaces also assumed
+        // the converse — that every pass drives all four — and the engine can
+        // take that away by parking a session, which is why the doc above names
+        // the observed 137. The average the two bounds beside it leave is still
+        // four drives per pass while the sessions stay runnable, and no fewer
+        // than two across the whole cap, since 512 drives inside a 256-pass cap
+        // cannot be fewer.
+        let budget = report.passes.saturating_mul(SESSIONS as u64);
+        assert!(
+            report.drives <= budget,
+            "the drain ran {} passes for {} drives, over the budget of {} at {} \
+             sessions per pass",
             report.passes,
-            REGION_PUMP_DRIVES / SESSIONS as u64,
-            "the work bound is not four drives per pass"
+            report.drives,
+            budget,
+            SESSIONS
         );
         assert!(
             report.passes < REGION_PUMP_PASSES,
