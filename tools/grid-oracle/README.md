@@ -97,13 +97,13 @@ cannot make a name search answer twice. The schema is left alone.
 The plugin writes and the Rust provider reads. The first store holds a `bigint`
 column as a text cell: the pin's parameter pairs a `Varchar` type with an
 `Int64` value and Npgsql refuses to write it, `Store` swallows the exception
-and answers true with nothing written (TB273); the boxed `ulong` the
+and answers true with nothing written (TB281); the boxed `ulong` the
 registration path produces does write, and reads back as text. Omitted cells
 read back as the empty string where MySQL answers null: `regionRecvKey`, the
 texture uuids, and a `regionHandle` that was never written. A 200-character
 name is not cut: the insert fails against the `varchar(128)` column, the
 swallow answers true, the row is absent and the caller's name stays whole
-(TB274), where MySQL cuts it to 128; exactly 128 characters fit. An empty
+(TB282), where MySQL cuts it to 128; exactly 128 characters fit. An empty
 field list answers true where MySQL answers false (TB269): the insert text
 leaves an empty identifier and a trailing `,:`. A row with only `serverIP`
 stores, because the version 10 schema gives `Token` and `flags` column
@@ -119,10 +119,10 @@ seed sequence makes the insertion order.
 
 The Rust provider then writes rows of its own: `Rust One` and a 128-character
 name, a 129-character name and an evil-named field that both answer true with
-nothing written (TB274), a row under a scope that is re-stored under another, a
+nothing written (TB282), a row under a scope that is re-stored under another, a
 row whose caller map still carries the nine reserved keys, a coercion row, and
 a fresh row whose map holds the `bigint` handle as text, which answers true and
-stays unwritten, as the pin's does (TB273).
+stays unwritten, as the pin's does (TB281).
 Two rows are written behind its back with raw SQL. The plugin reads them all,
 throws `InvalidCastException` out of `RunCommand` for the row with no position
 while Ferroan answers `RegionStoreError::Row` (TB271), reads the `NULL`
@@ -131,7 +131,7 @@ room for a garbage cell, where MySQL's `char(36)` throws `FormatException` —
 deletes the 128-character row, and the Rust provider confirms both. The
 re-store under another scope matches nothing in the update, collides with the
 primary key on `uuid` and answers true with the row unchanged, on both sides
-(TB274). The plugin seeds one coercion row and the Rust provider writes one:
+(TB282). The plugin seeds one coercion row and the Rust provider writes one:
 the typed parameters from `INFORMATION_SCHEMA` fold an unparseable integer
 cell to zero, parse a padded integer, bind a compact upper-case uuid as the
 hyphenated id, bind an unparseable uuid as the nil UUID, and keep a text cell's

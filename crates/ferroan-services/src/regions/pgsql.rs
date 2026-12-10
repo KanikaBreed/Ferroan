@@ -46,7 +46,7 @@
 //!   and `Store` binds each field as the column's type: an `integer` cell is
 //!   `int.TryParse` of its text and zero when it does not parse, a `uuid` cell
 //!   is `UUID.TryParse` and the nil UUID when it does not, a text cell is the
-//!   value itself, and a `bigint` cell is refused — see below (TB273).
+//!   value itself, and a `bigint` cell is refused — see below (TB281).
 //! - **`lower()` on both sides of a name comparison, and no `ESCAPE` clause**
 //!   (98, 116): PostgreSQL folds with the server's `lower()` and applies its
 //!   own default escape, which the cross-read measures to be the backslash, so
@@ -61,7 +61,7 @@
 //!   only an insert that reports no rows answers `false`, which a successful
 //!   insert never does. A name past the column's 128 characters, an empty
 //!   field list, and a primary-key collision therefore all answer `true` with
-//!   nothing written (TB274).
+//!   nothing written (TB282).
 //! - **No truncation.** The pin cuts no name; the MySQL provider's 128-unit
 //!   cut has no counterpart here.
 //!
@@ -77,7 +77,7 @@
 //! among the four numeric cells still throws (`Convert.ToInt32` of `DBNull`,
 //! TB271), and this provider refuses it the same way.
 //!
-//! ## The `bigint` refusal (TB273)
+//! ## The `bigint` refusal (TB281)
 //!
 //! `DbtypeFromString` has no `bigint` branch, so a `bigint` column's parameter
 //! takes its type from the value's CLR type, while `CreateParameterValue`
@@ -402,7 +402,7 @@ pub(super) fn dotnet_parse_i32(value: &str) -> i32 {
 /// the catalog reports that `DbtypeFromString` does not name, because both of
 /// its ladders fall back to `Varchar` and the value unchanged. A `bigint`
 /// cell never reaches here: [`PgsqlRegionData::store`] refuses the store
-/// first (TB273).
+/// first (TB281).
 pub(super) fn field_bind(data_type: Option<&str>, value: Option<&str>) -> Bind {
     let value = value.unwrap_or("");
     match data_type {
@@ -427,7 +427,7 @@ impl RegionStore for PgsqlRegionData {
 
             let fields = data.data();
 
-            // The `bigint` refusal (TB273): the pin's parameter for such a
+            // The `bigint` refusal (TB281): the pin's parameter for such a
             // column carries `Int64` under a `Varchar` type, Npgsql refuses
             // it inside `ExecuteNonQuery`, and the outer catch swallows it,
             // so the store answers true without writing. Rust's map holds

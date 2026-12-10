@@ -48,7 +48,7 @@ fn row(
 }
 
 /// The field list the cross-read stores. No `regionHandle`: a text cell for
-/// the `bigint` column refuses the store (TB273), and the handle checks run
+/// the `bigint` column refuses the store (TB281), and the handle checks run
 /// through the plugin, whose boxed-ulong shape is the one that writes.
 fn fields(flags: &str) -> BTreeMap<String, Option<String>> {
     BTreeMap::from([
@@ -218,7 +218,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
 
     // beta's 128-character name is stored whole, and gamma and the over-long
     // rows were never written: the pin cuts no name, and the insert that
-    // cannot hold one is swallowed (TB274).
+    // cannot hold one is swallowed (TB282).
     let long = store.get_by_id(beta, Uuid::nil()).await.unwrap().unwrap();
     assert_eq!(long.region_name(), "B".repeat(128));
     assert!(store.get_by_id(gamma, Uuid::nil()).await.unwrap().is_none());
@@ -360,7 +360,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     );
 
     // A re-store of the row as read: the map now holds every cell as text,
-    // including the `bigint` handle cell, and the store is refused (TB273) —
+    // including the `bigint` handle cell, and the store is refused (TB281) —
     // true, and the row unchanged.
     let again = store
         .store(row(
@@ -458,7 +458,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
             .unwrap()
     );
     // A 129-character name: the insert fails against the varchar(128) column,
-    // the store swallows it and answers true, and nothing is written (TB274).
+    // the store swallows it and answers true, and nothing is written (TB282).
     assert!(
         store
             .store(row(
@@ -489,7 +489,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
     // row's scope is not zero, so the second write matches nothing, the
     // insert collides with the primary key on `uuid`, and the store swallows
     // the error and answers true — the row keeps its scope. MySQL's Store
-    // answers false here (TB274 is this shape's family).
+    // answers false here (TB282 is this shape's family).
     let scoped = id(15);
     let other_scope = id(16);
     assert!(
@@ -596,7 +596,7 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
 
     // A fresh row whose map holds the `bigint` handle column as text: the
     // pin's store throws while writing its parameters, and nothing is
-    // written (TB273 — the plugin's first store checks the same shape from
+    // written (TB281 — the plugin's first store checks the same shape from
     // the other side). Ferroan refuses before it builds any statement;
     // without the refusal the statement would still write nothing —
     // PostgreSQL refuses a text parameter in a `bigint` column, measured —
@@ -976,7 +976,7 @@ async fn postgres_regions_lookup_bound_refuses_the_extra_row() {
 /// 344–346), so an empty list leaves a zero-length delimited identifier in the
 /// column list and a trailing comma and colon in the value list: PostgreSQL
 /// refuses the statement, the inner catch swallows it, and `Store` answers true
-/// with the row absent (TB274 — PostgreSQL's counterpart of MySQL's false,
+/// with the row absent (TB282 — PostgreSQL's counterpart of MySQL's false,
 /// TB269). The plugin's seed phase checks the same shape from the other side;
 /// this pins it on the code under test, where an insert built as valid SQL —
 /// which writes the row and still answers true from its own row count — goes

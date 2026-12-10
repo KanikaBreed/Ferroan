@@ -53,7 +53,7 @@ static class PgsqlCross
         };
 
         // No `regionHandle` in the default field list: a text cell for the
-        // `bigint` column is the shape that refuses the store (TB273), and
+        // `bigint` column is the shape that refuses the store (TB281), and
         // the handle checks below use the two shapes that do not.
         static Dictionary<string, object> Fields(int flags) => new()
         {
@@ -77,7 +77,7 @@ static class PgsqlCross
         switch (phase)
         {
             case "seed":
-                // TB273, first shape: a store whose field map holds a `bigint`
+                // TB281, first shape: a store whose field map holds a `bigint`
                 // column as text builds a Varchar-typed parameter carrying
                 // Int64, which Npgsql 10.0.4 refuses inside ExecuteNonQuery.
                 // The outer catch swallows it and Store answers true without
@@ -89,7 +89,7 @@ static class PgsqlCross
                 Check(store.Store(handleRow), "a store holding a string bigint field answers true");
                 Check(store.Get(handle, UUID.Zero) == null, "and writes nothing");
                 Console.WriteLine(
-                    "grid seed: a string bigint field refuses the write and Store answers true (TB273)");
+                    "grid seed: a string bigint field refuses the write and Store answers true (TB281)");
 
                 // The boxed ulong that GridService.RegionInfo2RegionData (755)
                 // produces is the one value shape DbtypeFromType maps to
@@ -111,7 +111,7 @@ static class PgsqlCross
                                      UUID.Zero, evilData)),
                     "a field name that is not an identifier still answers true");
                 Check(store.Get(evil, UUID.Zero) == null, "and writes nothing");
-                Console.WriteLine("grid seed: a non-identifier field name refuses the write, true (TB274's family)");
+                Console.WriteLine("grid seed: a non-identifier field name refuses the write, true (TB282's family)");
 
                 // A full row. regionRecvKey and the nullable texture uuids
                 // are left out, so the insert leaves them NULL and the read
@@ -142,13 +142,13 @@ static class PgsqlCross
                 // The pin cuts no name: a 200-character name fails the insert
                 // against the varchar(128) column, the inner catch swallows
                 // it, Store answers true, and the row is not written — where
-                // MySQL cuts to 128 and writes (TB274).
+                // MySQL cuts to 128 and writes (TB282).
                 var longName = new string('B', 200);
                 var betaRow = Row(beta, longName, 4600, 4200, 256, 256, UUID.Zero, Fields(2));
                 Check(store.Store(betaRow), "a 200-character name still answers true");
                 Check(betaRow.RegionName.Length == 200, "and the caller's name is whole");
                 Check(store.Get(beta, UUID.Zero) == null, "the row was not written");
-                Console.WriteLine("grid seed: the over-long name is refused by the column and swallowed (TB274)");
+                Console.WriteLine("grid seed: the over-long name is refused by the column and swallowed (TB282)");
                 // Exactly 128 characters fit the column, and the row is
                 // stored whole.
                 betaRow.RegionName = new string('B', 128);
@@ -160,7 +160,7 @@ static class PgsqlCross
                 // list; the statement fails — PostgreSQL reports a
                 // zero-length delimited identifier, measured — the insert
                 // catch swallows it, and Store answers true, PostgreSQL's
-                // counterpart of MySQL's false (TB269, TB274).
+                // counterpart of MySQL's false (TB269, TB282).
                 var gammaRow = Row(gamma, "Gamma Region", 4200, 4600, 256, 256, UUID.Zero, new());
                 gammaRow.Data["uuid"] = gamma.ToString();
                 gammaRow.Data["regionName"] = "Gamma Region";
@@ -319,7 +319,7 @@ static class PgsqlCross
 
                 // Rust's 129-character row: the insert failed against the
                 // column and the store swallowed it, so nothing was written
-                // and Store answered true (TB274).
+                // and Store answered true (TB282).
                 Check(store.Get(Id(20), UUID.Zero) == null,
                     "the over-long name Rust stored was not written");
 
@@ -380,7 +380,7 @@ static class PgsqlCross
                 // The update matches nothing under another scope, the insert
                 // collides with the primary key on uuid, and the inner catch
                 // swallows it: Store answers true where MySQL's answers false
-                // (TB274), and the row is unchanged — the update never ran.
+                // (TB282), and the row is unchanged — the update never ran.
                 Check(store.Store(Row(Id(15), "Scoped Region", 8000, 5000, 256, 256, Id(16),
                                       Fields(0))),
                     "a re-store under another scope answers true");
