@@ -161,9 +161,10 @@ internal static partial class Program
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// A harness for the reset run: the chat throttle off, so that only the reset throttle can put a
-    /// script to sleep, and no per-script listen-event cap, so the few driving lines are never refused
-    /// whatever the frozen clock does to a rate window.
+    /// A harness for the runs driven by lines of chat (P4.19g's reset and P4.19d's sensors): the chat
+    /// throttle off, so that only the run's own throttle can put a script to sleep, and no per-script
+    /// listen-event cap, so the driving lines are never refused whatever the clock or a rate window
+    /// does.
     /// </summary>
     private static SchedulerHarness ResetHarness(bool yengine)
     {
@@ -229,7 +230,7 @@ internal static partial class Program
 
     private static void Require(bool ok, string problem)
     {
-        if (!ok) throw new InvalidOperationException("script oracle reset run: " + problem);
+        if (!ok) throw new InvalidOperationException("script oracle run: " + problem);
     }
 
     private static void RequireEngines(SchedulerHarness h, bool yengine)
