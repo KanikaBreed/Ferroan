@@ -181,6 +181,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod http_oracle;
+mod inventory_pg;
 mod inventory_probe;
 mod jolt;
 mod licence;
@@ -580,6 +581,7 @@ fn main() -> ExitCode {
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -1017,6 +1019,8 @@ mod tests {
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run child-teleport grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run prim-arrival grid --region ferroan\n",
             "       cargo xtask live run prim-arrival grid --physics basicphysics\n",
             "       cargo xtask live run material-override grid --physics basicphysics\n",
@@ -1031,6 +1035,8 @@ mod tests {
             "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run rez-ray grid --region ferroan\n",
             "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+            "       cargo xtask live run perm-deny grid --region ferroan\n",
+            "       cargo xtask live run perm-deny grid --physics basicphysics\n",
             "       cargo xtask live run edit-transform grid --region ferroan\n",
             "       cargo xtask live run edit-transform grid --physics basicphysics\n",
             "       cargo xtask live run edit-linkset grid --region ferroan\n",
