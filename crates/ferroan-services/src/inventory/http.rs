@@ -352,7 +352,11 @@ async fn get_multiple_folders_content(
     // before the next folder's reads instead of after the pin's whole array is
     // materialised. Under the bound the collections, their order and the bytes
     // are the same; over it, the refusal is the same Failure document. The
-    // per-folder read is the one the C# service method loops.
+    // per-folder read is the one the C# service method loops, one per slot and
+    // not one per distinct id, so what the bound limits is the size of a reply
+    // and not the work a body of repeated `F_<id>` keys costs: a repeated key's
+    // later entry adds nothing to the total, so the total stays where the first
+    // one left it and the reads go on.
     let mut result_set = FieldMap::new();
     // The rows each key's entry carries, so a repeated key's earlier entry is
     // taken out of the running total when the later one overwrites it. The
