@@ -1189,6 +1189,9 @@ struct Scene {
     crossings: HashMap<u32, (Uuid, Vec<u32>)>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
+    /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
+    /// region ini at open and ticked with the frame. The frame thread owns it.
+    wind: crate::wind::WindModule,
 }
 
 /// Default-script rezzes the frame has accepted and not yet handed to the
@@ -1354,6 +1357,7 @@ impl TerrainFrame {
             PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             default_jolt_config()?,
         )
     }
@@ -1372,16 +1376,19 @@ impl TerrainFrame {
             PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             default_jolt_config()?,
         )
     }
 
     /// Use the region's configured scale limits, CollidablePrims setting,
-    /// viewer-object cache and ini. `config` is passed to `Physics::start`,
-    /// so `[Jolt]` keys and the warning for a `[Startup] physics` other than
-    /// `Jolt` apply here. `viewer_objects_cache` is the region's already
-    /// parsed `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent
-    /// means on. Ordinary startup does not place the stock drop box.
+    /// viewer-object cache and ini. `region_name` is the region's name for the
+    /// wind module's console text and logs (`m_scene.Name`). `config` is
+    /// passed to `Physics::start`, so `[Jolt]` keys and the warning for a
+    /// `[Startup] physics` other than `Jolt` apply here.
+    /// `viewer_objects_cache` is the region's already parsed
+    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent means on.
+    /// Ordinary startup does not place the stock drop box.
     #[allow(clippy::too_many_arguments)]
     pub fn with_object_settings(
         map: Option<Heightmap>,
@@ -1391,6 +1398,7 @@ impl TerrainFrame {
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
         viewer_objects_cache: bool,
+        region_name: String,
         config: Config,
     ) -> Result<Self, TerrainError> {
         Self::open_scene(
@@ -1401,6 +1409,7 @@ impl TerrainFrame {
             physics,
             collidable_prims,
             viewer_objects_cache,
+            region_name,
             FramePhysics {
                 config,
                 stock_heartbeat: None,
@@ -1420,6 +1429,7 @@ impl TerrainFrame {
             PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             FramePhysics {
                 config: default_jolt_config()?,
                 stock_heartbeat: Some(heartbeat_seconds),
@@ -1436,12 +1446,18 @@ impl TerrainFrame {
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
         viewer_objects_cache: bool,
+        region_name: String,
         frame_physics: FramePhysics,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
         if let Some(parcels) = parcels.as_mut() {
             parcels.update_geometry(map.as_ref());
         }
+        // The wind module reads the region ini while the scene opens, as
+        // `WindModule.Initialise` and `AddRegion` run there: the gates, the
+        // plugin discovery and the volume store come up before the first tick,
+        // and the region name is the console and log text (`m_scene.Name`).
+        let wind = crate::wind::WindModule::new(&frame_physics.config, region_name, None);
         let parcels = parcels.map(Arc::new);
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
@@ -1520,6 +1536,7 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             script_clock: FrameScriptClock::idle(),
+            wind,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -4268,6 +4285,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
     }
+    // The frame's OnFrame (`Scene.cs` 1871–1878), which `WindModule.WindUpdate`
+    // subscribes to: the rate gate, the prune, the generation and the packet
+    // every open viewer gets.
+    scene.send_wind();
     scene.note_occupancy();
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
@@ -5163,6 +5184,27 @@ impl Scene {
         }
     }
 
+    /// `WindModule.WindUpdate` on the frame's OnFrame: the rate gate, the
+    /// prune, the generation and the wind packet. `SendWindData` runs per
+    /// client here through each viewer's feed; C# runs it on a pool thread
+    /// through `FireAndForget`, and D6 keeps this inline. The per-handle
+    /// packet cache is the module's own (`lastWindVersion` / `lastWindPackets`
+    /// for one region), and the send happens on every update that ran.
+    fn send_wind(&mut self) {
+        let Some(packet) = self.wind.wind_update() else {
+            return;
+        };
+        for viewer in self.viewers.values_mut() {
+            if !viewer.link.circuit_open.load(Ordering::Acquire) {
+                continue;
+            }
+            viewer.link.feed.push_wind(crate::wind::WindPacket {
+                kind: packet.kind,
+                data: packet.data.clone(),
+            });
+        }
+    }
+
     /// `RequestObjectPropertiesFamily` queues the root, whichever part was asked.
     fn enqueue_family(&self, agent: Uuid, object_id: Uuid, request_flags: u32) {
         let Some(viewer) = self.viewers.get(&agent) else {
@@ -5499,6 +5541,9 @@ impl Scene {
         };
         if start.die_at_edge {
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
+                // The edge delete is `DeleteSceneObject`, and the wind volumes
+                // of the group end with it.
+                self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
             }
@@ -5549,8 +5594,11 @@ impl Scene {
         }
         // `DeleteSceneObject(grp, silent: true, removeScripts: true)`: no
         // kill. The group stays in transit until every queued update for it
-        // is gone, as C#'s `inTransit` stays set on the deleted group.
+        // is gone, as C#'s `inTransit` stays set on the deleted group. The
+        // delete fired the removal event, so the wind volumes of the group
+        // that crossed end with it.
         if self.objects.end_crossing_left(root, root_id) {
+            self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
         }
         for (viewer_agent, _) in self.viewer_order() {
@@ -5964,8 +6012,18 @@ impl Scene {
             if !facts.is_root || facts.attachment || !self.can_delete(agent, local_id, &rights) {
                 continue;
             }
+            // The wind volumes end with the linkset, as
+            // `DeleteSceneObject`'s `OnObjectBeingRemovedFromScene` ends them,
+            // keyed by the root's UUID. The UUID is read before the group goes.
+            let root_uuid = self
+                .objects
+                .parts_of(facts.root_local_id)
+                .map(|(_, root)| root.uuid);
             if !self.objects.remove_group(facts.root_local_id) {
                 continue;
+            }
+            if let Some(root_uuid) = root_uuid {
+                self.wind.on_object_being_removed_from_scene(root_uuid);
             }
             self.kill_object_everywhere(facts.root_local_id);
         }
@@ -6152,7 +6210,16 @@ impl Scene {
         }
         if !take_copy {
             for root in roots {
+                // A Take without a copy deletes the group here, as
+                // `DeleteSceneObject` does, and the wind volumes end with it.
+                let root_uuid = self
+                    .objects
+                    .parts_of(root)
+                    .map(|(_, root_part)| root_part.uuid);
                 if self.objects.remove_group(root) {
+                    if let Some(root_uuid) = root_uuid {
+                        self.wind.on_object_being_removed_from_scene(root_uuid);
+                    }
                     self.kill_object_everywhere(root);
                 }
             }
@@ -6495,6 +6562,9 @@ mod tests {
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
+            // An empty ini leaves the module inert: no `[Wind]` section, as
+            // the pin's `Initialise` leaves `m_enabled` false.
+            wind: crate::wind::WindModule::new(&Config::default(), "", None),
         }
     }
 
@@ -7793,6 +7863,7 @@ mod tests {
             crate::PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             config,
         )
         .unwrap();
@@ -8744,6 +8815,9 @@ mod tests {
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
+            // An empty ini leaves the module inert: no `[Wind]` section, as
+            // the pin's `Initialise` leaves `m_enabled` false.
+            wind: crate::wind::WindModule::new(&Config::default(), "", None),
         }
     }
 
@@ -8815,6 +8889,104 @@ mod tests {
                 assert!(!feed.take_land_pass());
             }
         }
+    }
+
+    /// A scene with the wind module built from `text` as the region ini.
+    fn wind_scene(text: &str) -> Scene {
+        let mut scene = bare_scene();
+        let config = ferroan_config::Config::parse(text).unwrap();
+        scene.wind = crate::wind::WindModule::new(&config, "Test Region", None);
+        scene
+    }
+
+    /// The frame's wind update reaches every open viewer's feed on the
+    /// module's rate: frame 0 is due, then every `rate` frames. The packet is
+    /// the wind `LayerData` (type 0x37), and SimpleRandomWind changes the
+    /// matrix every update, so consecutive sends differ. A closed viewer and
+    /// a region without `[Wind]` get nothing.
+    #[test]
+    fn the_frame_sends_the_wind_packet_on_its_rate_to_every_open_viewer() {
+        let mut scene = wind_scene("[Wind]\nenabled = true\nwind_update_rate = 3\n");
+        let agent = Uuid::from_u128(7);
+        let (feed, _) = open_viewer(&mut scene, agent, true);
+        scene.send_wind();
+        let first = feed.take_wind().expect("the first frame is due");
+        assert_eq!(first.kind, 0x37);
+        assert!(first.data.len() > 4);
+        // Frames 1 and 2 of rate 3 are not due.
+        scene.send_wind();
+        assert!(feed.take_wind().is_none());
+        scene.send_wind();
+        assert!(feed.take_wind().is_none());
+        // Frame 3 is due, and the changed matrix gives new bytes.
+        scene.send_wind();
+        let second = feed.take_wind().expect("frame 3 is due");
+        assert_ne!(second.data, first.data);
+
+        // A closed viewer gets nothing.
+        let mut closed_scene = wind_scene("[Wind]\nenabled = true\n");
+        let closed = Uuid::from_u128(8);
+        let (feed, _) = open_viewer_flags(&mut closed_scene, closed, false, 1 << 7);
+        closed_scene.send_wind();
+        assert!(feed.take_wind().is_none());
+
+        // No `[Wind]` section: the module stays inert.
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(9);
+        let (feed, _) = open_viewer(&mut scene, agent, true);
+        scene.send_wind();
+        assert!(feed.take_wind().is_none());
+    }
+
+    /// A deleted root ends the wind volumes of its UUID, as
+    /// `DeleteSceneObject`'s removal event ends them.
+    #[test]
+    fn a_deleted_object_ends_its_wind_volumes() {
+        let owner = Uuid::from_u128(1);
+        let root_uuid = Uuid::from_u128(0x41);
+        let mut group = cube(0x41, [128.0, 128.0, 25.0]);
+        group.parts[0].owner_id = owner;
+        group.parts[0].last_owner_id = owner;
+        let mut scene =
+            object_scene(vec![group], crate::culling::settings(false, true, 5000.0, 32.0));
+        let config = ferroan_config::Config::parse("[Wind]\nenabled = true\n[Weather]\nenabled = true\n")
+            .unwrap();
+        scene.wind = crate::wind::WindModule::new(&config, "Test Region", None);
+        let spec = crate::wind_volumes::WindVolumeSpec {
+            shape: crate::wind_volumes::WindVolumeShape::Sphere,
+            center: [128.0, 128.0, 25.0],
+            radius: 10.0,
+            falloff_start: 0.5,
+            height: 0.0,
+            lifetime_seconds: 60.0,
+            velocity: [1.0, 0.0, 0.0],
+        };
+        assert_eq!(scene.wind.wind_volumes().create(root_uuid, owner, &spec), 1);
+        let _feed = open_stored_viewer(&mut scene, owner);
+        let (reply, pose) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent: owner,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let _ = pose.blocking_wait();
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        apply(
+            Inbound::DeRezDelete {
+                agent: owner,
+                local_ids: vec![root_local],
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.wind.wind_volumes().count(), 0);
     }
 
     /// The follow-up after arrival, the zero-flag gate and a GlobalID change
@@ -9126,6 +9298,7 @@ mod tests {
             crate::PhysicsScaleLimits::default(),
             true,
             true,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -12086,6 +12259,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -12696,6 +12870,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -12861,6 +13036,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -12898,6 +13074,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -12928,6 +13105,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13037,6 +13215,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13083,6 +13262,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13116,6 +13296,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13149,6 +13330,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13218,6 +13400,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13286,6 +13469,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13345,6 +13529,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13436,6 +13621,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13546,6 +13732,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13596,6 +13783,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13636,6 +13824,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -13801,6 +13990,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -14082,6 +14272,7 @@ mod tests {
             PhysicsScaleLimits::default(),
             true,
             false,
+            String::new(),
             default_jolt_config().unwrap(),
         )
         .unwrap()

@@ -57,6 +57,9 @@ use tokio::time::Instant;
 
 pub(crate) const RESEND: usize = 0;
 pub(crate) const LAND: usize = 1;
+/// `ThrottleOutPacketType.Wind`: the wind `LayerData` bucket, at the same
+/// 1750 B/s default as the cloud slot beside it.
+pub(crate) const WIND: usize = 2;
 pub(crate) const TASK: usize = 4;
 const SLOTS: usize = 8;
 

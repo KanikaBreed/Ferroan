@@ -102,8 +102,10 @@ pub struct WindPacket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfigThrow;
 
-/// The wind model plugin contract (`IWindModelPlugin`).
-pub trait WindModelPlugin {
+/// The wind model plugin contract (`IWindModelPlugin`). The frame thread owns
+/// the module and its plugins, so a plugin must be `Send`; the shipped
+/// [`SimpleRandomWind`] and the region's own plugins are.
+pub trait WindModelPlugin: Send {
     /// `IPlugin.Name`.
     fn name(&self) -> &str;
     /// `IPlugin.Version`.
@@ -331,6 +333,23 @@ pub struct WindModule {
     /// `LLClientView.lastWindVersion` / `lastWindPackets` for this region.
     cached_packet: Option<(i32, Vec<u8>)>,
     volumes: WindVolumeStore,
+}
+
+impl std::fmt::Debug for WindModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The plugin registry is not `Debug`: the pin's `IWindModelPlugin`
+        // does not require it, and a plugin is a world object, not a fact.
+        f.debug_struct("WindModule")
+            .field("region_name", &self.region_name)
+            .field("frame", &self.frame)
+            .field("data_version", &self.data_version)
+            .field("frame_update_rate", &self.frame_update_rate)
+            .field("enabled", &self.enabled)
+            .field("ready", &self.ready)
+            .field("active_plugin", &self.active_plugin)
+            .field("volume_count", &self.volumes.count())
+            .finish_non_exhaustive()
+    }
 }
 
 impl WindModule {

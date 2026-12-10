@@ -231,6 +231,13 @@ pub trait EntityUpdates: Send + Sync {
     fn take_land_pass(&self) -> bool {
         false
     }
+    /// The wind `LayerData` the frame produced for this viewer since the last
+    /// take. `SendWindData` writes the cached packet on every wind update; the
+    /// packet is unreliable and zero-coded. A feed that never reaches the wind
+    /// gate leaves this `None`.
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        None
+    }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {
         PropertySend::default()

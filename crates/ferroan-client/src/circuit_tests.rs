@@ -306,6 +306,128 @@ async fn the_initial_data_gate_repeats_land_only_for_zero_teleport_flags() {
     assert_eq!(land_ids(&io.sent.lock().unwrap()).len(), 3);
 }
 
+/// A feed that hands out one wind packet at a time, as the frame's wind
+/// update does.
+#[derive(Default)]
+struct WindSource {
+    packet: Mutex<Option<ferroan_scene::wind::WindPacket>>,
+}
+
+impl crate::EntityUpdates for WindSource {
+    fn has_updates(&self) -> bool {
+        false
+    }
+
+    fn take_updates(&self, _: &mut crate::TaskBatch) {}
+
+    fn take_avatar_packets(&self, _: usize) -> Vec<AvatarPacket> {
+        Vec::new()
+    }
+
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        self.packet.lock().unwrap().take()
+    }
+}
+
+fn wind_arrival(source: Arc<WindSource>) -> ArrivalConfig {
+    ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..sample_land()
+    }
+}
+
+/// The sent wind `LayerData`, decoded, in send order.
+fn wind_layers(sent: &[Vec<u8>]) -> Vec<ferroan_protocol::IncomingPacket> {
+    sent.iter()
+        .filter_map(|packet| parse_packet(packet).ok())
+        .filter(|packet| packet.id == ferroan_protocol::msgs::LayerData::ID)
+        .filter(|packet| {
+            packet
+                .decode::<ferroan_protocol::msgs::LayerData>()
+                .is_ok_and(|layer| layer.layer_id.type_ == 0x37)
+        })
+        .collect()
+}
+
+/// `SendWindData`'s packet: LayerData type 0x37, unreliable and zero-coded,
+/// on the wind bucket.
+#[tokio::test]
+async fn the_wind_packet_leaves_unreliable_and_zero_coded() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(WindSource::default());
+    let mut state = State::new(captured_config(), wind_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    // A body with zero runs, so zero-encoding is smaller and the flag stays.
+    let mut data = vec![0x08u8, 0x01, 16, 0x37];
+    data.extend_from_slice(&[0u8; 64]);
+    source.packet.lock().unwrap().replace(ferroan_scene::wind::WindPacket {
+        kind: 0x37,
+        data: data.clone(),
+    });
+    state.maintain(&io).await.unwrap();
+    for _ in 0..40 {
+        if state.pending_wind.is_none() {
+            break;
+        }
+        state.advance_throttle(std::time::Duration::from_millis(200));
+        state.maintain(&io).await.unwrap();
+    }
+    assert!(state.pending_wind.is_none(), "the wind packet did not drain");
+    let wind = wind_layers(&io.sent.lock().unwrap());
+    assert_eq!(wind.len(), 1);
+    // The pin's wind packet carries no `MSG_RELIABLE` and does set
+    // `Header.Zerocoded`, so it leaves without a retry slot.
+    assert!(!wind[0].reliable());
+    assert_ne!(wind[0].flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+    let layer = wind[0]
+        .decode::<ferroan_protocol::msgs::LayerData>()
+        .unwrap();
+    assert_eq!(layer.layer_data.data, data);
+}
+
+/// The wind bucket gates the wind packet, not the land one: a dry wind bucket
+/// holds the packet and refilling time lets it leave.
+#[tokio::test]
+async fn the_wind_bucket_gates_the_wind_packet() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(WindSource::default());
+    let mut state = State::new(captured_config(), wind_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    // One spend past the credit dries the wind bucket.
+    assert!(state
+        .throttle
+        .try_spend(WIND, 100_000, state.throttle_clock.now_secs()));
+    source.packet.lock().unwrap().replace(ferroan_scene::wind::WindPacket {
+        kind: 0x37,
+        data: vec![0x08, 0x01, 16, 0x37],
+    });
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.pending_wind.is_some(),
+        "a dry wind bucket must hold the packet"
+    );
+    for _ in 0..200 {
+        if state.pending_wind.is_none() {
+            break;
+        }
+        state.advance_throttle(std::time::Duration::from_secs(1));
+        state.maintain(&io).await.unwrap();
+    }
+    assert!(state.pending_wind.is_none(), "the bucket never refilled");
+    assert_eq!(wind_layers(&io.sent.lock().unwrap()).len(), 1);
+}
+
 /// The overlay waits on Land with the same reliable-window stall as terrain.
 #[tokio::test(start_paused = true)]
 async fn a_full_reliable_window_holds_the_overlay() {

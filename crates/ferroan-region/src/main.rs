@@ -976,6 +976,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         config.physics_scale_limits,
         config.collidable_prims,
         config.viewer_objects_cache,
+        config.name.clone(),
         config.server.clone(),
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
@@ -2126,6 +2127,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
 
     fn take_land_pass(&self) -> bool {
         self.feed.take_land_pass()
+    }
+
+    fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
+        self.feed.take_wind()
     }
 
     fn time_dilation(&self) -> f32 {
