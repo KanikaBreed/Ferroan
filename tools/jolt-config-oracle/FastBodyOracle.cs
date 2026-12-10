@@ -110,10 +110,23 @@ static partial class RecordOracle
         text.Append("collision_steps 6\n");
         text.Append("gravity_z C11CE80A\n");
         text.Append("velocity_iterations 20\n");
-        text.Append("position_iterations 2\n");
+        // The two values below are the pin's own, not this file's: the case
+        // settings take position iterations from PhysicsBackendSettings.Default
+        // (IPhysicsBackend.cs 1195: 2), and the backend gates restitution on
+        // its private MinVelocityForRestitution (JoltPhysicsBackend.cs 723:
+        // 1.0f). Read both back so the header records what the pin holds -
+        // the way the cases record the cast threshold and the sweep constant -
+        // and the Rust tie to the port's constants measures the pin.
+        text.Append("position_iterations ")
+            .Append(PhysicsBackendSettings.Default.PositionIterations.ToString(CultureInfo.InvariantCulture))
+            .Append('\n');
         text.Append("speculative_contact ").Append(F(0.02f)).Append('\n');
         text.Append("sleep_velocity ").Append(F(0.03f)).Append('\n');
-        text.Append("min_velocity_for_restitution ").Append(F(1.0f)).Append('\n');
+        object minVelField = typeof(JoltPhysicsBackend)
+            .GetField("MinVelocityForRestitution", BindingFlags.Static | BindingFlags.NonPublic)
+            ?.GetValue(null)
+            ?? throw new InvalidOperationException("MinVelocityForRestitution is missing");
+        text.Append("min_velocity_for_restitution ").Append(F((float)minVelField)).Append('\n');
         AppendFastBodyCase(text, "wall", FastBodyBeatsWall, 128f, false);
         AppendFastBodyCase(text, "detector", FastBodyBeatsDetector, 130f, true);
         ConfirmLoaded(native);
