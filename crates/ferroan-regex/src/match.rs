@@ -211,6 +211,11 @@ pub fn first_match_timeout(
 /// end — and `Regex.Matches` of `iwMatchString` carries no start index, so
 /// the count starts at 0.
 ///
+/// The open total is deliberate: D178 records the decision to keep the pin's
+/// per-match shape rather than bound the enumeration, and `docs/found/Q347.md`
+/// carries the measurement behind it: .NET budgets that timeout per match
+/// operation, so a count of fast matches never times out on their total.
+///
 /// # Errors
 ///
 /// Returns the same errors as [`captures`] except [`MatchError::Argument`]
