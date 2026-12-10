@@ -12147,6 +12147,11 @@ mod tests {
                 "the attach registered the listener"
             );
             assert_eq!(scene.sync_prims(&[], &[prim(7303, 7302)]), 1);
+            // `sync_prims` defers the child weld to the drain at the top of
+            // the next simulate (`DrainDirtyLinksets`, `JoltScene.cs`
+            // 2768–2783), and the rebuild that retires the old body and its
+            // provider runs in that drain.
+            scene.drain_dirty_links();
             let root3 = scene.prims[&7302].id;
             assert_ne!(root3, root2, "the rebuild replaced the root's body");
             assert!(
