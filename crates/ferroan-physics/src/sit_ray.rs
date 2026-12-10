@@ -623,6 +623,617 @@ mod tests {
         assert_eq!(answer.orientation, om::IDENTITY);
     }
 
+    /// One scripted hit, as `RaycastActor`'s `ContactResult` carries it.
+    fn scripted_hit(
+        position: [f32; 3],
+        normal: [f32; 3],
+        depth: f32,
+    ) -> crate::ray_casts::WorldHit {
+        crate::ray_casts::WorldHit {
+            id: 700,
+            position,
+            normal,
+            depth,
+        }
+    }
+
+    /// One scripted cast's answer: the hits it reports, as a cast that ran.
+    fn scripted_cast(hits: Vec<crate::ray_casts::WorldHit>) -> WorldCast {
+        WorldCast {
+            hits,
+            ..WorldCast::default()
+        }
+    }
+
+    /// Component-wise within `tol`: for the normalised directions and the
+    /// quaternion products, whose last bits the arithmetic's own order decides.
+    fn close(got: &[f32], want: &[f32], tol: f32, what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: the shape");
+        for axis in 0..got.len() {
+            assert!(
+                (got[axis] - want[axis]).abs() <= tol,
+                "{what}: component {axis}: got {:?} want {want:?}",
+                got[axis]
+            );
+        }
+    }
+
+    /// The edge walk that finds no edge (206–207 with 230–234): the walk ray
+    /// from inside the clicked face leaves without a hit, the walk stops at
+    /// once, and the answer is the hit's offset — the line-118 reassignment,
+    /// not the caller's, which is what separates this path from the recording's
+    /// missed click ray — with the identity. No recorded case reaches it: the
+    /// recording's two edge-walk cases (box-side-walk, tall-side-walk) each
+    /// charge one walk ray, which leaves the axis-aligned part through its
+    /// horizontal top face and is an edge at once.
+    #[test]
+    fn an_edge_walk_that_finds_nothing_answers_no_surface() {
+        // The hit is the midpoint of the camera's ray to the clicked point, so
+        // the hit's offset (1, 0, 2.5) is a different vector from the caller's
+        // (2, 0, 0): the answer below shows which one the walk carries out.
+        let click_hit = [1.0f32, 0.0, 2.5];
+        let click_normal = [1.0f32, 0.0, 0.0];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 2.6926)]),
+            scripted_cast(Vec::new()),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, 0.0, 5.0],
+            [2.0, 0.0, 0.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(at, script.len(), "the click ray and one walk ray, no more");
+        assert_eq!(calls[0].4, RAY_SIT_FLAGS, "the click ray's flags");
+        // The walk ray (190–236): the pivot one hundredth into the face against
+        // its normal, straight up for a face with no Z component, four metres,
+        // and the walk's own filter — AllPrims, without the click ray's
+        // ClosestHit.
+        assert_eq!(
+            calls[1].0,
+            [
+                click_hit[0] - 0.01 * click_normal[0],
+                click_hit[1] - 0.01 * click_normal[1],
+                click_hit[2] - 0.01 * click_normal[2]
+            ],
+            "the pivot steps into the face"
+        );
+        assert_eq!(calls[1].1, [0.0, 0.0, 1.0], "straight up");
+        assert_eq!(calls[1].2, 4.0, "four metres");
+        assert_eq!(calls[1].3, 1, "Count 1");
+        assert_eq!(
+            calls[1].4,
+            crate::ray_casts::FILTER_ALL_PRIMS,
+            "the walk's filter"
+        );
+        assert_ne!(
+            calls[1].4, RAY_SIT_FLAGS,
+            "the walk's filter is not the click ray's"
+        );
+        assert_eq!(answer.status, STATUS_NO_SURFACE, "no edge, no surface");
+        assert_eq!(answer.part_id, 700);
+        assert_eq!(
+            answer.offset, click_hit,
+            "the hit's offset, not the caller's"
+        );
+        assert_eq!(answer.orientation, om::IDENTITY);
+    }
+
+    /// The edge walk across steps (190–236): the first walk ray's hit is a
+    /// face still below 0.7 of upright, so the walk carries that hit's
+    /// position into the next pivot, its normal into the next direction, and
+    /// subtracts its depth from the four metres — twice over, then a third hit
+    /// steep enough to be the edge, and the seat off it. The scripted hits sit
+    /// on the rays the carry-over produces, so a walk that forgot any of the
+    /// three carries moves the next cast's origin, direction or length and the
+    /// seat with it. No recorded case shows the continuation: the recording's
+    /// two edge-walk cases leave their part through its horizontal top face on
+    /// the first step, an edge at once, and the 45°-tilted case never walks at
+    /// all — its front face is 0.707 of upright and straight to the seat. The
+    /// numbers here are the hand derivation of 190–236 over the scripted hits.
+    #[test]
+    fn the_edge_walk_carries_its_pivot_normal_and_distance_across_steps() {
+        let click_hit = [2.0f32, 0.0, 0.0];
+        let click_normal = [1.0f32, 0.0, 0.0];
+        // The first walk ray's hit: a face at 0.5 of upright, continuing.
+        let n1 = [0.0f32, -0.8660254, 0.5];
+        let h1 = [1.99f32, 0.0, 1.5];
+        // The second's, the same face again, continuing.
+        let n2 = [0.0f32, -0.8660254, 0.5];
+        // Walk ray 2 runs from `h1` stepped into `n1`, along
+        // (-n.X*n.Z, -n.Y*n.Z, 1-n.Z*n.Z) normalised — (0, 0.5, 0.866) here —
+        // one metre of its 2.5 left.
+        let h2 = [1.99f32, 0.508660254, 2.3610254];
+        // The third's is the edge: 0.8 of upright.
+        let h3 = [1.99f32, 1.017320508, 3.2220508];
+        let n3 = [0.0f32, 0.6, 0.8];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 5.385)]),
+            scripted_cast(vec![scripted_hit(h1, n1, 1.5)]),
+            scripted_cast(vec![scripted_hit(h2, n2, 1.0)]),
+            scripted_cast(vec![scripted_hit(h3, n3, 1.0)]),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, 0.0, 5.0],
+            [2.0, 0.0, 0.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(at, script.len(), "the click ray and three walk rays");
+        assert_eq!(calls[0].4, RAY_SIT_FLAGS, "the click ray's flags");
+        for walk in 1..4 {
+            assert_eq!(
+                calls[walk].4,
+                crate::ray_casts::FILTER_ALL_PRIMS,
+                "walk {walk}"
+            );
+            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
+        }
+        // The pivots: the click hit stepped into its normal, then each walk
+        // hit stepped into the normal the last hit carried.
+        assert_eq!(
+            calls[1].0,
+            [
+                click_hit[0] - 0.01 * click_normal[0],
+                click_hit[1] - 0.01 * click_normal[1],
+                click_hit[2] - 0.01 * click_normal[2]
+            ],
+            "walk 1's pivot"
+        );
+        assert_eq!(
+            calls[2].0,
+            [
+                h1[0] - 0.01 * n1[0],
+                h1[1] - 0.01 * n1[1],
+                h1[2] - 0.01 * n1[2]
+            ],
+            "walk 2's pivot carries the hit and the normal"
+        );
+        assert_eq!(
+            calls[3].0,
+            [
+                h2[0] - 0.01 * n2[0],
+                h2[1] - 0.01 * n2[1],
+                h2[2] - 0.01 * n2[2]
+            ],
+            "walk 3's pivot carries the second hit and normal"
+        );
+        // The lengths: four metres less each hit's depth.
+        assert_eq!(calls[1].2, 4.0, "walk 1's length");
+        assert_eq!(
+            calls[2].2, 2.5,
+            "walk 2's length is the first depth subtracted"
+        );
+        assert_eq!(calls[3].2, 1.5, "walk 3's length is both depths subtracted");
+        // The directions: up for the vertical face, then the carried normal's.
+        assert_eq!(calls[1].1, [0.0, 0.0, 1.0], "walk 1's direction");
+        close(
+            &calls[2].1,
+            &[0.0, 0.5, 0.8660254],
+            1e-6,
+            "walk 2's direction",
+        );
+        close(
+            &calls[3].1,
+            &[0.0, 0.5, 0.8660254],
+            1e-6,
+            "walk 3's direction",
+        );
+        // The seat (330–347): the edge is the third hit's position; the facing
+        // is the normal the last continuing hit carried — the found edge does
+        // not overwrite it — (0, -0.866), and the walk direction against it
+        // does not flip it (their dot is +0.433); the yaw is the quaternion
+        // (0, 0, sin(-π/4), cos(-π/4)), a -π/2 turn; the avatar's offset is
+        // halved in X (236) and turned onto the seat: (0.175, 0, 0.65) at
+        // -π/2 about Z is (0, -0.175, 0.65).
+        close(
+            &answer.offset,
+            &[h3[0], h3[1] - 0.175, h3[2] + 0.65],
+            1e-5,
+            "the seat's offset",
+        );
+        close(
+            &answer.orientation,
+            &[
+                0.0,
+                0.0,
+                -(0.25 * std::f32::consts::PI).sin(),
+                (0.25 * std::f32::consts::PI).cos(),
+            ],
+            1e-6,
+            "the seat's orientation",
+        );
+        assert_eq!(answer.status, STATUS_SEATED);
+        assert_eq!(answer.part_id, 700);
+    }
+
+    /// The edge walk that runs out of distance (190–236's `ray_dist < 0`
+    /// break): the second continuing hit is 1.5 metres deep where the walk has
+    /// 1.0 left, so the walk stops with no edge — status 0, the click hit's
+    /// offset, the identity — rather than spending the four steps it still
+    /// has. A bounded cast cannot answer a depth past its own length except by
+    /// rounding an endpoint hit, so the branch is the pin's defence; the stub
+    /// is unbounded and answers what it is scripted. No recorded case reaches
+    /// the break: both recorded edge-walk cases find the edge on the first
+    /// step.
+    #[test]
+    fn the_edge_walk_breaks_when_its_distance_runs_out() {
+        let click_hit = [2.0f32, 0.0, 0.0];
+        let click_normal = [1.0f32, 0.0, 0.0];
+        // The first continuing hit, 3.0 up the walk ray from (1.99, 0, 0).
+        let h1 = [1.99f32, 0.0, 3.0];
+        let n1 = [0.0f32, -0.8660254, 0.5];
+        // The second's is 1.5 deep where 1.0 remains, at the place along the
+        // walk direction the stub puts it.
+        let h2 = [1.99f32, 0.758660254, 4.2940381];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 5.385)]),
+            scripted_cast(vec![scripted_hit(h1, n1, 3.0)]),
+            scripted_cast(vec![scripted_hit(h2, n1, 1.5)]),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, 0.0, 5.0],
+            [2.0, 0.0, 0.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(at, script.len(), "the click ray and two walk rays, no more");
+        assert_eq!(
+            calls[1].0,
+            [
+                click_hit[0] - 0.01 * click_normal[0],
+                click_hit[1] - 0.01 * click_normal[1],
+                click_hit[2] - 0.01 * click_normal[2]
+            ],
+            "walk 1's pivot"
+        );
+        assert_eq!(calls[1].1, [0.0, 0.0, 1.0], "walk 1's direction");
+        assert_eq!(calls[1].2, 4.0, "walk 1's length");
+        assert_eq!(
+            calls[2].0,
+            [
+                h1[0] - 0.01 * n1[0],
+                h1[1] - 0.01 * n1[1],
+                h1[2] - 0.01 * n1[2]
+            ],
+            "walk 2's pivot carries the hit and the normal"
+        );
+        close(
+            &calls[2].1,
+            &[0.0, 0.5, 0.8660254],
+            1e-6,
+            "walk 2's direction",
+        );
+        assert_eq!(
+            calls[2].2, 1.0,
+            "walk 2's length is the first depth subtracted"
+        );
+        assert_eq!(answer.status, STATUS_NO_SURFACE, "no edge, no surface");
+        assert_eq!(answer.part_id, 700);
+        assert_eq!(answer.offset, click_hit, "the click hit's offset");
+        assert_eq!(answer.orientation, om::IDENTITY);
+    }
+
+    /// The wide top across steps (238–328): an azimuth ray that hits a face
+    /// still above 0.5 of upright walks on — the pivot to the hit and the
+    /// remaining metre less the depth — until a side face is the edge; the
+    /// other three azimuths then cast one ray each and miss, the pivot reset
+    /// to the click point for each, and the found edge's distance (0.9) is not
+    /// under 0.2, so no azimuth ends the search early. The seat's facing then
+    /// flips: the wide top's edge dir is the ray's own XY, and the scripted
+    /// side face's normal points against it, so the dot is negative and the
+    /// facing turns the other way before the yaw. The recorded wide-top case
+    /// (box-top-edge) cannot show the continuation: it charges one ray per
+    /// azimuth, which on a flat top meets a side face or open air at the
+    /// first step, never a second top-ish hit within the metre.
+    #[test]
+    fn the_wide_top_walks_on_while_it_stays_on_top() {
+        let click_hit = [0.0f32, 0.0, 1.0];
+        let click_normal = [0.0f32, 0.0, 1.0];
+        // Azimuth 0's first step: a hit on the top itself, 0.4 into the ray.
+        let a1 = [0.0f32, -0.4, 0.99];
+        let n_top = [0.0f32, 0.0, 1.0];
+        // Its second step: the side face, the edge — the ray runs (0, -1, 0)
+        // and the face's normal (0, 1, 0) points back along it.
+        let a2 = [0.0f32, -0.9, 0.98];
+        let n_side = [0.0f32, 1.0, 0.0];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
+            scripted_cast(vec![scripted_hit(a1, n_top, 0.4)]),
+            scripted_cast(vec![scripted_hit(a2, n_side, 0.5)]),
+            scripted_cast(Vec::new()),
+            scripted_cast(Vec::new()),
+            scripted_cast(Vec::new()),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, -3.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(at, script.len(), "the click ray and five azimuth rays");
+        // The click ray: from the camera to the click point, +30 for the
+        // focal point, under the sit's flags.
+        assert_eq!(calls[0].4, RAY_SIT_FLAGS);
+        assert_eq!(calls[0].2, 33.0, "three metres to the click, plus thirty");
+        // Azimuth 0, step 1: the pivot one hundredth below the click point,
+        // the ray along the camera's horizontal, one metre.
+        assert_eq!(
+            calls[1].0,
+            [0.0, 0.0, click_hit[2] - 0.01],
+            "the pivot drops one hundredth"
+        );
+        assert_eq!(calls[1].1, [0.0, -1.0, 0.0], "azimuth 0's direction");
+        assert_eq!(calls[1].2, 1.0, "azimuth 0, step 1");
+        // Azimuth 0, step 2: the pivot carried to the hit and dropped again,
+        // the metre less the 0.4 the first step spent.
+        assert_eq!(
+            calls[2].0,
+            [a1[0], a1[1], a1[2] - 0.01],
+            "the pivot carries the hit"
+        );
+        assert_eq!(calls[2].1, [0.0, -1.0, 0.0], "the direction holds");
+        assert_eq!(calls[2].2, 0.6, "the metre less the first depth");
+        // The other three azimuths: the pivot back at the click point, the
+        // quarter turns of 293–309 — (3, 0), (-3, 0) and (0, 3) of the
+        // camera's (0, -3) — one metre each, all missing.
+        assert_eq!(
+            calls[3].0,
+            [0.0, 0.0, click_hit[2] - 0.01],
+            "azimuth 1's pivot"
+        );
+        assert_eq!(calls[3].1, [1.0, 0.0, 0.0], "azimuth 1's direction");
+        assert_eq!(calls[4].1, [-1.0, 0.0, 0.0], "azimuth 2's direction");
+        assert_eq!(calls[5].1, [0.0, 1.0, 0.0], "azimuth 3's direction");
+        for walk in 1..6 {
+            assert_eq!(
+                calls[walk].4,
+                crate::ray_casts::FILTER_ALL_PRIMS,
+                "walk {walk}"
+            );
+            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
+        }
+        // The seat (330–347): the edge is the second step's hit; the facing
+        // flips from the side face's (0, 1) to (0, -1), against the ray's own
+        // (0, -1); the yaw is the quaternion (0, 0, sin(-π/4), cos(-π/4));
+        // the avatar's offset is halved in X (238–328) and turned onto the
+        // seat: (0.175, 0, 0.65) at -π/2 about Z is (0, -0.175, 0.65).
+        close(
+            &answer.offset,
+            &[a2[0], a2[1] - 0.175, a2[2] + 0.65],
+            1e-5,
+            "the seat's offset",
+        );
+        close(
+            &answer.orientation,
+            &[
+                0.0,
+                0.0,
+                -(0.25 * std::f32::consts::PI).sin(),
+                (0.25 * std::f32::consts::PI).cos(),
+            ],
+            1e-6,
+            "the seat's orientation",
+        );
+        assert_eq!(answer.status, STATUS_SEATED);
+        assert_eq!(answer.part_id, 700);
+    }
+
+    /// The wide top's early break (288–289): the first azimuth's edge is 0.15
+    /// in, under the 0.2 a seat reaches for, so the search stops there and the
+    /// other three azimuths are never cast — two casts, where the recorded
+    /// box-top-edge charges five, its nearest edge past 0.2 until the fourth
+    /// azimuth's 0.1. The seat is the edge's, facing flipped against the
+    /// ray's own direction.
+    #[test]
+    fn the_wide_top_stops_at_an_edge_in_reach() {
+        let click_hit = [0.0f32, 0.0, 1.0];
+        let click_normal = [0.0f32, 0.0, 1.0];
+        // Azimuth 0's first step: the side face, 0.15 into the ray.
+        let a1 = [0.0f32, -0.15, 0.99];
+        let n_side = [0.0f32, 1.0, 0.0];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
+            scripted_cast(vec![scripted_hit(a1, n_side, 0.15)]),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, -3.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(
+            at,
+            script.len(),
+            "the click ray and one azimuth ray, no more"
+        );
+        assert_eq!(calls[0].4, RAY_SIT_FLAGS, "the click ray's flags");
+        assert_eq!(
+            calls[1].0,
+            [0.0, 0.0, click_hit[2] - 0.01],
+            "the pivot drops one hundredth"
+        );
+        assert_eq!(calls[1].1, [0.0, -1.0, 0.0], "azimuth 0's direction");
+        assert_eq!(calls[1].2, 1.0, "one metre");
+        assert_eq!(
+            calls[1].4,
+            crate::ray_casts::FILTER_ALL_PRIMS,
+            "the walk's filter"
+        );
+        // The seat (330–347): the edge is the side face's; the facing flips
+        // from its (0, 1) to (0, -1), against the ray's own (0, -1); the yaw
+        // is the quaternion (0, 0, sin(-π/4), cos(-π/4)); the avatar's offset
+        // is halved in X (238–328) and turned onto the seat: (0.175, 0, 0.65)
+        // at -π/2 about Z is (0, -0.175, 0.65).
+        close(
+            &answer.offset,
+            &[a1[0], a1[1] - 0.175, a1[2] + 0.65],
+            1e-5,
+            "the seat's offset",
+        );
+        close(
+            &answer.orientation,
+            &[
+                0.0,
+                0.0,
+                -(0.25 * std::f32::consts::PI).sin(),
+                (0.25 * std::f32::consts::PI).cos(),
+            ],
+            1e-6,
+            "the seat's orientation",
+        );
+        assert_eq!(answer.status, STATUS_SEATED);
+        assert_eq!(answer.part_id, 700);
+    }
+
+    /// The wide top's distance break (264–272's `ray_dist < 0`): azimuth 0
+    /// walks on across the top — the first step 0.4 into the metre, the
+    /// second 0.9 deep where 0.6 remains — and the azimuth ends with no edge;
+    /// the other three charge one ray each and miss, so the whole top answers
+    /// status 3 through the mirrored and raised avatar offset and the yaw the
+    /// camera's direction gives. The recorded slab-top-center answers status 3
+    /// from four missing azimuths and never continues a step; this pins the
+    /// other road to the same answer. The stub's second azimuth answer is past
+    /// what a bounded cast returns except by rounding an endpoint hit, so the
+    /// break is the pin's defence.
+    #[test]
+    fn the_wide_top_breaks_when_its_distance_runs_out() {
+        let click_hit = [0.0f32, 0.0, 1.0];
+        let click_normal = [0.0f32, 0.0, 1.0];
+        // Azimuth 0's first step: a hit on the top itself, 0.4 into the ray.
+        let a1 = [0.0f32, -0.4, 0.99];
+        let n_top = [0.0f32, 0.0, 1.0];
+        // Its second step's answer, 0.9 deep where 0.6 remains, at the place
+        // along the walk direction the stub puts it.
+        let a2 = [0.0f32, -1.3, 0.98];
+        let mut script = vec![
+            scripted_cast(vec![scripted_hit(click_hit, click_normal, 3.0)]),
+            scripted_cast(vec![scripted_hit(a1, n_top, 0.4)]),
+            scripted_cast(vec![scripted_hit(a2, n_top, 0.9)]),
+            scripted_cast(Vec::new()),
+            scripted_cast(Vec::new()),
+            scripted_cast(Vec::new()),
+        ];
+        let mut calls: Vec<([f32; 3], [f32; 3], f32, u32, u32)> = Vec::new();
+        let mut at = 0;
+        let answer = sit(
+            700,
+            Some(box_part()),
+            [0.0, -3.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.35, 0.0, 0.65],
+            &mut |origin, direction, length, count, flags| {
+                calls.push((origin, direction, length, count, flags));
+                let next = script.get(at).cloned().expect("the script covers it");
+                at += 1;
+                next
+            },
+        );
+        assert_eq!(at, script.len(), "the click ray and five azimuth rays");
+        assert_eq!(calls[0].4, RAY_SIT_FLAGS, "the click ray's flags");
+        // Azimuth 0, step 2: the pivot carried to the hit and dropped again,
+        // the metre less the 0.4 the first step spent.
+        assert_eq!(
+            calls[2].0,
+            [a1[0], a1[1], a1[2] - 0.01],
+            "the pivot carries the hit"
+        );
+        assert_eq!(calls[2].1, [0.0, -1.0, 0.0], "the direction holds");
+        assert_eq!(calls[2].2, 0.6, "the metre less the first depth");
+        // The other three azimuths: the pivot back at the click point, the
+        // quarter turns of 293–309, one metre each, all missing.
+        assert_eq!(
+            calls[3].0,
+            [0.0, 0.0, click_hit[2] - 0.01],
+            "azimuth 1's pivot"
+        );
+        assert_eq!(calls[3].1, [1.0, 0.0, 0.0], "azimuth 1's direction");
+        assert_eq!(calls[4].1, [-1.0, 0.0, 0.0], "azimuth 2's direction");
+        assert_eq!(calls[5].1, [0.0, 1.0, 0.0], "azimuth 3's direction");
+        for walk in 1..6 {
+            assert_eq!(
+                calls[walk].4,
+                crate::ray_casts::FILTER_ALL_PRIMS,
+                "walk {walk}"
+            );
+            assert_eq!(calls[walk].3, 1, "walk {walk}: Count 1");
+            assert_eq!(
+                calls[walk].2,
+                if walk == 2 { 0.6 } else { 1.0 },
+                "walk {walk}'s length"
+            );
+        }
+        // The status-3 answer (312–326): the avatar's offset mirrored in X and
+        // raised, (-0.35, 0, 1.04), turned onto the yaw the click ray's
+        // reversed direction gives — (0, 0, sin(-π/4), cos(-π/4)), the ray
+        // running +Y and the sit normal therefore (0, -1) — over the click
+        // hit's own offset.
+        close(
+            &answer.offset,
+            &[0.0, 0.35, 1.0 + 1.04],
+            1e-5,
+            "the seat's offset",
+        );
+        close(
+            &answer.orientation,
+            &[
+                0.0,
+                0.0,
+                -(0.25 * std::f32::consts::PI).sin(),
+                (0.25 * std::f32::consts::PI).cos(),
+            ],
+            1e-6,
+            "the seat's orientation",
+        );
+        assert_eq!(answer.status, STATUS_WIDE_TOP);
+        assert_eq!(answer.part_id, 700);
+    }
+
     /// `RotAroundZ` (56–66): the yaw that turns X to (x, y), as the quaternion
     /// of half the angle's sine and cosine, with X and Y exactly zero. The two
     /// zero pairs differ: `atan2(+0, +0)` is 0, the identity, and
