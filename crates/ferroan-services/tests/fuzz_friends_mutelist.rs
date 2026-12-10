@@ -157,6 +157,11 @@ fn edge_corpus() -> Vec<Vec<u8>> {
         b"METHOD=getfriends&PRINCIPALID=%2000000000-0000-0000-0000-000000000000%20".to_vec(),
         b"METHOD=getfriends&PRINCIPALID=%7b00000000-0000-0000-0000-000000000000%7d".to_vec(),
         b"METHOD=getfriends&PRINCIPALID=00000000000000000000000000000000".to_vec(),
+        // The oversized principal `seed_friends` stores its 1.5 MB cell
+        // under: this read reaches it, and the row-byte bound fires on the
+        // SQL-measured total before any cell copies. The handler answers
+        // its Failure document, as for every refused read.
+        b"METHOD=getfriends&PRINCIPALID=77777777-7777-4777-8777-777777777777".to_vec(),
         b"METHOD=getfriends&PRINCIPALID[]=x&PRINCIPALID[]=y".to_vec(),
         b"METHOD=getfriends&PRINCIPALID=&PRINCIPALID=x".to_vec(),
         b"\xef\xbb\xbfMETHOD=getfriends".to_vec(),
@@ -170,6 +175,11 @@ fn edge_corpus() -> Vec<Vec<u8>> {
         b"METHOD=deletefriend&PRINCIPALID=&FRIEND=".to_vec(),
         b"METHOD=deletefriend_string&PRINCIPALID=&FRIEND=".to_vec(),
         b"METHOD=get&agentid=00000000-0000-0000-0000-000000000000&mutecrc=0".to_vec(),
+        // The oversized agent `seed_mutelist` stores its 1.5 MB name under:
+        // this read reaches it, and the row-byte bound fires on the
+        // SQL-measured total before any cell copies. The handler answers
+        // its Failure document, as for every refused read.
+        b"METHOD=get&agentid=cccccccc-cccc-4ccc-8ccc-cccccccccccc&mutecrc=0".to_vec(),
         b"METHOD=get&agentid=00000000-0000-0000-0000-000000000000&mutecrc=4294967295".to_vec(),
         b"METHOD=get&agentid=%20%20&mutecrc=%201%20".to_vec(),
         b"METHOD=update&agentid=00000000-0000-0000-0000-000000000000&muteid=11111111-1111-4111-8111-111111111111&mutename=n&mutetype=1&muteflags=0".to_vec(),
