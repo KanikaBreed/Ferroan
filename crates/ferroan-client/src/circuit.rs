@@ -91,8 +91,9 @@ use ferroan_diag::{
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentPause, AgentResume, AgentSetAppearance, AgentThrottle,
     AgentUpdate, AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck,
-    DeRezObject, DisableSimulator, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MultipleObjectUpdate, ObjectAdd, ObjectClickAction, ObjectDelink, ObjectDescription,
+    DeRezObject, DisableSimulator, EconomyDataRequest, KickUser, LayerData, LogoutReply,
+    LogoutRequest, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
+    ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
     ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
@@ -433,6 +434,19 @@ pub enum SceneCall {
         offset: [f32; 3],
         flags: u32,
         local_ids: Vec<u32>,
+    },
+    /// `EconomyDataRequest`. The frame queues the money module's
+    /// `EconomyData` when the region registered it, and nothing when it did
+    /// not. One post, no answer.
+    EconomyDataRequest,
+    /// `MoneyBalanceRequest`: the circuit's client session and the ids the
+    /// packet claims. The frame answers with the module's reply or its
+    /// mismatch alert. One post, no answer.
+    MoneyBalance {
+        client_session: Uuid,
+        request_agent: Uuid,
+        request_session: Uuid,
+        transaction_id: Uuid,
     },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
@@ -1244,6 +1258,13 @@ impl State {
                 // `UpdateCreateInventoryItemPacket`'s constructor sets both
                 // the reliable flag and zero coding, as the template says.
                 AvatarPacket::CreateUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendEconomyData` sets the reliable flag and the packet is
+                // zero-coded (`LLClientView.cs` 3062–3088), as the template
+                // says.
+                AvatarPacket::EconomyData(packet) => encode_payload(packet)?,
+                // `SendMoneyBalance` writes a reliable zero-coded reply
+                // (2320–2338), as the template says.
+                AvatarPacket::MoneyBalanceReply(packet) => encode_payload(packet)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2309,6 +2330,28 @@ impl State {
         } else if packet.id == AgentSetAppearance::ID {
             if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
                 self.forward_set_appearance(expect, &appearance);
+            }
+        } else if packet.id == EconomyDataRequest::ID {
+            // `HandleEconomyDataRequest` (LLClientView.cs 11432–11435) reads
+            // no field: the event carries the client alone. An unregistered
+            // money module left no subscriber, and the frame answers nothing.
+            self.post_scene(expect.agent_id, SceneCall::EconomyDataRequest);
+        } else if packet.id == MoneyBalanceRequest::ID {
+            if let Ok(request) = packet.decode::<MoneyBalanceRequest>() {
+                // `LLUDPServer` dropped a packet whose ids disagree with the
+                // circuit's before the event (1327–1330,
+                // `NeedValidateIDs`); `valid_packet_ids` above did the same.
+                // The module still compares the ids it is given
+                // (SampleMoneyModule.cs 329).
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::MoneyBalance {
+                        client_session: expect.session_id,
+                        request_agent: request.agent_data.agent_id,
+                        request_session: request.agent_data.session_id,
+                        transaction_id: request.money_data.transaction_id,
+                    },
+                );
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -4965,6 +5008,8 @@ mod tests {
                 | SceneCall::PrimPermissions(_)
                 | SceneCall::ObjectLink { .. }
                 | SceneCall::ObjectDelink(_)
+                | SceneCall::EconomyDataRequest
+                | SceneCall::MoneyBalance { .. }
                 | SceneCall::ObjectDuplicate { .. } => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,

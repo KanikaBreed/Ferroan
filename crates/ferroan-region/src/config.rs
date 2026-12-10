@@ -254,6 +254,13 @@ pub struct RegionConfig {
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
+    /// `[Economy]`: the region's money module (Q614). The default is the
+    /// shipped region — the master ini's section exists with every key
+    /// commented out, so the module is registered with the Nini defaults.
+    /// A value that is not a signed 32-bit integer, a float or `true`/`false`
+    /// stops startup, as the pin's `GetInt`/`GetFloat`/`GetBoolean` throwing
+    /// out of `Initialise` does.
+    pub money: ferroan_scene::money::MoneyModuleConfig,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -579,6 +586,7 @@ impl RegionConfig {
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
             object_capacity: object_capacity(regions, name)?,
+            money: money_config(server)?,
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -940,6 +948,96 @@ fn object_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigErro
 /// a sign allowed.
 fn csharp_int(text: &str) -> Option<i32> {
     text.trim().parse().ok()
+}
+
+/// `[Economy]`: `SampleMoneyModule.ReadConfigAndPopulate` (248–284) at Pin10.
+///
+/// The module name is read from `economymodule`, then `EconomyModule` — Nini's
+/// keys and section names are case-sensitive, and the pin tries both
+/// spellings (254–256). An empty or missing name leaves the shipped module
+/// enabled; any other name, `None` included, disables it and returns before
+/// the price reads (258–263), so a disabled module's prices are the pin's
+/// field initials (86–101) and nothing ever reads them: the module registers
+/// nothing and sends no economy packet and no balance reply.
+///
+/// The shipped region merges the master `RegionServerDefaults.ini`
+/// (`ConfigurationLoader.cs` 82), whose `[Economy]` section (2384–2402) exists
+/// with every key commented out, so the `GetInt`/`GetFloat`/`GetBoolean`
+/// defaults apply: `PriceUpload` 0 (274), `PriceGroupCreate` −1 (282),
+/// `PricePublicObjectDecay` 4 (270), `SellEnabled` true (283). Ferroan's code
+/// defaults are those shipped values. The pin's other field-initial path —
+/// the section entirely absent, which leaves `PricePublicObjectDecay` at its
+/// field initial 0 (95, not 4) — needs a replaced `inimaster`, which Ferroan
+/// has no equivalent of, so it is not modelled (docs/found/Q614.md).
+///
+/// A value that is not an integer, a float, or `true`/`false` stops startup,
+/// as the pin's `GetInt`/`GetFloat` throwing `FormatException` and
+/// `GetBoolean` throwing `ArgumentException` out of `Initialise` does.
+fn money_config(
+    server: &Config,
+) -> Result<ferroan_scene::money::MoneyModuleConfig, RegionConfigError> {
+    let mut config = ferroan_scene::money::MoneyModuleConfig::default();
+    let mut name = server.get("Economy", "economymodule").unwrap_or("");
+    if name.is_empty() {
+        name = server.get("Economy", "EconomyModule").unwrap_or("");
+    }
+    if !name.is_empty() && name != ferroan_scene::money::NAME {
+        config.enabled = false;
+        return Ok(config);
+    }
+    // The pin's read order (268–283); any bad value stops startup, so the
+    // order only decides which one is named.
+    config.price_energy_unit = economy_int(server, "PriceEnergyUnit", 0)?;
+    config.price_object_claim = economy_int(server, "PriceObjectClaim", 0)?;
+    config.price_public_object_decay = economy_int(server, "PricePublicObjectDecay", 4)?;
+    config.price_public_object_delete = economy_int(server, "PricePublicObjectDelete", 0)?;
+    config.price_parcel_claim = economy_int(server, "PriceParcelClaim", 0)?;
+    config.price_parcel_claim_factor = economy_float(server, "PriceParcelClaimFactor", 1.0)?;
+    config.price_upload = economy_int(server, "PriceUpload", 0)?;
+    config.price_rent_light = economy_int(server, "PriceRentLight", 0)?;
+    config.teleport_min_price = economy_int(server, "TeleportMinPrice", 0)?;
+    config.teleport_price_exponent = economy_float(server, "TeleportPriceExponent", 2.0)?;
+    config.energy_efficiency = economy_float(server, "EnergyEfficiency", 1.0)?;
+    config.price_object_rent = economy_float(server, "PriceObjectRent", 0.0)?;
+    config.price_object_scale_factor = economy_float(server, "PriceObjectScaleFactor", 10.0)?;
+    config.price_parcel_rent = economy_int(server, "PriceParcelRent", 0)?;
+    config.price_group_create = economy_int(server, "PriceGroupCreate", -1)?;
+    config.sell_enabled = boolean_or(server, "Economy", "SellEnabled", true)?;
+    Ok(config)
+}
+
+/// Nini `GetInt` over `[Economy]`: absent keeps `default`; the pin's
+/// `Convert.ToInt32` throws on text that is not an integer, which stops
+/// startup here as [`RegionConfigError`].
+fn economy_int(
+    config: &Config,
+    key: &'static str,
+    default: i32,
+) -> Result<i32, RegionConfigError> {
+    match config.get("Economy", key) {
+        None => Ok(default),
+        Some(text) => csharp_int(text)
+            .ok_or_else(|| value("Economy", key, "expected a signed 32-bit integer")),
+    }
+}
+
+/// Nini `GetFloat` over `[Economy]`: absent keeps `default`. The pin's
+/// `Convert.ToSingle` accepts `NaN`, `Infinity` and an overflowing magnitude
+/// (it returns infinity, not an error), so this filters nothing beyond the
+/// parse itself.
+fn economy_float(
+    config: &Config,
+    key: &'static str,
+    default: f32,
+) -> Result<f32, RegionConfigError> {
+    match config.get("Economy", key) {
+        None => Ok(default),
+        Some(text) => text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .ok_or_else(|| value("Economy", key, "expected a number")),
+    }
 }
 
 fn number(
@@ -1687,6 +1785,194 @@ mod tests {
         );
         regions.set("Ferroan Test", "MaxPrims", "not prims");
         assert!(RegionConfig::from_configs(&server(), &regions).is_err());
+    }
+
+    /// Q614: no `[Economy]` keys is the shipped region — the master ini's
+    /// section exists with every key commented out, so the Nini defaults
+    /// apply and the module is registered.
+    #[test]
+    fn money_defaults_are_the_shipped_region() {
+        let mut cfg = server();
+        // The shipped `[Economy]` section (RegionServerDefaults.ini
+        // 2384–2427), its keys commented out.
+        let shipped = Config::parse(
+            "[Economy]\n\
+             ; the economy module in use\n\
+             ; default is the provided BetaGridLikeMoneyModule\n\
+             ; economymodule = BetaGridLikeMoneyModule\n\
+             ;; Enables selling things for $0.  Default is true.\n\
+             ; SellEnabled = true\n\
+             ;; Money Unit fee to upload textures, animations etc.  Default is 0.\n\
+             ;PriceUpload = 0\n\
+             ;; Money Unit fee to create groups.  Default is 0.\n\
+             ;PriceGroupCreate = 0\n\
+             ;PricePublicObjectDecay = 0\n",
+        )
+        .unwrap();
+        cfg.merge(&shipped).unwrap();
+        let money = RegionConfig::from_configs(&cfg, &regions())
+            .unwrap()
+            .money;
+        assert!(money.enabled);
+        assert!(money.sell_enabled);
+        assert_eq!(money.price_upload, 0);
+        assert_eq!(money.price_group_create, -1);
+        assert_eq!(money.price_public_object_decay, 4);
+        assert_eq!(money.energy_efficiency, 1.0);
+        assert_eq!(money.price_object_scale_factor, 10.0);
+        assert_eq!(money.teleport_price_exponent, 2.0);
+        // The plain default, with no `[Economy]` section at all, is the same
+        // shipped region: Ferroan has no `inimaster`, so an absent section
+        // means the master's commented-out section (docs/found/Q614.md).
+        let plain = RegionConfig::from_configs(&server(), &regions()).unwrap().money;
+        assert_eq!(plain, money);
+    }
+
+    /// Q614: `ReadConfigAndPopulate` 254–263. Nini's keys are case-sensitive,
+    /// so the pin reads `economymodule` then `EconomyModule`; an empty or
+    /// missing name leaves the module enabled, and any other name — `None`
+    /// included — disables it. The name comparison is ordinal, so a wrongly
+    /// cased `BetaGridLikeMoneyModule` disables the shipped module too.
+    #[test]
+    fn money_module_name_decides_registration() {
+        let read = |server: &Config| {
+            RegionConfig::from_configs(server, &regions())
+                .unwrap()
+                .money
+                .enabled
+        };
+        let mut cfg = server();
+        assert!(read(&cfg), "no section keeps the module");
+        cfg.set("Economy", "EconomyModule", "BetaGridLikeMoneyModule");
+        assert!(read(&cfg), "its own name keeps the module");
+        cfg.set("Economy", "EconomyModule", "None");
+        assert!(!read(&cfg), "None registers nothing");
+        cfg.set("Economy", "EconomyModule", "DTLNSLMoneyModule");
+        assert!(!read(&cfg), "another module registers nothing");
+        cfg.set("Economy", "EconomyModule", "betagridlikemoneymodule");
+        assert!(!read(&cfg), "the name comparison is ordinal");
+        cfg.set("Economy", "EconomyModule", "");
+        assert!(read(&cfg), "an empty name keeps the module");
+        // The lowercase key is read first (254–256).
+        let mut lower = server();
+        lower.set("Economy", "economymodule", "None");
+        assert!(!read(&lower), "the lowercase key disables too");
+        // Both spellings present: the first non-empty one wins.
+        lower.set("Economy", "EconomyModule", "BetaGridLikeMoneyModule");
+        assert!(!read(&lower), "economymodule wins when non-empty");
+        // An uppercase spelling misses both reads: Nini's keys are
+        // case-sensitive, so the module stays enabled. The oracle records
+        // the same quirk from the pin's own Nini.
+        let mut upper = server();
+        upper.set("Economy", "ECONOMYMODULE", "None");
+        assert!(read(&upper), "ECONOMYMODULE misses both reads");
+        // An empty first key falls through to the second.
+        let mut empty_first = server();
+        empty_first.set("Economy", "economymodule", "");
+        empty_first.set("Economy", "EconomyModule", "None");
+        assert!(!read(&empty_first), "the second key is read");
+    }
+
+    /// Q614: the sixteen price reads (268–283), with their Nini defaults and
+    /// their exact-case keys. A wrongly cased key misses, as the probe of
+    /// the pin's Nini records.
+    #[test]
+    fn money_prices_read_with_nini_defaults_and_exact_case() {
+        let mut cfg = server();
+        cfg.set("Economy", "PriceEnergyUnit", "1");
+        cfg.set("Economy", "PriceObjectClaim", "2");
+        cfg.set("Economy", "PricePublicObjectDecay", "4");
+        cfg.set("Economy", "PricePublicObjectDelete", "5");
+        cfg.set("Economy", "PriceParcelClaim", "6");
+        cfg.set("Economy", "PriceParcelClaimFactor", "1.5");
+        cfg.set("Economy", "PriceUpload", "7");
+        cfg.set("Economy", "PriceRentLight", "8");
+        cfg.set("Economy", "TeleportMinPrice", "9");
+        cfg.set("Economy", "TeleportPriceExponent", "3.5");
+        cfg.set("Economy", "EnergyEfficiency", "0.25");
+        cfg.set("Economy", "PriceObjectRent", "11.5");
+        cfg.set("Economy", "PriceObjectScaleFactor", "12");
+        cfg.set("Economy", "PriceParcelRent", "13");
+        cfg.set("Economy", "PriceGroupCreate", "-2");
+        cfg.set("Economy", "SellEnabled", "false");
+        let money = RegionConfig::from_configs(&cfg, &regions())
+            .unwrap()
+            .money;
+        assert!(money.enabled);
+        assert_eq!(money.price_energy_unit, 1);
+        assert_eq!(money.price_object_claim, 2);
+        assert_eq!(money.price_public_object_decay, 4);
+        assert_eq!(money.price_public_object_delete, 5);
+        assert_eq!(money.price_parcel_claim, 6);
+        assert_eq!(
+            money.price_parcel_claim_factor,
+            1.5,
+            "PriceParcelClaimFactor"
+        );
+        assert_eq!(money.price_upload, 7);
+        assert_eq!(money.price_rent_light, 8);
+        assert_eq!(money.teleport_min_price, 9);
+        assert_eq!(money.teleport_price_exponent, 3.5);
+        assert_eq!(money.energy_efficiency, 0.25);
+        assert_eq!(money.price_object_rent, 11.5);
+        assert_eq!(money.price_object_scale_factor, 12.0);
+        assert_eq!(money.price_parcel_rent, 13);
+        assert_eq!(money.price_group_create, -2);
+        assert!(!money.sell_enabled);
+        // A wrongly cased key misses its exact-case read: the pin's Nini is
+        // case-sensitive, and the oracle records `priceupload = 7` leaving
+        // `PriceUpload` at its default.
+        let text = "[Economy]\npriceupload = 7\n";
+        let parsed = Config::parse(text).unwrap();
+        let mut with_case = server();
+        for (section, key, value) in parsed.entries() {
+            with_case.set(section, key, value);
+        }
+        let money = RegionConfig::from_configs(&with_case, &regions())
+            .unwrap()
+            .money;
+        assert_eq!(money.price_upload, 0, "the lowercase key misses");
+        // A float key accepts what `Convert.ToSingle` accepts.
+        let mut floats = server();
+        floats.set("Economy", "TeleportPriceExponent", "NaN");
+        assert!(RegionConfig::from_configs(&floats, &regions())
+            .unwrap()
+            .money
+            .teleport_price_exponent
+            .is_nan());
+        floats.set("Economy", "TeleportPriceExponent", "1e40");
+        assert!(RegionConfig::from_configs(&floats, &regions())
+            .unwrap()
+            .money
+            .teleport_price_exponent
+            .is_infinite());
+    }
+
+    /// Q614: a value the pin's `GetInt`/`GetFloat`/`GetBoolean` rejects throws
+    /// out of `Initialise` and stops the region; Ferroan stops startup too.
+    #[test]
+    fn money_bad_values_stop_startup() {
+        for (section, key, value) in [
+            ("Economy", "PriceUpload", "abc"),
+            ("Economy", "PriceUpload", "12.0"),
+            ("Economy", "PriceUpload", "2147483648"),
+            ("Economy", "PriceGroupCreate", "0x10"),
+            ("Economy", "TeleportPriceExponent", "abc"),
+            ("Economy", "EnergyEfficiency", "1.2.3"),
+            ("Economy", "SellEnabled", "maybe"),
+            ("Economy", "SellEnabled", "1"),
+            ("Economy", "SellEnabled", ""),
+        ] {
+            let mut server = server();
+            server.set(section, key, value);
+            let error = RegionConfig::from_configs(&server, &regions())
+                .err()
+                .unwrap_or_else(|| panic!("{key} = {value} must stop startup"));
+            assert!(
+                error.to_string().contains(key),
+                "{error} must name {key}"
+            );
+        }
     }
 
     #[test]

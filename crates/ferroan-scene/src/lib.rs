@@ -104,6 +104,7 @@ pub mod inventory_rez;
 mod link;
 mod merge;
 mod motion;
+pub mod money;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
