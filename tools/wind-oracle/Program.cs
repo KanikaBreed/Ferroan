@@ -609,6 +609,32 @@ static class Program
         }
         scenarios.Add(listing);
 
+        var rounding = new Scenario { Name = "rounding" };
+        {
+            long now = 1000;
+            var store = new WindVolumeStore(true, null, () => now);
+            // Every value here is an exact binary midpoint of the two-decimal
+            // format (k/8), so the recorded text pins the rounding mode of the
+            // pin's "0.##" and not only its digit count: 1.125, 0.125, 2.625,
+            // 0.625, 3.625 and -0.625 all sit halfway between two results.
+            store.Create(
+                Creator7,
+                Creator8,
+                Spec(
+                    WindVolumeShape.Cylinder,
+                    center: new Vector3(1.125f, 0.125f, 2.625f),
+                    radius: 0.625f,
+                    height: 3.625f,
+                    velocity: new Vector3(0.125f, -0.625f, 1.125f)));
+            var lines = new List<string>();
+            WindVolumeConsole.List(store, "Test Region", now, line => lines.Add(line));
+            foreach (var line in lines)
+            {
+                rounding.Lines.Add("line|" + line);
+            }
+        }
+        scenarios.Add(rounding);
+
         var clearing = new Scenario { Name = "clear" };
         {
             long now = 1000;

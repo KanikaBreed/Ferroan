@@ -637,7 +637,9 @@ pub mod console {
     /// .NET's `float.ToString("0.##", invariant)`: at most two decimals, no
     /// trailing zero, at least one integer digit, rounding the float's exact
     /// value half away from zero. The wind oracle records the pin's text for
-    /// the boundary values.
+    /// the boundary values and for the format's exact midpoints (the console
+    /// scenario `rounding`), which is what pins the rounding mode and not only
+    /// the digit count.
     fn fixed(value: f32) -> String {
         let scaled = (f64::from(value) * 100.0).round();
         let sign = if scaled < 0.0 { "-" } else { "" };
@@ -750,7 +752,11 @@ pub mod console {
             assert_eq!(fixed(-2.5), "-2.5");
             // The float's exact value rounds half away from zero: 1.125f is
             // exact, 1.135f is 1.1349999904632568359375, so it rounds down.
-            // The wind oracle records the pin's text for these.
+            // The oracle's `rounding` console scenario records the pin's text
+            // for the exact midpoints — 1.125, 0.125, 2.625, 0.625, 3.625 and
+            // -0.625 all round away from zero there — so the mode is measured,
+            // not assumed. 1.135 is not a midpoint; its expectation follows
+            // from the exact value the float carries.
             assert_eq!(fixed(1.125), "1.13");
             assert_eq!(fixed(1.135), "1.13");
             assert_eq!(fixed(0.125), "0.13");
