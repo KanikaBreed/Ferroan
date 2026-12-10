@@ -257,6 +257,10 @@ pub struct ObjectPart {
     pub allow_unsit: bool,
     /// Stored sit flag. False when the column is absent or null.
     pub scripted_sit_only: bool,
+    /// `SceneObjectPart.FromUserInventoryItemID`: the user inventory item a
+    /// rez linked back to (`DoPreRezWhenFromItem`, Q73). Neither the store
+    /// nor the object XML keeps it; `ObjectProperties` sends it as `ItemID`.
+    pub from_user_inventory_item_id: Uuid,
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
@@ -1024,6 +1028,7 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        from_user_inventory_item_id: Uuid::nil(),
     })
 }
 
@@ -1919,6 +1924,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         inventory_serial: None,
         allow_unsit: mysql_bool_default(row, "AllowUnsit", true),
         scripted_sit_only: mysql_bool_default(row, "ScriptedSitOnly", false),
+        from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(MysqlBuilt {
         uuid,
@@ -2654,6 +2660,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        from_user_inventory_item_id: Uuid::nil(),
     };
     Ok(PgBuilt {
         original: uuid,
