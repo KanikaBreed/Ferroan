@@ -34,7 +34,7 @@
 
 //! `ServerUtils.ParseQueryString` and `BuildQueryString`.
 
-use ferroan_diag::{self, HTTP_FIELDS, HTTP_LIST_ITEMS, HTTP_QUERY_BYTES, Kind};
+use ferroan_diag::{self, HTTP_BUILT_BYTES, HTTP_FIELDS, HTTP_LIST_ITEMS, HTTP_QUERY_BYTES, Kind};
 use indexmap::map::Entry;
 
 use crate::error::HttpError;
@@ -293,6 +293,10 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                     out.push_str(&encoded_key);
                     out.push_str("[]=");
                     out.push_str(&url_encode(item));
+                    // Charged per item, not per field: one list can hold every
+                    // item `http.list-items` allows, and a field-level check
+                    // would let the whole list past the cap before it ran.
+                    over_built_budget(&out)?;
                 }
             }
             Field::Map(map) => {
@@ -319,15 +323,35 @@ pub fn build_query_string(fields: &FieldMap) -> Result<String, HttpError> {
                 }
             }
         }
-        if out.len() > MAX_BUILT_BYTES {
-            return Err(HttpError::Limit {
-                what: "built query",
-                limit: MAX_BUILT_BYTES,
-                got: out.len(),
-            });
-        }
+        over_built_budget(&out)?;
     }
     Ok(out)
+}
+
+/// Refuse a built query past `MAX_BUILT_BYTES`, and report it.
+///
+/// `BuildQueryString` appends to a `StringBuilder` with no limit of its own;
+/// this is Ferroan's, and it is `http.built-bytes`. A `Field::Map` value is
+/// written to JSON before it is encoded, so that intermediate is charged when
+/// it is appended rather than when it is built; its size is the map's own,
+/// which on every reachable path is a parsed reply bounded by
+/// `http.xml-chars` or a handler's own bound.
+fn over_built_budget(out: &str) -> Result<(), HttpError> {
+    if out.len() > MAX_BUILT_BYTES {
+        ferroan_diag::refuse(
+            HTTP_BUILT_BYTES,
+            Kind::Hard,
+            MAX_BUILT_BYTES as u64,
+            out.len() as u64,
+            "built query",
+        );
+        return Err(HttpError::Limit {
+            what: "built query",
+            limit: MAX_BUILT_BYTES,
+            got: out.len(),
+        });
+    }
+    Ok(())
 }
 
 /// Compact JSON for a nested dictionary. LitJson's `ToJson` is what
