@@ -353,6 +353,29 @@ pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
 
+/// Bytes of scan and substitution work one `Config::expand` pass may spend.
+/// The charge is on the scan, taken before the two searches run, so a value
+/// carrying no token is charged its whole length once.
+pub const CONFIG_EXPAND_WORK: &str = "config.expand-work";
+
+/// Bytes in one INI file, and in the text one substitution pass holds.
+pub const CONFIG_INI_BYTES: &str = "config.ini-bytes";
+/// Sections one parsed INI file holds, and the sections one merged configuration
+/// holds.
+pub const CONFIG_SECTIONS: &str = "config.sections";
+/// Keys in one section of one parsed INI file, and in one section of one merged
+/// configuration.
+pub const CONFIG_KEYS: &str = "config.keys";
+/// Substitution steps one value may take before the pass gives up on it.
+pub const CONFIG_EXPAND_STEPS: &str = "config.expand-steps";
+/// Distinct files one configuration load reads, master and includes together.
+pub const CONFIG_INCLUDE_FILES: &str = "config.include-files";
+
+/// Bytes in one `*.migrations` resource read from a directory.
+pub const DB_MIGRATION_FILE_BYTES: &str = "db.migration-file-bytes";
+/// Bytes one directory scan of `*.migrations` resources reads in total.
+pub const DB_MIGRATION_TOTAL_BYTES: &str = "db.migration-total-bytes";
+
 /// Bytes in one OSSL gate function name.
 pub const OSSL_FUNCTION_BYTES: &str = "ossl.function-bytes";
 
