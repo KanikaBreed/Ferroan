@@ -79,7 +79,7 @@
 //! # The pin's own defects, matched not fixed
 //!
 //! These are the pin's behavior and are recorded in
-//! [docs/found/Q568.md](../../docs/found/Q568.md) rather than corrected here,
+//! [docs/found/Q568.md](../../../docs/found/Q568.md) rather than corrected here,
 //! because a corrected module would not match the recording:
 //!
 //! * `DeleteChannels` (249-270) adds the *item* id to its list and removes that
@@ -215,7 +215,7 @@ impl XmlRpcConfig {
 /// all of it.
 ///
 /// Two readings are Ferroan's and are recorded in
-/// [docs/found/Q568.md](../../docs/found/Q568.md): section and key names are
+/// [docs/found/Q568.md](../../../docs/found/Q568.md): section and key names are
 /// matched as written, because `ferroan_config::Config::get` is case-sensitive
 /// where the runtime's INI reader is not, and the text is read as a plain signed
 /// integer, so a group separator the runtime would accept is refused here. The
@@ -625,7 +625,7 @@ fn parse_value(value: &Element) -> XmlValue {
     // for the pin's `(string)` cast or `Convert.ToInt32` to read: `Other`,
     // which the module rejects. That reading is Ferroan's, not a measured one —
     // no fixture posts an empty untyped value — and is recorded in
-    // [docs/found/Q568.md](../../docs/found/Q568.md).
+    // [docs/found/Q568.md](../../../docs/found/Q568.md).
     if matches!(value.children.as_slice(), [Node::Text(_)]) {
         return XmlValue::Text(text);
     }
@@ -733,7 +733,7 @@ pub fn outbound_call(channel: &str, dest: &str, idata: i32, sdata: &str) -> Outb
 /// loop still applies every member of a kind, so the last would win if one ever
 /// arrived. A member `Convert.ToInt32` cannot read leaves that field where it was
 /// rather than inventing .NET's message text, which is the one place this row
-/// departs from the pin; see [docs/found/Q568.md](../../docs/found/Q568.md).
+/// departs from the pin; see [docs/found/Q568.md](../../../docs/found/Q568.md).
 pub fn apply_outbound_result(request: &mut SendRequest, result: OutboundResult) {
     match result {
         OutboundResult::Failed(message) => request.sdata = message,
