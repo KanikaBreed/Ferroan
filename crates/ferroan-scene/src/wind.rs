@@ -778,16 +778,16 @@ impl WindModule {
     }
 
     /// `WindModule.HandleConsoleBaseCommand`: `wind base <parameter> [value]`.
-    /// Returns the lines the pin writes to the console.
+    /// Returns the lines the pin writes to the console. The guard line comes
+    /// first when the console has no region of its own or another one, and the
+    /// command still acts (`validate_console`).
     pub fn handle_console_base(
         &mut self,
         cmdparams: &[String],
         target: ConsoleTarget,
     ) -> Vec<String> {
         let mut out = Vec::new();
-        if !validate_console(target, &mut out) {
-            return out;
-        }
+        validate_console(target, &mut out);
 
         if cmdparams.len() != 4 || cmdparams.get(1).is_none_or(|word| word != "base") {
             out.push(
@@ -829,16 +829,16 @@ impl WindModule {
     }
 
     /// `WindModule.HandleConsoleParamCommand`: `wind <plugin> <param> [value]`.
-    /// Returns the lines the pin writes to the console.
+    /// Returns the lines the pin writes to the console. The guard line comes
+    /// first when the console has no region of its own or another one, and the
+    /// command still acts (`validate_console`).
     pub fn handle_console_param(
         &mut self,
         cmdparams: &[String],
         target: ConsoleTarget,
     ) -> Vec<String> {
         let mut out = Vec::new();
-        if !validate_console(target, &mut out) {
-            return out;
-        }
+        validate_console(target, &mut out);
 
         // wind <plugin> <param> [value]
         if cmdparams.len() != 4 && cmdparams.len() != 3 {
@@ -983,8 +983,20 @@ impl WindModule {
     }
 }
 
-/// `WindModule.ValidateConsole`.
-fn validate_console(target: ConsoleTarget, out: &mut Vec<String>) -> bool {
+/// `WindModule.ValidateConsole` (`WindModule.cs` 269–285).
+///
+/// The pin's is `private void`, so its two `return`s leave `ValidateConsole`
+/// itself and the caller carries on: `HandleConsoleBaseCommand` (303) and
+/// `HandleConsoleParamCommand` (364) print the guard line and then act on the
+/// command. The console registers every region's handler for the same command
+/// and runs them all (`CommandConsole.cs` 319–320 appends to `info.fn`, 487
+/// calls each), so with no region selected the line appears once per region and
+/// every region still applies the change; with another region selected this
+/// region prints "Console Scene is not my scene." and applies it too.
+///
+/// This port therefore prints the line and returns nothing: the guard does not
+/// refuse. TB286 records the text's Sun-parameters wording, not a refusal.
+fn validate_console(target: ConsoleTarget, out: &mut Vec<String>) {
     match target {
         ConsoleTarget::NoRegion => {
             // The pin carries a note of its own here: with a root console
@@ -993,13 +1005,11 @@ fn validate_console(target: ConsoleTarget, out: &mut Vec<String>) -> bool {
             out.push(
                 "Please change to a specific region in order to set Sun parameters.".to_string(),
             );
-            false
         }
         ConsoleTarget::OtherRegion => {
             out.push("Console Scene is not my scene.".to_string());
-            false
         }
-        ConsoleTarget::ThisRegion => true,
+        ConsoleTarget::ThisRegion => {}
     }
 }
 
@@ -1705,14 +1715,42 @@ mod tests {
                 "Invalid parameters to change parameters for Wind module base, usage: wind base <parameter> <value>"
             ]
         );
-        // No region selected, and another region selected.
-        let out = module.handle_console_base(&params, ConsoleTarget::NoRegion);
+        // No region selected, and another region selected. The pin's guard is
+        // a `private void` whose `return` leaves only `ValidateConsole`, so the
+        // line prints and the command still acts, in every region the console
+        // registered (WindModule.cs 269–285 and 303, CommandConsole.cs
+        // 319–320 and 487). Each rate differs from the last so the assertion
+        // proves the change applied and not merely that the call ran.
+        let no_region = vec![
+            "wind".to_string(),
+            "base".to_string(),
+            "wind_update_rate".to_string(),
+            "77".to_string(),
+        ];
+        let out = module.handle_console_base(&no_region, ConsoleTarget::NoRegion);
         assert_eq!(
             out,
-            vec!["Please change to a specific region in order to set Sun parameters."]
+            vec![
+                "Please change to a specific region in order to set Sun parameters.",
+                "wind_update_rate set to 77",
+            ]
         );
-        let out = module.handle_console_base(&params, ConsoleTarget::OtherRegion);
-        assert_eq!(out, vec!["Console Scene is not my scene."]);
+        assert_eq!(module.wind_update_rate(), 77);
+        let other_region = vec![
+            "wind".to_string(),
+            "base".to_string(),
+            "wind_update_rate".to_string(),
+            "88".to_string(),
+        ];
+        let out = module.handle_console_base(&other_region, ConsoleTarget::OtherRegion);
+        assert_eq!(
+            out,
+            vec![
+                "Console Scene is not my scene.",
+                "wind_update_rate set to 88"
+            ]
+        );
+        assert_eq!(module.wind_update_rate(), 88);
     }
 
     #[test]
@@ -1878,6 +1916,49 @@ mod tests {
         // Wrong shape.
         let out = module.handle_console_param(&["wind".to_string()], ConsoleTarget::ThisRegion);
         assert_eq!(out, vec!["Usage: wind <plugin> <param> [value]"]);
+
+        // The guard does not refuse the parameter command either: the pin's
+        // `ValidateConsole` is `private void` (269–285), so
+        // `HandleConsoleParamCommand` (364) prints the line and then sets the
+        // parameter. Each value differs from the last, so the stored value the
+        // assertion reads proves the command ran.
+        let no_region = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+            "3.5".to_string(),
+        ];
+        let out = module.handle_console_param(&no_region, ConsoleTarget::NoRegion);
+        assert_eq!(
+            out,
+            vec![
+                "Please change to a specific region in order to set Sun parameters.",
+                "strength set to 3.5",
+            ]
+        );
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            3.5
+        );
+        let other_region = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+            "4.25".to_string(),
+        ];
+        let out = module.handle_console_param(&other_region, ConsoleTarget::OtherRegion);
+        assert_eq!(
+            out,
+            vec!["Console Scene is not my scene.", "strength set to 4.25"]
+        );
+        assert_eq!(
+            module
+                .wind_param_get("SimpleRandomWind", "strength")
+                .unwrap(),
+            4.25
+        );
     }
 
     #[test]
