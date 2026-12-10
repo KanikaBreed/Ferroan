@@ -209,8 +209,15 @@ macro_rules! read_rows {
             // bound, so the driver copied none of it and refusing here loses
             // nothing the read keeps. The running total below counts the
             // materialized text of the rows that pass, exactly as it did
-            // before the measurement was added.
-            let declared = row.try_get::<i64, _>(TEXT_BYTES).map_err(StoreError::Db)?;
+            // before the measurement was added. The measured total is an
+            // integer the three pools spell at two widths — SQLite and a
+            // MySQL `bigint` decode it as `i64`, a PostgreSQL `integer` and a
+            // MySQL `int` as `i32`, exactly as the `cell!` reads below — so
+            // try the wider decode first and fall back to the narrower.
+            let declared = row
+                .try_get::<i64, _>(TEXT_BYTES)
+                .or_else(|_| row.try_get::<i32, _>(TEXT_BYTES).map(i64::from))
+                .map_err(StoreError::Db)?;
             if declared > MAX_ROW_BYTES as i64 {
                 ferroan_diag::refuse(
                     ferroan_diag::FRIENDS_ROW_BYTES,
