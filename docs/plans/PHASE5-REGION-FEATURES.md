@@ -369,3 +369,62 @@ The row count is the forty numbers P5.40 through P5.79 plus thirty-four letter s
 [PLAN.md](../PLAN.md) gives the whole of Phase 5 as 24 to 47 person-months. This file's figure is coder-days for this half. It does not estimate the land half.
 
 If each day needs its own number, this half needs thirty-four further ids past P5.79; P5.80 through P5.82 are allocated (the accepted rows of section 4) and thirty-one, P5.83 through P5.113, are not. This file does not allocate the rest. The evidence for every row is a C# recording, a compiled C# method, a capture or a store compare.
+
+## Open questions (added by Q582)
+
+10 December 2026. Q582 gave the 74 rows of section 4 that were not already accepted a
+queue id from Q600 up in [WORK_QUEUE.md](../../WORK_QUEUE.md) and a row in
+[TASKS.md](../../TASKS.md). P5.80, P5.81 and P5.82 were accepted on 9 December 2026 and
+are already Q569, Q570 and Q572, so this change does not touch them. The questions below
+are what that pass found. None of them changes a row's scope.
+
+1. **The line numbers in this plan are Pin9; the TASKS.md rows are now Pin10.** Section 1 of this plan states that its line numbers are the file as it is at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. [REFERENCES.md](../REFERENCES.md) names Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` for everything but the Jolt oracles, and Q582 was asked to put the C# files and lines at Pin10 on each row. Measured across the 101 distinct files the two Phase 5 plans cite: 89 are byte-identical at the two pins, so their numbers are already Pin10 numbers, and 12 differ. Of the 130 cited ranges in those 12, 75 move. Q582 re-based every moved number through a line mapping and then checked that the Pin10 line holds the same text as the Pin9 line the plan cited; 115 of 115 moves agree, so the cited code is unchanged and only its line number moved. The per-file deltas and the full method are in [Q582](../found/Q582.md). **Question:** should this plan and [PHASE5-REGION-FEATURES.md](PHASE5-REGION-FEATURES.md) be re-based to Pin10 as well, or stay at Pin9 as they declare? Q582 left both plans at Pin9 and re-based only the TASKS.md rows, so a reader who compares a row with its plan sees two different numbers for the same citation.
+
+2. **P5.55b depends on P6.47, which has no row.** P5.55b (Q670, hypergrid world map)
+lists "P5.55. P6.47." as its dependency. P6.47 is not in [TASKS.md](../../TASKS.md) and
+no Phase 6 row is queued, so that half of the dependency cannot be satisfied today.
+**Question:** does P6.47 get a row, or is P5.55b held until Phase 6 is queued? Q582
+queued P5.55b on P5.55 (Q645) alone and recorded the P6.47 gap here.
+
+3. **Four rows depend on a question this plan has not answered.** P5.57 (Q672), P5.61
+(Q602), P5.61a (Q603) and P5.60a (Q605) each name "Section 5 item 1" as a dependency.
+Item 1 is "Image tolerance, and the encoders", which section 5 lists as undecided with a
+recommendation. Each of the four is queued `READY` with no `after`, because the dependency
+is a question and not a row. **Question:** are those four held until item 1 is answered,
+or worked with the recommendation as section 5 states it?
+
+4. **Sixteen rows state a prerequisite in prose, with no queue id.** P5.40 (Q627) "The
+Phase 2 presence."; P5.42 (Q629) "Phase 3 for position samples."; P5.43 (Q630) "P4.7 for
+the listen the script row will use."; P5.48 (Q600) "The existing linkset JSON parser.";
+P5.55 (Q645) "The grid region record."; P5.56a (Q671) "The C# grid name lookup.";
+P5.57 (Q672) "The terrain heightmap."; P5.59 (Q675) "Pin9's map service."; P5.61 (Q602)
+"The texture entry and the asset cache."; P5.64 (Q678) "P2.0e4 terrain and object load.";
+P5.65 (Q679) "The asset service."; P5.67 (Q682) "The inventory service." and "P2.0e4.5a
+for the owner rewrite."; P5.70 (Q608) "The media face the object reader already stores.";
+P5.72 (Q610) "The sound asset."; P5.74 (Q688) "The region HTTP server."; P5.76a (Q694)
+"Pin9's account service." Each carries its prose on its TASKS.md row and reads `READY`
+with no `after` in the queue. Queue rule 1 also requires a row's TASKS.md dependencies to
+be DONE, so a prose prerequisite that is a real row does gate the work, but one that is
+not a row cannot be checked at all. **Question:** resolve each to a queue id, or leave the
+prose? Q582 left them as this plan writes them.
+
+5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
+row cites and the number of distinct outcomes its evidence names, the largest are P5.51a
+(Q641, 284 cited lines across seven files), P5.75c (Q692, 278), P5.63 (Q676, 230 and nine
+closures, and the tar and gzip writer is new on that row), P5.53 (Q642, 203), P5.78 (Q699,
+201), P5.60b (Q606, 193), P5.77a (Q734, 185) and P5.77b (Q698, 181 and nine closures).
+P5.51a, P5.75c, P5.60b, P5.77a and P5.77b already carry a letter suffix and their stems
+have that letter taken, so a further split of any of them needs the numeric form Q581 used
+for P1.14a (P5.51a1, P5.51a2); P5.63 has P5.63a taken and P5.63b free; P5.53 and P5.78
+have P5.53a and P5.78a free. Section 7 of this plan reserves "thirty-one further ids,
+P5.83 through P5.113" and does not allocate them. **Question:** split any of these eight,
+and under which id? Q582 split none: section 7 counts "seventy-four day-sized rows" and
+records that twelve were already split with letter suffixes and five more by later
+reviews.
+
+6. **One range in this plan is a line past its method.** P5.76b cites
+`RemoteAdminPlugin.XmlRpcResetLand` 2271-2315. At Pin9, which this plan declares, 2271 is
+the declaration and the method closes at 2314, so the end is one line past. At Pin10 the
+declaration is 2265 and the method closes at 2308, and the re-based row therefore reads
+2265-2309. Q582 recorded the measurement rather than editing the plan's range, because the
+range is this plan's and the lane that closes the row should read what the plan says.
