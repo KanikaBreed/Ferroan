@@ -16338,7 +16338,6 @@ mod tests {
         .unwrap()
     }
 
-
     /// The 64-byte default bake `SetTextureEntries` converts onto: the default
     /// avatar texture, no faces, and the two unit floats a viewer's bake entry
     /// carries. `TextureEntry::from_bytes` accepts it, so it stands in for the
