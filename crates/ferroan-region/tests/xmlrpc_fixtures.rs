@@ -1526,6 +1526,64 @@ fn a_reply_carrying_both_ends_at_the_fault() {
     assert!(line.contains("idata=-1"), "{line}");
 }
 
+/// A member posted twice. Neither of the pin's deserializers accepts one: both
+/// build their `Hashtable` with `Add`, so the pin throws `ArgumentException` and
+/// the module never sees the document. `queue-duplicate-int-value` records the
+/// inbound path throwing, and `send-duplicate-fault-string` records the reply
+/// path leaving neither value in `Sdata` and `Idata` at the one its caller
+/// passed, which is what `SendRequest`'s catch (783-788) does when the
+/// deserializer throws before the four checks run. Ferroan refuses the document
+/// rather than choosing an end, so neither a first-wins nor a last-wins reader
+/// is a choice the pin ever makes.
+#[test]
+fn a_member_posted_twice_is_refused_rather_than_read() {
+    let call = format!(
+        "<?xml version=\"1.0\"?><methodCall><methodName>llRemoteData</methodName>\
+         <params><param><value><struct>\
+         <member><name>Channel</name><value><string>{CHANNEL}</string></value></member>\
+         <member><name>IntValue</name><value><i4>5</i4></value></member>\
+         <member><name>IntValue</name><value><i4>6</i4></value></member>\
+         <member><name>StringValue</name><value><string>ping</string></value></member>\
+         </struct></value></param></params></methodCall>"
+    );
+    assert_eq!(
+        parse_call(call.as_bytes()).unwrap_err(),
+        XmlRpcError::DuplicateMember("IntValue".to_owned()),
+        "the second IntValue is the repeat, so that is the name the error carries"
+    );
+
+    let reply = "<methodResponse><params><param><value><struct>\
+                 <member><name>faultString</name><value><string>first</string></value></member>\
+                 <member><name>faultString</name><value><string>second</string></value></member>\
+                 </struct></value></param></params></methodResponse>";
+    assert_eq!(
+        parse_reply_members(reply.as_bytes()).unwrap_err(),
+        XmlRpcError::DuplicateMember("faultString".to_owned())
+    );
+
+    // What the pin did, recorded rather than reasoned.
+    let recorded = line_of("queue-duplicate-int-value");
+    assert!(recorded.contains("deserializer=threw"), "{recorded}");
+    assert!(recorded.contains("int-value=none"), "{recorded}");
+    let recorded = line_of("send-duplicate-fault-string");
+    assert!(recorded.contains("sdata-is-first=False"), "{recorded}");
+    assert!(recorded.contains("sdata-is-second=False"), "{recorded}");
+    assert!(recorded.contains("idata=3"), "{recorded}");
+    assert!(recorded.contains("finished=True"), "{recorded}");
+
+    // The refusal is the repeat and not the shape: the same struct without the
+    // second `IntValue` parses to three members.
+    let plain = request_body(CHANNEL, "5", "ping");
+    assert_eq!(
+        parse_call(plain.as_bytes())
+            .unwrap()
+            .param
+            .expect("a struct")
+            .len(),
+        3
+    );
+}
+
 // ------------------------------------------------------- uuid spellings
 
 #[test]
@@ -1611,6 +1669,7 @@ const COVERED: &[&str] = &[
     "outcome-no-param-struct",
     "outcome-timeout",
     "outcome-unknown-channel",
+    "queue-duplicate-int-value",
     "queue-next-request",
     "queue-remove-completed-unknown",
     "reply-by-channel",
@@ -1621,6 +1680,7 @@ const COVERED: &[&str] = &[
     "send-allowed",
     "send-channel-as-method",
     "send-connection-refused",
+    "send-duplicate-fault-string",
     "send-empty-channel",
     "send-escaped",
     "send-fault-reply",

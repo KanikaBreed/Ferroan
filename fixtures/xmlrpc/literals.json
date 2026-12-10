@@ -76,6 +76,10 @@
     "line": "outcome-unknown-channel | fault=-1 Invalid channel threw=none bytes=288"
   },
   {
+    "id": "queue-duplicate-int-value",
+    "line": "queue-duplicate-int-value | deserializer=threw int-value=none"
+  },
+  {
     "id": "queue-next-request",
     "line": "queue-next-request | local-id=11 item-id=00000000-0000-4000-8000-000000000001 channel=00000000-0000-4000-8000-000000000010 str-val=ping int-value=5 message-id-not-zero=True"
   },
@@ -114,6 +118,10 @@
   {
     "id": "send-connection-refused",
     "line": "send-connection-refused | finished=True sdata-nonempty=True idata=3"
+  },
+  {
+    "id": "send-duplicate-fault-string",
+    "line": "send-duplicate-fault-string | sdata-is-first=False sdata-is-second=False idata=3 finished=True"
   },
   {
     "id": "send-empty-channel",

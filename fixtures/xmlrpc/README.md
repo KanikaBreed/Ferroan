@@ -12,7 +12,7 @@ with, kept because the order its members are listed in is what the case turns on
 and a SHA-256 over the literal lines. `literals.json` holds those lines, one per
 case, each beginning with its own id. `crates/ferroan-region/tests/xmlrpc_fixtures.rs`
 re-hashes them, compares every body below byte for byte, and fails when a case
-is added to the oracle without an assertion here (`COVERED` lists the 38 ids).
+is added to the oracle without an assertion here (`COVERED` lists the 40 ids).
 
 ## The response bodies
 
@@ -78,6 +78,26 @@ at the fault whichever order the server listed them in. The case records
 so that a walk over the members would answer `pong` and 7 instead. Keeping the
 input on disk is what makes that comparison a measurement rather than a test's
 own choice of order.
+
+## The cases with no body
+
+Two of the forty record a line and no file, because what they measure is what
+the pin refused rather than what it wrote.
+
+| Line | What it records |
+| --- | --- |
+| `queue-duplicate-int-value` | `deserializer=threw int-value=none` — a request struct posting `IntValue` twice |
+| `send-duplicate-fault-string` | `sdata-is-first=False sdata-is-second=False idata=3 finished=True` — a reply posting `faultString` twice |
+
+Both deserializers, `XmlRpcRequestDeserializer` and `XmlRpcResponseDeserializer`,
+ship in the pin's `Library/xmlrpc.dll` rather than in its source, so what a
+repeated member does is measured rather than reasoned. Both throw: they build
+their `Hashtable` with `Add`, and `Add` refuses a key already present. The
+inbound case therefore never reaches `XmlRpcRemoteData`, and on the reply path
+`SendRequest`'s catch (783-788) puts the exception message in `Sdata` and leaves
+`Idata` at the value its caller passed, which is the `idata=3` above. Neither
+"first wins" nor "last wins" is the pin's rule, so `xmlrpc.rs` refuses the
+document instead of choosing an end.
 
 ## The escaping rule
 

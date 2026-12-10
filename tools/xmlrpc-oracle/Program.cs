@@ -433,6 +433,34 @@ static class Program
         Files["reply-timeout.xml"] = ran.Bytes;
         Line("outcome-timeout",
             $"fault={FaultOf(ran)} drained={ran.Queued != null} waited-at-least-9000={ran.ElapsedMs >= 9000}");
+
+        // A request struct that posts `IntValue` twice, 5 then 6. The handler
+        // reads the struct through the `Hashtable` `XmlRpcRequestDeserializer`
+        // builds, and that class ships in the pin's `Library/xmlrpc.dll` rather
+        // than in its source, so what a duplicate does is measured here rather
+        // than reasoned: an indexer assignment leaves the last, an `Add` throws,
+        // and a reader that scans leaves the first. Only the outcome is recorded,
+        // never the exception text, which the digest test forbids.
+        {
+            var body = Call(Member("Channel", "string", channel.ToString())
+                            + Member("IntValue", "i4", "5")
+                            + Member("IntValue", "i4", "6")
+                            + Member("StringValue", "string", "ping"));
+            string state;
+            string value;
+            try
+            {
+                var request = Deserialize(body);
+                state = "read";
+                value = Convert.ToString(((Hashtable)request.Params[0])["IntValue"]);
+            }
+            catch (Exception)
+            {
+                state = "threw";
+                value = "none";
+            }
+            Line("queue-duplicate-int-value", $"deserializer={state} int-value={value}");
+        }
     }
 
     /// <summary>`SendRemoteData` and `SendRemoteDataRequest` (383-452, 633-817).</summary>
@@ -604,6 +632,31 @@ static class Program
             Line("srd-cancel-and-remove",
                 $"id-not-zero={id != UUID.Zero} cancel-threw={cancel} cancelled-drains-null={cancelled == null} "
                 + $"redrained-sdata={again?.Sdata} logs={Join(Log.Lines)}");
+        }
+
+        // A reply that carries `faultString` twice. `SendRequest` reads the reply
+        // through the `Hashtable` `XmlRpcResponseDeserializer` builds (752-761),
+        // also not in the pin's source, so whether the two independent checks at
+        // 772-775 see the first or the second — or the deserializer throws before
+        // they run and the catch at 783-788 puts its message in `Sdata` — is
+        // measured rather than assumed. Only which of the two values arrived is
+        // recorded, never the message, which the digest test forbids.
+        {
+            const string Both =
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>"
+                + "<member><name>faultString</name><value><string>first</string></value></member>"
+                + "<member><name>faultString</name><value><string>second</string></value></member>"
+                + "<member><name>faultCode</name><value><i4>-1</i4></value></member>"
+                + "</struct></value></param></params></methodResponse>";
+            using var listener = Listener();
+            listener.Responder = _ => new RecordingListener.Reply(200, "text/xml",
+                Encoding.UTF8.GetBytes(Both));
+            var module = Module("9100", $"127.0.0.1:{listener.Port}");
+            module.SendRemoteData(1, item, channel.ToString(), $"http://127.0.0.1:{listener.Port}/rpc", 3, "ping");
+            var done = Drain(module);
+            Line("send-duplicate-fault-string",
+                $"sdata-is-first={done?.Sdata == "first"} sdata-is-second={done?.Sdata == "second"} "
+                + $"idata={done?.Idata} finished={done?.Finished}");
         }
     }
 

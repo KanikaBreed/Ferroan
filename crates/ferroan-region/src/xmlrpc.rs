@@ -412,6 +412,9 @@ impl fmt::Display for XmlRpcError {
         match self {
             XmlRpcError::Bound(bound) => write!(f, "the document passed {bound:?} its bound"),
             XmlRpcError::Xml(error) => write!(f, "{error}"),
+            XmlRpcError::DuplicateMember(name) => {
+                write!(f, "the document posts the member {name:?} twice")
+            }
             XmlRpcError::NotAMethodCall => {
                 f.write_str("the document is not an XML-RPC methodCall or methodResponse")
             }
@@ -428,6 +431,11 @@ pub enum XmlRpcError {
     Bound(Bound),
     /// XML that does not parse.
     Xml(XmlError),
+    /// A member name posted twice. Both of the pin's deserializers build their
+    /// `Hashtable` with `Add`, so the pin throws `ArgumentException` and neither
+    /// reader ever faces a repeated name; `queue-duplicate-int-value` and
+    /// `send-duplicate-fault-string` record both paths measuring that.
+    DuplicateMember(String),
     /// Not a `methodCall`, so there is no request to hand the module.
     NotAMethodCall,
 }
@@ -529,6 +537,20 @@ fn read_members(param: &Element) -> Result<Vec<(String, XmlValue)>, XmlRpcError>
     let mut members = Vec::new();
     for member in param.elements().filter(|el| el.name == "member") {
         let name = member.child("name").map_or_else(String::new, Element::text);
+        // A repeated name is refused before the value is read. Both of the pin's
+        // deserializers build their `Hashtable` with `Add`, so the pin throws
+        // `ArgumentException` on a duplicate and the module never sees the
+        // document: `queue-duplicate-int-value` records the inbound path throwing
+        // and `send-duplicate-fault-string` records the reply path leaving `Idata`
+        // at the value its caller passed, which is what `SendRequest`'s catch
+        // (783-788) does when the deserializer throws before the four checks run.
+        // Refusing here rather than choosing an end is also what keeps
+        // [`XmlRpcCall::get`] and [`apply_outbound_result`] from facing a name
+        // that appears twice, where "first" and "last" would be a choice the pin
+        // never makes.
+        if members.iter().any(|(seen, _)| *seen == name) {
+            return Err(XmlRpcError::DuplicateMember(name));
+        }
         let value = member
             .child("value")
             .map(parse_value)
@@ -672,9 +694,13 @@ pub fn outbound_call(channel: &str, dest: &str, idata: i32, sdata: &str) -> Outb
 /// the pin tests `StringValue`, then `IntValue`, then `faultString`, then
 /// `faultCode` (764-779), each an independent `if`, so a reply carrying both a
 /// value member and a fault member ends at the fault whichever order the server
-/// listed them in. A repeated member takes the last of its kind, as the pin's
-/// `Hashtable` indexer does when the deserializer writes a duplicate over
-/// itself. A member `Convert.ToInt32` cannot read leaves that field where it was
+/// listed them in. A repeated member cannot arrive: both of the pin's
+/// deserializers build their `Hashtable` with `Add`, so the pin throws on a
+/// duplicate and [`parse_reply_members`] refuses one for the same reason —
+/// `send-duplicate-fault-string` records the reply path measuring that, with
+/// neither value arriving and `Idata` left at the one its caller passed. The
+/// loop still applies every member of a kind, so the last would win if one ever
+/// arrived. A member `Convert.ToInt32` cannot read leaves that field where it was
 /// rather than inventing .NET's message text, which is the one place this row
 /// departs from the pin; see [docs/found/Q568.md](../../docs/found/Q568.md).
 pub fn apply_outbound_result(request: &mut SendRequest, result: OutboundResult) {
