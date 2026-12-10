@@ -228,6 +228,7 @@ static partial class RecordOracle
         manifest.Append("rez-ray").Append('\n');
         manifest.Append("hull-fallback").Append('\n');
         manifest.Append("float-on-water").Append('\n');
+        manifest.Append("ray-budgets").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -341,6 +342,9 @@ static partial class RecordOracle
         string floatOnWater = FloatOnWaterText();
         RejectMachinePaths(floatOnWater, reference);
         File.WriteAllText(Path.Combine(directory, "float-on-water.txt"), floatOnWater);
+        string rayBudgets = RayBudgetsText();
+        RejectMachinePaths(rayBudgets, reference);
+        File.WriteAllText(Path.Combine(directory, "ray-budgets.txt"), rayBudgets);
     }
 
 

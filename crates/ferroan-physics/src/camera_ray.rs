@@ -29,9 +29,9 @@
 //! The scene frame delivers completed replies to the controlling viewer.
 
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
 use crate::native::{RAY_COLLECT_CAP, REGION_METRES, RegionScene, SceneRayHit};
+use crate::ray_budget::RayBudgetConfig;
 
 /// Waiting camera rays. Pin8's queue is unbounded. Ferroan refuses past this.
 pub const CAMERA_RAY_BACKLOG: usize = 256;
@@ -45,13 +45,10 @@ pub const DEFAULT_BUDGET_MS: f64 = 30.0;
 /// Tick scale for [`budget_limit`]. One tick is one millisecond.
 pub const CLOCK_FREQUENCY: i64 = 1_000;
 
-/// `PhysicsBackendSettings.DefaultRayCastSimulatorBudgetMs` (`IPhysicsBackend.cs` 1139).
-pub(crate) const DEFAULT_SIMULATOR_BUDGET_MS: f32 = 5.0;
-
 /// `JoltScene.RayClipMargin`, `RayClipMinZ` and `RayClipMaxZ` (2409–2413).
-const RAY_CLIP_MARGIN: f32 = 8.0;
-const RAY_CLIP_MIN_Z: f32 = -128.0;
-const RAY_CLIP_MAX_Z: f32 = 10_000.0;
+pub(crate) const RAY_CLIP_MARGIN: f32 = 8.0;
+pub(crate) const RAY_CLIP_MIN_Z: f32 = -128.0;
+pub(crate) const RAY_CLIP_MAX_Z: f32 = 10_000.0;
 
 /// One viewer camera request: `RaycastWorld(position, direction, length, callback)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +83,8 @@ pub(crate) struct CastLimits {
     pub max_tested: u32,
     /// `RayCastSimulatorBudgetMs`. `RayCastBudget.None` still stops the cast there.
     pub simulator_budget_ms: f32,
+    /// `RayCastBudgetMs`, the script entry's allowance (P3.17b).
+    pub script_budget_ms: f32,
 }
 
 impl CastLimits {
@@ -94,8 +93,26 @@ impl CastLimits {
             max_hits: usize::try_from(config.ray_cast_max_hits)
                 .unwrap_or(1)
                 .clamp(1, RAY_COLLECT_CAP),
-            max_tested: u32::try_from(config.ray_cast_max_tested_hits).unwrap_or(1),
+            // `RayMaxTested` (`JoltPhysicsBackend.RayCasts.cs` 202): zero or a
+            // negative value takes the pin's default. The parser refuses one, so
+            // this is the guard the pin's ternary has.
+            max_tested: if config.ray_cast_max_tested_hits > 0 {
+                u32::try_from(config.ray_cast_max_tested_hits).unwrap_or(1)
+            } else {
+                u32::try_from(crate::ray_budget::default_max_tested_hits()).unwrap_or(1)
+            },
             simulator_budget_ms: config.ray_cast_simulator_budget_ms,
+            script_budget_ms: config.ray_cast_budget_ms,
+        }
+    }
+
+    /// The budgets' own view of these values, at the clock's frequency.
+    #[must_use]
+    pub(crate) fn config(&self, frequency: i64) -> RayBudgetConfig {
+        RayBudgetConfig {
+            script_ms: self.script_budget_ms,
+            simulator_ms: self.simulator_budget_ms,
+            frequency,
         }
     }
 }
@@ -185,6 +202,7 @@ pub(crate) fn cast(
     scene: Option<&mut RegionScene>,
     ray: &CameraRay,
     limits: CastLimits,
+    account: &mut crate::ray_casts::RayCastAccount<'_>,
 ) -> CameraReply {
     let Some(scene) = scene else {
         return queue_miss();
@@ -194,13 +212,10 @@ pub(crate) fn cast(
     };
     let mut hits = [SceneRayHit::default(); RAY_COLLECT_CAP];
     let want = limits.max_hits.clamp(1, RAY_COLLECT_CAP);
-    let budget_ms = if limits.simulator_budget_ms > 0.0 {
-        limits.simulator_budget_ms
-    } else {
-        DEFAULT_SIMULATOR_BUDGET_MS
-    };
-    // The deadline is set inside `ray_cast_limited`, once it holds the lock.
-    let budget = Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0).unwrap_or_default();
+    // `AnswerCameraRay` casts with `RayCastBudget.None` (`JoltScene.cs`
+    // 2713–2714): the viewer's camera ray is charged to neither the script's nor
+    // the simulator's budget, and is still cut short at the simulator budget's
+    // time, which `ray_cast_limited` sets once it holds the lock.
     let Ok(found) = scene.ray_cast_limited(
         start,
         unit,
@@ -208,8 +223,11 @@ pub(crate) fn cast(
         crate::native::CastStop {
             filter: CAMERA_FILTER_BITS,
             max_tested: limits.max_tested,
-            budget,
+            budget: crate::ray_budget::RayCastBudget::None,
+            only_body: crate::native::INVALID_BODY,
+            back_faces: false,
         },
+        account,
         &mut hits[..want],
     ) else {
         return queue_miss();
@@ -527,6 +545,80 @@ mod tests {
             let miss = rx.recv().expect("teardown miss");
             assert_eq!(miss, queue_miss());
         }
+    }
+
+    /// A frame on a driven clock whose `[Jolt] RayCastSimulatorBudgetMs` is
+    /// `budget_ms`, with the centre box the camera rays below hit. The driven
+    /// clock makes what a cast costs a count of its readings rather than the
+    /// speed of the machine, as the arrival refusal test does.
+    fn budgeted_frame(budget_ms: &str) -> crate::Physics {
+        let config = ferroan_config::Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = {budget_ms}\n"
+        ))
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .add_scene_static(crate::AnalyticKind::Box, [1.0; 3], [128.0, 128.0, 40.0], 42)
+            .expect("box");
+        physics
+    }
+
+    /// The camera ray keeps `RayCastBudget.None` and is charged and counted
+    /// nowhere, as the README says and the pin's `AnswerCameraRay` does
+    /// (`JoltScene.cs` 2713–2714): under a simulator budget a charged cast
+    /// would spend and be refused against, the camera ray is still answered
+    /// whole, and neither budget's counters move.
+    #[test]
+    fn a_camera_ray_is_charged_and_counted_nowhere() {
+        let physics = budgeted_frame("1000");
+        let reply = cast_once(&physics, down());
+        assert!(reply.hit, "the camera ray is answered");
+        assert_eq!(reply.id, 42);
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(
+            stats.script,
+            crate::ray_budget::BudgetCounters::default(),
+            "the script's counters"
+        );
+        assert_eq!(
+            stats.simulator,
+            crate::ray_budget::BudgetCounters::default(),
+            "the simulator's counters"
+        );
+        assert_eq!(stats.casts, 0, "charged to neither budget");
+        assert_eq!(stats.refused, 0);
+        assert_eq!(stats.cut_short, 0);
+        assert_eq!(stats.ticks_total, 0);
+        assert_eq!(stats.ticks_max_heartbeat, 0);
+    }
+
+    /// `RayCastBudget.None` is cut short at the simulator budget's time, which
+    /// `ray_cast_limited` sets once it holds the lock: with the driven clock's
+    /// first reading past the allowance the camera ray answers the queue miss,
+    /// as the cut-short arrival cast answers nothing, and is charged and
+    /// counted nowhere either.
+    #[test]
+    fn a_camera_ray_cut_short_at_the_simulator_budget_time_is_counted_nowhere() {
+        let physics = budgeted_frame("0.1");
+        let reply = cast_once(&physics, down());
+        assert_eq!(reply, queue_miss(), "the cut-short cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(
+            stats.script,
+            crate::ray_budget::BudgetCounters::default(),
+            "the script's counters"
+        );
+        assert_eq!(
+            stats.simulator,
+            crate::ray_budget::BudgetCounters::default(),
+            "the simulator's counters"
+        );
+        assert_eq!(stats.casts, 0, "the cut-short cast was counted nowhere");
+        assert_eq!(stats.refused, 0);
+        assert_eq!(stats.cut_short, 0);
+        assert_eq!(stats.ticks_total, 0);
+        assert_eq!(stats.ticks_max_heartbeat, 0);
     }
 
     /// The frame's physics with a camera budget that never runs out, so the
