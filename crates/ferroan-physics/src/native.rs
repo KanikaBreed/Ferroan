@@ -13816,6 +13816,129 @@ mod tests {
         );
     }
 
+    /// Q137 review: a re-cook carries the new size onto the part's wake box.
+    /// The pin's `Size` setter (`JoltPrim.cs` 1141–1151) writes `_size` before
+    /// `Rebuild`, so the `WakeWhatRestsOn` query (1129–1137) that the next
+    /// `SetContactMaterial` (1431) runs for a non-physical part reads the
+    /// resized `_size * 0.5`. Q154 stores that box per part as `place` at the
+    /// placement size, and `set_contact_material` queries it; before this row
+    /// a scale edit went through remove and place, which rebuilt the box, but
+    /// `shape_only` now routes it to `recook_prim`, which has to carry the new
+    /// half extents onto it.
+    ///
+    /// The witness is a dynamic box asleep on the terrain 1.5 m east of a
+    /// static 1 m platform's centre: a material set while the platform is
+    /// still 1 m leaves it asleep — the placement box misses it, as the pin's
+    /// would before `Size` changes — and the same set after a re-cook to 4 m
+    /// wakes it, because the query box now reaches. Without the carry the
+    /// post-resize half stays 0.5 and the witness stays asleep. The witness is
+    /// a box and not the review's ball because a sphere on the terrain keeps
+    /// rolling on its impact spin — Jolt has no rolling resistance — and never
+    /// sleeps; the boxes at rest in the recordings do.
+    #[test]
+    fn a_resized_static_part_wakes_around_its_new_box() {
+        let _hold = hold_jolt();
+        let (control_active, asleep_after_recook, resized_active, stored_friction) = run_scene(
+            |scene| {
+                scene.set_height_map(&level_map(25.0))?;
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                let platform = |size: [f32; 3]| ScenePrim {
+                    local: 7701,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0],
+                    }),
+                    position: [64.5, 64.5, 26.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: false,
+                    convex: false,
+                    dynamics: None,
+                    link_root: 7701,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+                // A half-metre dynamic box, its bottom exactly on the terrain
+                // as the resize recording places its parts, 1.5 m east of the
+                // platform's centre: inside the 4 m box's reach, a whole metre
+                // outside the 1 m one.
+                let witness = ScenePrim {
+                    local: 7702,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.25, 0.25, 0.25],
+                    }),
+                    position: [66.0, 64.5, 25.25],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 7702,
+                    friction: 0.6,
+                    restitution: 0.5,
+                };
+                assert_eq!(scene.sync_prims(&[], &[platform([1.0; 3]), witness]), 2);
+                // The box settles and falls asleep, as a body at rest does;
+                // the loop fails loudly rather than testing nothing if it
+                // never does.
+                let mut slept = false;
+                for _ in 0..300 {
+                    scene.activate_more();
+                    scene.update(heartbeat, 6).expect("step");
+                    if !scene.prim_read(7702).expect("the witness read").active {
+                        slept = true;
+                        break;
+                    }
+                }
+                assert!(slept, "the witness box never slept on the terrain");
+                // The control: at the placement size the wake box is the one
+                // the part was placed with, and it does not reach the witness.
+                assert_eq!(scene.set_prim_friction(7701, 0.9), PrimSet::Applied);
+                let control_active = scene.prim_read(7702).expect("the witness read").active;
+                // The resize: the re-cook swaps the 4 m shape onto the
+                // platform's body and carries the new half extents onto its
+                // wake box. The re-cook itself wakes nothing — the shape swap
+                // is `DontActivate` — and the witness is still asleep here, so
+                // the set below is the only thing that can wake it.
+                assert_eq!(scene.recook_prims(&[platform([4.0; 3])]), 1);
+                let asleep_after_recook = scene.prim_read(7702).expect("the witness read").active;
+                // The pin wakes the witness here: `SetContactMaterial` runs
+                // `WakeWhatRestsOn` around the new `_size * 0.5` (1129–1137,
+                // 1431), and the query box now covers it.
+                assert_eq!(scene.set_prim_friction(7701, 0.8), PrimSet::Applied);
+                let resized_active = scene.prim_read(7702).expect("the witness read").active;
+                let stored_friction = scene.prim_read(7701).expect("the platform read").friction;
+                Ok((
+                    control_active,
+                    asleep_after_recook,
+                    resized_active,
+                    stored_friction,
+                ))
+            },
+        );
+        assert!(
+            !control_active,
+            "the 1 m box woke the witness 1.5 m from its centre"
+        );
+        assert!(
+            !asleep_after_recook,
+            "the re-cook itself woke the witness"
+        );
+        assert!(
+            resized_active,
+            "the 4 m box did not wake the witness it now covers"
+        );
+        assert_eq!(
+            stored_friction, 0.8,
+            "the stored friction did not follow the set"
+        );
+    }
+
     /// Q137: a re-cook of one child rebuilds the root's compound from every part
     /// the root holds, not from the part that changed. A viewer that resizes one
     /// child of a three-part linkset hands the worker that child alone —
