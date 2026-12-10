@@ -111,6 +111,8 @@ mod prim_arrival;
 mod rez_prim;
 #[path = "rez_ray.rs"]
 mod rez_ray;
+#[path = "set_appearance_capture.rs"]
+mod set_appearance_capture;
 #[cfg(target_os = "linux")]
 use parcel_capture::Seed as ParcelSeed;
 
@@ -1728,6 +1730,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ))
     } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
         let comparison = parcel_hide_capture::compare(&root)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{comparison}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
+    } else if ferroan && compare == ferroan_bot::register::Compare::SetAppearance {
+        let comparison = set_appearance_capture::compare(&root)?;
         let capture = live::finish_capture(
             &root.join("capture-udp.cap"),
             &report.http,

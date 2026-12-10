@@ -86,6 +86,11 @@ pub(super) struct ObservedAvatar {
     pub(super) peer_terse: Option<Vec3>,
     /// Last animation message for the peer, including animation UUIDs and sequences.
     pub(super) animations: Option<AvatarAnimation>,
+    /// Every `AvatarAppearance` received for the peer, in order: the arrival
+    /// look and any edit's rebroadcast alike, with the entry the region stored
+    /// and sent. The bool above keeps the viewer's own gate on what counts as
+    /// *seen*.
+    pub(super) appearances: Vec<AvatarAppearance>,
     /// Every animation list received for the peer, in order: each block's
     /// animation and sequence number.
     pub(super) peer_animations: Vec<Vec<(Uuid, i32)>>,
@@ -167,14 +172,18 @@ impl ObservedAvatar {
             }
         }
         if packet.id == AvatarAppearance::ID
-                && let Ok(message) = packet.decode::<AvatarAppearance>()
-                && message.sender.id == other
-                && !message.visual_param.is_empty()
-                // A viewer drops an appearance for an avatar it does not
-                // know yet: only one after the full update counts.
-                && self.local_id.is_some()
+            && let Ok(message) = packet.decode::<AvatarAppearance>()
+            && message.sender.id == other
         {
-            self.appearance = true;
+            // A viewer drops an appearance for an avatar it does not know
+            // yet: only one after the full update counts toward `seen`.
+            // Every appearance for the peer is kept either way — the
+            // `set-appearance` scenario reads the entry the region sent.
+            let counts = !message.visual_param.is_empty() && self.local_id.is_some();
+            remember(&mut self.appearances, message)?;
+            if counts {
+                self.appearance = true;
+            }
         }
         if packet.id == AvatarAnimation::ID {
             let message = packet
