@@ -79,7 +79,8 @@ const NULL_INT_ITEM: &str = "66666666-9999-4999-8999-666666666601";
 /// the description and 255 in `creatorID`, which are 192, 384 and 765 bytes,
 /// with the six uuid columns at 36 each — and 70,065,000 bytes in total, so
 /// the read refuses at the 43,102nd row. A measurement of characters rather
-/// than bytes would total 519 per row and answer every row.
+/// than bytes would total 663 per row — 29,835,000 across the seed, under the
+/// bound — and answer every row.
 const BOUND_AGENT: &str = "55555555-4444-4444-8444-444444444444";
 const BOUND_BATCHES: i64 = 50;
 const BOUND_ROWS_PER_BATCH: i64 = 900;
