@@ -536,6 +536,19 @@ static class Program
             new OSDMap { ["cloud_scroll_rate"] = new OSDArray { 301f, 302f, 303f } }, false, false,
             ["cloud_scroll_rate"]));
 
+        // 349, 363 and 430 assign a float field straight from the OSD, and 341
+        // does the same for a vector whose components then go through that cast.
+        // None of the forms below is a number, and the float cast never throws.
+        cases.Add(Read("star-brightness-numeric-string", "sky_default", "Star",
+            new OSDMap { ["star_brightness"] = "301.5" }, false, false, ["star_brightness"]));
+        cases.Add(Read("cloud-scale-boolean", "sky_default", "Star",
+            new OSDMap { ["cloud_scale"] = true }, false, false, ["cloud_scale"]));
+        cases.Add(Read("gamma-array", "sky_default", "Star",
+            new OSDMap { ["gamma"] = new OSDArray { 301f } }, false, false, ["gamma"]));
+        cases.Add(Read("cloud-color-element-string", "sky_default", "Star",
+            new OSDMap { ["cloud_color"] = new OSDArray { "not a number", 301f, 302f } },
+                false, false, ["cloud_color"]));
+
         cases.Add(Read("empty-map", "sky_default", "Empty", new OSDMap(), false, false, SkyAll));
 
         // The UUID cast: a braced upper-case text, a padded one, and one a
@@ -595,6 +608,11 @@ static class Program
         Read("enable-cloud-scroll-string", "sky_default", "Scroll",
             WithKey(Body(skyDefault.ToWLOSD()), "enable_cloud_scroll", "not booleans"),
             false, true, ["cloud_scroll_rate"]),
+        // 222 multiplies the cast by 250 after the read, so a string that
+        // answers 0 answers 0 here where a number would answer 250 times it.
+        Read("star-brightness-bad-string", "sky_default", "Star",
+            WithKey(Body(skyDefault.ToWLOSD()), "star_brightness", "not a number"),
+            false, true, ["star_brightness"]),
     ];
 
     static List<object> WaterAssetCases(WaterData waterDefault, WaterData waterFixed) =>
@@ -611,6 +629,11 @@ static class Program
         Read("wave-direction-three", "water_default", "Water",
             new OSDMap { ["wave1_direction"] = new OSDArray { 301f, 302f, 303f } }, true, false,
             ["wave1_dir"]),
+        // 112-113 assign the float field straight from the OSD, the same cast
+        // the sky's star_brightness goes through.
+        Read("water-fog-density-string", "water_default", "Water",
+            new OSDMap { ["water_fog_density"] = "not a number" }, true, false,
+            ["water_fog_density"]),
         Read("name-key-ignored", "water_default", "ArgumentName",
             WithKey(Body(waterDefault.ToOSD()), "name", "FromTheMap"), true, false, ["name"]),
     ];
