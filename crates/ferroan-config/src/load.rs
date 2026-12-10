@@ -123,7 +123,7 @@ impl RegionLoad {
         let mut index = 0;
         while index < sources.len() {
             let path = sources[index].clone();
-            config.merge(&Config::parse_file(Path::new(&path))?);
+            config.merge(&Config::parse_file(Path::new(&path))?)?;
             add_includes(&config, &mut sources, &self.config_dir, &mut warnings)?;
             index += 1;
         }
@@ -147,7 +147,7 @@ impl RegionLoad {
             let mut override_index = 0;
             while override_index < override_sources.len() {
                 let path = override_sources[override_index].clone();
-                override_config.merge(&Config::parse_file(Path::new(&path))?);
+                override_config.merge(&Config::parse_file(Path::new(&path))?)?;
                 add_includes(
                     &override_config,
                     &mut override_sources,
@@ -156,7 +156,7 @@ impl RegionLoad {
                 )?;
                 override_index += 1;
             }
-            config.merge(&override_config);
+            config.merge(&override_config)?;
         }
 
         if sources.is_empty() {
@@ -205,7 +205,7 @@ impl GridLoad {
                 break;
             }
             while index < sources.len() {
-                config.merge(&Config::parse_file(Path::new(&sources[index]))?);
+                config.merge(&Config::parse_file(Path::new(&sources[index]))?)?;
                 index += 1;
             }
         }
@@ -227,7 +227,7 @@ fn finish(
         config.expand()?;
     }
     if let Some(argv) = argv {
-        config.merge(argv);
+        config.merge(argv)?;
     }
     config.expand()
 }
@@ -250,7 +250,7 @@ fn load_grid_source(
     if !path.is_file() {
         return Ok(());
     }
-    config.merge(&Config::parse_file(&path)?);
+    config.merge(&Config::parse_file(&path)?)?;
     push_unique(sources, stored.to_string())
 }
 
@@ -328,7 +328,7 @@ fn list_ini(directory: &Path, ignore_case: bool) -> Result<Vec<PathBuf>, ConfigE
             continue;
         };
         let matches = if ignore_case {
-            name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(".ini")
+            ends_with_ini_ignore_case(name)
         } else {
             name.ends_with(".ini")
         };
@@ -337,6 +337,20 @@ fn list_ini(directory: &Path, ignore_case: bool) -> Result<Vec<PathBuf>, ConfigE
         }
     }
     Ok(files)
+}
+
+/// Whether `name` ends with `.ini`, comparing the four suffix bytes without
+/// case.
+///
+/// The suffix is taken over `as_bytes`, not over the `&str`: `name.len() - 4`
+/// is a byte offset that can land inside a multi-byte character, and slicing a
+/// `&str` there panics. A file system accepts any Unicode name, so the region
+/// loader's include directory can hold one — `a\u{e9}b\u{e9}` is six bytes whose
+/// offset 2 is the second byte of `é`.
+fn ends_with_ini_ignore_case(name: &str) -> bool {
+    const SUFFIX: &[u8] = b".ini";
+    let bytes = name.as_bytes();
+    bytes.len() >= SUFFIX.len() && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
 fn finish_path_text(path: &str) -> String {
@@ -447,6 +461,13 @@ fn is_http(value: &str) -> bool {
 
 fn push_unique(sources: &mut Vec<String>, path: String) -> Result<(), ConfigError> {
     if sources.len() >= MAX_SOURCES {
+        ferroan_diag::refuse(
+            ferroan_diag::CONFIG_INCLUDE_FILES,
+            ferroan_diag::Kind::Hard,
+            MAX_SOURCES as u64,
+            sources.len() as u64 + 1,
+            "config.load",
+        );
         return Err(ConfigError::Limit {
             what: "include files",
         });
@@ -466,8 +487,106 @@ fn warning_list(values: Vec<String>) -> Vec<LoadWarning> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_dots, resolve_include};
+    use super::{MAX_SOURCES, list_ini, normalize_dots, push_unique, resolve_include};
+    use crate::ConfigError;
     use std::path::{Path, PathBuf};
+
+    /// The F1 path on its own: `list_ini` over a directory holding names whose
+    /// four-byte tail does not start on a character boundary. The integration
+    /// fuzz in `tests/fuzz.rs` reaches this through `RegionLoad::load`, which is
+    /// how the panic was reproduced, and this pins the call itself so a change
+    /// to the loader's order cannot leave that fuzz passing without listing.
+    ///
+    /// Two of the names are the ones the old slice mis-offsets: `aébé` is six
+    /// bytes and `len - 4` is 2, the second byte of the first `é`, and `中é` is
+    /// five bytes and `len - 4` is 1, the second byte of `中`. The third, `éa`,
+    /// is three bytes, so the length guard is what skips it. None of the three
+    /// ends in `.ini`, so none is listed.
+    #[test]
+    fn list_ini_takes_the_suffix_over_bytes() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q587-list");
+        for name in [
+            "a\u{e9}b\u{e9}",
+            "\u{4e2d}\u{e9}",
+            "\u{e9}a",
+            "a\u{e9}b\u{e9}.ini",
+            "OpenSim.ini",
+            "OPEN.SIM.INI",
+            "x.txt",
+            "ab",
+        ] {
+            std::fs::write(dir.path().join(name), b"[Startup]\n").expect("write");
+        }
+        assert_eq!(
+            listed(dir.path(), true),
+            vec![
+                "OPEN.SIM.INI".to_string(),
+                "OpenSim.ini".to_string(),
+                "a\u{e9}b\u{e9}.ini".to_string()
+            ],
+            "the ignore-case listing did not return exactly the .ini names"
+        );
+        assert_eq!(
+            listed(dir.path(), false),
+            vec!["OpenSim.ini".to_string(), "a\u{e9}b\u{e9}.ini".to_string()],
+            "the case-sensitive listing did not return exactly the lower-case names"
+        );
+    }
+
+    /// The file names `list_ini` returned, sorted, so the assertion does not
+    /// depend on the order `read_dir` gives.
+    fn listed(directory: &Path, ignore_case: bool) -> Vec<String> {
+        let mut names: Vec<String> = list_ini(directory, ignore_case)
+            .expect("the listing")
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .expect("a file name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The source-list cap now reports. Ten thousand distinct paths is what
+    /// `push_unique` allows; the next one is refused and counted, and the list
+    /// keeps what it had.
+    #[test]
+    fn the_include_file_cap_reports() {
+        let mut sources = Vec::new();
+        for index in 0..MAX_SOURCES {
+            push_unique(&mut sources, format!("file{index}.ini")).expect("under the cap");
+        }
+        assert_eq!(sources.len(), MAX_SOURCES);
+        let error = push_unique(&mut sources, "one-too-many.ini".to_string()).expect_err("the cap");
+        assert_eq!(
+            error,
+            ConfigError::Limit {
+                what: "include files"
+            }
+        );
+        assert_eq!(sources.len(), MAX_SOURCES, "the refused path was stored");
+        assert!(
+            ferroan_diag::metrics().contains(
+                "ferroan_limit_hits_total{limit=\"config.include-files\",action=\"refuse\"}"
+            ),
+            "the refusal was not reported through ferroan-diag"
+        );
+    }
+
+    /// The cap counts distinct paths, so a repeated include is not charged
+    /// twice. Without this the test above would also pass if every push were
+    /// refused.
+    #[test]
+    fn a_repeated_include_is_not_counted_twice() {
+        let mut sources = Vec::new();
+        for _ in 0..(MAX_SOURCES + 10) {
+            push_unique(&mut sources, "same.ini".to_string()).expect("one distinct path");
+        }
+        assert_eq!(sources.len(), 1);
+    }
 
     #[test]
     fn nul_in_the_include_prefix_is_refused() {

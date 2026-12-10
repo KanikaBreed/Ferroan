@@ -39,6 +39,7 @@
     <Compile Remove="KeyframedOracle.cs" />
     <Compile Remove="CameraCastOracle.cs" />
     <Compile Remove="MeshCacheOracle.cs" />
+    <Compile Remove="AvatarOracle.cs" />
     <Compile Remove="TerrainSwapOracle.cs" />
     <Compile Remove="ContactsOracle.cs" />
     <Compile Remove="LinksetOracle.cs" />
