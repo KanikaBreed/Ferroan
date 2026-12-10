@@ -1280,14 +1280,15 @@ fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
 /// own guarantee; the two scans that read that order are `pump-drains-in-reverse-order`
 /// and `a_channel_matched_reply_takes_the_last_request_on_the_channel`, neither of
 /// which this change touches.
+/// The test fills the pending cap with one open channel per retained entry, so
+/// the channel cap has to reach the pending cap. A const, because a channel cap
+/// lowered below it should fail the build rather than the run.
+const _: () = assert!(PENDING_CAP <= CHANNEL_CAP);
+
 #[test]
 fn the_cap_reclaims_only_the_entries_no_handler_is_waiting_on() {
     let _pending = pending_tests();
     let id = ferroan_diag::XMLRPC_PENDING;
-    assert!(
-        PENDING_CAP <= CHANNEL_CAP,
-        "the test fills the pending cap with one channel per entry, which needs the channel cap to reach it"
-    );
     let refused = refuse_hits(id);
     let dropped = drop_hits(id);
     let live = PENDING_CAP / 2;
@@ -1304,8 +1305,8 @@ fn the_cap_reclaims_only_the_entries_no_handler_is_waiting_on() {
         text: FAULT_SCRIPT_TIMEOUT,
     });
 
-    for index in 0..PENDING_CAP {
-        let body = request_body(&channels[index].to_string(), "5", "ping");
+    for (index, channel) in channels.iter().enumerate() {
+        let body = request_body(&channel.to_string(), "5", "ping");
         let call = parse_call(body.as_bytes()).unwrap();
         if index < live {
             let outcome = module
@@ -1355,26 +1356,16 @@ fn the_cap_reclaims_only_the_entries_no_handler_is_waiting_on() {
     );
     assert_eq!(refuse_hits(id), refused, "and nothing is refused");
 
-    for index in 0..live {
+    for (index, channel) in channels.iter().enumerate().take(live) {
         assert_eq!(
-            module.remote_data_reply(
-                &channels[index].to_string(),
-                &Uuid::nil().to_string(),
-                "again",
-                1,
-            ),
+            module.remote_data_reply(&channel.to_string(), &Uuid::nil().to_string(), "again", 1,),
             Ok(ReplyMatch::Matched),
             "answered channel {index} must still be retained"
         );
     }
-    for index in live..PENDING_CAP {
+    for (index, channel) in channels.iter().enumerate().skip(live) {
         assert_eq!(
-            module.remote_data_reply(
-                &channels[index].to_string(),
-                &Uuid::nil().to_string(),
-                "again",
-                1,
-            ),
+            module.remote_data_reply(&channel.to_string(), &Uuid::nil().to_string(), "again", 1,),
             Ok(ReplyMatch::NotFound),
             "expired channel {index} must have been reclaimed"
         );
