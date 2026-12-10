@@ -4323,8 +4323,11 @@ mod derez_collect_tests {
     /// `AgentData` and the 51-byte `AgentBlock`) / 4 = 1001 `ObjectDataBlock`s,
     /// rounded up), because the collector never sees the datagram bound itself
     /// and the bound it lives under is compositional. The pin model receives
-    /// the same sequence and must agree at every step; after every step the
-    /// collector's own bounds are asserted: at most
+    /// the same sequence and must agree at every step — the completion
+    /// answer, and, entry by entry, what the collector stores: which
+    /// transactions are held, their distinct packet numbers, and their
+    /// accumulated ids in arrival order; after every step the collector's
+    /// own bounds are asserted: at most
     /// `MAX_DEREZ_TRANSACTIONS` entries, and at most
     /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
     #[test]
@@ -4345,6 +4348,35 @@ mod derez_collect_tests {
             let got = collect_derez(&mut pending, transaction, count, number, ids.clone());
             let want = model.step(transaction, count, number, ids);
             assert_eq!(got, want, "iteration {iteration}");
+            // The stored state agrees with the model entry by entry, as the
+            // doc above promises: the answer alone would not catch a stored
+            // divergence — a repeated packet's ids appended, a refused
+            // transaction kept, a completion that left the entry behind —
+            // that no later answer would reveal.
+            assert_eq!(
+                pending.len(),
+                model.entries.len(),
+                "iteration {iteration}: held transaction count"
+            );
+            for (id, held) in &pending {
+                let expected = model.entries.get(id).unwrap_or_else(|| {
+                    panic!("iteration {iteration}: the collector holds {id}, the model dropped it")
+                });
+                assert_eq!(
+                    &held.seen, &expected.0,
+                    "iteration {iteration}: {id} packet numbers"
+                );
+                assert_eq!(
+                    &held.ids, &expected.1,
+                    "iteration {iteration}: {id} accumulated ids"
+                );
+            }
+            for id in model.entries.keys() {
+                assert!(
+                    pending.contains_key(id),
+                    "iteration {iteration}: the model holds {id}, the collector dropped it"
+                );
+            }
             assert!(
                 pending.len() <= super::MAX_DEREZ_TRANSACTIONS,
                 "iteration {iteration}: {} transactions held",
