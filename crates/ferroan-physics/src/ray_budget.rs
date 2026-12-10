@@ -736,6 +736,9 @@ mod tests {
                 ticks_total: 4,
                 ..BudgetCounters::default()
             },
+            // What `RayBudgets::stats` computes for the summed field, so a
+            // mutation that converts it once reads five ticks, not a stale zero.
+            ticks_total: 5,
             ..RayCapacityStats::default()
         };
         let total = stats.ms_total_all(1_000_000_000);
