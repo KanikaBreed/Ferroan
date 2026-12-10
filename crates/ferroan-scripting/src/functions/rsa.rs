@@ -75,8 +75,8 @@
 //! compact relative to the key it names. Measured on .NET 10.0.15, a PKCS#8 PEM
 //! is 1,703, 3,271, 4,831 and 6,391 bytes at 2,048, 4,096, 6,144 and 8,192 bits
 //! and a SubjectPublicKeyInfo PEM is 450, 799, 1,144 and 1,490 for the same four
-//! sizes, so the 8,192-byte cap admits every private key to roughly 10,300 bits
-//! and every public key to roughly 44,000. Both refusals answer the type's zero,
+//! sizes, so the 8,192-byte cap admits every private key to roughly 10,550 bits
+//! and every public key to roughly 47,800. Both refusals answer the type's zero,
 //! which is what the pin's own catch answers for a PEM it refuses: the pin caps
 //! nothing, and a refusal that stopped the script would answer differently from
 //! the one it replaces. The measurements are in `docs/found/Q344.md` and the two
@@ -313,8 +313,8 @@ fn key_within_bound(pem: &[u8]) -> bool {
 /// the key it names. Measured on .NET 10.0.15: a PKCS#8 PEM is 1,703, 3,271,
 /// 4,831 and 6,391 bytes at 2,048, 4,096, 6,144 and 8,192 bits, and a
 /// SubjectPublicKeyInfo PEM is 450, 799, 1,144 and 1,490 for the same four, so
-/// the 8,192-byte cap admits a private key to roughly 10,300 modulus bits and a
-/// public one to roughly 44,000. The exponentiation is superlinear in the
+/// the 8,192-byte cap admits a private key to roughly 10,550 modulus bits and a
+/// public one to roughly 47,800. The exponentiation is superlinear in the
 /// modulus, one script thread serves every script in the region and the engine's
 /// quanta cannot interrupt a native call, so the byte cap alone does not bound
 /// the work a key argument can buy. 4,096 bits admits both key sizes .NET

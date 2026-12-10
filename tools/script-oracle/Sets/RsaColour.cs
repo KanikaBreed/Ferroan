@@ -128,9 +128,9 @@ internal static partial class Program
         "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n";
 
     /// <summary>
-    /// The 139 cases, in the order the script says them: 31 for the two RSA functions (15 sign, 16
+    /// The 141 cases, in the order the script says them: 31 for the two RSA functions (15 sign, 16
     /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
-    /// trip), 11 for the blackbody fit, 32 for the colour-space conversions and 42 for the name table
+    /// trip), 11 for the blackbody fit, 34 for the colour-space conversions and 42 for the name table
     /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
     /// show). Every input is a literal or made at run time like the vector cases; no case calls a
     /// function this row does not deliver, so the Rust compare can replay each one.
