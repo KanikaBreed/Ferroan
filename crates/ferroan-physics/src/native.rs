@@ -2956,6 +2956,17 @@ impl RegionScene {
     /// the old body's pose, a quarter turn off, and the recorded `cylroot`
     /// case witnesses it.
     ///
+    /// The stored weld pair the rebuild's re-cook reads follows the swap too:
+    /// `WeldPart.profile` is the part's own `_pbs` fields and `_size`
+    /// (`MakeShapePrivate`, `JoltPrim.cs` 389–397) and `WeldPart.scaled_base`
+    /// says whether its shape is the scaled record over the unit cells
+    /// compound. The pin's `Size` setter leaves the new `_size` before
+    /// `Rebuild` (1141–1153) and `CookOwnShape` (409–427) cooks a part that
+    /// may not share from the part's live fields, so a resize that kept the
+    /// stored pair would have the next `RebuildCompoundNow` re-cook that
+    /// part's cells at the old size; all three branches carry the pair the
+    /// new cook produced.
+    ///
     /// `Ok(true)` is an applied change, `Ok(false)` is a part the scene does not
     /// hold, and `Err` is a refusal.
     fn recook_prim(&mut self, prim: &ScenePrim, dirty: &mut Vec<u32>) -> Result<bool, NativeError> {
@@ -2983,6 +2994,33 @@ impl RegionScene {
         let compound_root = entry.is_some_and(|compound| !compound.is_null());
         let _guard = system_lock();
         let (shape, mass_volume, hulls) = self.cook_shape(prim)?;
+        // `_pbs`'s shape fields and `_size`, which the weld's re-cook reads
+        // (`MakeShapePrivate`, `JoltPrim.cs` 389–397), after this resize: the
+        // pin's `Size` setter leaves the new `_size` on the actor before
+        // `Rebuild` (1141–1153), so the next `RebuildCompoundNow` re-cooks a
+        // part that may not share at its new size (`CookOwnShape` 409–427).
+        // An analytic part has no profile and never takes it.
+        let profile = match prim.shape {
+            ScenePrimShape::Profile(profile) => Some(profile),
+            _ => None,
+        };
+        // The scaled-record flag for the shape this re-cook just produced, as
+        // the placement reads it for the shape it cooks (`ScaledFromBase`,
+        // `JoltScene.cs` 1512–1531): the entry stores it beside the profile so
+        // the rebuild's budget count and its re-cook read the shape the part
+        // holds now.
+        // SAFETY:
+        // Ownership: the shape is the one `cook_shape` returned and this method
+        // owns; the type read takes no reference and destroys nothing, and the
+        // shape is held here until the entry or the body takes it below.
+        // Lifetime: `bodies` and `system` live until `Drop`, and `_guard` is
+        // held across every call below.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the shape is one this system cooked in this call; the type
+        // read indexes nothing.
+        let scaled_base = unsafe {
+            oxijolt_sys::JPH_Shape_GetType(shape) == oxijolt_sys::JPH_ShapeType_Decorated
+        };
         // SAFETY:
         // Ownership: the cooked shape carries one reference this method owns.
         // `SetShape` retains the body's own before the old handle is destroyed,
@@ -3013,6 +3051,10 @@ impl RegionScene {
                 // `RebuildCompoundNow` places it with (2119).
                 child.part.axis = axis_correction;
                 child.part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                // The stored pair the next rebuild's re-cook reads follows the
+                // swap, as the pin's live `_pbs` and `_size` do.
+                child.part.profile = profile;
+                child.part.scaled_base = scaled_base;
                 // The wake box a delink carries onto the part's new entry
                 // follows the new size too.
                 child.place.half = half;
@@ -3043,6 +3085,10 @@ impl RegionScene {
                 if let Some(part) = held.weld.as_mut() {
                     part.axis = axis_correction;
                     part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                    // As the welded child's: the rebuild re-cooks the root's
+                    // cells from these when it may not share.
+                    part.profile = profile;
+                    part.scaled_base = scaled_base;
                 }
                 if !previous.is_null() {
                     JPH_Shape_Destroy(previous);
@@ -3094,6 +3140,9 @@ impl RegionScene {
             if let Some(part) = held.weld.as_mut() {
                 part.axis = axis_correction;
                 part.mass_volume = mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0);
+                // As the welded child's: the pair the rebuild's re-cook reads.
+                part.profile = profile;
+                part.scaled_base = scaled_base;
             }
             let previous = std::mem::replace(&mut held.shape, shape);
             if !previous.is_null() {
@@ -15388,6 +15437,166 @@ mod tests {
                 && (after.rotation[3] - s).abs() <= 1e-6,
             "the lone part's readout did not undo the cylinder's correction: {:?}",
             after.rotation
+        );
+    }
+
+    /// Q137 merge round: a resized welded child's next rebuild re-cooks at the
+    /// new size, not the stored one. The geometry is both recordings' own:
+    /// `fixtures/jolt-record/linkset-cells.txt` places a 1 m uncut box of
+    /// density 1000 at (64.5, 176.5, 40) and a 2 m cut box (ProfileBegin
+    /// 9375) of density 500 at (67, 176.5, 40), and `fixtures/jolt-record/
+    /// resize-cells.txt`'s notched case cooks the same cut box at 1 m × 1 m ×
+    /// 0.5 m as two hulls with its side ray answering on the west face at the
+    /// centre height. The flow is the production one: placed, welded by the
+    /// first drain, resized through `recook_scene_prims`, rebuilt by the
+    /// second drain, and read by a ray.
+    ///
+    /// The child's density differs from the root's, so the weld's re-cook
+    /// gives it its own cells (`MakeShapePrivate` 372–397, `CookOwnShape`
+    /// 409–427) — the path that cooks from the stored `WeldPart.profile` at
+    /// the stored size. The resize's re-cook swaps the child's shape for the
+    /// new scaled record and carries the new profile with it, as the pin's
+    /// `Size` setter leaves the new `_size` before `Rebuild` (`JoltPrim.cs`
+    /// 1141–1153); a stored pair that kept the old size would have this
+    /// rebuild re-cook the child's cells at 2 m and put the west face back
+    /// where the resize took it from, which is what the last assertion reads.
+    /// The root is the analytic fast path and never takes the re-cook, so its
+    /// face is the control that moved nothing else.
+    #[test]
+    fn a_resized_welded_child_is_rebuilt_at_its_new_size() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // Static | Dynamic, as both recordings cast: the terrain stays out, so
+        // a ray answers on the linkset and not on the ground under it.
+        let filter: u32 = QUERY_STATIC | QUERY_DYNAMIC;
+        let root = 7811;
+        let child = 7812;
+        // The recording's cut box: the profile its `shape` line carries, at
+        // the size given, at the recording's child place.
+        let cut_box = |size: [f32; 3]| ScenePrim {
+            local: child,
+            shape: crate::ScenePrimShape::Profile(crate::ProfilePrim {
+                profile_begin: 9375,
+                profile_end: 0,
+                path_begin: 0,
+                path_end: 0,
+                profile_curve: 1,
+                path_curve: 16,
+                profile_hollow: 0,
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                size,
+            }),
+            position: [67.0, 176.5, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            // Buoyancy 1 leaves each part at the place it was placed at, so
+            // the ray reads the geometry and not a fall.
+            dynamics: Some(crate::PrimDynamics {
+                density: 500.0,
+                gravity_modifier: 0.0,
+                buoyancy: 1.0,
+            }),
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![
+                        ScenePrim {
+                            local: root,
+                            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: [0.5; 3],
+                            }),
+                            position: [64.5, 176.5, 40.0],
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                            sensor: false,
+                            phantom: false,
+                            physical: true,
+                            convex: false,
+                            dynamics: Some(crate::PrimDynamics {
+                                density: 1000.0,
+                                gravity_modifier: 0.0,
+                                buoyancy: 1.0,
+                            }),
+                            link_root: root,
+                            friction: 0.6,
+                            restitution: 0.5,
+                        },
+                        cut_box([2.0; 3]),
+                    ],
+                )
+                .expect("sync"),
+            2,
+            "the linkset's two parts were not all placed"
+        );
+        // The first drain welds the child: the rebuild's re-cook gives the
+        // child its own cells at 2 m, it may not share the root's density.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let cast = || {
+            physics
+                .scene_rays([62.0, 176.5, 40.0], [1.0, 0.0, 0.0], 8.0, filter, 8)
+                .expect("rays")
+        };
+        let west_face = |hits: &[crate::SceneRayHit], id: u32| {
+            hits.iter()
+                .find(|hit| hit.child_user_data == id)
+                .map(|hit| hit.point[0])
+        };
+        let before = cast();
+        let child_before = west_face(&before, child).expect("the placed child was not answered");
+        let root_before = west_face(&before, root).expect("the placed root was not answered");
+
+        // The child alone is shrunk to the resize recording's cut-box size,
+        // which is what the frame hands back: only the part whose shape
+        // changed.
+        assert_eq!(
+            physics
+                .recook_scene_prims(vec![cut_box([1.0, 1.0, 0.5])])
+                .expect("recook"),
+            1,
+            "the resized child was not re-cooked"
+        );
+        // The second drain rebuilds the dirty root, and the rebuild's re-cook
+        // reads the child's stored profile at the size the resize left.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let after = cast();
+        let child_after = west_face(&after, child).expect("the re-cooked child was not answered");
+        let root_after =
+            west_face(&after, root).expect("the root was not answered after the rebuild");
+        assert_eq!(
+            root_before, root_after,
+            "the resize moved the root's face in the compound"
+        );
+        // Every value below is what the scene reported for a ray the scene
+        // cast. The one number the test brings is the half metre the input
+        // took off the child's X half, which is the claim under test rather
+        // than a position read back out of the geometry it placed.
+        assert!(
+            (child_after - child_before - 0.5).abs() < 1e-4,
+            "the rebuild after the resize did not re-cook the child at its new size: {child_before} then {child_after}"
         );
     }
 
