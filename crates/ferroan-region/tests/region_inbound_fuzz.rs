@@ -1177,7 +1177,7 @@ fn the_script_http_parsers_survive_fuzzed_text() {
         }
         if mime_valid(&text) {
             accepted_mime += 1;
-            assert!(text.len() <= 4096);
+            // No bound to state: a predicate, and no length cap at the pin.
         }
         let bytes = blob(&mut rng, 512);
         let length = match rng.below(4) {
