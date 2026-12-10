@@ -109,7 +109,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ferroan_diag::{Kind, refuse};
+use ferroan_diag::{Kind, drop_bound, refuse};
 use ferroan_llsd::xml::{self, Element, Node, XmlError};
 use uuid::Uuid;
 
@@ -146,6 +146,18 @@ pub const CHANNEL_CAP: usize = 4_096;
 /// [`VALUE_BYTE_CAP`] bytes of text an outside post supplied, so this is a bound
 /// on externally driven memory rather than a tuning knob, and bounding the queue
 /// alone would leave the leak unbounded.
+///
+/// The cap reclaims before it refuses. A request whose wait loop expired has
+/// answered its caller the `Script timeout` fault and the pin nulls its own
+/// reference at 505, so no handler is waiting on it and [`evict_given_up`] drops
+/// it at this check, reported as a `drop` on the same limit id; a refusal is
+/// what is left for the entries that are still owed to somebody. Without that
+/// pass the cap would be permanent, because a post arriving while no script
+/// engine pumps is itself a retained entry and every one of the 4,096 would
+/// eventually be a timeout. The entries a channel-matched reply leaves behind
+/// are not reclaimed: TB277's second path is bounded rather than closed, and a
+/// reply already given to a script is not dead weight in the way a faulted
+/// request is.
 pub const PENDING_CAP: usize = 4_096;
 /// Ferroan cap on `m_pendingSRDResponses` (85). The pin has none.
 pub const OUTBOUND_CAP: usize = 4_096;
@@ -869,6 +881,12 @@ pub fn construct_uuid(raw: &str) -> Result<Uuid, Throw> {
 #[derive(Clone, Debug, Default)]
 struct ReplyState {
     processed: bool,
+    /// Ferroan's own, and the one mark the pin has no field for because the pin
+    /// has no cap: `handle_request` sets it when its wait loop expires and it
+    /// has answered the caller the `Script timeout` fault, so no handler is
+    /// waiting on this entry any more. `evict_given_up` reclaims exactly those
+    /// entries when [`PENDING_CAP`] is reached, and nothing else reads it.
+    given_up: bool,
     reply_string: String,
     reply_int: i32,
 }
@@ -915,6 +933,37 @@ struct State {
     responses: Vec<Arc<Queue>>,
     /// `m_pendingSRDResponses` (85).
     outbound: Vec<SendRequest>,
+}
+
+/// Drop the retained requests no handler is waiting on and return how many went.
+///
+/// An entry is dropped only when `handle_request` marked it [`ReplyState::given_up`],
+/// which it does at the one point its wait loop expires: the caller has its
+/// `-1 Script timeout` fault and the pin nulls its own reference there (505), so
+/// nothing is owed on the entry. Every other retained entry stays — a request a
+/// pump has taken and a script may still answer, and one a channel-matched reply
+/// left behind (TB277) — so this reclaims the dead half of the leak and leaves
+/// the bound to refuse the rest.
+///
+/// `retain` keeps the relative order of everything it does not drop, which is
+/// what the pin's own enumeration order depends on: `GetNextCompletedRequest`
+/// (346-356) takes the first unprocessed entry and `RemoteDataReply` (288-290)
+/// scans for the last match on a channel.
+///
+/// Each cell's reply mutex is taken under the state lock, the order
+/// `next_completed_request` and `remote_data_reply` already take them in, so no
+/// lock cycle exists.
+fn evict_given_up(state: &mut State) -> usize {
+    fn reclaimable(cell: &Queue) -> bool {
+        cell.reply
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .given_up
+    }
+    let before = state.pending.len() + state.responses.len();
+    state.pending.retain(|cell| !reclaimable(cell));
+    state.responses.retain(|cell| !reclaimable(cell));
+    before - (state.pending.len() + state.responses.len())
 }
 
 /// The region's XML-RPC remote-data module: `XMLRPCModule` (77-516).
@@ -1194,14 +1243,35 @@ impl XmlRpcModule {
             // this refuses; the refusal is what reports it.
             let retained = state.pending.len() + state.responses.len();
             if retained >= PENDING_CAP {
-                refuse(
-                    ferroan_diag::XMLRPC_PENDING,
-                    Kind::Hard,
-                    PENDING_CAP as u64,
-                    (retained + 1) as u64,
-                    ROUTE,
-                );
-                return Err(Bound::Pending);
+                // Reclaim before refusing. A post that arrives while no script
+                // engine pumps is itself a retained entry, and every one of them
+                // ends at the `Script timeout` fault, so a cap with no eviction
+                // pass is a permanent one: the module would refuse every later
+                // post for the life of the process. Each reclaimed entry is a
+                // `drop` on this same limit id, counted one per entry so the
+                // readout says how much was reclaimed rather than only that the
+                // cap was reached.
+                let reclaimed = evict_given_up(&mut state);
+                for _ in 0..reclaimed {
+                    drop_bound(
+                        ferroan_diag::XMLRPC_PENDING,
+                        Kind::Hard,
+                        PENDING_CAP as u64,
+                        (PENDING_CAP + 1) as u64,
+                        ROUTE,
+                    );
+                }
+                let retained = state.pending.len() + state.responses.len();
+                if retained >= PENDING_CAP {
+                    refuse(
+                        ferroan_diag::XMLRPC_PENDING,
+                        Kind::Hard,
+                        PENDING_CAP as u64,
+                        (retained + 1) as u64,
+                        ROUTE,
+                    );
+                    return Err(Bound::Pending);
+                }
             }
             let cell = Arc::new(Queue {
                 message: Uuid::new_v4(),
@@ -1231,6 +1301,22 @@ impl XmlRpcModule {
                 string_value: reply.reply_string.clone(),
                 int_value: reply.reply_int,
             }));
+        }
+        // 502-507: the pin answers the fault, nulls its own reference and leaves
+        // the entry in `m_rpcPending`, which is the first of TB277's two paths.
+        // Ferroan
+        // does the same and marks the entry, because the caller now has its fault
+        // and no handler is waiting on it; [`evict_given_up`] is what reclaims a
+        // marked entry when [`PENDING_CAP`] is reached, so the mark is what keeps
+        // that cap recoverable. It is set before the return rather than left to
+        // the next post: a post that reaches the cap check first simply refuses,
+        // and the one after it reclaims.
+        {
+            let mut reply = cell
+                .reply
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            reply.given_up = true;
         }
         Ok(XmlRpcOutcome::Reply(XmlRpcReply::Fault {
             code: FAULT_CODE,

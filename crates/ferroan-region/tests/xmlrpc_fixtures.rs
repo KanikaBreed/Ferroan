@@ -1070,19 +1070,26 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
 }
 
 /// Nothing drains `m_rpcPendingResponses` except a reply matched by message id,
-/// so a request whose script never answers — the row's own `Script timeout`
-/// outcome — retains its entry (TB277). The pin retains it without a cap;
-/// Ferroan counts both dictionaries and refuses a new post past `PENDING_CAP`.
+/// so a reply whose message id is zero retains the entry it answered: the removal
+/// at 302 is `Remove(message_key)` and in that branch `message_key` is
+/// `UUID.Zero` (TB277's second path). The pin retains it without a cap; Ferroan
+/// counts both dictionaries and refuses a new post past `PENDING_CAP`.
 ///
-/// Each request is queued and then drained without being answered, and the wait
-/// closure does nothing, so filling the dictionary costs thirty no-op polls per
-/// request rather than thirty milliseconds.
+/// These are the entries the cap must keep refusing on. Each is answered before
+/// its handler's wait loop expires, so `handle_request` never marks it given up
+/// and the eviction pass leaves it: a reply a script has already been given is
+/// retained work, not a fault the module has moved past. The expired half is what
+/// the pass reclaims, and the two tests below cover that.
 #[test]
 fn the_retained_requests_are_bounded() {
     assert_eq!(
         PENDING_CAP, 4_096,
         "`docs/LIMITS.md` records `xmlrpc.pending` at 4,096 retained requests"
     );
+    let _pending = pending_tests();
+    let id = ferroan_diag::XMLRPC_PENDING;
+    let refused = refuse_hits(id);
+    let dropped = drop_hits(id);
     let module = module_at(9100);
     module
         .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
@@ -1091,24 +1098,40 @@ fn the_retained_requests_are_bounded() {
     let call = parse_call(body.as_bytes()).unwrap();
 
     for index in 0..PENDING_CAP {
-        let outcome = module.handle_request(&call, &mut |_| {}).unwrap();
+        // Queue the request, let a pump take it and answer it by channel, which
+        // is what leaves it behind. Answering from inside the wait closure rather
+        // than from a pump thread is what `post_and_answer` does and for the same
+        // reason: `handle_request` releases the state lock before it waits, so the
+        // closure holds no lock the drain or the reply needs, and nothing here
+        // races the wall clock.
+        let outcome = module
+            .handle_request(&call, &mut |_| {
+                let Some(request) = module.next_completed_request() else {
+                    return;
+                };
+                module
+                    .remote_data_reply(
+                        &request.channel.to_string(),
+                        &Uuid::nil().to_string(),
+                        "pong",
+                        7,
+                    )
+                    .unwrap();
+            })
+            .unwrap();
         assert_eq!(
             outcome,
-            XmlRpcOutcome::Reply(XmlRpcReply::Fault {
-                code: FAULT_CODE,
-                text: FAULT_SCRIPT_TIMEOUT
+            XmlRpcOutcome::Reply(XmlRpcReply::Answered {
+                string_value: "pong".to_owned(),
+                int_value: 7,
             }),
-            "request {index} should have timed out"
-        );
-        assert!(
-            module.next_completed_request().is_some(),
-            "drain {index} should have moved the request out of the queue"
+            "request {index} should have been answered by channel"
         );
     }
 
-    // The queue is empty again, but every drained request is retained and
-    // unanswered, so the next post is refused. Bounding `m_rpcPending` alone
-    // would let this through, which is the whole point of counting both.
+    // The queue is empty again, but every answered request is retained, so the
+    // next post is refused. Bounding `m_rpcPending` alone would let this through,
+    // which is the whole point of counting both.
     assert!(
         !module.has_requests(),
         "`has_requests` answers for the queue alone, as the pin's does"
@@ -1117,11 +1140,245 @@ fn the_retained_requests_are_bounded() {
         module.handle_request(&call, &mut |_| {}).unwrap_err(),
         Bound::Pending
     );
+    assert_eq!(refuse_hits(id), refused + 1, "the refusal reports {id}");
+    assert_eq!(
+        drop_hits(id),
+        dropped,
+        "an entry a script has been answered is not reclaimed"
+    );
     assert_eq!(
         module.remove_completed_request(uuid_str("00000000-0000-4000-8000-0000000000fe")),
         RemoveOutcome::Unknown,
         "an id the module never saw is still the pin's own error"
     );
+}
+
+/// `xmlrpc.pending` is not a permanent refusal. A post that arrives while no
+/// script engine pumps is itself a retained entry, and every one of them ends at
+/// the `Script timeout` fault the row names as a normal outcome, so a cap with no
+/// eviction pass would leave `llRemoteData` refusing every post for the life of
+/// the module once 4,096 had accumulated. The entries whose handler has given up
+/// are reclaimed instead, each reported as a `drop` on the same limit id, and the
+/// post that found the cap full is accepted. Both dictionaries are covered, in two
+/// phases: the queue, which is the state until P4.G5.1 lands, and
+/// `m_rpcPendingResponses`, which nothing drains at all (TB277).
+#[test]
+fn the_cap_reclaims_the_entries_whose_handler_has_given_up() {
+    let _pending = pending_tests();
+    let id = ferroan_diag::XMLRPC_PENDING;
+    let refused = refuse_hits(id);
+    let dropped = drop_hits(id);
+    let module = module_at(9101);
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+    let body = request_body(CHANNEL, "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    let timeout = XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+        code: FAULT_CODE,
+        text: FAULT_SCRIPT_TIMEOUT,
+    });
+
+    // Phase one is the state the review names and the one nothing drains yet: no
+    // script engine pumps until P4.G5.1 lands, so every post is queued, every
+    // handler runs its wait loop to the `Script timeout` fault, and every entry is
+    // retained in `m_rpcPending` with its handler gone. The wait closure does
+    // nothing, so filling costs thirty no-op polls per request rather than thirty
+    // milliseconds.
+    for index in 0..PENDING_CAP {
+        assert_eq!(
+            module.handle_request(&call, &mut |_| {}).unwrap(),
+            timeout,
+            "request {index} should have timed out"
+        );
+    }
+    assert!(
+        module.has_requests(),
+        "the queue is full, which is the state until P4.G5.1 lands"
+    );
+    assert_eq!(refuse_hits(id), refused, "filling the cap refuses nothing");
+    assert_eq!(drop_hits(id), dropped, "filling the cap reclaims nothing");
+
+    // The next post finds the cap full and is accepted: every retained entry is
+    // one its handler has already faulted, so all of them go.
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "a post past the cap is accepted once the expired entries go"
+    );
+    assert_eq!(
+        drop_hits(id),
+        dropped + PENDING_CAP as u64,
+        "every reclaimed entry reports {id}"
+    );
+    assert_eq!(
+        refuse_hits(id),
+        refused,
+        "a cap the pass emptied is not a refusal"
+    );
+
+    // Recovery is not a one-off. The entry the accepted post left is itself
+    // expired, so the next post is accepted below the cap and reclaims nothing.
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "the post after a reclaim is accepted too"
+    );
+    assert_eq!(
+        drop_hits(id),
+        dropped + PENDING_CAP as u64,
+        "a post below the cap reclaims nothing"
+    );
+    assert_eq!(refuse_hits(id), refused, "and refuses nothing");
+
+    // Phase two reaches the same cap through `m_rpcPendingResponses` alone, the
+    // half nothing drains at all (TB277): a pump takes each request out of the
+    // queue and its handler faults, so the entry is retained in the second
+    // dictionary. A fresh module, so the accounting is the phase one one.
+    let module = module_at(9107);
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+    let after_first = drop_hits(id);
+    for index in 0..PENDING_CAP {
+        assert_eq!(
+            module.handle_request(&call, &mut |_| {}).unwrap(),
+            timeout,
+            "drained request {index} should have timed out"
+        );
+        assert!(
+            module.next_completed_request().is_some(),
+            "drain {index} should have moved the request out of the queue"
+        );
+    }
+    assert!(
+        !module.has_requests(),
+        "the queue is drained, so the cap is reached through `m_rpcPendingResponses` alone"
+    );
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "a post past the cap is accepted through the second dictionary too"
+    );
+    assert_eq!(
+        drop_hits(id),
+        after_first + PENDING_CAP as u64,
+        "the second dictionary's expired entries are reclaimed as well"
+    );
+    assert_eq!(refuse_hits(id), refused, "and nothing is refused");
+}
+
+/// The pass takes the entries whose handler has given up and leaves every other
+/// retained entry where it was, which is the part of this change that could cost
+/// a script its reply. Both halves of the cap are filled at once — half answered
+/// by channel and retained, half expired — so the post that finds the cap full
+/// reclaims exactly the expired half and is accepted, and every answered channel
+/// is still matchable afterwards while every expired one is not.
+///
+/// One channel per entry, so "still matchable" names an entry rather than the
+/// last one on a shared channel. The order the survivors keep is `Vec::retain`'s
+/// own guarantee; the two scans that read that order are `pump-drains-in-reverse-order`
+/// and `a_channel_matched_reply_takes_the_last_request_on_the_channel`, neither of
+/// which this change touches.
+#[test]
+fn the_cap_reclaims_only_the_entries_no_handler_is_waiting_on() {
+    let _pending = pending_tests();
+    let id = ferroan_diag::XMLRPC_PENDING;
+    assert!(
+        PENDING_CAP <= CHANNEL_CAP,
+        "the test fills the pending cap with one channel per entry, which needs the channel cap to reach it"
+    );
+    let refused = refuse_hits(id);
+    let dropped = drop_hits(id);
+    let live = PENDING_CAP / 2;
+    let expired = PENDING_CAP - live;
+    let channels: Vec<Uuid> = (0..PENDING_CAP as u32).map(channel_of).collect();
+    let module = module_at(9102);
+    for (index, channel) in channels.iter().enumerate() {
+        module
+            .open_channel(10 + index as u32, item_of(index as u32), *channel)
+            .unwrap_or_else(|error| panic!("open channel {index}: {error:?}"));
+    }
+    let timeout = XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+        code: FAULT_CODE,
+        text: FAULT_SCRIPT_TIMEOUT,
+    });
+
+    for index in 0..PENDING_CAP {
+        let body = request_body(&channels[index].to_string(), "5", "ping");
+        let call = parse_call(body.as_bytes()).unwrap();
+        if index < live {
+            let outcome = module
+                .handle_request(&call, &mut |_| {
+                    let Some(request) = module.next_completed_request() else {
+                        return;
+                    };
+                    module
+                        .remote_data_reply(
+                            &request.channel.to_string(),
+                            &Uuid::nil().to_string(),
+                            "pong",
+                            7,
+                        )
+                        .unwrap();
+                })
+                .unwrap();
+            assert_eq!(
+                outcome,
+                XmlRpcOutcome::Reply(XmlRpcReply::Answered {
+                    string_value: "pong".to_owned(),
+                    int_value: 7,
+                }),
+                "answered request {index}"
+            );
+        } else {
+            assert_eq!(
+                module.handle_request(&call, &mut |_| {}).unwrap(),
+                timeout,
+                "expired request {index}"
+            );
+            assert!(module.next_completed_request().is_some(), "drain {index}");
+        }
+    }
+
+    let body = request_body(&channels[0].to_string(), "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "a post that finds the cap full is accepted once the expired half goes"
+    );
+    assert_eq!(
+        drop_hits(id),
+        dropped + expired as u64,
+        "exactly the expired half is reclaimed, and each entry reports {id}"
+    );
+    assert_eq!(refuse_hits(id), refused, "and nothing is refused");
+
+    for index in 0..live {
+        assert_eq!(
+            module.remote_data_reply(
+                &channels[index].to_string(),
+                &Uuid::nil().to_string(),
+                "again",
+                1,
+            ),
+            Ok(ReplyMatch::Matched),
+            "answered channel {index} must still be retained"
+        );
+    }
+    for index in live..PENDING_CAP {
+        assert_eq!(
+            module.remote_data_reply(
+                &channels[index].to_string(),
+                &Uuid::nil().to_string(),
+                "again",
+                1,
+            ),
+            Ok(ReplyMatch::NotFound),
+            "expired channel {index} must have been reclaimed"
+        );
+    }
 }
 
 // ------------------------------------------------------------------- bounds
@@ -1132,17 +1389,50 @@ fn item_of(index: u32) -> Uuid {
     Uuid::from_fields(index, 0x4000, 0x8000, &[0; 8])
 }
 
-/// The refusal readouts of one limit id, counted from the diag metrics, the way
-/// the snapshot tests in `ferroan-scripting` count them. Each bound test below
-/// touches one id and no other, so the counts cannot race a sibling test's
-/// refusal.
-fn refuse_hits(id: &str) -> u64 {
-    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+/// A distinct channel key, never equal to `item_of` at the same index, so the
+/// pending-cap test can give every retained entry a channel of its own and name
+/// the ones the eviction pass took.
+fn channel_of(index: u32) -> Uuid {
+    Uuid::from_fields(index, 0x4000, 0x8000, &[0x51; 8])
+}
+
+/// The readouts of one limit id and action, counted from the diag metrics, the
+/// way the snapshot tests in `ferroan-scripting` count them. Each bound test
+/// below counts one id and one action and no other, so the counts cannot race a
+/// sibling test's. Two tests drive `xmlrpc.pending` and they count different
+/// actions — `refuse` for the post a full collection turns away, `drop` for an
+/// entry the full collection reclaimed — so neither reads the other's counter.
+fn action_hits(id: &str, action: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
         .lines()
         .find_map(|line| line.strip_prefix(&prefix))
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0)
+}
+
+/// The refusals one limit id reports.
+fn refuse_hits(id: &str) -> u64 {
+    action_hits(id, "refuse")
+}
+
+/// The entries one limit id reclaimed instead of refusing a new one.
+fn drop_hits(id: &str) -> u64 {
+    action_hits(id, "drop")
+}
+
+/// The three tests that drive `xmlrpc.pending` all read the diag counters, and
+/// those counters are process-global while cargo runs one binary's tests in
+/// parallel: a sibling's reclaim or refusal lands inside another's delta, which
+/// is how this guard came to be. Each takes it for the length of its test, so the
+/// three run in sequence and every other bound test — each of which counts an id
+/// no sibling drives — is unaffected.
+static PENDING_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn pending_tests() -> std::sync::MutexGuard<'static, ()> {
+    PENDING_TESTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// A `methodCall` whose whole body is exactly `total` bytes. The padding is in
