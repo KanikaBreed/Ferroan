@@ -62,7 +62,9 @@ Null provider keeps one process-wide instance unless its connection string is
 `"!static"`, is keyed by region id alone and never reads the scope, answers null
 to a name search where the MySQL provider answers an empty list, keeps the
 caller's row and truncates nothing, and its flag lists reach for the process
-instance without the static-instance guard. The MySQL provider binds integers as
+instance without the static-instance guard. It reads a missing or malformed
+`flags` cell as the column default, zero, where the pin's `Convert.ToInt32`
+throws (D161, TB268). The MySQL provider binds integers as
 strings, escapes `LIKE` with `escape x'5C'`, reads a NULL cell as null, reads a
 `uuid` cell through `DBGuid.FromDB` so a NULL or unparseable one is the nil UUID
 and never refuses the lookup while a malformed `ScopeID` cell does, cuts a

@@ -21,7 +21,11 @@ the operations the regions store serves: a store and the row it was given, a
 read by id under a second scope, a read of a row the caller changed after
 storing it, a 200-character name, the position and box searches, the eight name
 patterns that tell an escaped percent from a wildcard, `GetSpecific`, the five
-flag lists, and a delete that misses and one that hits.
+flag lists, a delete that misses and one that hits, the slot a removal frees
+for the next insert, and the two flag lists the pin answers with an exception —
+one over a row with no `flags` cell and one over a row whose cell is not an
+integer, the row without a cell deleted first so the recorded `FormatException`
+is the value form's (D161).
 
 `three_null_providers_match_the_pin10_sequence` in
 `crates/ferroan-services/tests/regions_null.rs` replays those calls through the
