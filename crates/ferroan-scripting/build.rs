@@ -16,12 +16,13 @@
 //! `Luau.Executor`, the `libtailslide` sources (including the checked-in
 //! scanner and parser), `builtins.txt` and `LSLBuiltins/src/builtins_embedded.h.in`.
 //!
-//! Ferroan patches that pinned tree (D167, Q418). The engine is built from a
-//! copy, `slua-patched`, never from the pristine `slua-src` the sources
+//! Ferroan patches that pinned tree (D167, Q418 and Q548). The engine is built
+//! from a copy, `slua-patched`, never from the pristine `slua-src` the sources
 //! fingerprint checks. The copy takes `slua-patch/ossl-routing.patch`, a
 //! unified diff applied strictly (every context and removed line must match
 //! at the hunk's own line, with no fuzz), and `slua-patch/ossl-builtins.txt`,
-//! the generated `os*` and `iw*` declarations, appended to `builtins.txt`.
+//! the generated `os*`, `iw*` and `bot*` declarations, appended to
+//! `builtins.txt`.
 //! The patch fingerprint is SHA-256 over those two files in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
@@ -54,10 +55,10 @@ const SOURCES_FINGERPRINT: &str =
 const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ossl-routing.patch"];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing either file changes this.
-const PATCH_FINGERPRINT: &str = "5b77164b0bce20e210450e51d99703b1532b6186bc8e4f797f186f3ec751fd01";
+const PATCH_FINGERPRINT: &str = "1b553549c17b5c4b85fcd7d9c9eb09322be317477381fdf5427e79be8efedae4";
 
-/// The most parameters one OSSL or `iw*` form may declare. Keep equal to
-/// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
+/// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
+/// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
 const OSSL_MAX_PARAMS: usize = 12;
 
 const TARGETS: &[&str] = &[
@@ -604,6 +605,8 @@ fn write_ossl_forms(manifest: &Path, out: &Path) -> Result<(), Fail> {
             "ossl"
         } else if name.starts_with("iw") {
             "iw"
+        } else if name.starts_with("bot") {
+            "bot"
         } else {
             return Err(bad());
         };

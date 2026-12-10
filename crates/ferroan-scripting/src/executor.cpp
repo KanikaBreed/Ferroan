@@ -1484,14 +1484,15 @@ void register_iw(lua_State *L) {
     lua_setglobal(L, "iw");
 }
 
-// ── The `ossl` and `iw` tables (Q418, D167) ───────────────────────────────
+// ── The `ossl`, `iw` and `bot` tables (Q418 and Q548, D167) ────────────────
 //
-// The patched LSL compiler imports every `os*` call from `ossl` and every
-// `iw*` call from `iw`, each under its full name, so `osMatchString` and
-// `iwMatchString` stay two entries in two tables. Until a function's own row
-// binds it, every declared name answers with the placeholder below. One row
-// of kOsslForms per declared signature, generated from
-// slua-patch/ossl-builtins.txt by build.rs; the numbers are LSLIType values.
+// The patched LSL compiler imports every `os*` call from `ossl`, every `iw*`
+// call from `iw` and every `bot*` call from `bot`, each under its full name,
+// so `osMatchString`, `iwMatchString` and `botSay` stay three entries in three
+// tables. Until a function's own row binds it, every declared name answers
+// with the placeholder below. One row of kOsslForms per declared signature,
+// generated from slua-patch/ossl-builtins.txt by build.rs; the numbers are
+// LSLIType values.
 #define FERROAN_OSSL_MAX_PARAMS 12
 
 struct OsslForm {
@@ -1545,13 +1546,15 @@ int push_lsl_default(lua_State *L, uint8_t type) {
     }
 }
 
-// The answer of a declared `os*` or `iw*` name no row has bound yet.
+// The answer of a declared `os*`, `iw*` or `bot*` name no row has bound yet.
 //
 // An `os*` call first meets the gate's master switch, the check every gated
 // OSSL function in Phlox makes first (OsslGate.cs 115-128): while it is off
 // the call kills the script with the gate's text, the path ll_modpow takes
 // for its kill. The per-function threat levels and Allow_ lines belong to
-// each function's own row. `iw*` functions are not OSSL and pass no gate.
+// each function's own row. `iw*` and `bot*` functions are not OSSL and pass
+// no gate: none of the pin's 58 `bot*` bodies calls `OsslCheck`
+// (LSLSystemAPI.cs 18558-22470), so the gate's switch must not stop one.
 //
 // Then the call answers as Phlox answers a function it does not implement
 // (`iwRezPrim`, LSLSystemAPI.cs 6551-6555): `NotImplemented(name)` shouts
@@ -1619,10 +1622,12 @@ int ossl_unported(lua_State *L) {
     return push_lsl_default(L, form->ret);
 }
 
-// Creates `ossl` and `iw` and gives every declared name the placeholder,
-// once per name. A name a row has already bound in the table is kept.
+// Creates `ossl`, `iw` and `bot` and gives every declared name the placeholder,
+// once per name. A name a row has already bound in the table is kept. The name
+// says OSSL because Q418 started it there; it has always covered the tables a
+// patch routes a prefix to, and Q548 added `bot` the same way.
 void register_ossl(lua_State *L) {
-    for (const char *table : {"ossl", "iw"}) {
+    for (const char *table : {"ossl", "iw", "bot"}) {
         lua_getglobal(L, table);
         bool missing = !lua_istable(L, -1);
         lua_pop(L, 1);

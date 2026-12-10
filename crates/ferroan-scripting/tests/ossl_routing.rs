@@ -167,13 +167,15 @@ fn the_declarations_are_the_pins_phlox_table() {
     let forms = forms();
     let os: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("os")).collect();
     let iw: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("iw")).collect();
+    let bot: Vec<&Form> = forms.iter().filter(|f| f.name.starts_with("bot")).collect();
     assert_eq!(
-        os.len() + iw.len(),
+        os.len() + iw.len() + bot.len(),
         forms.len(),
-        "a name is neither os* nor iw*"
+        "a name is neither os*, iw* nor bot*"
     );
     // The pin's Phlox table: 291 os* signatures under 260 names, 85 iw*
-    // functions with one signature each.
+    // functions with one signature each, and the 58 bot* functions Q548
+    // routes, one signature each.
     assert_eq!(os.len(), 291);
     assert_eq!(
         os.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
@@ -183,6 +185,11 @@ fn the_declarations_are_the_pins_phlox_table() {
     assert_eq!(
         iw.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
         85
+    );
+    assert_eq!(bot.len(), 58);
+    assert_eq!(
+        bot.iter().map(|f| &f.name).collect::<BTreeSet<_>>().len(),
+        58
     );
     for form in &forms {
         assert!(
