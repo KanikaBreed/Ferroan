@@ -1285,18 +1285,26 @@ mod tests {
     /// and `star_brightness` straight from the OSD, and the pin coerces the OSD
     /// with .NET's `float.TryParse` under the server's culture while the port
     /// reads every scalar float slot through `Llsd::as_f32`, whose String arm is a
-    /// Rust parse. Over the fourteen texts `docs/found/Q569a.md`'s last bullet
-    /// records, the port agrees on eight; the first four rows here are the
+    /// Rust parse. Over the fourteen texts `docs/found/Q569a.md`'s scalar float
+    /// bullet records, the port agrees on eight; the first four rows here are the
     /// divergences and the last two are agreements, so the test is not only ever
     /// asserting a failure. [D177](../../../docs/DECISIONS.md) records why the
-    /// coercion is not landed and what landing it needs, and a change on either
-    /// side turns this red.
+    /// coercion is not landed and what landing it needs.
+    ///
+    /// What this test checks is the port's column, so a change on the port's side
+    /// turns it red. The pin's column is not read by the assertion: it is the
+    /// answer measured through `SkyData.FromOSD` against the assemblies the pin
+    /// ships, written down here and in `docs/found/Q569a.md`, and re-measuring it
+    /// means running that C# again, which no test in this tree does. A change on
+    /// the pin's side would therefore not turn this red.
     #[test]
     fn a_scalar_float_slot_diverges_from_the_pin_as_d177_records() {
         // The text, the bits the port answers, the bits the pin answers and what
-        // the row is. Both columns are measured through the same call: the pin's
-        // through `SkyData.FromOSD`, the port's through `Llsd::as_f32` over the
-        // texts the cast was measured on.
+        // the row is. Both columns were measured through the same slot — the
+        // pin's through `SkyData.FromOSD`, the port's through `Llsd::as_f32` over
+        // the texts the cast was measured on — and the assertion below reads only
+        // the port's. The pin's is carried for the message and is the recorded
+        // answer, not a re-read one.
         let rows: [(&str, u32, u32, &str); 6] = [
             (
                 "NaN",

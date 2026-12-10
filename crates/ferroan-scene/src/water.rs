@@ -322,9 +322,14 @@ mod tests {
     /// The divergence `sky.rs` pins, on the water side: `ViewerWater.cs` 91-122
     /// assigns `blur_multiplier` and six more straight from the OSD and the port
     /// reads them through `Llsd::as_f32` too. [D177](../../../docs/DECISIONS.md)
-    /// records the measurement; a change on either side turns this red.
+    /// records the measurement. As in `sky.rs` the assertion reads only the
+    /// port's column, so a change on the port's side turns this red and a change
+    /// on the pin's side would not; the pin's is the recorded answer.
     #[test]
     fn a_scalar_float_slot_diverges_from_the_pin_as_d177_records() {
+        // The text, the bits the port answers and the bits the pin answers. The
+        // pin's column is the measurement D177 records, carried for the message;
+        // nothing here re-reads the pin.
         let rows: [(&str, u32, u32); 3] = [
             ("NaN", 0x7fc0_0000, 0xffc0_0000),
             ("1,5", 0x0000_0000, 0x4170_0000),
