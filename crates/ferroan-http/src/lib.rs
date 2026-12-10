@@ -34,7 +34,9 @@ pub use query::{
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
 pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
-pub use xmlrpc::{Call, ReplyBody, XmlRpcError, XmlValue, parse_call, serialize_reply};
+pub use xmlrpc::{
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+};
 
 /// Tranquillity revision of the committed `fixtures/http` documents.
 /// `query.rs` and `xml.rs` were ported from `713857f`; regenerating at this

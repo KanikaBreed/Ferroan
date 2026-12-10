@@ -24,11 +24,28 @@
 //! normalization (`tools/login-oracle/README.md`), not the live byte order;
 //! the fold that compares against a live server is P1.13g.
 //!
-//! Strings are escaped the way an unformatted `XmlTextWriter` writes them:
-//! `&`, `<` and `>` as entities and a carriage return as `&#13;`. The five
-//! predefined entities of [`ferroan_llsd::xml::escape`] would over-escape a
-//! `'` inside content; the recorded cast fault (`fault-login-bad-param.xml`)
-//! carries `'System.String'` and tells the two apart.
+//! Strings are escaped the way an unformatted `XmlTextWriter` writes them,
+//! which the round-two probe recorded byte for byte (`docs/found/Q36a.md`):
+//! `&`, `<` and `>` as entities; the characters XML 1.0 does not allow in
+//! content — `0x00` to `0x08`, `0x0B`, `0x0C` and `0x0E` to `0x1F` — as
+//! uppercase hexadecimal references with no padding (`&#x0;`, `&#xB;`,
+//! `&#x1F;`); and everything else as written, the carriage return, tab,
+//! line feed, `0x7F` and the no-break space included
+//! (`fault-set-login-level-escapes.xml` records the writer's own text for a
+//! level carrying all of them). The five predefined entities of
+//! [`ferroan_llsd::xml::escape`] would over-escape a `'` inside content;
+//! the recorded cast fault (`fault-login-bad-param.xml`) carries
+//! `'System.String'` and tells the two apart.
+//!
+//! The decode arms carry the grammar a probe of the pinned assembly
+//! recorded: `<i4>` and `<boolean>` both parse their text with
+//! [`parse_int32`], the `Int32.Parse` grammar, because the deserializer
+//! feeds both to `Int32.Parse` — a `<boolean>` whose integer is neither 0
+//! nor 1 lands in the parameter as its own text (`"02"` is the String
+//! `"02"`), and word-bools like `true` are decode failures. `<double>`
+//! keeps Rust's `trim().parse()` and deviates from the pinned grammar on
+//! the comma-grouped thousands and the Unicode padding its comment and
+//! `docs/found/Q36a.md` record; no login call carries a `Real`.
 //!
 //! A whitespace-only `<string>` — or a bare empty `<value>` — is the CLR
 //! `null`: `request-types.json` records `empty`, `sp` and `bareempty` as
@@ -52,6 +69,80 @@ pub const INTERNAL_ERROR_CODE: i32 = -32603;
 /// `Requested method [X] not found` fault. Recorded in
 /// `fixtures/login/fault-method-not-found.xml` from the pinned assembly.
 pub const METHOD_NOT_FOUND_CODE: i32 = -32601;
+
+/// The two ways `Int32.Parse` refuses a string, each answering the
+/// runtime's own text. The XML-RPC decode arms use them because the pinned
+/// deserializer feeds `<i4>` and `<boolean>` text to `Int32.Parse`; the
+/// login handlers turn them into the recorded `FormatException` and
+/// `OverflowException` faults, and the login config reads use them for
+/// Nini's `GetInt`, whose failures the probe showed are the same two
+/// exceptions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Int32Error {
+    /// `FormatException`: `The input string 'X' was not in a correct format.`
+    Format,
+    /// `OverflowException`: `Value was either too large or too small for an Int32.`
+    Overflow,
+}
+
+/// The white `Int32.Parse` skips at the front and the back of a value: the
+/// six ASCII controls and the space, and nothing else. This is not
+/// `char::is_whitespace`: the `docs/found/Q28c.md` probe ran the pin's
+/// parses over U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
+/// U+202F, U+205F and U+3000 and the pin refused every one, and the Q36a
+/// re-run on the oracle's runtime refused U+0085, U+00A0 and U+3000 over
+/// `Int32.Parse` itself (`fixtures/login/fault-set-login-level-nbsp.xml`
+/// records the wire case). The estate parser in `ferroan-services`
+/// (`inventory::pgsql`) carries the same set.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
+/// `Int32.Parse` under the default `NumberStyles.Integer`: leading and
+/// trailing white from [`PIN_WHITE`], one optional sign, ASCII digits — no
+/// group separator (`fixtures/login/fault-set-login-level-groups.xml`
+/// records the `FormatException` for `"1,000"`) — and the i32 range
+/// (`fault-set-login-level-overflow.xml`).
+///
+/// The tail is the runtime's rule and not a trim set: after the digits it
+/// skips trailing white and then requires everything left to be NUL, so
+/// `"7\0"`, `"7\0\0"` and `"7 \0"` answer 7 while `"7\0 "` answers the
+/// `FormatException` — a NUL before white refuses. The trims run NUL-first
+/// for that reason, as the estate parser's `parsed` does. A leading or
+/// interior NUL is never skipped. The pinned deserializer reaches the same
+/// grammar on the wire through `&#0;` references: the probe recorded
+/// `<i4>7&#0;</i4>` answering 7 and `<i4>&#0;7</i4>` answering the
+/// `FormatException`, which is what makes the tail rule observable beyond
+/// a unit test.
+pub fn parse_int32(text: &str) -> Result<i32, Int32Error> {
+    let trimmed = text
+        .trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE);
+    let (negative, digits) = match trimmed.as_bytes().first() {
+        Some(b'+') => (false, &trimmed[1..]),
+        Some(b'-') => (true, &trimmed[1..]),
+        _ => (false, trimmed),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Int32Error::Format);
+    }
+    let mut magnitude: i64 = 0;
+    for b in digits.bytes() {
+        magnitude = magnitude
+            .checked_mul(10)
+            .and_then(|value| value.checked_add(i64::from(b - b'0')))
+            .ok_or(Int32Error::Overflow)?;
+    }
+    let limit: i64 = if negative { 1 << 31 } else { (1 << 31) - 1 };
+    if magnitude > limit {
+        return Err(Int32Error::Overflow);
+    }
+    Ok(match (negative, magnitude) {
+        // i32::MIN has no positive counterpart to negate.
+        (true, value) if value == 1 << 31 => i32::MIN,
+        (true, value) => -(value as i32),
+        (false, value) => value as i32,
+    })
+}
 
 /// One decoded XML-RPC value, carrying the CLR type
 /// `XmlRpcRequestDeserializer` produces for it. The type names feed the
@@ -241,7 +332,11 @@ fn write_value(out: &mut String, value: &XmlValue) {
             out.push_str("</double>");
         }
         XmlValue::Bool(flag) => {
-            out.push_str(if *flag { "<boolean>1</boolean>" } else { "<boolean>0</boolean>" });
+            out.push_str(if *flag {
+                "<boolean>1</boolean>"
+            } else {
+                "<boolean>0</boolean>"
+            });
         }
         XmlValue::Binary(bytes) => {
             out.push_str("<base64>");
@@ -281,15 +376,22 @@ fn write_value(out: &mut String, value: &XmlValue) {
     }
 }
 
-/// The escapes an unformatted `XmlTextWriter` writes into content: the three
-/// structural entities and a carriage return.
+/// The escapes an unformatted `XmlTextWriter` writes into content, recorded
+/// byte for byte by the round-two probe (`docs/found/Q36a.md`): the three
+/// structural entities; the characters XML 1.0 does not allow in content —
+/// `0x00` to `0x08`, `0x0B`, `0x0C` and `0x0E` to `0x1F` — as uppercase
+/// hexadecimal references with no padding (`&#x0;`, `&#xB;`, `&#x1F;`); and
+/// everything else as written, the carriage return, tab, line feed, `0x7F`
+/// and the no-break space included.
 fn escape_text(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#13;"),
+            c if (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r' => {
+                let _ = write!(out, "&#x{:X};", c as u32);
+            }
             _ => out.push(c),
         }
     }
@@ -383,7 +485,9 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         _ => 0,
     }
@@ -401,15 +505,29 @@ fn parse_value(value: &Element) -> Result<XmlValue, XmlRpcError> {
     Ok(match typed.name.as_str() {
         "string" => string_value(text),
         "i4" | "int" => XmlValue::Int(
-            text.trim()
-                .parse()
-                .map_err(|_| XmlRpcError::Bad("an i4 that is not an integer"))?,
+            parse_int32(&text).map_err(|_| XmlRpcError::Bad("an i4 that is not an integer"))?,
         ),
-        "boolean" => match text.trim() {
-            "1" | "true" => XmlValue::Bool(true),
-            "0" | "false" => XmlValue::Bool(false),
-            _ => return Err(XmlRpcError::Bad("a boolean that is not 0 or 1")),
+        // The deserializer feeds the text to Int32.Parse, so 0 and 1 are
+        // the Booleans, any other integer lands in the parameter as its
+        // own text ("02" is the String "02", " 2 " keeps its spaces) and a
+        // text the parse refuses — a word-bool included — is the decode
+        // failure the dispatch answers 404. The probe recorded all of it.
+        "boolean" => match parse_int32(&text) {
+            Ok(0) => XmlValue::Bool(false),
+            Ok(1) => XmlValue::Bool(true),
+            Ok(_) => XmlValue::Text(text),
+            Err(_) => return Err(XmlRpcError::Bad("a boolean that is not an integer")),
         },
+        // The deviation the round-two probe recorded: the pinned double
+        // parse trims only the parser's own white, so it refuses the
+        // NBSP-padded text this arm's Unicode trim reads, and it accepts
+        // the comma-grouped thousands ("1,5" is 15) this arm refuses.
+        // Everywhere else the two agree — overflow answers infinity,
+        // underflow zero, the Infinity and NaN words parse, hex and
+        // currency refuse. No login call carries a Real; the first surface
+        // that puts one on the wire matches the pinned grammar then, and
+        // `the_double_arm_keeps_its_recorded_deviation` below says which
+        // side moved if it ever does.
         "double" => XmlValue::Real(
             text.trim()
                 .parse()
@@ -485,7 +603,9 @@ fn date_text(text: &str) -> String {
         0 => 12,
         other => other,
     };
-    format!("{month}/{day}/{year:04} {hour12}:{minute:02}:{second:02}{NARROW_NO_BREAK_SPACE}{suffix}")
+    format!(
+        "{month}/{day}/{year:04} {hour12}:{minute:02}:{second:02}{NARROW_NO_BREAK_SPACE}{suffix}"
+    )
 }
 
 /// The .NET 10 en-US `tt` separator: the narrow no-break space.
@@ -495,13 +615,18 @@ const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
 mod tests {
     use super::*;
 
-    /// The escapes only touch what the writer escapes; everything else
-    /// travels as written.
+    /// The escapes only touch what the writer escapes: the entities, and
+    /// the controls XML 1.0 forbids as the probe recorded their references.
+    /// Everything else — the carriage return, tab, line feed, `0x7F` and
+    /// the no-break space — travels as written.
     #[test]
     fn text_escaping_matches_the_writer() {
         let mut out = String::new();
-        escape_text("a & b < c > d\re", &mut out);
-        assert_eq!(out, "a &amp; b &lt; c &gt; d&#13;e");
+        escape_text("a & b < c > d\re\t\nf\u{7F}g\u{A0}h", &mut out);
+        assert_eq!(out, "a &amp; b &lt; c &gt; d\re\t\nf\u{7F}g\u{A0}h");
+        let mut ctrl = String::new();
+        escape_text("\u{0}a\u{8}\u{B}\u{C}\u{E}\u{1F}", &mut ctrl);
+        assert_eq!(ctrl, "&#x0;a&#x8;&#xB;&#xC;&#xE;&#x1F;");
     }
 
     #[test]
@@ -574,10 +699,19 @@ mod tests {
         assert_eq!(request.member("empty"), Some(&XmlValue::Nil));
         assert_eq!(request.member("sp"), Some(&XmlValue::Nil));
         assert_eq!(request.member("bareempty"), Some(&XmlValue::Nil));
-        assert_eq!(request.member("pad"), Some(&XmlValue::Text(" a ".to_string())));
-        assert_eq!(request.member("bare"), Some(&XmlValue::Text("plain".to_string())));
+        assert_eq!(
+            request.member("pad"),
+            Some(&XmlValue::Text(" a ".to_string()))
+        );
+        assert_eq!(
+            request.member("bare"),
+            Some(&XmlValue::Text("plain".to_string()))
+        );
         // The recorded CLR types and .ToString() texts, member for member.
-        assert_eq!(request.member("pad").expect("pad").clr_type(), "System.String");
+        assert_eq!(
+            request.member("pad").expect("pad").clr_type(),
+            "System.String"
+        );
     }
 
     /// The recorded probe instant, and the forms the deserializer refuses.
@@ -596,9 +730,18 @@ mod tests {
         assert!(date_fields("20261310T00:00:00").is_none());
         assert!(date_fields("20240229T00:00:00").is_some());
         assert!(date_fields("20230229T00:00:00").is_none());
-        assert_eq!(date_text("20261210T00:00:00"), "12/10/2026 12:00:00\u{202F}AM");
-        assert_eq!(date_text("20261210T12:00:00"), "12/10/2026 12:00:00\u{202F}PM");
-        assert_eq!(date_text("20261210T13:05:07"), "12/10/2026 1:05:07\u{202F}PM");
+        assert_eq!(
+            date_text("20261210T00:00:00"),
+            "12/10/2026 12:00:00\u{202F}AM"
+        );
+        assert_eq!(
+            date_text("20261210T12:00:00"),
+            "12/10/2026 12:00:00\u{202F}PM"
+        );
+        assert_eq!(
+            date_text("20261210T13:05:07"),
+            "12/10/2026 1:05:07\u{202F}PM"
+        );
     }
 
     /// A dashed date in a request is the decode failure the dispatch
@@ -607,5 +750,187 @@ mod tests {
     fn a_dashed_date_time_is_a_decode_failure() {
         let body = b"<?xml version=\"1.0\"?><methodCall><methodName>m</methodName><params><param><value><struct><member><name>dt</name><value><dateTime.iso8601>2026-12-10T09:05:07</dateTime.iso8601></value></member></struct></value></param></params></methodCall>";
         assert!(parse_call(body).is_err());
+    }
+
+    /// The boolean arm's grammar through a real body: 0 and 1 are the
+    /// Booleans, any other integer lands as its own text, and the texts
+    /// `Int32.Parse` refuses — a word-bool included — are decode failures.
+    #[test]
+    fn the_boolean_arm_follows_the_int32_grammar() {
+        let body = |text: &str| {
+            format!(
+                "<methodCall><methodName>m</methodName><params><param><value><boolean>{text}</boolean></value></param></params></methodCall>"
+            )
+        };
+        let decode = |text: &str| parse_call(body(text).as_bytes());
+        assert_eq!(decode("1").unwrap().params[0], XmlValue::Bool(true));
+        assert_eq!(decode("0").unwrap().params[0], XmlValue::Bool(false));
+        assert_eq!(decode("-0").unwrap().params[0], XmlValue::Bool(false));
+        assert_eq!(decode("00").unwrap().params[0], XmlValue::Bool(false));
+        assert_eq!(decode(" 1 ").unwrap().params[0], XmlValue::Bool(true));
+        assert_eq!(
+            decode("02").unwrap().params[0],
+            XmlValue::Text("02".to_string())
+        );
+        assert_eq!(
+            decode(" 2 ").unwrap().params[0],
+            XmlValue::Text(" 2 ".to_string())
+        );
+        assert_eq!(
+            decode("+2").unwrap().params[0],
+            XmlValue::Text("+2".to_string())
+        );
+        assert!(decode("true").is_err());
+        assert!(decode("TRUE").is_err());
+        assert!(decode("false").is_err());
+        assert!(decode("2.0").is_err());
+        assert!(decode("").is_err());
+        assert!(decode("\u{A0}1").is_err());
+        // The references the wire carries decode first: the VT reference
+        // is white to the parser and reads 1, the NBSP is not.
+        assert_eq!(decode("&#11;1").unwrap().params[0], XmlValue::Bool(true));
+    }
+
+    /// The i4 arm's grammar through a real body, the same refusals the
+    /// unit matrix carries: every one of them the decode failure the
+    /// dispatch answers 404.
+    #[test]
+    fn the_i4_arm_follows_the_int32_grammar() {
+        let body = |text: &str| {
+            format!(
+                "<methodCall><methodName>m</methodName><params><param><value><i4>{text}</i4></value></param></params></methodCall>"
+            )
+        };
+        let decode = |text: &str| parse_call(body(text).as_bytes());
+        assert_eq!(decode(" 7 ").unwrap().params[0], XmlValue::Int(7));
+        assert_eq!(decode("\t7").unwrap().params[0], XmlValue::Int(7));
+        assert_eq!(decode("+7").unwrap().params[0], XmlValue::Int(7));
+        assert_eq!(decode("007").unwrap().params[0], XmlValue::Int(7));
+        assert_eq!(
+            decode("-2147483648").unwrap().params[0],
+            XmlValue::Int(i32::MIN)
+        );
+        assert!(decode("\u{A0}7").is_err());
+        assert!(decode("1,000").is_err());
+        assert!(decode("99999999999999999999").is_err());
+        assert!(decode("").is_err());
+        // The CR reference is white to the parser and reads 7, as the
+        // probe recorded; the `&#0;` tail is the rule the unit matrix
+        // carries, through this decoder's own XML layer.
+        assert_eq!(decode("&#13;7").unwrap().params[0], XmlValue::Int(7));
+        assert_eq!(decode("7&#0;").unwrap().params[0], XmlValue::Int(7));
+    }
+
+    /// The pinned reader keeps a literal carriage return and CRLF as
+    /// written and decodes the references (`A\rb` arriving as 41-0D-62 and
+    /// `A&#13;B&#11;` as 41-0D-42 and 41-0B-42); this decoder must do the
+    /// same or a quoted level differs by a byte.
+    #[test]
+    fn string_members_keep_carriage_returns_and_references() {
+        let body = b"<methodCall><methodName>m</methodName><params><param><value><struct><member><name>a</name><value><string>A\rb</string></value></member><member><name>b</name><value><string>C\r\nD</string></value></member><member><name>c</name><value><string>E&#13;F&#11;G</string></value></member></struct></value></param></params></methodCall>";
+        let call = parse_call(body).expect("the body decodes");
+        let request = &call.params[0];
+        assert_eq!(
+            request.member("a"),
+            Some(&XmlValue::Text("A\rb".to_string()))
+        );
+        assert_eq!(
+            request.member("b"),
+            Some(&XmlValue::Text("C\r\nD".to_string()))
+        );
+        assert_eq!(
+            request.member("c"),
+            Some(&XmlValue::Text("E\rF\u{B}G".to_string()))
+        );
+    }
+
+    /// The arm's recorded deviation, each half asserted so the day the pin
+    /// moves or the arm changes this test says which side moved.
+    #[test]
+    fn the_double_arm_keeps_its_recorded_deviation() {
+        let body = |text: &str| {
+            format!(
+                "<methodCall><methodName>m</methodName><params><param><value><double>{text}</double></value></param></params></methodCall>"
+            )
+        };
+        let decode = |text: &str| parse_call(body(text).as_bytes());
+        // The pin reads "1,5" as 15; this arm refuses the comma.
+        assert!(decode("1,5").is_err());
+        // The pin refuses the NBSP-padded text; this arm's Unicode trim
+        // reads 1.5.
+        assert_eq!(
+            decode("\u{A0}1.5")
+                .expect("the Unicode trim reads it")
+                .params[0],
+            XmlValue::Real(1.5)
+        );
+        // The agreed edges: overflow to infinity, underflow to zero, the
+        // words, and the refusals both sides share.
+        assert_eq!(
+            decode("1e400").unwrap().params[0],
+            XmlValue::Real(f64::INFINITY)
+        );
+        assert_eq!(decode("1e-400").unwrap().params[0], XmlValue::Real(0.0));
+        assert_eq!(
+            decode("Infinity").unwrap().params[0],
+            XmlValue::Real(f64::INFINITY)
+        );
+        assert_eq!(
+            decode("-Infinity").unwrap().params[0],
+            XmlValue::Real(f64::NEG_INFINITY)
+        );
+        assert!(matches!(decode("nAn").unwrap().params[0], XmlValue::Real(v) if v.is_nan()));
+        assert!(decode("$5").is_err());
+        assert!(decode("0x10").is_err());
+        assert!(decode("").is_err());
+    }
+
+    /// The recorded matrix the login level parse and the Nini reads share:
+    /// junk, overflow, the group separator, the parser's own white set and
+    /// the tail rule, exactly as the probe and the `fixtures/login` fault
+    /// files carry them.
+    #[test]
+    fn int32_parsing_keeps_the_recorded_texts() {
+        assert_eq!(parse_int32("not-a-level"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("99999999999999"), Err(Int32Error::Overflow));
+        assert_eq!(parse_int32("1,000"), Err(Int32Error::Format));
+        // The parser's own white set and one sign: a white before the sign
+        // reads, a white after it refuses, and the digits run together.
+        assert_eq!(parse_int32(" 7 "), Ok(7));
+        assert_eq!(parse_int32("\t7"), Ok(7));
+        assert_eq!(parse_int32(" -7"), Ok(-7));
+        assert_eq!(parse_int32("+7"), Ok(7));
+        assert_eq!(parse_int32("007"), Ok(7));
+        assert_eq!(parse_int32("0000000000000000000007"), Ok(7));
+        assert_eq!(parse_int32("+ 7"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("+\t7"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("-2147483648"), Ok(i32::MIN));
+        assert_eq!(parse_int32("-2147483649"), Err(Int32Error::Overflow));
+        assert_eq!(parse_int32("2147483648"), Err(Int32Error::Overflow));
+        assert_eq!(
+            parse_int32("99999999999999999999"),
+            Err(Int32Error::Overflow)
+        );
+        assert_eq!(parse_int32(""), Err(Int32Error::Format));
+        assert_eq!(parse_int32("-"), Err(Int32Error::Format));
+        // The Q36a probe: the pin's white is the six ASCII controls and
+        // the space, so every Unicode whitespace refuses, leading or
+        // trailing.
+        assert_eq!(parse_int32("\u{A0}5"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("5\u{A0}"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("7\u{3000}"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("\u{85}5"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("5\u{85}"), Err(Int32Error::Format));
+        // The tail rule the probe recorded: NULs after the digits — and
+        // white before them — answer the number; a NUL before white
+        // refuses, and a leading or interior NUL never skips.
+        assert_eq!(parse_int32("7\0"), Ok(7));
+        assert_eq!(parse_int32("7\0\0"), Ok(7));
+        assert_eq!(parse_int32("7 \0"), Ok(7));
+        assert_eq!(parse_int32("+7\0"), Ok(7));
+        assert_eq!(parse_int32("7\0 "), Err(Int32Error::Format));
+        assert_eq!(parse_int32("21\0 "), Err(Int32Error::Format));
+        assert_eq!(parse_int32("\u{0}7"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("7\u{0}5"), Err(Int32Error::Format));
     }
 }

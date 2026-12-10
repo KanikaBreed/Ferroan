@@ -73,11 +73,11 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use ferroan_http::XmlValue;
+use ferroan_http::{Int32Error, XmlValue, parse_int32};
 use ferroan_llsd::Llsd;
 use uuid::Uuid;
 
-use super::service::{LoginRequest, LoginReply, LoginService};
+use super::service::{LoginReply, LoginRequest, LoginService};
 
 /// `UUID.ZeroString` — the text a `web_login_key` must differ from
 /// (LLLoginHandlers.cs 92).
@@ -144,8 +144,11 @@ impl<'a> LLLoginHandlers<'a> {
         if let Some(request_data) = request_data {
             // 89–105: the credential rule.
             let has = |key: &str| request_data.contains_key(key);
-            let non_null =
-                |key: &str| request_data.get(key).is_some_and(|v| !matches!(v, XmlValue::Nil));
+            let non_null = |key: &str| {
+                request_data
+                    .get(key)
+                    .is_some_and(|v| !matches!(v, XmlValue::Nil))
+            };
             let credentials = has("first")
                 && non_null("first")
                 && has("last")
@@ -154,7 +157,11 @@ impl<'a> LLLoginHandlers<'a> {
                     || (!has("passwd")
                         && has("web_login_key")
                         && non_null("web_login_key")
-                        && request_data.get("web_login_key").map(|v| v.clr_string()).as_deref() != Some(ZERO_UUID)));
+                        && request_data
+                            .get("web_login_key")
+                            .map(|v| v.clr_string())
+                            .as_deref()
+                            != Some(ZERO_UUID)));
             if credentials {
                 // 95–105: the strings the service receives.
                 let first = text_of(request_data, "first");
@@ -220,7 +227,9 @@ impl<'a> LLLoginHandlers<'a> {
             ("reason".to_string(), XmlValue::Text("presence".to_string())),
             (
                 "message".to_string(),
-                XmlValue::Text("Logins are currently restricted. Please try again later.".to_string()),
+                XmlValue::Text(
+                    "Logins are currently restricted. Please try again later.".to_string(),
+                ),
             ),
             ("login".to_string(), XmlValue::Text("false".to_string())),
         ])
@@ -256,12 +265,12 @@ impl<'a> LLLoginHandlers<'a> {
                 let level =
                     parse_int32(&level_text).map_err(|error| int32_message(&level_text, error))?;
 
-                tracing::info!(
-                    "[LOGIN]: XMLRPC Set Level to {level} Requested by {first} {last}"
-                );
+                tracing::info!("[LOGIN]: XMLRPC Set Level to {level} Requested by {first} {last}");
 
                 // 175–180: the service's reply, serialized as its Hashtable.
-                let reply = self.service.set_level(&first, &last, &passwd, level, remote);
+                let reply = self
+                    .service
+                    .set_level(&first, &last, &passwd, level, remote);
                 return Ok(reply);
             }
         }
@@ -374,10 +383,7 @@ fn client_ip_from_xff(header: &str) -> Option<IpAddr> {
 /// The `.ToString()` of a member the credential rule already found
 /// non-null.
 fn text_of(table: &indexmap::IndexMap<String, XmlValue>, key: &str) -> String {
-    table
-        .get(key)
-        .map(XmlValue::clr_string)
-        .unwrap_or_default()
+    table.get(key).map(XmlValue::clr_string).unwrap_or_default()
 }
 
 /// 113–128: `Contains(key) && value != null` keeps the member's text, and
@@ -418,73 +424,6 @@ fn parse_scope_uuid(text: &str) -> Result<Uuid, String> {
         return Err("Invalid UUID".to_string());
     }
     Uuid::parse_str(trimmed).map_err(|_| "Invalid UUID".to_string())
-}
-
-/// The two ways `Int32.Parse` (171) refuses a string, each answering the
-/// runtime's own text through [`int32_message`]. `open.rs` reuses the parse
-/// for Nini's `GetInt` reads, whose failures the probe showed are the same
-/// two exceptions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Int32Error {
-    /// `FormatException`: `The input string 'X' was not in a correct format.`
-    Format,
-    /// `OverflowException`: `Value was either too large or too small for an Int32.`
-    Overflow,
-}
-
-/// The white `Int32.Parse` skips at the front and the back of a level: the
-/// six ASCII controls and the space, and nothing else. This is not
-/// `char::is_whitespace`: the `docs/found/Q28c.md` probe ran the pin's
-/// parses over U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
-/// U+202F, U+205F and U+3000 and the pin refused every one, and the Q36a
-/// re-run on the oracle's runtime refused U+0085, U+00A0 and U+3000 over
-/// `Int32.Parse` itself (`fault-set-login-level-nbsp.xml` records the
-/// wire case). [`crate::inventory::pgsql`] carries the same set for the
-/// estate parser.
-const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
-
-/// `Int32.Parse` under the default `NumberStyles.Integer`: leading and
-/// trailing white from [`PIN_WHITE`], one optional sign, ASCII digits — no
-/// group separator (`fault-set-login-level-groups.xml` records the
-/// `FormatException` for `"1,000"`) — and the i32 range
-/// (`fault-set-login-level-overflow.xml`).
-///
-/// The tail is the runtime's rule and not a trim set: after the digits it
-/// skips trailing white and then requires everything left to be NUL, so
-/// `"7\0"`, `"7\0\0"` and `"7 \0"` answer 7 while `"7\0 "` answers the
-/// `FormatException` — a NUL before white refuses. The trims run NUL-first
-/// for that reason, as `crate::inventory::pgsql`'s `parsed` does. A leading
-/// or interior NUL is never skipped.
-pub(crate) fn parse_int32(text: &str) -> Result<i32, Int32Error> {
-    let trimmed = text
-        .trim_start_matches(PIN_WHITE)
-        .trim_end_matches('\0')
-        .trim_end_matches(PIN_WHITE);
-    let (negative, digits) = match trimmed.as_bytes().first() {
-        Some(b'+') => (false, &trimmed[1..]),
-        Some(b'-') => (true, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Int32Error::Format);
-    }
-    let mut magnitude: i64 = 0;
-    for b in digits.bytes() {
-        magnitude = magnitude
-            .checked_mul(10)
-            .and_then(|value| value.checked_add(i64::from(b - b'0')))
-            .ok_or(Int32Error::Overflow)?;
-    }
-    let limit: i64 = if negative { 1 << 31 } else { (1 << 31) - 1 };
-    if magnitude > limit {
-        return Err(Int32Error::Overflow);
-    }
-    Ok(match (negative, magnitude) {
-        // i32::MIN has no positive counterpart to negate.
-        (true, value) if value == 1 << 31 => i32::MIN,
-        (true, value) => -(value as i32),
-        (false, value) => value as i32,
-    })
 }
 
 /// The refusal texts, quoted from the recordings: the `Format` one quotes
@@ -557,7 +496,10 @@ mod tests {
         let zero = XmlValue::struct_of(vec![
             ("first".to_string(), XmlValue::Text("F".to_string())),
             ("last".to_string(), XmlValue::Text("L".to_string())),
-            ("web_login_key".to_string(), XmlValue::Text(ZERO_UUID.to_string())),
+            (
+                "web_login_key".to_string(),
+                XmlValue::Text(ZERO_UUID.to_string()),
+            ),
         ]);
         assert_eq!(
             handlers().handle_xmlrpc_login(&[zero], remote, None),
@@ -577,10 +519,7 @@ mod tests {
             client_ip_from_xff("203.0.113.9, 198.51.100.1"),
             Some("203.0.113.9".parse().expect("ip"))
         );
-        assert_eq!(
-            client_ip_from_xff("::1"),
-            Some("::1".parse().expect("ip"))
-        );
+        assert_eq!(client_ip_from_xff("::1"), Some("::1".parse().expect("ip")));
     }
 
     #[test]
@@ -599,54 +538,17 @@ mod tests {
     }
 
     #[test]
-    fn int32_parsing_keeps_the_recorded_texts() {
+    fn the_fault_texts_quote_the_recorded_strings() {
         // The recorded fault texts: junk, overflow, and the group
         // separator the en-US NumberStyles.Integer refuses.
-        assert_eq!(parse_int32("not-a-level"), Err(Int32Error::Format));
         assert_eq!(
             int32_message("not-a-level", Int32Error::Format),
             "The input string 'not-a-level' was not in a correct format."
         );
-        assert_eq!(parse_int32("99999999999999"), Err(Int32Error::Overflow));
         assert_eq!(
             int32_message("99999999999999", Int32Error::Overflow),
             "Value was either too large or too small for an Int32."
         );
-        assert_eq!(parse_int32("1,000"), Err(Int32Error::Format));
-        // The parser's own white set and one sign: a white before the sign
-        // reads, a white after it refuses, and the digits run together.
-        assert_eq!(parse_int32(" 7 "), Ok(7));
-        assert_eq!(parse_int32("\t7"), Ok(7));
-        assert_eq!(parse_int32(" -7"), Ok(-7));
-        assert_eq!(parse_int32("+7"), Ok(7));
-        assert_eq!(parse_int32("007"), Ok(7));
-        assert_eq!(parse_int32("0000000000000000000007"), Ok(7));
-        assert_eq!(parse_int32("+ 7"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("+\t7"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("-2147483648"), Ok(i32::MIN));
-        assert_eq!(parse_int32("-2147483649"), Err(Int32Error::Overflow));
-        assert_eq!(parse_int32("2147483648"), Err(Int32Error::Overflow));
-        assert_eq!(parse_int32("99999999999999999999"), Err(Int32Error::Overflow));
-        assert_eq!(parse_int32(""), Err(Int32Error::Format));
-        assert_eq!(parse_int32("-"), Err(Int32Error::Format));
-        // The Q36a probe: the pin's white is the six ASCII controls and the
-        // space, so every Unicode whitespace refuses, leading or trailing.
-        assert_eq!(parse_int32("\u{A0}5"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("5\u{A0}"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("7\u{3000}"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("\u{85}5"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("5\u{85}"), Err(Int32Error::Format));
-        // The tail rule the probe recorded: NULs after the digits — and
-        // white before them — answer the number; a NUL before white
-        // refuses, and a leading or interior NUL never skips.
-        assert_eq!(parse_int32("7\0"), Ok(7));
-        assert_eq!(parse_int32("7\0\0"), Ok(7));
-        assert_eq!(parse_int32("7 \0"), Ok(7));
-        assert_eq!(parse_int32("+7\0"), Ok(7));
-        assert_eq!(parse_int32("7\0 "), Err(Int32Error::Format));
-        assert_eq!(parse_int32("21\0 "), Err(Int32Error::Format));
-        assert_eq!(parse_int32("\u{0}7"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("7\u{0}5"), Err(Int32Error::Format));
     }
 
     #[test]
@@ -654,7 +556,10 @@ mod tests {
         // request-credentials.json's scope cases: the garbage and the
         // braced form fault with the runtime's own text, the plain 32-hex
         // form and the dashed form parse.
-        assert_eq!(parse_scope_uuid("not-a-uuid"), Err("Invalid UUID".to_string()));
+        assert_eq!(
+            parse_scope_uuid("not-a-uuid"),
+            Err("Invalid UUID".to_string())
+        );
         assert_eq!(
             parse_scope_uuid("{00000000-0000-0000-0000-000000000000}"),
             Err("Invalid UUID".to_string())
@@ -699,7 +604,10 @@ mod tests {
             ("last".to_string(), XmlValue::Text("Resident".to_string())),
             ("passwd".to_string(), XmlValue::Text("pw".to_string())),
             ("start".to_string(), XmlValue::Nil),
-            ("scope_id".to_string(), XmlValue::Text("not-a-uuid".to_string())),
+            (
+                "scope_id".to_string(),
+                XmlValue::Text("not-a-uuid".to_string()),
+            ),
         ]);
         assert_eq!(
             handlers().handle_xmlrpc_login(&[both], remote, None),

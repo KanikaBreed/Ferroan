@@ -246,6 +246,14 @@ static class Program
         // to Int32.Parse (the Q36a probe ran the matrix over it), so the
         // NBSP-padded level faults quoting the original, NBSP and all.
         outputs["fault-set-login-level-nbsp.xml"] = SetLoginLevelFault("\u00A05");
+        // The writer's escapes: a level carrying the entities, a tab, a
+        // carriage return, a line feed and a vertical tab - as the
+        // character references and raw characters the wire carries, which
+        // the probe recorded the reader decoding and keeping - faults
+        // with all of them in the message, and the serializer writes what
+        // the probe recorded: the entities, raw CR/TAB/LF and &#xB; for
+        // the control.
+        outputs["fault-set-login-level-escapes.xml"] = SetLoginLevelFault("&amp;\t&lt;&gt;\r\n&#11;");
         // A whitespace-only level deserializes to null (request-types.json's
         // sp member), so the handler's null check answers the failure hash
         // instead of any fault.

@@ -171,14 +171,23 @@ mod tests {
         assert_eq!(statics.len(), 8);
         for reply in &statics {
             let table = reply.to_hashtable();
-            assert_eq!(table.member("login"), Some(&XmlValue::Text("false".to_string())));
+            assert_eq!(
+                table.member("login"),
+                Some(&XmlValue::Text("false".to_string()))
+            );
             assert!(table.member("message").is_some());
             assert!(table.member("reason").is_some());
             let map = reply.to_osd_map();
             assert_eq!(map.get("login").to_string_value(), "false");
         }
         let inventory = FailedLoginResponse::inventory_problem();
-        assert!(inventory.to_hashtable().member("message").map(|m| m.clr_string().contains("responding.  Please")).unwrap_or(false));
+        assert!(
+            inventory
+                .to_hashtable()
+                .member("message")
+                .map(|m| m.clr_string().contains("responding.  Please"))
+                .unwrap_or(false)
+        );
         let already = FailedLoginResponse::already_logged_in_problem();
         let text = already.to_osd_map().get("message").to_string_value();
         assert!(text.contains("a a minute"));

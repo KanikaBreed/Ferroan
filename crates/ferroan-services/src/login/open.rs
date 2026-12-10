@@ -62,7 +62,7 @@
 use ferroan_config::Config;
 
 use crate::connector;
-use crate::login::handlers::{Int32Error, parse_int32};
+use ferroan_http::{Int32Error, parse_int32};
 
 /// The connector's fixed section (LLLoginServiceInConnector.cs 85).
 pub const SECTION: &str = "LoginService";
@@ -128,15 +128,20 @@ impl LoginSetup {
                 "No section {SECTION} in config file"
             )));
         }
-        let module = connector::nonempty(config, SECTION, "LocalServiceModule")
-            .ok_or_else(|| {
+        let module =
+            connector::nonempty(config, SECTION, "LocalServiceModule").ok_or_else(|| {
                 LoginError::Config(format!(
                     "No LocalServiceModule for {SECTION} in config file"
                 ))
             })?;
         let proxy = nini_bool(config, SECTION, "HasProxy", false)?;
         let dos = DosOptions {
-            allow_x_forwarded_for: nini_bool(config, SECTION, "DOSAllowXForwardedForHeader", false)?,
+            allow_x_forwarded_for: nini_bool(
+                config,
+                SECTION,
+                "DOSAllowXForwardedForHeader",
+                false,
+            )?,
             request_time_frame_ms: nini_int(config, SECTION, "DOSRequestTimeFrameMS", 10000)?,
             max_requests_in_time_frame: nini_int(config, SECTION, "DOSMaxRequestsInTimeFrame", 5)?,
             forgive_client_after_ms: nini_int(config, SECTION, "DOSForgiveClientAfterMS", 120000)?,
@@ -261,7 +266,10 @@ mod tests {
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "LocalServiceModule", "");
         let error = LoginSetup::open(&config).unwrap_err();
-        assert_eq!(error.to_string(), "No LocalServiceModule for LoginService in config file");
+        assert_eq!(
+            error.to_string(),
+            "No LocalServiceModule for LoginService in config file"
+        );
         config.set("LoginService", "LocalServiceModule", PIN_MODULE);
         // 90 and 91–99: Nini's tolerance, recorded from its own assembly.
         config.set("LoginService", "HasProxy", "on");
@@ -287,15 +295,25 @@ mod tests {
         config.set("LoginService", "DOSRequestTimeFrameMS", "1,000");
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "DOSRequestTimeFrameMS", "5\u{A0}");
-        assert_eq!(LoginSetup::open(&config).unwrap().dos.request_time_frame_ms, 5);
+        assert_eq!(
+            LoginSetup::open(&config).unwrap().dos.request_time_frame_ms,
+            5
+        );
         config.set("LoginService", "DOSRequestTimeFrameMS", "7\u{0} ");
-        assert_eq!(LoginSetup::open(&config).unwrap().dos.request_time_frame_ms, 7);
+        assert_eq!(
+            LoginSetup::open(&config).unwrap().dos.request_time_frame_ms,
+            7
+        );
         config.set("LoginService", "DOSRequestTimeFrameMS", "\u{0}7");
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "DOSRequestTimeFrameMS", "7\u{0}5");
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "DOSRequestTimeFrameMS", " 7 ");
-        config.set("LoginService", "DOSMaxRequestsInTimeFrame", "99999999999999");
+        config.set(
+            "LoginService",
+            "DOSMaxRequestsInTimeFrame",
+            "99999999999999",
+        );
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "DOSMaxRequestsInTimeFrame", "5");
         config.set("LoginService", "DOSForgiveClientAfterMS", "-1");

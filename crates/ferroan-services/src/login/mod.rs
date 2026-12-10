@@ -41,5 +41,5 @@ pub mod service;
 pub use failed::FailedLoginResponse;
 pub use handlers::LLLoginHandlers;
 pub use http::LoginHttp;
-pub use open::{DosOptions, LoginError, LoginSetup, CONNECTOR, PIN_MODULE, SECTION};
+pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use service::{LoginReply, LoginRequest, LoginService};

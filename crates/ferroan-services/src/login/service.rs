@@ -85,8 +85,14 @@ pub trait LoginService: Send + Sync {
 
     /// `SetLevel` (303–352): the reply is the ordered struct the pin's
     /// `Hashtable` carries.
-    fn set_level(&self, first: &str, last: &str, passwd: &str, level: i32, client_ip: SocketAddr)
-        -> XmlValue;
+    fn set_level(
+        &self,
+        first: &str,
+        last: &str,
+        passwd: &str,
+        level: i32,
+        client_ip: SocketAddr,
+    ) -> XmlValue;
 }
 
 #[cfg(test)]

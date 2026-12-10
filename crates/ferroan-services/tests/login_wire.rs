@@ -149,7 +149,12 @@ fn recorded_args(object: &serde_json::Value) -> Vec<(String, String)> {
         .as_object()
         .expect("an args object")
         .iter()
-        .map(|(key, value)| (key.clone(), value.as_str().expect("a string value").to_string()))
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value.as_str().expect("a string value").to_string(),
+            )
+        })
         .collect()
 }
 
@@ -175,10 +180,22 @@ const STATICS: &[(&str, StaticMaker)] = &[
     ("user-problem", FailedLoginResponse::user_problem),
     ("grid-problem", FailedLoginResponse::grid_problem),
     ("inventory-problem", FailedLoginResponse::inventory_problem),
-    ("dead-region-problem", FailedLoginResponse::dead_region_problem),
-    ("login-blocked-problem", FailedLoginResponse::login_blocked_problem),
-    ("unverified-account-problem", FailedLoginResponse::unverified_account_problem),
-    ("already-logged-in-problem", FailedLoginResponse::already_logged_in_problem),
+    (
+        "dead-region-problem",
+        FailedLoginResponse::dead_region_problem,
+    ),
+    (
+        "login-blocked-problem",
+        FailedLoginResponse::login_blocked_problem,
+    ),
+    (
+        "unverified-account-problem",
+        FailedLoginResponse::unverified_account_problem,
+    ),
+    (
+        "already-logged-in-problem",
+        FailedLoginResponse::already_logged_in_problem,
+    ),
     ("internal-error", FailedLoginResponse::internal_error),
 ];
 
@@ -190,12 +207,23 @@ fn the_eight_statics_are_the_recorded_bytes() {
     for (name, make) in STATICS {
         let reply = make();
         let xml = serialize_reply(&ReplyBody::Param(reply.to_hashtable()));
-        assert_eq!(xml, fixture(&format!("failed-{name}.xml")), "{name} over XML-RPC");
+        assert_eq!(
+            xml,
+            fixture(&format!("failed-{name}.xml")),
+            "{name} over XML-RPC"
+        );
         let llsd = to_xml(&reply.to_osd_map());
-        assert_eq!(llsd, fixture(&format!("failed-{name}.llsd")), "{name} over LLSD");
+        assert_eq!(
+            llsd,
+            fixture(&format!("failed-{name}.llsd")),
+            "{name} over LLSD"
+        );
     }
     // The bot-era refused fixture is the same recording under its own name.
-    assert_eq!(fixture("reply-refused.xml"), fixture("failed-user-problem.xml"));
+    assert_eq!(
+        fixture("reply-refused.xml"),
+        fixture("failed-user-problem.xml")
+    );
 }
 
 /// The unregistered blocked reply (145–155): the same text as the static,
@@ -248,7 +276,10 @@ fn the_faults_are_the_recorded_bytes() {
     let handlers = LLLoginHandlers::new(&recorder, false);
 
     // The (Hashtable) cast at 57: a string param.
-    let body = call("login_to_simulator", "<param><value><string>oops</string></value></param>");
+    let body = call(
+        "login_to_simulator",
+        "<param><value><string>oops</string></value></param>",
+    );
     let parsed = decoded(&body);
     let error = handlers
         .handle_xmlrpc_login(&parsed.params, peer(), None)
@@ -258,7 +289,11 @@ fn the_faults_are_the_recorded_bytes() {
         "Unable to cast object of type 'System.String' to type 'System.Collections.Hashtable'."
     );
     assert_eq!(
-        serialize_reply(&ReplyBody::handler_fault("login_to_simulator", "192.0.2.10", &error)),
+        serialize_reply(&ReplyBody::handler_fault(
+            "login_to_simulator",
+            "192.0.2.10",
+            &error
+        )),
         fixture("fault-login-bad-param.xml")
     );
 
@@ -276,7 +311,11 @@ fn the_faults_are_the_recorded_bytes() {
         "Unable to cast object of type 'System.Net.IPEndPoint' to type 'System.Collections.Hashtable'."
     );
     assert_eq!(
-        serialize_reply(&ReplyBody::handler_fault("login_to_simulator", "192.0.2.10", &error)),
+        serialize_reply(&ReplyBody::handler_fault(
+            "login_to_simulator",
+            "192.0.2.10",
+            &error
+        )),
         fixture("fault-login-no-params.xml")
     );
 
@@ -288,16 +327,21 @@ fn the_faults_are_the_recorded_bytes() {
 
     // The envelope itself, against the bot-era synthetic fault.
     assert_eq!(
-        serialize_reply(&ReplyBody::handler_fault("login_to_simulator", "192.0.2.10", "fixture")),
+        serialize_reply(&ReplyBody::handler_fault(
+            "login_to_simulator",
+            "192.0.2.10",
+            "fixture"
+        )),
         fixture("reply-fault.xml")
     );
 }
 
 /// `set_login_level`'s `Int32.Parse` (171) on every recorded input: junk,
 /// overflow, the group separator, the padded text whose quote settles, the
-/// NBSP level the parser's own white set refuses, and the whitespace-only
-/// level the deserializer answers with null. A parser that trims
-/// differently, accepts separators, trims Unicode white or quotes the
+/// NBSP level the parser's own white set refuses, the escapes level whose
+/// references decode to a message the writer's own rules escape, and the
+/// whitespace-only level the deserializer answers with null. A parser that
+/// trims differently, accepts separators, trims Unicode white or quotes the
 /// trimmed text differs by a byte from these files.
 #[test]
 fn set_login_level_parsing_is_the_recorded_behaviour() {
@@ -310,20 +354,30 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
         ("1,000", "fault-set-login-level-groups.xml"),
         (" junk ", "fault-set-login-level-padded.xml"),
         ("\u{A0}5", "fault-set-login-level-nbsp.xml"),
+        (
+            "&amp;\t&lt;&gt;\r\n&#11;",
+            "fault-set-login-level-escapes.xml",
+        ),
     ] {
         let body = call(
             "set_login_level",
-            &param(&(s("first", "Fixture")
-                + &s("last", "Resident")
-                + &s("passwd", "pw")
-                + &s("level", level))),
+            &param(
+                &(s("first", "Fixture")
+                    + &s("last", "Resident")
+                    + &s("passwd", "pw")
+                    + &s("level", level)),
+            ),
         );
         let parsed = decoded(&body);
         let error = handlers
             .handle_xmlrpc_set_login_level(&parsed.params, peer())
             .expect_err("the parse throws");
         assert_eq!(
-            serialize_reply(&ReplyBody::handler_fault("set_login_level", "192.0.2.10", &error)),
+            serialize_reply(&ReplyBody::handler_fault(
+                "set_login_level",
+                "192.0.2.10",
+                &error
+            )),
             fixture(file),
             "level {level:?}"
         );
@@ -334,10 +388,12 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
     // handler's null check answers the failure hash, not a fault.
     let body = call(
         "set_login_level",
-        &param(&(s("first", "Fixture")
-            + &s("last", "Resident")
-            + &s("passwd", "pw")
-            + &s("level", " "))),
+        &param(
+            &(s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("level", " ")),
+        ),
     );
     let parsed = decoded(&body);
     let reply = handlers
@@ -359,10 +415,12 @@ fn a_parsed_level_reaches_the_service() {
     let handlers = LLLoginHandlers::new(&recorder, false);
     let body = call(
         "set_login_level",
-        &param(&(s("first", "Fixture")
-            + &s("last", "Resident")
-            + &s("passwd", "pw")
-            + &s("level", " 2 "))),
+        &param(
+            &(s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("level", " 2 ")),
+        ),
     );
     let parsed = decoded(&body);
     let reply = handlers
@@ -404,7 +462,9 @@ fn the_type_probe_matches_member_for_member() {
         "every recorded member is decoded, and nothing else is"
     );
     for (key, entry) in members {
-        let value = table.get(key).unwrap_or_else(|| panic!("member {key} missing"));
+        let value = table
+            .get(key)
+            .unwrap_or_else(|| panic!("member {key} missing"));
         let null = *value == XmlValue::Nil;
         assert_eq!(
             value.clr_type(),
@@ -442,18 +502,32 @@ fn the_address_rule_matches_every_recorded_case() {
         );
         let parsed = decoded(&body);
         handlers
-            .handle_xmlrpc_login(&parsed.params, peer(), if xff == "null" { None } else { Some(xff) })
+            .handle_xmlrpc_login(
+                &parsed.params,
+                peer(),
+                if xff == "null" { None } else { Some(xff) },
+            )
             .expect("the reply");
-        let request = recorder.logins().into_iter().next().expect("the service was called");
-        let want_ip: SocketAddr =
-            case["client_ip"].as_str().expect("client_ip").parse().expect("address");
+        let request = recorder
+            .logins()
+            .into_iter()
+            .next()
+            .expect("the service was called");
+        let want_ip: SocketAddr = case["client_ip"]
+            .as_str()
+            .expect("client_ip")
+            .parse()
+            .expect("address");
         let want_viewer: IpAddr = case["viewer_source"]
             .as_str()
             .expect("viewer_source")
             .parse()
             .expect("address");
         assert_eq!(request.client_ip, want_ip, "{name}: the recorded address");
-        assert_eq!(request.viewer_source, want_viewer, "{name}: the classified address");
+        assert_eq!(
+            request.viewer_source, want_viewer,
+            "{name}: the classified address"
+        );
     }
 }
 
@@ -467,30 +541,93 @@ fn the_credential_rule_matches_every_recorded_case() {
     let recorded = recording("request-credentials.json");
     let zero = "00000000-0000-0000-0000-000000000000";
     let cases: &[(&str, String)] = &[
-        ("passwd", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw")),
-        ("web-key", s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", "abc123")),
-        ("web-key-zero-dashed", s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", zero)),
-        ("web-key-zero-plain", s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", "00000000000000000000000000000000")),
+        (
+            "passwd",
+            s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw"),
+        ),
+        (
+            "web-key",
+            s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", "abc123"),
+        ),
+        (
+            "web-key-zero-dashed",
+            s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", zero),
+        ),
+        (
+            "web-key-zero-plain",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("web_login_key", "00000000000000000000000000000000"),
+        ),
         // An empty `<string>` is null through the deserializer, so this is
         // the same refusal the zero key gets.
-        ("web-key-empty", s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", "")),
-        ("web-key-and-passwd", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("web_login_key", "abc123")),
+        (
+            "web-key-empty",
+            s("first", "Fixture") + &s("last", "Resident") + &s("web_login_key", ""),
+        ),
+        (
+            "web-key-and-passwd",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("web_login_key", "abc123"),
+        ),
         ("no-first", s("last", "Resident") + &s("passwd", "pw")),
-        ("first-nil", nil("first") + &s("last", "Resident") + &s("passwd", "pw")),
-        ("last-nil", s("first", "Fixture") + &nil("last") + &s("passwd", "pw")),
-        ("passwd-nil", s("first", "Fixture") + &s("last", "Resident") + &nil("passwd")),
+        (
+            "first-nil",
+            nil("first") + &s("last", "Resident") + &s("passwd", "pw"),
+        ),
+        (
+            "last-nil",
+            s("first", "Fixture") + &nil("last") + &s("passwd", "pw"),
+        ),
+        (
+            "passwd-nil",
+            s("first", "Fixture") + &s("last", "Resident") + &nil("passwd"),
+        ),
         // The web-key branch requires the passwd member to be absent, not
         // merely null.
-        ("passwd-nil-and-web-key", s("first", "Fixture") + &s("last", "Resident") + &nil("passwd") + &s("web_login_key", "abc123")),
-        ("scope-garbage", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("scope_id", "not-a-uuid")),
-        ("scope-plain-hex", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("scope_id", "00000000000000000000000000000001")),
-        ("scope-braced", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("scope_id", &format!("{{{zero}}}"))),
+        (
+            "passwd-nil-and-web-key",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &nil("passwd")
+                + &s("web_login_key", "abc123"),
+        ),
+        (
+            "scope-garbage",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("scope_id", "not-a-uuid"),
+        ),
+        (
+            "scope-plain-hex",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("scope_id", "00000000000000000000000000000001"),
+        ),
+        (
+            "scope-braced",
+            s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("scope_id", &format!("{{{zero}}}")),
+        ),
         // A whitespace-only start is null, and 110-111 stringifies it
         // without a null check.
-        ("start-blank", s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("start", " ")),
+        (
+            "start-blank",
+            s("first", "Fixture") + &s("last", "Resident") + &s("passwd", "pw") + &s("start", " "),
+        ),
     ];
     let recorded_cases = recorded["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), recorded_cases.len(), "the test mirrors every recorded case");
+    assert_eq!(
+        cases.len(),
+        recorded_cases.len(),
+        "the test mirrors every recorded case"
+    );
     for (name, members) in cases {
         let case = recorded_cases
             .iter()
@@ -512,7 +649,10 @@ fn the_credential_rule_matches_every_recorded_case() {
                 );
             }
             "failed-credentials-xmlrpc" => {
-                assert!(logins.is_empty(), "{name}: the rule refused before the service");
+                assert!(
+                    logins.is_empty(),
+                    "{name}: the rule refused before the service"
+                );
                 let reply = result.expect("the failure is a reply");
                 assert_eq!(
                     serialize_reply(&ReplyBody::Param(reply)),
@@ -561,8 +701,15 @@ fn the_llsd_form_matches_the_recording() {
         "the recorded arguments"
     );
     assert_eq!(logins[0].client_ip, peer());
-    assert_eq!(logins[0].viewer_source, "192.0.2.10".parse::<IpAddr>().expect("ip"));
-    assert_eq!(to_xml(&reply), fixture("reply-llsd.xml"), "the recorded reply");
+    assert_eq!(
+        logins[0].viewer_source,
+        "192.0.2.10".parse::<IpAddr>().expect("ip")
+    );
+    assert_eq!(
+        to_xml(&reply),
+        fixture("reply-llsd.xml"),
+        "the recorded reply"
+    );
 
     // The missing-key drive: the oracle's map without `version`, and the
     // empty member the lenient OSDMap indexer answers with.
@@ -577,7 +724,10 @@ fn the_llsd_form_matches_the_recording() {
         .expect("the lenient indexer throws nothing");
     let logins = missing_recorder.logins();
     assert_eq!(logins.len(), 1);
-    assert_eq!(logins[0].client_version, "", "the missing member arrives empty");
+    assert_eq!(
+        logins[0].client_version, "",
+        "the missing member arrives empty"
+    );
     assert_eq!(
         request_args(&logins[0]),
         recorded_args(&recorded["missing_key"]["login_service_args"]),
@@ -591,7 +741,9 @@ fn the_llsd_form_matches_the_recording() {
     // which the recording notes is the same reply as the missing-`first`
     // case; the router answers 400 before the handler (the next test).
     let not_a_map = from_xml(b"<llsd><string>x</string></llsd>").expect("it decodes");
-    let reply = handlers.handle_llsd_login(&not_a_map, peer()).expect("the reply");
+    let reply = handlers
+        .handle_llsd_login(&not_a_map, peer())
+        .expect("the reply");
     assert_eq!(to_xml(&reply), fixture("failed-credentials-llsd.llsd"));
 }
 
@@ -626,7 +778,9 @@ fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
     };
     let members = recorded["members"].as_object().expect("members");
     for (key, entry) in members {
-        let value = table.get(key).unwrap_or_else(|| panic!("member {key} missing"));
+        let value = table
+            .get(key)
+            .unwrap_or_else(|| panic!("member {key} missing"));
         assert_eq!(
             value.clr_type(),
             entry["type"].as_str().expect("type"),
@@ -634,12 +788,11 @@ fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
         );
         match value {
             XmlValue::Array(items) => {
-                let recorded_items =
-                    entry["items"].as_array().unwrap_or_else(|| panic!("items {key}"));
+                let recorded_items = entry["items"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("items {key}"));
                 assert_eq!(items.len(), recorded_items.len(), "{key}: the item count");
-                for (index, (item, recorded_item)) in
-                    items.iter().zip(recorded_items).enumerate()
-                {
+                for (index, (item, recorded_item)) in items.iter().zip(recorded_items).enumerate() {
                     assert_eq!(
                         item.clr_type(),
                         recorded_item["type"].as_str().expect("type"),
@@ -675,7 +828,10 @@ fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
         "the arguments the pinned handler read"
     );
     assert_eq!(logins[0].client_ip, peer());
-    assert_eq!(logins[0].viewer_source, "192.0.2.10".parse::<IpAddr>().expect("ip"));
+    assert_eq!(
+        logins[0].viewer_source,
+        "192.0.2.10".parse::<IpAddr>().expect("ip")
+    );
 }
 
 // The router: the real axum stack, the peer through the connect-info
@@ -897,7 +1053,10 @@ async fn the_handler_fault_carries_the_peer_address_not_the_forwarded_one() {
         &app,
         "POST",
         "/",
-        &[("content-type", "text/xml"), ("x-forwarded-for", "203.0.113.9")],
+        &[
+            ("content-type", "text/xml"),
+            ("x-forwarded-for", "203.0.113.9"),
+        ],
         body,
         peer(),
     )
@@ -927,7 +1086,11 @@ async fn gzip_bodies_decompress_and_corrupt_ones_are_404() {
         )
         .await;
         assert_eq!(answer.status, StatusCode::OK, "{header_name}");
-        assert_eq!(answer.body, fixture("failed-user-problem.xml"), "{header_name}");
+        assert_eq!(
+            answer.body,
+            fixture("failed-user-problem.xml"),
+            "{header_name}"
+        );
     }
 
     let answer = call_router(
@@ -1005,7 +1168,10 @@ async fn the_forwarded_header_reaches_the_service() {
         &app,
         "POST",
         "/",
-        &[("content-type", "text/xml"), ("x-forwarded-for", "203.0.113.9")],
+        &[
+            ("content-type", "text/xml"),
+            ("x-forwarded-for", "203.0.113.9"),
+        ],
         body.clone(),
         peer(),
     )
@@ -1017,7 +1183,10 @@ async fn the_forwarded_header_reaches_the_service() {
         logins[0].client_ip,
         "203.0.113.9:0".parse::<SocketAddr>().expect("address")
     );
-    assert_eq!(logins[0].viewer_source, "192.0.2.10".parse::<IpAddr>().expect("ip"));
+    assert_eq!(
+        logins[0].viewer_source,
+        "192.0.2.10".parse::<IpAddr>().expect("ip")
+    );
 
     // With the proxy flag the classified address is the forwarded one.
     let (proxy_app, proxy_recorder) = router(true);
@@ -1025,7 +1194,10 @@ async fn the_forwarded_header_reaches_the_service() {
         &proxy_app,
         "POST",
         "/",
-        &[("content-type", "text/xml"), ("x-forwarded-for", "203.0.113.9")],
+        &[
+            ("content-type", "text/xml"),
+            ("x-forwarded-for", "203.0.113.9"),
+        ],
         body,
         peer(),
     )
@@ -1049,16 +1221,29 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
         ("1,000", "fault-set-login-level-groups.xml"),
         (" junk ", "fault-set-login-level-padded.xml"),
         ("\u{A0}5", "fault-set-login-level-nbsp.xml"),
+        (
+            "&amp;\t&lt;&gt;\r\n&#11;",
+            "fault-set-login-level-escapes.xml",
+        ),
     ] {
         let body = call(
             "set_login_level",
-            &param(&(s("first", "Fixture")
-                + &s("last", "Resident")
-                + &s("passwd", "pw")
-                + &s("level", level))),
+            &param(
+                &(s("first", "Fixture")
+                    + &s("last", "Resident")
+                    + &s("passwd", "pw")
+                    + &s("level", level)),
+            ),
         );
-        let answer = call_router(&app, "POST", "/", &[("content-type", "text/xml")], body, peer())
-            .await;
+        let answer = call_router(
+            &app,
+            "POST",
+            "/",
+            &[("content-type", "text/xml")],
+            body,
+            peer(),
+        )
+        .await;
         assert_eq!(answer.status, StatusCode::OK, "{level:?}");
         assert_eq!(answer.cors.as_deref(), Some("*"), "{level:?}");
         assert_eq!(answer.body, fixture(file), "{level:?}");
@@ -1067,13 +1252,22 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
 
     let body = call(
         "set_login_level",
-        &param(&(s("first", "Fixture")
-            + &s("last", "Resident")
-            + &s("passwd", "pw")
-            + &s("level", "2"))),
+        &param(
+            &(s("first", "Fixture")
+                + &s("last", "Resident")
+                + &s("passwd", "pw")
+                + &s("level", "2")),
+        ),
     );
-    let answer = call_router(&app, "POST", "/", &[("content-type", "text/xml")], body, peer())
-        .await;
+    let answer = call_router(
+        &app,
+        "POST",
+        "/",
+        &[("content-type", "text/xml")],
+        body,
+        peer(),
+    )
+    .await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.body,

@@ -86,9 +86,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::any,
 };
-use flate2::read::GzDecoder;
 use ferroan_http::{ReplyBody, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
+use flate2::read::GzDecoder;
 
 use super::handlers::LLLoginHandlers;
 use super::service::LoginService;
