@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, header};
 use ferroan_config::Config;
-use ferroan_http::{MAX_QUERY_BYTES, parse_query_string};
+use ferroan_http::MAX_QUERY_BYTES;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -302,19 +302,87 @@ async fn the_dispatcher_refuses_what_it_cannot_route() {
         );
     }
     // The scope and region id parsers refuse what UUID.TryParse refuses and
-    // keep the zero, which finds nothing.
-    let reply = dispatch(
-        &service,
-        &format!(
-            "METHOD=get_region_by_uuid&REGIONID={}&SCOPEID=not-a-uuid",
-            id(23)
-        ),
-    )
-    .await;
-    let fields =
-        parse_query_string(&format!("METHOD=get_region_by_uuid&REGIONID={}", id(23))).unwrap();
-    assert!(fields.contains_key("METHOD"));
-    assert!(String::from_utf8_lossy(&reply).contains("<result>null</result>"));
+    // keep the zero: the pin's handler initialises both ids to UUID.Zero and
+    // TryParse's into them (GridServerPostHandler.cs 261-271), so a refused
+    // spelling leaves the zero and the reply is the null result, never the
+    // failure document. Every refused spelling below fails the measured rule
+    // (dotnet.rs parse_uuid: the 36-character hyphenated form and the
+    // 32-hex form, ASCII spaces at the ends, and nothing else), and each is
+    // answered against a seeded region that an accepted spelling finds, so
+    // the pair cannot pass with both paths missing the region.
+    assert_eq!(
+        dispatch(&service, &register_body(23, 4608, 4608)).await,
+        SUCCESS_XML
+    );
+    let null_doc = "<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>";
+    let canonical = id(23).to_string();
+    let flat = id(23).simple().to_string();
+    let short: String = canonical.chars().take(31).collect();
+    let braced = format!("{{{canonical}}}");
+    let urn = format!("urn:uuid:{canonical}");
+    let tabbed = format!("\t{canonical}\t");
+    let spaced = format!(" {canonical} ");
+    for refused in [
+        "not-a-uuid",
+        braced.as_str(),
+        urn.as_str(),
+        short.as_str(),
+        tabbed.as_str(),
+    ] {
+        let reply = dispatch(
+            &service,
+            &format!("METHOD=get_region_by_uuid&REGIONID={refused}"),
+        )
+        .await;
+        assert_eq!(String::from_utf8_lossy(&reply), null_doc, "{refused}");
+    }
+    for accepted in [canonical.as_str(), flat.as_str(), spaced.as_str()] {
+        let reply = dispatch(
+            &service,
+            &format!("METHOD=get_region_by_uuid&REGIONID={accepted}"),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            text.contains(&format!("<uuid>{}</uuid>", id(23))),
+            "{accepted}: {text}"
+        );
+    }
+    // The same refusal on the scope side. The pin's handler TryParse's the
+    // SCOPEID into a UUID.Zero-initialised id (GridServerPostHandler.cs
+    // 263-265), and this port's Null store keys rows by region id alone
+    // (get_by_id does not read the scope), so a refused spelling cannot be
+    // told from the accepted ones by what the lookup finds; what the scope
+    // side pins is that a refused spelling never answers the failure
+    // document - the zero proceeds to the lookup - and the accepted spelling
+    // answers the region.
+    assert_eq!(
+        dispatch(&service, &register_body(24, 4864, 4864)).await,
+        SUCCESS_XML
+    );
+    let scope_ok = id(9).to_string();
+    let scope_braced = format!("{{{scope_ok}}}");
+    let scope_urn = format!("urn:uuid:{scope_ok}");
+    for scope in [
+        scope_ok.as_str(),
+        "not-a-uuid",
+        scope_braced.as_str(),
+        scope_urn.as_str(),
+    ] {
+        let reply = dispatch(
+            &service,
+            &format!(
+                "METHOD=get_region_by_uuid&REGIONID={}&SCOPEID={scope}",
+                id(24)
+            ),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            text.contains(&format!("<uuid>{}</uuid>", id(24))),
+            "{scope}: {text}"
+        );
+    }
 }
 
 // --- opening from the [GridService] section ---
