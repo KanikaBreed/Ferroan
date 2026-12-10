@@ -176,6 +176,7 @@ static class InventoryServiceCases
     const string UpdateNewI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c925";
     const string UpdateSecondSystemI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c926";
     const string DuplicateI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c927";
+    const string PastByteFolderI = "c9c9c9c9-c9c9-4c9c-8c9c-c9c9c9c9c928";
     const string NoRootFolderD = "44444444-4444-4444-8444-444444444421";
     const string MissingFolder = "cccccccc-cccc-4ccc-8ccc-cccccccccccd";
     const string MissingItem = "11111111-2222-4222-8222-222222222299";
@@ -217,7 +218,7 @@ static class InventoryServiceCases
         DestI, ItemOneI, ItemTwoI, LinkI, LinkFolderI, ItemTwoPartCreatorI, ItemEmptyCreatorI,
         ItemPlainCreatorI, StrayJ, RootK, LostK, UnderLostK, ItemUnderLostK, UnderLostSubK,
         ItemUnderLostSubK, ItemLostK, NewFolderI, RefusedFolderI, NulIdFolderI, LongNameFolderI,
-        UpdateNewI, UpdateSecondSystemI, DuplicateI, NoRootFolderD, MissingFolder, MissingItem, AddItemAsset,
+        UpdateNewI, UpdateSecondSystemI, DuplicateI, PastByteFolderI, NoRootFolderD, MissingFolder, MissingItem, AddItemAsset,
         AddItemExperience, NulAssetI, ItemAddedOne, ItemAddedTwo, ItemAddedThree, ItemAddedFour,
         ItemAddedFive, ItemAddedSix, ItemAddedSeven, ItemAddedEight, ItemAddedNine, ItemAddedTen,
         ItemAddedEleven, ItemReplaceI, NewFolderG, ItemAddedG,
@@ -1413,6 +1414,13 @@ static class InventoryServiceCases
         // An owner with no root, and a type that needs one: refused. D has no
         // folders at this point; the step below gives it one, so this runs first.
         post("add a folder for an owner with no root", FolderBody("ADDFOLDER", RefusedFolderI, "No Root", AgentD, Zero, type: "6"), tableAgent: AgentD);
+        // The same owner with 255 — None through the sbyte cast but a full
+        // short at the entry check (`AddFolder` 516), so the root refusal still
+        // applies and nothing is stored: `GetRootFolder` (369–388) answers null
+        // for an owner with no root-level folder, its `//oops` fallback and all,
+        // and this runs before the step below gives D one. A port that narrows
+        // before the entry check sees None, skips the refusal and stores the row.
+        post("add a folder with a type past a byte for an owner with no root", FolderBody("ADDFOLDER", RefusedFolderI, "Byte No Root", AgentD, Zero, type: "255"), tableAgent: AgentD);
         // Type None needs no root, so the same owner's None folder is stored.
         post("add a none folder for an owner with no root", FolderBody("ADDFOLDER", NoRootFolderD, "None Folder", AgentD, Zero), tableAgent: AgentD);
         // The parse refusals: a type that is not a short, a version past a
@@ -1433,6 +1441,17 @@ static class InventoryServiceCases
             "add folder with a name past 64 units",
             FolderBody("ADDFOLDER", LongNameFolderI, new string('x', 63) + "\U0001F600tail", AgentI, RootI),
             tableAgent: AgentI);
+        // 255 again, from the other sides of the narrowing: under the root the
+        // entry check sees the full short but the lookup narrows to None and
+        // queries -1, which the root's None folders carry, so it is refused —
+        // a port that passes the int through queries 255, finds nothing and
+        // stores the row, and a port that narrows before the entry check skips
+        // the refusal and stores it. Under a non-root parent the lookup is
+        // skipped, so the row stores the request's full short: 255, not -1 —
+        // the table pins the stored value, and `ConvertFromOpenSim` (834)
+        // widens the full short into the row the same way.
+        post("add a folder of a type that wraps to none under the root", FolderBody("ADDFOLDER", RefusedFolderI, "Wraps To None", AgentI, RootI, type: "255"), tableAgent: AgentI);
+        post("add a folder with a type past a byte under a non-root parent, stored unwrapped", FolderBody("ADDFOLDER", PastByteFolderI, "Past Byte", AgentI, NewFolderI, type: "255"), tableAgent: AgentI);
 
         // ---- UPDATEFOLDER ----
         // The version leg: the request's version is at or above the stored one,
