@@ -799,9 +799,30 @@ pub fn read_finite(
         return value;
     }
     warn(format!(
-        "[{plugin}] {key} = {value} is not a finite number; using the default {default}."
+        "[{plugin}] {key} = {} is not a finite number; using the default {}.",
+        dotnet_float_text(value),
+        dotnet_float_text(default)
     ));
     default
+}
+
+/// .NET's `float.ToString()`, for the values this warning can carry. Rust's
+/// Display writes `inf` and `-inf` where .NET writes `Infinity` and
+/// `-Infinity`; the wind oracle records the pin's text. Finite values agree
+/// with Display for the wind defaults the pin passes (1, 2.5); a finite
+/// default past about seven digits would not (docs/found/Q570.md).
+fn dotnet_float_text(value: f32) -> String {
+    if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            "Infinity".to_string()
+        } else {
+            "-Infinity".to_string()
+        }
+    } else {
+        format!("{value}")
+    }
 }
 
 #[cfg(test)]
@@ -1227,6 +1248,19 @@ mod tests {
         );
 
         let value = read_finite(
+            |_| Some(f32::INFINITY),
+            "SimpleRandomWind",
+            "strength",
+            1.0,
+            &mut |line| warnings.push(line),
+        );
+        assert_eq!(value, 1.0);
+        assert_eq!(
+            warnings[1],
+            "[SimpleRandomWind] strength = Infinity is not a finite number; using the default 1."
+        );
+
+        let value = read_finite(
             |_| None,
             "SimpleRandomWind",
             "strength",
@@ -1234,7 +1268,7 @@ mod tests {
             &mut |line| warnings.push(line),
         );
         assert_eq!(value, 1.0);
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.len(), 2);
     }
 
 }

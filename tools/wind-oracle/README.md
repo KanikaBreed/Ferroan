@@ -1,0 +1,61 @@
+# Wind oracle
+
+Runs the pinned wind stack — `OpenSimTerrainCompressor.CreateLayerDataPacketStandardSize` for the wind
+`LayerData` bytes, `WindVolumeStore`, `WindVolumeConsole`, `WindValues.ReadFinite` (internal, by
+reflection), `SimpleRandomWind` (internal, by reflection) and Nini 0.9.2.16's `IniConfigSource` getters
+— and records every verdict in `fixtures/wind/round.json`. It does not run Ferroan and does not start a
+region. Ordinary `cargo xtask check` does not run it.
+
+```sh
+cargo xtask wind generate   # write fixtures/wind/round.json from the pin
+cargo xtask wind verify     # rebuild and require the same bytes
+```
+
+The task resolves the pin through `FERROAN_REF` (Pin10) and builds under
+`.scratch/wind-oracle/artifacts`, so the reference tree stays untouched. No runtime is demanded: the
+verdicts depend on the pinned sources and packages (nini-core 0.9.2.16, UtopiaSkye.OpenMetaverse 1.2.9),
+not on the .NET patch level.
+
+What the fixture records:
+
+- `packets` — for eight fixed 16x16 X/Y matrices (zeros, flat, gradient, spike, negatives, precision,
+  wide, ramp), the exact `LayerDataPacket.LayerData.Data` bytes the pinned compressor produces with
+  `TerrainPatch.LayerType.Wind`: the group header, the per-patch quantized encoding, the end marker and
+  its `BytePos + 1` trailing byte. Each matrix value's bit pattern is recorded beside it, so the Rust
+  `BitPack` output can be compared value by value, not just in length.
+- `store` — `WindVolumeStore` verdicts under a fixed clock: every validation rule with its error code,
+  the rule-before-cap ordering, the object and region caps (a nil creator skips the object cap), handle
+  counting across `Clear`, expiry (`Count`, `Sample` and `List` ignore expired volumes; `PruneExpired`
+  frees them), falloff sample values including the speed clamp, the cylinder's vertical falloff band and
+  custom limits.
+- `console` — `WindVolumeConsole.List` and `Clear` text: the header with the region cap, one line per
+  volume with the `0.##` floats and the integer seconds left, and the whole clear-argument matrix
+  (no args, `all`, `ALL`, a handle, `object` with a UUID, the usage errors, weather off).
+- `values` — `WindValues.ReadFinite` verdicts and the exact warning text, including the non-finite
+  spellings (`NaN`, `Infinity`) and the throws Nini propagates (`inf`, `abc`), with the default value
+  substituted in the warning.
+- `nini` — `IniConfigSource.GetBoolean`, `GetInt` and `GetFloat` verdicts for the key set the wind
+  module reads, one line per key carrying all three getters; a throw records its exception type name.
+- `plugin` — `SimpleRandomWind`'s identity strings, `WindParams`, the 256-cell contract, the band and
+  the cell-lookup invariants, parameter get/set including the unknown-parameter throw message, and the
+  `WindConfig` strength reads. The plugin's random cells are asserted structurally only: `Random.Shared`
+  values are not comparable across the two implementations.
+
+What consumes the fixture:
+
+- `crates/ferroan-scene/src/wind_oracle_tests.rs` — replays every scenario through the Rust port and
+  requires the same rendered lines; the packet cases compare the Rust compressor's bytes against the
+  recorded hex.
+
+Divergences are recorded in `docs/found/Q570.md`: Nini's thousands-separated `"1,0"` (the pin reads it
+as 10, Ferroan refuses it) and the console text for floats whose shortest .NET rendering and Rust
+`Display` disagree.
+
+## Regenerating the fixture
+
+1. Point `FERROAN_REF` at the Pin10 checkout.
+2. `cargo xtask wind generate` — overwrites `fixtures/wind/round.json`.
+3. `cargo xtask wind verify` — must pass against the same tree.
+
+The output is deterministic on Linux: no timestamps, no paths, no random ids, and the culture is fixed
+to invariant so the warning text does not move with the machine.

@@ -1,0 +1,7 @@
+# Wind fixture
+
+One round recorded from the pinned C# at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the wind `LayerData` bytes for eight fixed 16×16 matrices, the volume store's verdicts under a fixed clock, the wind console text, `WindValues.ReadFinite` verdicts with their warning text, Nini's getter verdicts over 36 keys, and the bundled wind plugin's structural facts. `tools/wind-oracle/README.md` explains what each section holds and how to regenerate it; `cargo xtask wind verify` re-runs the recorder and requires the same bytes.
+
+The Rust side replays every line: `crates/ferroan-scene/src/wind_oracle_tests.rs`, declared from `wind.rs`, runs with the ordinary test suite and needs no reference checkout. Floats are recorded as IEEE-754 bit patterns, most significant byte first (`3f800000` is 1.0), the way Rust's `{:08x}` on `to_bits()` writes them; packet bodies are recorded as the wire bytes themselves.
+
+Two verdicts carry the divergence the port documents in `docs/found/Q570.md`: the thousands-separated `"1,0"`, which the pin's `GetFloat` reads as 10 and Ferroan refuses, and the NaN bit pattern, which differs in sign between .NET and Rust and is normalised in the replay. The pin's random wind cells are never recorded — the plugin's band, cell count and lookup are structural.

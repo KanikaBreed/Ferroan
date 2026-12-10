@@ -39,6 +39,10 @@
 //! packet, cached-texture reply, bake-upload LLSD and baked-texture cache
 //! check, and compare `fixtures/viewer-bakes/cases.json`. Neither starts a region.
 //!
+//! `wind generate` and `wind verify` read the pinned wind layer bytes, volume
+//! store, console text, finite-float reader, Nini getter verdicts and bundled
+//! wind plugin, and compare `fixtures/wind/round.json`. Neither starts a region.
+//!
 //! `jolt substeps` and `jolt substeps-verify` run the pinned
 //! `SubstepAccumulator` and compare `fixtures/jolt/substeps.json`. `jolt
 //! config` and `jolt config-verify` run the pinned `JoltConfig.FromConfig`
@@ -326,6 +330,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
+       cargo xtask wind generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -523,6 +528,18 @@ fn main() -> ExitCode {
             "viewer-bakes",
             "ViewerBakesOracle.csproj",
             &repo_root().join("fixtures/viewer-bakes"),
+            "verify",
+        ),
+        ["wind", "generate"] => fixture_oracle::run(
+            "wind",
+            "WindOracle.csproj",
+            &repo_root().join("fixtures/wind"),
+            "generate",
+        ),
+        ["wind", "verify"] => fixture_oracle::run(
+            "wind",
+            "WindOracle.csproj",
+            &repo_root().join("fixtures/wind"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),

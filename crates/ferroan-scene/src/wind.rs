@@ -1158,6 +1158,13 @@ fn nini_float(config: &Config, key: &str, default: f32) -> Result<f32, ConfigThr
 /// The wind layer type, re-exported for the circuit that sends the packet.
 pub const WIND_LAYER_TYPE: u8 = compress::WIND_LAYER;
 
+/// The wind oracle replay: `fixtures/wind/round.json`, recorded from the
+/// pinned C# by `cargo xtask wind generate`, replayed through this module
+/// and the volume store. See `tools/wind-oracle/README.md`.
+#[cfg(test)]
+#[path = "wind_oracle_tests.rs"]
+mod oracle_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
