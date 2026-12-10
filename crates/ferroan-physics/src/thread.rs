@@ -1004,10 +1004,36 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
     }
 
+    /// `SetCharacterBuoyancy` (4428): the attachment's buoyancy on the
+    /// wearer, which `StepCharacter` scales gravity by
+    /// (`Gravity.Z * (1 - buoyancy)`, 4118). C# counts a non-finite value and
+    /// leaves the stored one; the thread API refuses it and leaves the scene
+    /// unchanged.
+    pub fn set_scene_character_buoyancy(
+        &self,
+        handle: u32,
+        buoyancy: f32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_buoyancy(handle, buoyancy))
+    }
+
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
         self.with_scene(|scene| scene.character_states())
+    }
+
+    /// Test read-out: the `ExtendedUpdateSettings` the last step handed
+    /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
+    /// `None` before its first step. The pin stores no copy of them, so the
+    /// avatar recordings compare their `ext_*` fields against this read-out
+    /// instead of against a second derivation of 4249 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_extended_update(
+        &self,
+        handle: u32,
+    ) -> Result<Option<oxijolt_sys::JPH_ExtendedUpdateSettings>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_extended_update(handle)))
     }
 
     /// `RemoveCharacter` (3760): the query marker, the controller and the
