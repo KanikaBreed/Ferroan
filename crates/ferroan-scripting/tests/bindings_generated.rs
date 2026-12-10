@@ -336,3 +336,52 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
         "{ids}"
     );
 }
+
+#[test]
+fn the_markers_tables_are_the_tables_the_call_sites_fill() {
+    // The generated register_pure fills an entry only for the tables its
+    // marker lists, through the strcmp filter. A table a call site passes
+    // that no marker names therefore registers nothing, and a marker
+    // naming a table no call site passes is never filled — either way a
+    // pure function is silently missing from an environment, with no build
+    // error and nothing else to catch it. The two sides are tied here: the
+    // set of tables the register_pure(L, "…") call sites in executor.cpp
+    // pass equals the set of tables the shipped markers name.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cpp = std::fs::read_to_string(manifest.join("src/executor.cpp"))
+        .expect("could not read executor.cpp");
+    let needle = "register_pure(L, \"";
+    let mut sites: Vec<String> = Vec::new();
+    let mut rest = cpp.as_str();
+    while let Some(at) = rest.find(needle) {
+        rest = &rest[at + needle.len()..];
+        let close = rest
+            .find('"')
+            .expect("a register_pure call site whose table name is not closed");
+        sites.push(rest[..close].to_string());
+        rest = &rest[close..];
+    }
+    assert!(
+        !sites.is_empty(),
+        "no register_pure call site parsed from executor.cpp; the needle is stale"
+    );
+    let files = bindings_gen::scan_dir(&manifest.join("src/bindings"))
+        .expect("the shipped bindings scan cleanly");
+    let mut tables: Vec<String> = Vec::new();
+    for file in &files {
+        for marker in &file.markers {
+            for table in &marker.tables {
+                if !tables.contains(table) {
+                    tables.push(table.clone());
+                }
+            }
+        }
+    }
+    sites.sort();
+    sites.dedup();
+    tables.sort();
+    assert_eq!(
+        sites, tables,
+        "a call site whose table no marker names fills nothing, and a marker naming a table no call site passes is never filled"
+    );
+}
