@@ -406,8 +406,17 @@ fn a_region_start_sees_the_phlox_int_values() {
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
     }
-    if let Ok(note) = rx.recv_timeout(SETTLE) {
-        panic!("a note arrived inside the settle window: {note:?}");
+    // The ran-event trace (P4.6) rides the sink beside the says: this test
+    // carries the says, and the start's completed events are the trace.
+    // Only the trace is tolerated — a stray note in the window is a failure,
+    // as thread.rs's assert_quiet and region_trace.rs's says_then_settle
+    // make it; the old `if let` swallowed a note that was not the trace.
+    loop {
+        match rx.recv_timeout(SETTLE) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+            Err(_) => break,
+        }
     }
     assert!(
         worker.region_state(item).unwrap().is_some(),
