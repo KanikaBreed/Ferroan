@@ -930,6 +930,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_by_id_line_composes_when_the_by_name_one_is_absent() {
+        // The pin's else branch (`GridService.cs` 375–376): with no
+        // `Region_<name>` line the composition reads `Region_<id>` instead.
+        // "Region 30" trims and underscores to a by-name key that no line
+        // carries, so the by-id line is the only spec that applies and the
+        // value is the same 1 | 2 | 4 = 7 the by-name test composes.
+        let service = svc(GridSettings {
+            default_region_flags: "DefaultRegion".to_owned(),
+            region_flags: vec![(
+                format!("Region_{}", Uuid::from_u128(30)),
+                "FallbackRegion".to_owned(),
+            )],
+            ..GridSettings::default()
+        });
+        let mut region = registering(30, 4352, 8448);
+        region.region_name = Some("Region 30".to_owned());
+        service.register_region(Uuid::nil(), &region).await.unwrap();
+        let stored = service
+            .store()
+            .get_by_id(Uuid::from_u128(30), Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.fields().data.get("flags").and_then(|c| c.as_deref()),
+            Some("7")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_by_name_line_falls_through_to_the_by_id_one() {
+        // The pin's guard is `IsNullOrEmpty` (`GridService.cs` 373–376): a
+        // by-name line that is present but empty reads as absent, so the
+        // by-id line still applies and composes the same 7.
+        let service = svc(GridSettings {
+            default_region_flags: "DefaultRegion".to_owned(),
+            region_flags: vec![
+                ("Region_Region_32".to_owned(), String::new()),
+                (
+                    format!("Region_{}", Uuid::from_u128(32)),
+                    "FallbackRegion".to_owned(),
+                ),
+            ],
+            ..GridSettings::default()
+        });
+        let mut region = registering(32, 4352, 8704);
+        region.region_name = Some("Region 32".to_owned());
+        service.register_region(Uuid::nil(), &region).await.unwrap();
+        let stored = service
+            .store()
+            .get_by_id(Uuid::from_u128(32), Uuid::nil())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stored.fields().data.get("flags").and_then(|c| c.as_deref()),
+            Some("7")
+        );
+    }
+
+    #[tokio::test]
     async fn the_deregister_keeps_a_persistent_row_and_deletes_the_rest() {
         let service = svc(GridSettings::default());
         service

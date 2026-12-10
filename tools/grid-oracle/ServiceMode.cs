@@ -87,12 +87,17 @@ static class ServiceMode
             section.Set("ConnectionString", "!static");
             section.Set("Realm", "regions");
         }
-        // The flag composition runs on every registration: a default line and
-        // one by region name. A bad spec would throw inside the pin's
-        // `ParseFlags` catch with a null `MainConsole`, an artifact of the
-        // oracle rather than of the service, so both lines are well formed.
+        // The flag composition runs on every registration: a default line,
+        // one by region name, and — when the name has no line of its own —
+        // one by region id (GridService.cs 375–376). A bad spec would throw
+        // inside the pin's `ParseFlags` catch with a null `MainConsole`, an
+        // artifact of the oracle rather than of the service, so every line is
+        // well formed.
         section.Set("DefaultRegionFlags", "DefaultRegion");
         section.Set("Region_Ferroan", "FallbackRegion");
+        // The by-id line the "Id Spec" registration below composes from: that
+        // name has no line, so the pin falls through to this one.
+        section.Set("Region_" + Id(31).ToString(), "FallbackRegion");
 
         var service = new ProbeService(config);
         var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
@@ -194,7 +199,17 @@ static class ServiceMode
 
         // The realm and the behavior keys the Rust replay reads back, so the
         // replay builds the same settings the pin ran with and a change to the
-        // ini here fails the replay instead of drifting beside it.
+        // ini here fails the replay instead of drifting beside it. The flag
+        // lines travel as one dictionary: the replay collects every top-level
+        // `Region_` key, and a by-id line's key is not a C# identifier.
+        var configLines = new Dictionary<string, string>
+        {
+            ["DeleteOnUnregister"] = section.Get("DeleteOnUnregister", "true"),
+            ["AllowDuplicateNames"] = section.Get("AllowDuplicateNames", "false"),
+            ["DefaultRegionFlags"] = section.Get("DefaultRegionFlags", ""),
+            ["Region_Ferroan"] = section.Get("Region_Ferroan", ""),
+            ["Region_" + Id(31).ToString()] = section.Get("Region_" + Id(31).ToString(), ""),
+        };
         var json = JsonSerializer.Serialize(
             new
             {
@@ -202,13 +217,7 @@ static class ServiceMode
                 backend = mysql ? "mysql" : "null",
                 suite = "grid",
                 realm = mysql ? Realm : "regions",
-                config = new
-                {
-                    DeleteOnUnregister = section.Get("DeleteOnUnregister", "true"),
-                    AllowDuplicateNames = section.Get("AllowDuplicateNames", "false"),
-                    DefaultRegionFlags = section.Get("DefaultRegionFlags", ""),
-                    Region_Ferroan = section.Get("Region_Ferroan", ""),
-                },
+                config = configLines,
                 steps,
             },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
@@ -318,6 +327,14 @@ static class ServiceMode
         // parser writes it.
         post("register with an empty Token", Register(Id(50), "Empty Token", 40960, 8448, token: "Token"));
         post("read back the empty Token", "METHOD=get_region_by_uuid&REGIONID=" + Id(50));
+
+        // The by-id flag line (GridService.cs 375–376): "Id Spec" has no
+        // `Region_<name>` line, so the composition falls through to the
+        // `Region_<id>` line the ini sets and composes 1 | 2 | 4 = 7. No step
+        // after this one reads the position or enumerates the table, so the
+        // row cannot perturb them.
+        post("register the by-id spec", Register(Id(31), "Id Spec", 28672, 12288));
+        post("read back the by-id spec", "METHOD=get_region_by_uuid&REGIONID=" + Id(31));
 
         // The move: the same id elsewhere deletes the old row and stores the
         // new one with the composed flags.
