@@ -32,7 +32,7 @@ own summary:
 
 ```
 86 readings from 45 logs
-  199 candidate lines committed, 86 parsed, 113 dropped: 0 not three tab-separated fields, 113 not a reading of this array, 0 not of 34000 entries
+  199 candidate lines committed, 86 parsed, 113 dropped: 0 not three tab-separated fields, 113 not a reading of this array, 0 not of 34000 entries, 0 not of 1062 of them, 0 a zero small reading
   fixed (69): widest 60.0192 from .scratch/r7/c12-seed-release.log
   scan  (17): lowest 637.1509 from .scratch/k32-final-walks.log
   geometric mean of the two extremes: 195.5538 -> bound 195
@@ -55,6 +55,41 @@ test took when the smaller array was an eighth rather than a thirty-second and
 so printed `an eighth of them` instead of `and 1062 of them`. Committing them
 with the ones the census parses is what shows the filter is a rule applied to a
 superset and not a selection.
+
+## Which readings are pooled
+
+A line is pooled only when its whole count is `SEED_ENTRIES`, 34,000, and its
+small count is `SEED_ENTRIES_SMALL`, 1,062 — the array the guard times and a
+thirty-second of it. Both are rules in the test, and each has its own tally in
+the summary above, so a candidate the census turns away names the size that
+turned it instead of vanishing into one "not a reading" count.
+
+The two tallies are zero on this fixture. Every one of the 86 readings is of
+34,000 and 1,062, and no dropped line carries a numbered small count other than
+1,062 either. The rule is not there for this fixture; it is there because what
+kept the differently-sized readings out until now was a fact about a print
+statement — an earlier version of the test measured the smaller array as an
+eighth and so printed `an eighth of them` instead of `and 1062 of them`, which
+the pattern does not match — and a census whose exclusion rests on a print format
+has no rule to point at once the format changes. A smaller array measured as an
+eighth would also carry a ratio near eight where this code measures near
+thirty-two, so it would be classified and averaged as if it had measured the
+guard.
+
+That the rule fires is not the same as it being present, so both were probed.
+One reading of a 4,250-element smaller array was appended to this file and the
+census run: the tally read `1 not of 1062 of them`, 114 of 200 candidates were
+dropped, and the bound stayed 195. With the same line committed and the rule
+removed from the test, the census pooled it as a scan reading at 625.0000,
+derived 193 and went red naming both numbers. The first run's pass comes from the
+rule and not from the reading being harmless.
+
+`CENSUS_ENTRIES` is `SEED_ENTRIES` and not a restatement of 34,000, for the same
+reason from the other side: moving the size the guard times moves what the census
+insists on. With `SEED_ENTRIES` set to 34,001 the fixture holds no reading of the
+array under the guard, all 86 are dropped by the first rule, and the test goes red
+naming 34,001 — so a change to the array forces the re-derivation instead of
+leaving the bound fitted to an array nobody reads any more.
 
 ## How the census classifies
 

@@ -6692,6 +6692,16 @@ mod tests {
     /// and gets the table and the number; `cargo xtask check` runs the library
     /// tests, so the required check runs it too.
     ///
+    /// Both sizes are rules the census applies and not accidents of the print
+    /// statement: a line is pooled only when its whole count is `SEED_ENTRIES`
+    /// and its small count is `SEED_ENTRIES_SMALL`, and each of the two has its
+    /// own tally in the summary the test prints, so a candidate the census turns
+    /// away names the size that turned it. Both tallies are zero on the fixture
+    /// as committed, every one of its 86 readings being of 34,000 and 1,062; the
+    /// rule is for the reading a later host commits, an earlier version of the
+    /// test having measured the smaller array as an eighth and so printed a
+    /// ratio four times smaller for the same code.
+    ///
     /// The fixture is a snapshot and is not re-derived when a later run leaves a
     /// log behind: a bound that moved with however many runs a host happened to
     /// keep would be a function of the directory and not of the code it guards.
@@ -6703,8 +6713,12 @@ mod tests {
         /// Every candidate line committed for the census.
         const CENSUS: &str = include_str!("../../../fixtures/seed-read-ratio/readings.tsv");
 
-        /// The array size every reading of the census is of.
-        const CENSUS_ENTRIES: usize = 34_000;
+        /// The array size every reading of the census is of, taken from the
+        /// constant the guard times rather than restated here. A census that
+        /// spelled its own number would go on deriving a bound for an array the
+        /// test no longer reads, and the readings committed beside it would
+        /// describe a different size from the one under the guard.
+        const CENSUS_ENTRIES: usize = SEED_ENTRIES;
 
         /// A reading under this ratio is one of the fixed code and at or above it
         /// is the scan put back. The two populations do not overlap — the widest
@@ -6719,7 +6733,9 @@ mod tests {
         let mut dropped = 0usize;
         let mut drop_fields = 0usize;
         let mut drop_parse = 0usize;
-        let mut drop_filter = 0usize;
+        let mut drop_entries = 0usize;
+        let mut drop_small = 0usize;
+        let mut drop_zero = 0usize;
         for line in CENSUS.lines() {
             if line.is_empty() {
                 continue;
@@ -6738,9 +6754,27 @@ mod tests {
                 drop_parse += 1;
                 continue;
             };
-            if n != CENSUS_ENTRIES || small_ms <= 0.0 {
+            // A reading of a different size at either end is not a reading of
+            // the same thing: the smaller array measured as an eighth rather
+            // than a thirty-second would carry a ratio near eight where this
+            // code measures near thirty-two, and would be classified and
+            // averaged as if it had measured the guard. What kept such a
+            // reading out until now was that an earlier version of the test
+            // printed `an eighth of them` instead of a number — a fact about a
+            // print statement, and not a rule the census applies.
+            if n != CENSUS_ENTRIES {
                 dropped += 1;
-                drop_filter += 1;
+                drop_entries += 1;
+                continue;
+            }
+            if small != SEED_ENTRIES_SMALL {
+                dropped += 1;
+                drop_small += 1;
+                continue;
+            }
+            if small_ms <= 0.0 {
+                dropped += 1;
+                drop_zero += 1;
                 continue;
             }
             readings.push(SeedReading {
@@ -6754,10 +6788,11 @@ mod tests {
 
         assert!(
             !readings.is_empty(),
-            "the census fixture held no reading of {CENSUS_ENTRIES} entries out of \
-             {candidates} candidate lines (fields {drop_fields}, parse {drop_parse}, filter \
-             {drop_filter}); the parse missed and every figure below would be empty rather than \
-             wrong"
+            "the census fixture held no reading of {CENSUS_ENTRIES} entries and \
+             {SEED_ENTRIES_SMALL} of them out of {candidates} candidate lines (fields \
+             {drop_fields}, parse {drop_parse}, entries {drop_entries}, small {drop_small}, zero \
+             {drop_zero}); the parse missed or every reading was of another size, and every \
+             figure below would be empty rather than wrong"
         );
 
         let mut fixed: Vec<&SeedReading> =
@@ -6804,13 +6839,16 @@ mod tests {
         println!("{} readings from {} logs", readings.len(), logs.len());
         println!(
             "  {} candidate lines committed, {} parsed, {} dropped: {} not three tab-separated \
-             fields, {} not a reading of this array, {} not of {CENSUS_ENTRIES} entries",
+             fields, {} not a reading of this array, {} not of {CENSUS_ENTRIES} entries, {} not \
+             of {SEED_ENTRIES_SMALL} of them, {} a zero small reading",
             candidates,
             readings.len(),
             dropped,
             drop_fields,
             drop_parse,
-            drop_filter
+            drop_entries,
+            drop_small,
+            drop_zero
         );
         println!(
             "  fixed ({}): widest {:.4} from {}",
