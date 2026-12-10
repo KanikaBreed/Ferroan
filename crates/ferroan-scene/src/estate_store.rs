@@ -1751,3 +1751,384 @@ mod tests {
         drop(pool);
     }
 }
+
+/// Q587: a deterministic, bounded fuzz of the estate row decoders.
+///
+/// `load_estate` reaches these conversions only after its SQL bounds have run:
+/// the 255-byte text preflight on every settings column and on `banTime`,
+/// `LIMIT 4097` on each list, and the `LIST_ROWS` count check. What is left is
+/// the conversion of each cell, and that is what this drives. A hand-edited or
+/// corrupt `estate_settings` row holds arbitrary text in all 28 columns, and
+/// none of it may panic: the store is opened at region start, so a panic here
+/// takes the region down on a row the database is allowed to hold.
+///
+/// Inputs come from a fixed-seed generator and a literal table of the texts a
+/// real row holds and the texts a corrupt one holds, so a failure names the
+/// same cells in every profile. The iteration count is fixed and each input is
+/// 28 short strings, so this runs in milliseconds. The SQL bounds themselves
+/// are covered by the store tests above and by `cargo xtask estate cross`.
+#[cfg(test)]
+mod row_fuzz {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    /// Iterations of the seeded cell fuzz.
+    const ITERATIONS: usize = 1_500;
+
+    /// Longest generated cell text, in bytes.
+    const MAX_CELL: usize = 96;
+
+    /// The reals each row is read with: the SQLite path supplies both from the
+    /// row, and the two non-finite cases are what a corrupt REAL column holds.
+    const REALS: [Option<(f64, f64)>; 4] = [
+        None,
+        Some((1.5, 0.25)),
+        Some((f64::NAN, 0.0)),
+        Some((f64::INFINITY, f64::NEG_INFINITY)),
+    ];
+
+    /// Runs `body`, turning a panic into an `Err` so the caller can name the
+    /// cells that caused it.
+    fn run<T>(body: impl FnOnce() -> T) -> Result<T, ()> {
+        catch_unwind(AssertUnwindSafe(body)).map_err(|_| ())
+    }
+
+    /// xorshift64* over a fixed seed. No dependency, no clock, no thread id.
+    struct Rng(u64);
+
+    impl Rng {
+        const fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut word = self.0;
+            word ^= word >> 12;
+            word ^= word << 25;
+            word ^= word >> 27;
+            self.0 = word;
+            word.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            debug_assert!(n > 0);
+            (self.next_u64() % n as u64) as usize
+        }
+
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.next_u64() % 100 < percent
+        }
+    }
+
+    /// Texts a real `estate_settings` row holds, and the texts a corrupt,
+    /// hand-edited or wrong-column-typed one holds. The numeric ones cover both
+    /// sides of every Rust integer boundary the columns are parsed into, the
+    /// spellings a .NET `TryParse` accepts and the ones it does not, the three
+    /// UUID forms, and the whitespace and non-ASCII characters `str::trim`
+    /// removes but .NET does not.
+    const CELL_FRAGMENTS: &[&str] = &[
+        "",
+        " ",
+        "0",
+        "1",
+        "-1",
+        "+7",
+        " 7 ",
+        "7 ",
+        "\t7",
+        "2147483647",
+        "-2147483648",
+        "2147483648",
+        "4294967295",
+        "4294967296",
+        "99999999999999999999999",
+        "1.5",
+        "-0.0",
+        "1e5",
+        "1e400",
+        "1e-400",
+        "inf",
+        "INF",
+        "Infinity",
+        "NaN",
+        "nan",
+        "true",
+        "TRUE",
+        "True",
+        "false",
+        "t",
+        "f",
+        "T",
+        "F",
+        "yes",
+        "0x10",
+        "1_000",
+        "1,5",
+        "12abc",
+        "abc12",
+        "00000000-0000-0000-0000-000000000000",
+        "00000000000000000000000000000000",
+        "{00000000-0000-0000-0000-000000000000}",
+        "urn:uuid:00000000-0000-0000-0000-000000000000",
+        "not-a-uuid",
+        "\u{e9}",
+        "\u{4e2d}",
+        "\u{feff}7",
+        "7\u{feff}",
+        "\u{a0}7",
+        "7\u{a0}",
+        "7\0",
+        "\u{200b}",
+    ];
+
+    fn generate_cell(rng: &mut Rng) -> String {
+        if rng.chance(25) {
+            return (*rng.pick(CELL_FRAGMENTS)).to_string();
+        }
+        let mut text = String::new();
+        let parts = 1 + rng.below(4);
+        for _ in 0..parts {
+            if text.len() >= MAX_CELL {
+                break;
+            }
+            text.push_str(rng.pick(CELL_FRAGMENTS));
+            if rng.chance(30) {
+                text.push(' ');
+            }
+        }
+        truncate_on_boundary(&mut text, MAX_CELL);
+        text
+    }
+
+    fn truncate_on_boundary(text: &mut String, limit: usize) {
+        if text.len() <= limit {
+            return;
+        }
+        let mut cut = limit;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+    }
+
+    fn empty_lists() -> EstateLists {
+        EstateLists {
+            regions: Vec::new(),
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed: Vec::new(),
+            keys: Vec::new(),
+            blocked: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// Every variant a cell can produce. `Database` is not here: it comes from
+    /// the driver, not from a row.
+    fn from_a_cell(error: &EstateError) -> bool {
+        matches!(
+            error,
+            EstateError::Refused
+                | EstateError::Missing
+                | EstateError::BadCell { .. }
+                | EstateError::Limit(_)
+        )
+    }
+
+    /// `finish` over 28 generated cells, with and without the SQLite reals.
+    /// Every column is converted in the order the row is read, so one input
+    /// reaches every helper.
+    #[test]
+    fn fuzz_finish_over_generated_cells() {
+        let mut rng = Rng::new(0x0587_0006);
+        let mut accepted = 0usize;
+        let total = ITERATIONS * REALS.len();
+        for iteration in 0..ITERATIONS {
+            // A third of the rows start from one that converts and corrupt a few
+            // columns of it. Without those, a generator of random cells reaches
+            // only the refusal path and the test would not prove the conversion
+            // side either.
+            let cells: [String; 28] = if rng.chance(40) {
+                let mut cells = valid_cells();
+                for _ in 0..rng.below(4) {
+                    cells[rng.below(cells.len())] = generate_cell(&mut rng);
+                }
+                cells
+            } else {
+                std::array::from_fn(|_| generate_cell(&mut rng))
+            };
+            for reals in REALS {
+                match run(|| finish(cells.clone(), empty_lists(), reals)) {
+                    Ok(Ok(_estate)) => accepted += 1,
+                    Ok(Err(error)) => assert!(
+                        from_a_cell(&error),
+                        "iteration {iteration}: an undocumented refusal {error:?} on {cells:?}"
+                    ),
+                    Err(()) => panic!("iteration {iteration}: finish panicked on {cells:?}"),
+                }
+            }
+        }
+        // A floor, not a target: the control that proves the converting path is
+        // `a_corrupted_column_is_refused_by_its_own_name`, which asserts a valid
+        // row converts and that every corrupted column is refused by its own
+        // name. This only proves the random rows reached both sides.
+        assert!(
+            accepted > ITERATIONS / 100,
+            "only {accepted} of {total} generated rows converted, so the fuzz reached \
+             only one side of the conversion"
+        );
+    }
+
+    /// One row every column of which converts: the values a written estate
+    /// holds, as `estate_settings` stores them. `EstateName` and `AbuseEmail`
+    /// are the two columns `finish` copies without converting.
+    fn valid_cells() -> [String; 28] {
+        let mut cells: [String; 28] = std::array::from_fn(|_| "1".to_string());
+        cells[0] = "120".to_string();
+        cells[1] = "An estate".to_string();
+        cells[5] = "0".to_string();
+        cells[6] = "1.0".to_string();
+        cells[7] = "10".to_string();
+        cells[12] = "0.0".to_string();
+        cells[24] = "abuse@example.invalid".to_string();
+        cells[25] = "00000000-0000-0000-0000-000000000120".to_string();
+        cells
+    }
+
+    /// The control for the fuzz above. A valid row converts, and corrupting one
+    /// column is refused naming **that** column and never a neighbour's. Without
+    /// this the fuzz would also pass if `finish` refused every row and named
+    /// nothing.
+    ///
+    /// The values are the ones this test writes, not ones read back from an
+    /// implementation, and the conformance of a stored estate to the C# schema
+    /// is the store tests above and `cargo xtask estate cross`, not this.
+    #[test]
+    fn a_corrupted_column_is_refused_by_its_own_name() {
+        let valid = valid_cells();
+        let estate = run(|| finish(valid.clone(), empty_lists(), None))
+            .expect("no panic")
+            .expect("a valid row was refused");
+        assert_eq!(estate.estate_id, 120);
+        assert_eq!(estate.name, "An estate");
+        assert_eq!(estate.price_per_meter, 10);
+        assert_eq!(estate.abuse_email, "abuse@example.invalid");
+
+        let mut refused = 0usize;
+        for index in 0..28 {
+            let mut cells = valid.clone();
+            cells[index] = "not-a-value".to_string();
+            match run(|| finish(cells, empty_lists(), None)) {
+                // EstateName and AbuseEmail are copied, not converted.
+                Ok(Ok(_)) => {}
+                Ok(Err(EstateError::BadCell { table, column })) => {
+                    assert_eq!(table, SETTINGS, "column {index} named table {table}");
+                    assert_eq!(
+                        column, COLUMNS[index],
+                        "column {index} was refused as {column}"
+                    );
+                    refused += 1;
+                }
+                Ok(Err(other)) => panic!("column {index}: {other:?}"),
+                Err(()) => panic!("column {index}: finish panicked"),
+            }
+        }
+        assert!(
+            refused >= 20,
+            "only {refused} of 28 corrupted columns were refused, so the control is weak"
+        );
+    }
+
+    /// Runs one conversion and requires that it either yields a value or
+    /// refuses with `BadCell` naming the column the caller handed it. Returns
+    /// whether it refused, so the caller can show the control fired.
+    fn conversion<T>(
+        helper: &str,
+        result: Result<Result<T, EstateError>, ()>,
+        column: &'static str,
+        where_: &str,
+    ) -> bool {
+        match result {
+            Ok(Ok(_)) => false,
+            Ok(Err(EstateError::BadCell {
+                table,
+                column: named,
+            })) => {
+                assert_eq!(table, SETTINGS, "{helper} refused with table {table}");
+                assert_eq!(named, column, "{helper} refused with {named} on {where_}");
+                true
+            }
+            Ok(Err(other)) => panic!("{helper} refused with {other:?} on {where_}"),
+            Err(()) => panic!("{helper} panicked on {where_}"),
+        }
+    }
+
+    /// Each conversion on its own, so a refusal names the helper and not the
+    /// column order inside `finish`. Every conversion here takes its table and
+    /// column from the caller, so a refusal that names a different column than
+    /// the one handed in is the wrong error and fails the test.
+    #[test]
+    fn fuzz_the_individual_conversions() {
+        let mut rng = Rng::new(0x0587_0007);
+        let mut refused = 0usize;
+        for iteration in 0..ITERATIONS {
+            let cell = generate_cell(&mut rng);
+            let column = COLUMNS[rng.below(COLUMNS.len())];
+            let where_ = format!("iteration {iteration}, column {column}, cell {cell:?}");
+            refused += usize::from(conversion(
+                "flag",
+                run(|| flag(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_u32",
+                run(|| parse_u32(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_i32",
+                run(|| parse_i32(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_f64",
+                run(|| parse_f64(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            refused += usize::from(conversion(
+                "parse_uuid",
+                run(|| parse_uuid(&cell, SETTINGS, column)),
+                column,
+                &where_,
+            ));
+            let bits = rng.next_u64();
+            refused += usize::from(conversion(
+                "f32_factor",
+                run(|| f32_factor(f64::from_bits(bits))),
+                "BillableFactor",
+                &where_,
+            ));
+            let bits = rng.next_u64();
+            refused += usize::from(conversion(
+                "finite_sun",
+                run(|| finite_sun(f64::from_bits(bits))),
+                "SunPosition",
+                &where_,
+            ));
+        }
+        assert!(
+            refused >= ITERATIONS,
+            "only {refused} of {} conversions refused, so the control is weak",
+            ITERATIONS * 7
+        );
+    }
+}
