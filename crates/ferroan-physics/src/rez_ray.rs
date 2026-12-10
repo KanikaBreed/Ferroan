@@ -765,4 +765,53 @@ mod tests {
             "each axis takes its own scale"
         );
     }
+
+    /// The rez cast is the five-argument entry's, so it spends the simulator's
+    /// budget and nothing else. At the parser's floor of 0.1 ms, which is 100
+    /// ticks on the driven clock's microsecond frequency and so less than one
+    /// reading, the first cast is admitted and cut short and answers nothing,
+    /// the second is refused, and the report counts both on the simulator's
+    /// budget with the script's untouched. That is the pin's own reading:
+    /// `BudgetFor` (`JoltScene.cs` 2356–2359) answers `RayCastBudget.Simulator`
+    /// for every flag set, and 2268–2271 names the simulator's rez placement
+    /// among that entry's callers. No recorded case can tell the three variants
+    /// apart, because the recording's budget is an hour and every cast in it is
+    /// admitted; the two counter assertions below are what catch a
+    /// `rez_cast` charged to `RayCastBudget::None`, which the module's warm-up
+    /// casts take and which is counted nowhere, or to `RayCastBudget::Script`.
+    #[test]
+    fn a_rez_cast_spends_the_simulator_budget_and_nothing_else() {
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 0.1\n",
+        )
+        .expect("config");
+        let clock = std::sync::Arc::new(crate::ray_budget::test_clock::StepClock::new(250));
+        let physics = crate::Physics::start_with_clock(&config, 1.0 / 11.0, clock).expect("thread");
+        physics
+            .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+            .expect("terrain");
+        physics
+            .add_scene_static(
+                crate::AnalyticKind::Box,
+                [4.0, 4.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7341,
+            )
+            .expect("shape");
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        // The arrival test's own downward ray through the rez entry: the terrain
+        // and the box are both in `REZ_FILTER_BITS`, unlike the landing filter.
+        let first = physics
+            .rez_ray([64.5, 64.5, 300.0], [0.0, 0.0, -1.0], 275.0, REZ_HIT_COUNT)
+            .expect("answered");
+        assert!(first.is_empty(), "the cast cut short answers nothing");
+        let second = physics
+            .rez_ray([64.5, 64.5, 300.0], [0.0, 0.0, -1.0], 275.0, REZ_HIT_COUNT)
+            .expect("answered");
+        assert!(second.is_empty(), "the refused cast answers nothing");
+        let stats = physics.ray_budget_report().expect("report").stats;
+        assert_eq!(stats.simulator.casts, 2, "both rez casts were counted");
+        assert_eq!(stats.simulator.refused, 1, "the second was refused");
+        assert_eq!(stats.script.casts, 0, "the script's budget was not touched");
+    }
 }
