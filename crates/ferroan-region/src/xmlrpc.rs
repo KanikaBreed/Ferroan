@@ -882,7 +882,7 @@ fn push_members(out: &mut String, members: &[(&str, Written)]) {
 /// `a&lt;b&gt;&amp;"c'd` — so [`xml::escape`], which writes all five, is not
 /// used here. It also writes every character XML 1.0 content cannot carry as a
 /// numeric reference, uppercase hex without padding: NUL and U+0001 through
-/// U+0008, U+000B, U+000C and U+000E through U+001F, all twenty-seven.
+/// U+0008, U+000B, U+000C and U+000E through U+001F, all twenty-nine.
 /// `fixtures/xmlrpc/reply-control-text.xml`, `reply-nul-text.xml` and
 /// `sent-control-text.xml` record the measurement in both directions, and
 /// [`is_xml10_illegal`] is the arm it decided. CR, TAB and LF are written raw
@@ -902,7 +902,7 @@ fn push_text(out: &mut String, text: &str) {
     }
 }
 
-/// True for the twenty-seven characters XML 1.0 content cannot carry: NUL,
+/// True for the twenty-nine characters XML 1.0 content cannot carry: NUL,
 /// U+0001 through U+0008, U+000B, U+000C and U+000E through U+001F. TAB, LF
 /// and CR are legal in XML 1.0 and stay raw, and so are DEL and the C1
 /// controls — the pin's writer was measured doing exactly this in

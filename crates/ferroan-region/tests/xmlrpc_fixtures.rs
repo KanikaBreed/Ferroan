@@ -311,7 +311,7 @@ fn the_writer_escapes_three_entities_and_not_quotes() {
 }
 
 /// The exact text the `reply-control-text` and `send-control-text` oracle
-/// cases post: `a`, the twenty-six characters XML 1.0 content cannot carry
+/// cases post: `a`, the twenty-eight characters XML 1.0 content cannot carry
 /// except NUL, then CR, TAB, LF, DEL, NEL and `z`. NUL is posted separately,
 /// in `reply-nul-text`, because the send-direction canonicalization reads the
 /// capture back through the pin's own deserializer and this keeps the
@@ -335,7 +335,7 @@ fn control_text() -> String {
 
 #[test]
 fn the_writer_references_every_character_xml_cannot_carry() {
-    // The measured writer rule: the twenty-seven characters XML 1.0 content
+    // The measured writer rule: the twenty-nine characters XML 1.0 content
     // cannot carry go out as `&#xN;` references — uppercase hex, no padding —
     // and CR, TAB, LF and the legal DEL and NEL go out raw, because XML 1.0
     // allows them. The three fixtures are the pin's own serializer output in

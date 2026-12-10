@@ -125,7 +125,7 @@ predefined entities, so it is not the writer and the module has its own.
 The rule reaches past the five entities. `reply-control-text.xml`,
 `reply-nul-text.xml` and `sent-control-text.xml` record the writer's answer for
 every character XML 1.0 content cannot carry — NUL and U+0001 through U+0008,
-U+000B, U+000C and U+000E through U+001F, all twenty-seven — which is a numeric
+U+000B, U+000C and U+000E through U+001F, all twenty-nine — which is a numeric
 character reference in uppercase hex without padding: `&#x0;`, `&#xB;`,
 `&#x1F;`. CR, TAB and LF go out raw, and so do DEL (U+007F) and NEL (U+0085),
 because XML 1.0 allows them; the boundary is measured, not assumed, and the
