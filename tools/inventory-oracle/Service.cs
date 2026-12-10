@@ -500,10 +500,30 @@ static class InventoryServiceCases
             "multiple content, count smaller",
             "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL=" + AgentA + "&FOLDERS=" + RootA + "," + ObjectsA + "&COUNT=1");
         // An id that does not parse leaves its slot at the zero UUID and takes
-        // no part in that bound.
+        // no part in that bound. On its own this step cannot tell the pin's
+        // counter, which advances over every id and writes only a parseable one
+        // (365-373, `i += 1` at 373 outside the `if` at 371), from a counter that
+        // advanced only on a parse: with the bad id last both leave the same
+        // array. The two below put a parseable id after it, so the slot the bad
+        // id consumes decides the answer.
         post(
             "multiple content, an unparseable id",
             "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL=" + AgentA + "&FOLDERS=" + RootA + ",not-a-uuid&COUNT=2");
+        // The bad id consumes slot 1, so the parseable id at index 2 writes past
+        // the end of a length-2 array: the IndexOutOfRangeException the catch
+        // answers Failure for. A counter that advanced only on a parse would
+        // serve this one, with the two folders in slots 0 and 1.
+        post(
+            "multiple content, an unparseable id past the count",
+            "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL=" + AgentA + "&FOLDERS=" + RootA + ",not-a-uuid," + ObjectsA + "&COUNT=2");
+        // With room for three the same three ids answer a served document, and
+        // the slot the bad id consumes decides which: the pin's array is the
+        // root, the zero UUID and Objects, so the zero key sits between the two
+        // real ones. A counter that advanced only on a parse would answer the
+        // root, Objects and then the zero, a different document.
+        post(
+            "multiple content, an unparseable id between two folders",
+            "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL=" + AgentA + "&FOLDERS=" + RootA + ",not-a-uuid," + ObjectsA + "&COUNT=3");
         post(
             "multiple content, a repeated key",
             "METHOD=GETMULTIPLEFOLDERSCONTENT&PRINCIPAL=" + AgentA + "&FOLDERS=" + ObjectsA + "," + ObjectsA + "&COUNT=2");
