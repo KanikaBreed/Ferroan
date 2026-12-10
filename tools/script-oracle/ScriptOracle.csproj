@@ -9,7 +9,7 @@
          SchedulerHarness.cs, compiled from the pin below, casts to the internal scheduler. -->
     <AssemblyName>InWorldz.Phlox.Tests</AssemblyName>
     <RootNamespace>Ferroan.ScriptOracle</RootNamespace>
-    <Description>Default script and event flood recorded on a real Phlox engine (P4.19).</Description>
+    <Description>Default script, event flood and OSSL routing recorded on a real Phlox engine (P4.19, Q418).</Description>
     <UseSharedCompilation>false</UseSharedCompilation>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
@@ -34,6 +34,8 @@
     <Compile Include="$(PhloxTests)/SchedulerHarness.cs" Link="Pin/SchedulerHarness.cs" />
     <Compile Include="$(PhloxTests)/TestWait.cs" Link="Pin/TestWait.cs" />
     <Compile Include="$(PhloxTests)/YEngineProcessState.cs" Link="Pin/YEngineProcessState.cs" />
+    <!-- The pin's compile-only helper: the OSSL routing run (Q418) records which sources Phlox compiles. -->
+    <Compile Include="$(PhloxTests)/PhloxCompiler.cs" Link="Pin/PhloxCompiler.cs" />
   </ItemGroup>
 
   <ItemGroup>
