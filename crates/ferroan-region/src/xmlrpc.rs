@@ -170,14 +170,14 @@ pub const CHANNEL_CAP: usize = 4_096;
 /// The cap reclaims before it refuses. A request whose wait loop expired has
 /// answered its caller the `Script timeout` fault and the pin nulls its own
 /// reference at 505, so no handler is waiting on it and [`evict_given_up`] drops
-/// it at this check, reported as a `drop` on the same limit id; a refusal is
-/// what is left for the entries that are still owed to somebody. Without that
-/// pass the cap would be permanent, because a post arriving while no script
-/// engine pumps is itself a retained entry and every one of the 4,096 would
-/// eventually be a timeout. The entries a channel-matched reply leaves behind
-/// are not reclaimed: TB292's second path is bounded rather than closed, and a
-/// reply already given to a script is not dead weight in the way a faulted
-/// request is.
+/// it at this check unless a reply reached it, reported as a `drop` on the same
+/// limit id; a refusal is what is left for the entries still owed to somebody.
+/// Without that pass the cap would be permanent, because a post arriving while
+/// no script engine pumps is itself a retained entry and every one of the 4,096
+/// would eventually be a timeout. The entries a channel-matched reply leaves
+/// behind are not reclaimed, nor one a late reply marked: TB292's second path
+/// is bounded rather than closed, and a reply already given is not dead weight
+/// in the way a faulted request is.
 pub const PENDING_CAP: usize = 4_096;
 /// Ferroan cap on `m_pendingSRDResponses` (85). The pin has none.
 pub const OUTBOUND_CAP: usize = 4_096;
@@ -996,8 +996,8 @@ struct ReplyState {
     /// Ferroan's own, and the one mark the pin has no field for because the pin
     /// has no cap: `handle_request` sets it when its wait loop expires and it
     /// has answered the caller the `Script timeout` fault, so no handler is
-    /// waiting on this entry any more. `evict_given_up` reclaims exactly those
-    /// entries when [`PENDING_CAP`] is reached, and nothing else reads it.
+    /// waiting on this entry any more. `evict_given_up` reclaims those when
+    /// [`PENDING_CAP`] is reached, unless a reply reached it too; nothing else reads it.
     given_up: bool,
     reply_string: String,
     reply_int: i32,
@@ -1049,13 +1049,13 @@ struct State {
 
 /// Drop the retained requests no handler is waiting on and return how many went.
 ///
-/// An entry is dropped only when `handle_request` marked it [`ReplyState::given_up`],
-/// which it does at the one point its wait loop expires: the caller has its
-/// `-1 Script timeout` fault and the pin nulls its own reference there (505), so
-/// nothing is owed on the entry. Every other retained entry stays — a request a
-/// pump has taken and a script may still answer, and one a channel-matched reply
-/// left behind (TB292) — so this reclaims the dead half of the leak and leaves
-/// the bound to refuse the rest.
+/// An entry is dropped only when `handle_request` marked it [`ReplyState::given_up`]
+/// and no reply reached it: the mark is set where its wait loop expires, the
+/// caller has its `-1 Script timeout` fault and the pin nulls its own reference
+/// there (505) — but a reply can land between the loop's last processed test
+/// and the mark, and then the entry is answered too; the pin keeps such an
+/// entry, its channel scan re-matches a later reply. Every other retained entry
+/// stays — a pump-taken request, a TB292 leftover — so this reclaims the dead half.
 ///
 /// `retain` keeps the relative order of everything it does not drop, which is
 /// what the pin's own enumeration order depends on: `GetNextCompletedRequest`
@@ -1067,10 +1067,10 @@ struct State {
 /// lock cycle exists.
 fn evict_given_up(state: &mut State) -> usize {
     fn reclaimable(cell: &Queue) -> bool {
-        cell.reply
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .given_up
+        let reply = cell.reply.lock().unwrap_or_else(|p| p.into_inner());
+        // given_up alone is not enough: a reply that lands after the wait
+        // loop's last test leaves the entry processed too, and the pin keeps it.
+        reply.given_up && !reply.processed
     }
     let before = state.pending.len() + state.responses.len();
     state.pending.retain(|cell| !reclaimable(cell));

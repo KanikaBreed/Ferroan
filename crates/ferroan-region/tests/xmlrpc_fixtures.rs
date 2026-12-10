@@ -2635,3 +2635,105 @@ const COVERED: &[&str] = &[
     "srd-cancel-and-remove",
     "uuid-constructor-spellings",
 ];
+
+/// The state a reply that lands after the wait loop's last processed test and
+/// before `handle_request`'s `given_up` mark leaves: the entry is marked and
+/// answered at once. The race's exact interleaving is not constructible through
+/// the public API — the mark is set inside `handle_request`, and a reply that
+/// lands inside the loop is seen by the test after the loop — so this drives the
+/// same final state through the same public calls in the opposite order: a post
+/// whose handler expires, a drain, then the channel-matched reply. The eviction
+/// pass reads only the final state, and the pin keeps an entry shaped like this
+/// one: it caps nothing, its channel scan (288-290) has no processed filter and
+/// re-matches a later reply, and `RemoveCompletedRequest` (365-380) finds the
+/// entry and is silent. The cap pass must therefore reclaim only the no-reply
+/// half of the marked entries.
+#[test]
+fn the_cap_does_not_reclaim_an_entry_a_reply_reached() {
+    let _pending = pending_tests();
+    let id = ferroan_diag::XMLRPC_PENDING;
+    let refused = refuse_hits(id);
+    let dropped = drop_hits(id);
+    let module = module_at(9102);
+    let timeout = XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+        code: FAULT_CODE,
+        text: FAULT_SCRIPT_TIMEOUT,
+    });
+
+    // The race entry: it expires with no reply in the loop, is drained, and the
+    // channel-matched reply lands afterwards — both marks, still retained.
+    let race_channel = channel_of(0);
+    module
+        .open_channel(10, item_of(0), race_channel)
+        .unwrap_or_else(|error| panic!("open race channel: {error:?}"));
+    let body = request_body(&race_channel.to_string(), "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "the race entry's handler expires"
+    );
+    let drained = module
+        .next_completed_request()
+        .expect("the drain takes the expired entry");
+    assert_eq!(
+        module.remote_data_reply(
+            &race_channel.to_string(),
+            &Uuid::nil().to_string(),
+            "late",
+            9,
+        ),
+        Ok(ReplyMatch::Matched),
+        "the late reply matches the channel and marks the entry processed"
+    );
+
+    // Fill the cap with the dead half: entries that expired with no reply.
+    for index in 1..PENDING_CAP as u32 {
+        let channel = channel_of(index);
+        module
+            .open_channel(10 + index, item_of(index), channel)
+            .unwrap_or_else(|error| panic!("open channel {index}: {error:?}"));
+        let body = request_body(&channel.to_string(), "5", "ping");
+        let call = parse_call(body.as_bytes()).unwrap();
+        assert_eq!(
+            module.handle_request(&call, &mut |_| {}).unwrap(),
+            timeout,
+            "fill {index}"
+        );
+    }
+
+    // The next post reaches the cap: the dead half is reclaimed, the race entry
+    // is not, and the post is accepted rather than refused.
+    let body = request_body(&race_channel.to_string(), "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap(),
+        timeout,
+        "a post that finds the cap full is accepted once the dead half goes"
+    );
+    assert_eq!(
+        drop_hits(id),
+        dropped + (PENDING_CAP - 1) as u64,
+        "exactly the no-reply half is reclaimed, and the answered one is not"
+    );
+    assert_eq!(refuse_hits(id), refused, "and nothing is refused");
+
+    // The race entry survived, so the engine's confirmation finds it silently
+    // and the pin's channel re-match still answers — the two behaviors the
+    // eviction would have cost.
+    assert_eq!(
+        module.remove_completed_request(drained.message),
+        RemoveOutcome::AlreadyAwaiting,
+        "the answered entry is still retained, as the pin's is"
+    );
+    assert_eq!(
+        module.remote_data_reply(
+            &race_channel.to_string(),
+            &Uuid::nil().to_string(),
+            "again",
+            1,
+        ),
+        Ok(ReplyMatch::Matched),
+        "a later reply to the channel still finds the entry, as the pin's scan does"
+    );
+}
