@@ -24,6 +24,20 @@ const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const COMPACT_UUID: &str = "6BA7B8109DAD11D180B400C04FD430C8";
 const HYPHENATED_UUID: &str = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
 
+/// The `regions` table's five `bigint` columns. A field map holding any of
+/// them is refused before a statement is built, because the pin's parameter
+/// for such a column carries an `Int64` under a `Varchar` type and Npgsql
+/// refuses it (TB281), so a re-store that means to reach the update has to
+/// leave all five out. `the_pg_column_list_is_the_pinned_schema` holds this
+/// list to the shipped schema.
+const BIGINT_FIELDS: [&str; 5] = [
+    "regionHandle",
+    "eastOverrideHandle",
+    "westOverrideHandle",
+    "southOverrideHandle",
+    "northOverrideHandle",
+];
+
 #[allow(clippy::too_many_arguments)]
 fn row(
     id: Uuid,
@@ -386,12 +400,17 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         "the refused re-store changed nothing"
     );
 
-    // The update path: a row without the bigint cell re-stores through the
-    // update, which matches the row and answers true. The update never sets
-    // `regionName`, so the row keeps the name it was inserted with (TB270's
-    // shape here).
+    // The update path: a row that holds no `bigint` column re-stores through
+    // the update, which matches the row and answers true. All five go, not
+    // only the handle: the row as read holds every one of them, and any one
+    // of them refuses the store before a statement is built (TB281), so
+    // leaving four behind would meet that refusal a second time instead of
+    // the update. The update never sets `regionName`, so the row keeps the
+    // name it was inserted with (TB270's shape here).
     let mut no_handle = read.data();
-    no_handle.remove("regionHandle");
+    for key in BIGINT_FIELDS {
+        no_handle.remove(key);
+    }
     assert!(
         store
             .store(row(
@@ -418,6 +437,87 @@ async fn cross_realm(db: &Pool, pool: &PgPool, dll: &std::ffi::OsStr, custom: bo
         "Alpha Region",
         "the update never sets regionName"
     );
+
+    // The same update with a position and a decoy cell the SET list must
+    // rewrite. The answer alone cannot tell a written update from a refused
+    // one: `store` answers true when the update matches a row, and also when
+    // its statement fails and the catch swallows it (TB282), and an update
+    // that matches nothing falls through to an insert the primary key on
+    // `uuid` refuses, which the same catch swallows. So the cells read back
+    // new, and the row is put back for the checks that follow.
+    let mut moved = read.data();
+    for key in BIGINT_FIELDS {
+        moved.remove(key);
+    }
+    moved.insert("serverPort".to_owned(), Some("8005".to_owned()));
+    assert!(
+        store
+            .store(row(
+                alpha,
+                "Alpha Region",
+                4300,
+                4300,
+                300,
+                300,
+                Uuid::nil(),
+                moved
+            ))
+            .await
+            .unwrap(),
+        "a re-store that changes the row answers true"
+    );
+    let rewritten = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            rewritten.pos_x(),
+            rewritten.pos_y(),
+            rewritten.size_x(),
+            rewritten.size_y()
+        ),
+        (4300, 4300, 300, 300),
+        "the update rewrote the position and the size"
+    );
+    assert_eq!(
+        rewritten.data()["serverPort"].as_deref(),
+        Some("8005"),
+        "the update rewrote the decoy cell"
+    );
+    let mut put_back = read.data();
+    for key in BIGINT_FIELDS {
+        put_back.remove(key);
+    }
+    assert!(
+        store
+            .store(row(
+                alpha,
+                "Alpha Region",
+                4200,
+                4200,
+                256,
+                256,
+                Uuid::nil(),
+                put_back
+            ))
+            .await
+            .unwrap()
+    );
+    let restored = store.get_by_id(alpha, Uuid::nil()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            restored.pos_x(),
+            restored.pos_y(),
+            restored.size_x(),
+            restored.size_y()
+        ),
+        (4200, 4200, 256, 256),
+        "the row is put back"
+    );
+    assert_eq!(
+        restored.data()["serverPort"].as_deref(),
+        Some("8002"),
+        "and the decoy cell with it"
+    );
+
     assert!(
         !store.delete(gamma).await.unwrap(),
         "deleting the row that was never written answers false"
@@ -839,6 +939,18 @@ fn the_pg_column_list_is_the_pinned_schema() {
     assert_eq!(
         structural, expected,
         "the structural columns are read into the row"
+    );
+    let mut bigints: Vec<&str> = declared
+        .iter()
+        .filter(|(_, data_type)| data_type.starts_with("bigint"))
+        .map(|(name, _)| *name)
+        .collect();
+    bigints.sort_unstable();
+    let mut expected_bigints = BIGINT_FIELDS.to_vec();
+    expected_bigints.sort_unstable();
+    assert_eq!(
+        bigints, expected_bigints,
+        "the bigint columns the re-store leaves out are the schema's"
     );
     assert_eq!(declared.len() - STRUCTURAL.len(), 33);
 }
