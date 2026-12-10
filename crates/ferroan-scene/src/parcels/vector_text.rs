@@ -39,11 +39,13 @@
 //! Q569a), which reach the same four through OpenMetaverse's implicit `OSD`
 //! casts.
 
+/// The three kinds [`components`] reads, named after the width each fills. A
+/// quad is not one of them: `Vector4.Parse` is a different rule, measured
+/// separately, and [`vector4`] reads it without going through here.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Components {
     Pair,
     Triple,
-    Quad,
     Rotation,
 }
 
@@ -86,12 +88,7 @@ pub(super) fn number(component: &str) -> Option<f32> {
 }
 
 pub(super) fn accepts(text: &str, kind: Components) -> bool {
-    match kind {
-        Components::Quad => quad(text).is_some(),
-        Components::Pair | Components::Triple | Components::Rotation => {
-            components(text, kind).is_some()
-        }
-    }
+    components(text, kind).is_some()
 }
 
 /// `Vector3.Parse`. `None` is the `FormatException`.
@@ -182,14 +179,13 @@ fn quad(text: &str) -> Option<[f32; 4]> {
 
 /// The components `Parse` reads, in order. A pair fills two, a triple three and
 /// a rotation four; a rotation reads at most three and derives the fourth when
-/// the third is closed by a `>`. A quad is not read here: it is a different
-/// rule, [`quad`], and the `Components::Quad` arms below are there for
-/// exhaustiveness and nothing reaches them.
+/// the third is closed by a `>`. A quad is not one of the three: `Vector4.Parse`
+/// is a different rule, [`quad`], and does not come through here.
 fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
     let minimum = match kind {
         Components::Pair => 3,
         Components::Triple => 5,
-        Components::Quad | Components::Rotation => 7,
+        Components::Rotation => 7,
     };
     if text.encode_utf16().take(minimum).count() < minimum {
         return None;
@@ -206,7 +202,6 @@ fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
     let commas = match kind {
         Components::Pair => 1,
         Components::Triple => 2,
-        Components::Quad => 3,
         Components::Rotation => 2,
     };
     for _ in 0..commas {
