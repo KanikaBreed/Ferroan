@@ -786,13 +786,34 @@ pub struct CollisionBatch {
     pub deleted: Vec<u32>,
 }
 
+/// One entry into the collision batch, or counted against the cap once the batch
+/// is full.
+///
+/// [`DAMAGE_BATCH`] is charged here and not only at the door: 5794 hands the door
+/// one list and the door turns a list past the cap away whole, so a batch grown to
+/// that length is a batch refused and the allocation buys nothing. Past the cap the
+/// entry is counted and not stored, so the walk still visits every contact as the
+/// pin's does and the readout carries the count the batch would have had.
+fn charge(batch: &mut CollisionBatch, over: &mut usize, entry: DamageEntry, deleted: Option<u32>) {
+    if batch.entries.len() < DAMAGE_BATCH {
+        batch.entries.push(entry);
+        if let Some(deleted) = deleted {
+            batch.deleted.push(deleted);
+        }
+    } else {
+        *over += 1;
+    }
+}
+
 /// `ScenePresence.PhysicsCollisionUpdate`'s damage half (5747–5795), with the
 /// protected-avatar branch (5748) before it.
 ///
 /// The answer is `None` when the pin returns without building a batch: a god or
 /// an invulnerable presence takes nothing and no contact becomes an entry, so no
-/// damage-bearing prim is deleted either, and an empty contact set has nothing to
-/// build (5757–5758).
+/// damage-bearing prim is deleted either, an empty contact set has nothing to
+/// build (5757–5758), and a contact set that would carry more than
+/// [`DAMAGE_BATCH`] entries is refused whole here rather than grown to a length
+/// the door would turn away (`region.damage-batch`).
 ///
 /// Three formulas, all [`TYPE_IMPACT`]:
 ///
@@ -818,14 +839,18 @@ pub fn collision_damage(
         return None;
     }
     let mut batch = CollisionBatch::default();
+    let mut over = 0_usize;
     for contact in contacts {
         if contact.local_id == 0 {
             // 5759–5764: 0 is the ground.
             let rvel = contact.relative_speed;
             if rvel < GROUND_RELATIVE_SPEED {
-                batch
-                    .entries
-                    .push(DamageEntry::ground(GROUND_DAMAGE_FACTOR * rvel * rvel));
+                charge(
+                    &mut batch,
+                    &mut over,
+                    DamageEntry::ground(GROUND_DAMAGE_FACTOR * rvel * rvel),
+                    None,
+                );
             }
         } else if let Some(info) = part(contact.local_id) {
             // 5770–5772: a part the scene holds and that is not a detector.
@@ -833,29 +858,48 @@ pub fn collision_damage(
                 if info.damage > 0.0 {
                     // 5774–5778: something with damage. It deals its group damage
                     // at any relative speed and dies on contact.
-                    batch.entries.push(DamageEntry::new(
-                        info.uuid,
-                        info.owner,
-                        info.local_id,
-                        info.damage,
-                        TYPE_IMPACT,
-                    ));
-                    batch.deleted.push(info.local_id);
+                    charge(
+                        &mut batch,
+                        &mut over,
+                        DamageEntry::new(
+                            info.uuid,
+                            info.owner,
+                            info.local_id,
+                            info.damage,
+                            TYPE_IMPACT,
+                        ),
+                        Some(info.local_id),
+                    );
                 } else {
                     // 5780–5792: an ordinary prim.
                     let rvel = contact.relative_speed;
                     if rvel < GROUND_RELATIVE_SPEED {
-                        batch.entries.push(DamageEntry::new(
-                            info.uuid,
-                            info.owner,
-                            info.local_id,
-                            PRIM_DAMAGE_FACTOR * rvel * rvel,
-                            TYPE_IMPACT,
-                        ));
+                        charge(
+                            &mut batch,
+                            &mut over,
+                            DamageEntry::new(
+                                info.uuid,
+                                info.owner,
+                                info.local_id,
+                                PRIM_DAMAGE_FACTOR * rvel * rvel,
+                                TYPE_IMPACT,
+                            ),
+                            None,
+                        );
                     }
                 }
             }
         }
+    }
+    if over > 0 {
+        refuse(
+            REGION_DAMAGE_BATCH,
+            Kind::Hard,
+            DAMAGE_BATCH as u64,
+            (DAMAGE_BATCH + over) as u64,
+            "damage",
+        );
+        return None;
     }
     // 5794–5795: `if (batch != null) ApplyDamage(batch, false)`. The collision
     // path never announces; the announce rule is the door's.
@@ -1299,6 +1343,41 @@ mod tests {
         entries.pop();
         let batch = DamageBatch::new(entries);
         assert!(apply_damage(&mut health, door(Uuid::nil(), false, None), &batch, true).is_some());
+    }
+
+    #[test]
+    fn the_collision_batch_is_refused_before_it_grows_past_the_bound() {
+        // `region.damage-batch` charged where the batch is built and not only at
+        // the door. A contact set past the cap makes a batch the door would turn
+        // away whole, so the walk stops storing at the cap and refuses here: the
+        // vector never grows to a length that is thrown away, and the health, the
+        // amounts and the deletes are exactly what the door's refusal leaves.
+        let health = vulnerable();
+        let ground = |count: usize| -> Vec<Contact> {
+            (0..count)
+                .map(|_| Contact {
+                    local_id: 0,
+                    relative_speed: -10.0,
+                })
+                .collect()
+        };
+        // Exactly at the cap: every contact is an entry, and none is refused.
+        let batch = collision_damage(&health, false, &ground(DAMAGE_BATCH), |_| None)
+            .expect("a batch at the cap lands");
+        assert_eq!(batch.entries.len(), DAMAGE_BATCH);
+        assert!(batch.deleted.is_empty());
+        // One past: refused whole, as the door would refuse it.
+        assert!(
+            collision_damage(&health, false, &ground(DAMAGE_BATCH + 1), |_| None).is_none(),
+            "the batch past the cap is refused before it is built"
+        );
+        // A contact set that damages nothing is not refused by the charge: it has
+        // no entries to cap, and 5794 hands the door nothing (5757–5758).
+        let still = Contact {
+            local_id: 0,
+            relative_speed: -1.0,
+        };
+        assert!(collision_damage(&health, false, &[still; DAMAGE_BATCH + 1], |_| None).is_none());
     }
 
     /// A delivery that posts `count` handlers on threads which sleep `delay` and
