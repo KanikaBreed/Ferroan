@@ -51,12 +51,14 @@ pub fn mutelist_service(writing: bool) -> ExitCode {
     run("mutelist", writing)
 }
 
-/// `cargo xtask friends parse-generate` records the `Int64` fold the pin's
-/// `PGSQLManager.CreateParameterValue` answers for a `bigint` cell into
-/// `fixtures/friends/dotnet-parse.json`; `parse-verify` re-runs the pin and
-/// compares the whole file. The two Rust tables that hold those answers —
+/// `cargo xtask friends parse-generate` records the folds the pin's
+/// `PGSQLManager.CreateParameterValue` answers for a `bigint` and an `integer`
+/// cell into `fixtures/friends/dotnet-parse.json`, under the `cases` and
+/// `integer_cases` keys; `parse-verify` re-runs the pin and compares the whole
+/// file. The Rust tables that hold those answers —
 /// `dotnet::int64_parse_takes_the_range_and_the_same_edges` and the regions
-/// store's bind fold — read the file, so neither carries a transcribed value.
+/// store's bind fold, on both of its branches — read the file, so none carries
+/// a transcribed value.
 pub fn parse(writing: bool) -> ExitCode {
     let label = "friends-parse";
     let root = crate::repo_root();

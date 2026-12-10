@@ -7,7 +7,7 @@ service-generate` writes [fixtures/friends](../../fixtures/friends/README.md) an
 mutelist service-generate` writes [fixtures/mutelist](../../fixtures/mutelist/README.md); the
 matching `service-verify` commands compare against them.
 
-One binary serves both suites, and the `Int64` recording below:
+One binary serves both suites, and the integer recording below:
 
 ```
 FriendsOracle friends|mutelist service|service-mysql|service-postgres generate|verify <pin> <port> <fixture>
@@ -94,12 +94,14 @@ and [mutelist_service.rs](../../crates/ferroan-services/tests/mutelist_service.r
 ## The `Int64` fold the regions store binds
 
 `ParseProbe.cs` is a third suite, and it needs neither a database nor an HTTP server. It records
-what the pinned PostgreSQL parameter builder answers for a `bigint` cell:
+what the pinned PostgreSQL parameter builder answers for an integer cell of either width:
 `PGSQLManager.CreateParameterValue(object, string)` at Pin10
 `Source/OpenSim.Data.PGSQL/PGSQLManager.cs` 200-243, whose `bigint` branch 218-222 calls
-`long.TryParse` of the cell's text and returns the parsed `Int64`, zero when the text does not
-parse. That is the value the regions store binds (TB281's fix, [D175](../../docs/DECISIONS.md)),
-so the recording is the source of every expected value the Rust side holds for it.
+`long.TryParse` of the cell's text and returns the parsed `Int64`, and whose `integer` branch
+213-217 does the same with `int.TryParse` and an `Int32`, zero in both cases when the text does
+not parse. Those are the values the regions store binds for its five `bigint` handle columns and
+its eleven `integer` ones (TB281's fix, [D175](../../docs/DECISIONS.md)), so the recording is the
+source of every expected value the Rust side holds for either.
 
 ```
 cargo xtask friends parse-generate    # writes fixtures/friends/dotnet-parse.json
@@ -109,32 +111,44 @@ cargo xtask friends parse-verify      # re-runs the pin and compares the whole f
 Both build this project against the pin the way the two service suites do, and both need the
 reference root (`FERROAN_REF`, default `~/Git/reference`); neither needs a connection string, so
 `parse-verify` runs wherever the pin checkout does, and the live CI workflow runs it. The fixture
-names the revision, the two cultures, the ladder's signature, and one case per spelling: the text,
-its code points, and what `long.TryParse` and the pin's own ladder answered under the invariant
-and the en-US culture. The 29 spellings cover the shapes a `bigint` cell of the version 10
-`regions` table carries - the five handle columns' text, padded, signed, past the range at both
-ends, grouped, decimal, hexadecimal, exponential, and interleaved with the whitespace and NUL
-characters the runtime's integer parsers accept or refuse.
+names the revision, the two cultures, the ladder's signature and the two field types it was asked
+about, and one case per spelling: the text, its code points, and what the branch's own parser and
+the pin's ladder answered under the invariant and the en-US culture. The 29 `bigint` spellings
+cover the shapes a handle column's text of the version 10 `regions` table carries - padded,
+signed, past the range at both ends, grouped, decimal, hexadecimal, exponential, and interleaved
+with the whitespace and NUL characters the runtime's integer parsers accept or refuse. The 20
+`integer_cases` spellings carry the same shapes around values inside the `Int32` range, and the
+range is the point: past it the two parsers answer the same zero, so an edge character wrapped
+around an out-of-range value proves nothing about the strip.
 
 Three things keep it from being a transcription:
 
 - The probe reaches the pin's compiled method by reflection, because the ladder is `internal`, and
-  the run fails when the method is missing or answers anything but an `Int64`. A probe that fell
-  back to calling `long.TryParse` itself would record Ferroan's assumption about the pin instead
-  of the pin's answer.
+  the run fails when the method is missing or answers anything but the branch's own integer type -
+  an `Int64` for `bigint`, an `Int32` for `integer`. A probe that fell back to calling
+  `long.TryParse` itself would record Ferroan's assumption about the pin instead of the pin's
+  answer, and one that asked the wrong branch would record an answer the store never binds.
 - Each spelling is asked under both cultures and the run fails when the two disagree, because the
   port answers one value. `Culture.cs` 84 builds the pin's en-US with `useUserOverride: false`, so
   a user override is not a culture this store can run under.
 - Every spelling is recorded twice, as text and as code points, and the file escapes every
   non-ASCII character, so it holds no invisible byte. The Rust reader rebuilds each spelling from
-  its code points and compares, and holds the file to the revision `docs/REFERENCES.md` pins and
-  to the case count `docs/found/Q29b.md` reports, so a stale, truncated or hand-edited file fails
-  the tests that read it instead of passing quietly.
+  its code points and compares, and holds the file to the revision `docs/REFERENCES.md` pins, to
+  each block's own case count and to that branch's ladder type, so a stale, truncated or
+  hand-edited file fails the tests that read it instead of passing quietly.
 
-The Rust side is `recorded_bigint_folds` in
-[crates/ferroan-services/src/dotnet.rs](../../crates/ferroan-services/src/dotnet.rs), which both
-`int64_parse_takes_the_range_and_the_same_edges` there and the bind fold in
+The Rust side is `recorded_bigint_folds` and `recorded_integer_folds` in
+[crates/ferroan-services/src/dotnet.rs](../../crates/ferroan-services/src/dotnet.rs), both read
+through one function that holds a block to its own key, its own case count and its own ladder
+type. `int64_parse_takes_the_range_and_the_same_edges` there reads the first, and the bind fold in
 [crates/ferroan-services/src/regions/pgsql_tests.rs](../../crates/ferroan-services/src/regions/pgsql_tests.rs)
-read. The runtime the probe ran on goes to the run log and not into the file, so a patch-level
-difference does not rewrite it; a difference in an answer does, and `parse-verify` then fails
-until the fixture is regenerated.
+reads both, so the spellings and the answers the store is checked against come from the pin and
+not from a table. The runtime the probe ran on goes to the run log and not into the file, so a
+patch-level difference does not rewrite it; a difference in an answer does, and `parse-verify`
+then fails until the fixture is regenerated.
+
+What the probe does not record is the rest of `dotnet.rs`'s edge table. `Convert.ToInt32` and
+`UInt32.TryParse` are not branches of this ladder, and the Unicode spaces and controls that edge
+test walks are still answers probed on the host's .NET 10 rather than read from a committed
+fixture. The friends and mute-list suites record the handful of shapes their own handlers reach;
+the rest is open work, and [docs/found/Q29b.md](../../docs/found/Q29b.md) names it.

@@ -11,7 +11,10 @@
       "System.Object",
       "System.String"
     ],
-    "field_type": "bigint"
+    "field_types": [
+      "bigint",
+      "integer"
+    ]
   },
   "cases": [
     {
@@ -952,6 +955,515 @@
           "value": 5,
           "pinned_type": "System.Int64",
           "pinned_value": 5
+        }
+      }
+    }
+  ],
+  "integer_cases": [
+    {
+      "label": "plain",
+      "spelling": "8002",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        },
+        "en_us": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        }
+      }
+    },
+    {
+      "label": "space-padded",
+      "spelling": " 8002 ",
+      "codepoints": [
+        32,
+        56,
+        48,
+        48,
+        50,
+        32
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        },
+        "en_us": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        }
+      }
+    },
+    {
+      "label": "tab-nl-padded-plus",
+      "spelling": "\t\u002B7\n",
+      "codepoints": [
+        9,
+        43,
+        55,
+        10
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 7,
+          "pinned_type": "System.Int32",
+          "pinned_value": 7
+        },
+        "en_us": {
+          "ok": true,
+          "value": 7,
+          "pinned_type": "System.Int32",
+          "pinned_value": 7
+        }
+      }
+    },
+    {
+      "label": "minus",
+      "spelling": "-5",
+      "codepoints": [
+        45,
+        53
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": -5,
+          "pinned_type": "System.Int32",
+          "pinned_value": -5
+        },
+        "en_us": {
+          "ok": true,
+          "value": -5,
+          "pinned_type": "System.Int32",
+          "pinned_value": -5
+        }
+      }
+    },
+    {
+      "label": "garbage",
+      "spelling": "not-a-number",
+      "codepoints": [
+        110,
+        111,
+        116,
+        45,
+        97,
+        45,
+        110,
+        117,
+        109,
+        98,
+        101,
+        114
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "empty",
+      "spelling": "",
+      "codepoints": [],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "grouped",
+      "spelling": "1,000",
+      "codepoints": [
+        49,
+        44,
+        48,
+        48,
+        48
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "past-the-i32-range",
+      "spelling": "99999999999",
+      "codepoints": [
+        57,
+        57,
+        57,
+        57,
+        57,
+        57,
+        57,
+        57,
+        57,
+        57,
+        57
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "nbsp-leading",
+      "spelling": "\u00A08002",
+      "codepoints": [
+        160,
+        56,
+        48,
+        48,
+        50
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "nbsp-trailing",
+      "spelling": "8002\u00A0",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        160
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "nel-leading",
+      "spelling": "\u00858002",
+      "codepoints": [
+        133,
+        56,
+        48,
+        48,
+        50
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "figure-space-trailing",
+      "spelling": "8002\u2007",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        8199
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "file-separator-leading",
+      "spelling": "\u001C8002",
+      "codepoints": [
+        28,
+        56,
+        48,
+        48,
+        50
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "unit-separator-trailing",
+      "spelling": "8002\u001F",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        31
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "trailing-nul",
+      "spelling": "8002\u0000",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        0
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        },
+        "en_us": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        }
+      }
+    },
+    {
+      "label": "double-nul",
+      "spelling": "8002\u0000\u0000",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        0,
+        0
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        },
+        "en_us": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        }
+      }
+    },
+    {
+      "label": "space-then-nul",
+      "spelling": "8002 \u0000",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        32,
+        0
+      ],
+      "answers": {
+        "invariant": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        },
+        "en_us": {
+          "ok": true,
+          "value": 8002,
+          "pinned_type": "System.Int32",
+          "pinned_value": 8002
+        }
+      }
+    },
+    {
+      "label": "nul-then-space",
+      "spelling": "8002\u0000 ",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        0,
+        32
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "nul-then-tab",
+      "spelling": "8002\u0000\t",
+      "codepoints": [
+        56,
+        48,
+        48,
+        50,
+        0,
+        9
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        }
+      }
+    },
+    {
+      "label": "leading-nul",
+      "spelling": "\u00008002",
+      "codepoints": [
+        0,
+        56,
+        48,
+        48,
+        50
+      ],
+      "answers": {
+        "invariant": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
+        },
+        "en_us": {
+          "ok": false,
+          "value": 0,
+          "pinned_type": "System.Int32",
+          "pinned_value": 0
         }
       }
     }

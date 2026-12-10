@@ -1271,46 +1271,101 @@ async fn postgres_regions_store_of_an_empty_field_list_writes_nothing() {
     db.close().await;
 }
 
-/// The bind coercions the pin's `CreateParameterValue` performs, measured on
-/// .NET 10.0.114 with Npgsql 10.0.4: an integer cell is `int.TryParse` of its
-/// text — whitespace and a leading sign allowed, zero on any failure — a
-/// `bigint` cell is `long.TryParse` of its text over the probed range, zero
+/// The bind coercions the pin's `CreateParameterValue` performs: an integer
+/// cell is `int.TryParse` of its text — whitespace and a leading sign allowed,
+/// zero on any failure — a `bigint` cell is `long.TryParse` of its text, zero
 /// on any failure (TB281's fix, D175), and a uuid cell is `UUID.TryParse` —
 /// hyphenated or 32 hex characters, ASCII spaces padded, the nil UUID on any
-/// failure. A text cell is the value itself, a cell the map holds nothing for
-/// is the empty string, and a type outside the version 10 schema binds as
-/// text, as both of the pin's ladders fall back to `Varchar`.
+/// failure. Both integer branches take every spelling and every expected value
+/// from
+/// [fixtures/friends/dotnet-parse.json](../../../../fixtures/friends/dotnet-parse.json),
+/// which `cargo xtask friends parse-generate` writes by asking the pin's own
+/// ladder and `parse-verify` re-derives, so neither holds a transcribed
+/// number; the uuid, text and unknown-type rows are the coercion matrix this
+/// item measured on .NET 10.0.114 with Npgsql 10.0.4. A text cell is the value
+/// itself, a cell the map holds nothing for is the empty string, and a type
+/// outside the version 10 schema binds as text, as both of the pin's ladders
+/// fall back to `Varchar`.
 #[test]
 fn the_pg_field_binds_fold_where_the_pins_create_parameter_folds() {
-    assert_eq!(dotnet_parse_i32("8002"), 8002);
-    assert_eq!(dotnet_parse_i32(" 8002 "), 8002);
-    assert_eq!(dotnet_parse_i32("\t+7\n"), 7);
-    assert_eq!(dotnet_parse_i32("-5"), -5);
-    assert_eq!(dotnet_parse_i32("not-a-number"), 0);
-    assert_eq!(dotnet_parse_i32(""), 0);
-    assert_eq!(dotnet_parse_i32("1,000"), 0);
-    assert_eq!(dotnet_parse_i32("99999999999"), 0);
-    // The edges are the pin's, not `str::trim`'s. Probed on .NET 10: the
-    // Unicode spaces `char::is_whitespace` counts beyond U+0009 to U+000D and
-    // U+0020 are refused leading and trailing, the four information separators
-    // are refused too, and a trailing NUL parses only when nothing follows it.
-    assert_eq!(dotnet_parse_i32("\u{a0}8002"), 0);
-    assert_eq!(dotnet_parse_i32("8002\u{a0}"), 0);
-    assert_eq!(dotnet_parse_i32("\u{85}8002"), 0);
-    assert_eq!(dotnet_parse_i32("8002\u{2007}"), 0);
-    assert_eq!(dotnet_parse_i32("\u{1c}8002"), 0);
-    assert_eq!(dotnet_parse_i32("8002\u{1f}"), 0);
-    assert_eq!(dotnet_parse_i32("8002\u{0}"), 8002);
-    assert_eq!(dotnet_parse_i32("8002\u{0}\u{0}"), 8002);
-    assert_eq!(dotnet_parse_i32("8002 \u{0}"), 8002);
-    assert_eq!(dotnet_parse_i32("8002\u{0} "), 0);
-    assert_eq!(dotnet_parse_i32("8002\u{0}\t"), 0);
-    assert_eq!(dotnet_parse_i32("\u{0}8002"), 0);
-
-    assert!(matches!(
-        field_bind(Some("integer"), Some(" 8002 ")),
-        Bind::Int(8002)
-    ));
+    // The integer fold: the pin's ladder answers `int.TryParse` of the cell's
+    // text and zero on any failure, for the eleven `integer` columns the
+    // version 10 `regions` table carries. Every spelling, every expected value
+    // and the branch the answer came from are read from the `integer_cases`
+    // block of the recording `cargo xtask friends parse-generate` writes by
+    // calling the pin's own `PGSQLManager.CreateParameterValue`, so this test
+    // holds no transcribed number. The twenty spellings and answers are the
+    // ones this test carried by hand before the recording covered them, in the
+    // same order; the comparison that established it is recorded in
+    // [docs/found/Q29b.md](../../../../docs/found/Q29b.md).
+    //
+    // The values sit inside the `Int32` range on purpose. Past it the runtime's
+    // two integer parsers answer the same zero, so an edge character wrapped
+    // around an out-of-range value proves nothing about the strip, which is why
+    // the `bigint` block below cannot cover this ground however many spellings
+    // it grew.
+    //
+    // The four assertions before the loop are what makes the recording load
+    // bearing rather than assumed, for the reason the `bigint` test's three
+    // are: a recording of nothing but refusals, or of nothing the two parsers
+    // part company on, would match a fold that is wrong in a way the loop
+    // cannot see.
+    let integer_folds = crate::dotnet::recorded_integer_folds();
+    assert!(
+        integer_folds.iter().any(|fold| !fold.ok),
+        "the recording holds no refusal, so a fold that answered a value \
+         where the pin answers zero would match"
+    );
+    assert!(
+        integer_folds
+            .iter()
+            .any(|fold| !fold.ok && fold.spelling.parse::<i64>().is_ok()),
+        "the recording holds no spelling past the Int32 range that the pin \
+         refuses, so a fold through long.TryParse would match"
+    );
+    assert!(
+        integer_folds
+            .iter()
+            .any(|fold| !fold.ok && fold.spelling.trim().parse::<i32>().is_ok()),
+        "the recording holds no spelling Rust's trim accepts and the pin \
+         refuses, so a trim-based fold would match"
+    );
+    assert!(
+        integer_folds
+            .iter()
+            .any(|fold| fold.ok && fold.spelling.contains('\0'))
+            && integer_folds
+                .iter()
+                .any(|fold| !fold.ok && fold.spelling.starts_with('\0')),
+        "the recording holds no NUL on both sides of the rule, so a strip \
+         that loops or one that refuses every NUL would match"
+    );
+    for fold in &integer_folds {
+        let recorded = if fold.ok { fold.value } else { 0 };
+        // The reader holds the block to `System.Int32`, so the recorded value
+        // is one; narrowing it here is the other half of that claim, and a
+        // recording that grew a wider value fails on its own label.
+        let expected = i32::try_from(recorded).unwrap_or_else(|error| {
+            panic!("{}: the recorded value is no Int32: {error}", fold.label)
+        });
+        assert_eq!(
+            dotnet_parse_i32(&fold.spelling),
+            expected,
+            "the integer fold of the recorded spelling {}",
+            fold.label
+        );
+        assert!(
+            matches!(
+                field_bind(Some("integer"), Some(&fold.spelling)),
+                Bind::Int(value) if value == expected
+            ),
+            "and the bind the store sends for the recorded spelling {}",
+            fold.label
+        );
+    }
+    // A cell the map holds nothing for is the empty string, as `CreateParameter`'s
+    // null hack turns it, and the recording's own empty spelling answers zero;
+    // the missing cell is not a spelling, so it is asked here.
     assert!(matches!(field_bind(Some("integer"), None), Bind::Int(0)));
     assert!(matches!(
         field_bind(Some("uuid"), Some(COMPACT_UUID)),
