@@ -983,7 +983,9 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
 /// sleep the payload carries parks the session until the host serves it.
 /// The item's own LSL source is compiled the way the fresh start compiles
 /// it, and the payload is bounded by [`STATE_BYTES`]; both are checked before
-/// the call and the shim checks them again before the engine reads them. A
+/// the call and the shim checks them again before the engine reads them. The
+/// compile carries no routing: a refusal here is an ordinary error, the
+/// YEngine-only refusal being the start and rez paths' (Q294, D125). A
 /// payload whose memory limit is above [`DEFAULT_MEMORY_LIMIT`] is refused
 /// on `script.restored-memory`: the engine applies the payload's own limit,
 /// and Ferroan's runtime never allows more than the default. The

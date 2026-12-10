@@ -1759,7 +1759,11 @@ impl ScriptThread {
     /// the item's place in the held set, so it counts against
     /// [`REGION_HELD`] and a held item is refused. Both lengths are checked
     /// before the bytes are copied, on `script.chunk-bytes` or
-    /// `script.state-bytes`.
+    /// `script.state-bytes`. The compile is the fresh start's own, but the
+    /// routing a fresh start carries (Q294, D125) does not ride the restore:
+    /// a compile refusal here is an ordinary error rather than the
+    /// YEngine-only refusal, and the routing inputs are region-lifecycle data
+    /// P4.27c wires.
     pub fn restore_script(
         &self,
         item: Uuid,
