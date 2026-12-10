@@ -37,34 +37,42 @@
 // SPDX-License-Identifier: MIT
 
 //! The `regions` grid store: the row, the operations `IRegionData` names, and
-//! the Null and MySQL providers.
+//! the Null, MySQL and PostgreSQL providers.
 //!
 //! The MySQL provider reads and writes the `GridStore` version 11 `regions`
-//! table. It does not run the migration; the pinned plugin's constructor does,
-//! as it does for Presence. `SetDataItem` (`MySQLRegionData.cs` 351) has no
+//! table and the PostgreSQL provider the version 10 one. Neither runs the
+//! migration; the pinned plugin's constructor does, as it does for Presence.
+//! `SetDataItem` (`MySQLRegionData.cs` 351, `PGSQLRegionData.cs` 372) has no
 //! production caller at the pin and is left out; see
-//! [docs/found/Q29a.md](../../../docs/found/Q29a.md). There is no SQLite
+//! [docs/found/Q29a.md](../../../docs/found/Q29a.md) and
+//! [docs/found/Q29b.md](../../../docs/found/Q29b.md). There is no SQLite
 //! regions store at the pin either.
 //!
 //! One shape differs between the providers, and the recording keeps it:
 //! `Get(string regionName, UUID scopeID)` answers `null` when nothing matches
 //! on Null (`NullRegionData.cs` 134) and an empty list on MySQL
-//! (`MySQLRegionData.cs` 80), so [`RegionStore::get_by_name`] returns an
-//! [`Option`] of a list. That is the only difference of shape. The box search,
-//! [`RegionStore::get_range`], and the flag lists answer an empty list on both
-//! providers where nothing matched.
+//! (`MySQLRegionData.cs` 80) and PostgreSQL (`PGSQLRegionData.cs` 96–112), so
+//! [`RegionStore::get_by_name`] returns an [`Option`] of a list. That is the
+//! only difference of shape. The box search, [`RegionStore::get_range`], and
+//! the flag lists answer an empty list on every provider where nothing
+//! matched.
 //!
 //! `Store` mutates the caller's row on MySQL: it removes the nine reserved
 //! keys from the field map and truncates an over-long name to 128 UTF-16 code
-//! units on the object it was given (`MySQLRegionData.cs` 293–304). The Null
-//! provider keeps the very object its caller passed and truncates nothing
-//! (`NullRegionData.cs` 226), so [`RegionStore::store`] takes an [`Arc`] and
-//! [`RegionData::fields`] hands out the row the way C#'s public fields do: a
-//! change a caller makes after a store is visible to a later read.
+//! units on the object it was given (`MySQLRegionData.cs` 293–304). The
+//! PostgreSQL provider removes the nine reserved keys and truncates nothing
+//! (`PGSQLRegionData.cs` 295–303), and its `Store` swallows a failed statement
+//! and still answers `true` (340–369). The Null provider keeps the very object
+//! its caller passed and truncates nothing (`NullRegionData.cs` 226), so
+//! [`RegionStore::store`] takes an [`Arc`] and [`RegionData::fields`] hands
+//! out the row the way C#'s public fields do: a change a caller makes after a
+//! store is visible to a later read.
 
 mod mysql;
+mod pgsql;
 
 pub use mysql::MySqlRegionData;
+pub use pgsql::PgsqlRegionData;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -791,5 +799,7 @@ fn overlaps(row: &RegionData, start_x: i32, start_y: i32, end_x: i32, end_y: i32
 
 #[cfg(test)]
 mod mysql_tests;
+#[cfg(test)]
+mod pgsql_tests;
 #[cfg(test)]
 mod tests;

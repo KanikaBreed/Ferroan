@@ -354,3 +354,6 @@ pub const REGIONS_FIELDS: &str = "regions.fields";
 
 /// Bytes in one regions row: its name, ids, field keys and field values.
 pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
+
+/// Column entries one PostgreSQL regions realm's field-type map holds.
+pub const REGIONS_FIELD_TYPES: &str = "regions.field-types";

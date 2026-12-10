@@ -5,8 +5,8 @@
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
 //! stores, the agent preferences service, the raw avatar service, the viewer
-//! bake read, the Groups V2 store on SQLite, and the Null and MySQL regions
-//! store.
+//! bake read, the Groups V2 store on SQLite, and the Null, MySQL and
+//! PostgreSQL regions stores.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
 //! The inventory service and the other Robust services are later work; the
