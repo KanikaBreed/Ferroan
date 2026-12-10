@@ -11668,11 +11668,14 @@ mod tests {
             "the clear did not report the pair cap once"
         );
         let event = limit_event(id).expect("the pair report left no event line");
+        // The documented cap and the observed count as literals: the report
+        // must read the values docs/LIMITS.md's `physics.sensor-sweep-pairs`
+        // row carries, and no other check binds them - the catalog validation
+        // matches ids only, and the end-to-end test leaves the pair cap quiet.
+        // Retuning SWEEP_PAIR_CAP without moving the row fails here.
         assert!(
             event.starts_with(&format!(
-                "limit {id} hard drop configured={} observed={} route=physics.sweep",
-                SWEEP_PAIR_CAP,
-                SWEEP_PAIR_CAP + 1
+                "limit {id} hard drop configured=256 observed=257 route=physics.sweep"
             )),
             "the pair report read {event}"
         );
@@ -11716,11 +11719,10 @@ mod tests {
             }
         }
         let cast_dropped = collector.dropped;
-        assert_eq!(
-            kept.len(),
-            SWEEP_HIT_CAP,
-            "the cast collector kept past its cap"
-        );
+        // 256 as a literal: the cap docs/LIMITS.md's `physics.sensor-sweep-hits`
+        // row documents. The seeding above stays parametric (the constant plus
+        // 44), so retuning SWEEP_HIT_CAP without moving the row fails here.
+        assert_eq!(kept.len(), 256, "the cast collector kept past its cap");
         assert_eq!(cast_dropped, 44, "the cast collector miscounted its drops");
         let mut ids: Vec<u32> = Vec::new();
         let mut ends = SweepEnds {
@@ -11742,11 +11744,7 @@ mod tests {
             }
         }
         let end_dropped = ends.dropped;
-        assert_eq!(
-            ids.len(),
-            SWEEP_HIT_CAP,
-            "the end collector kept past its cap"
-        );
+        assert_eq!(ids.len(), 256, "the end collector kept past its cap");
         assert_eq!(end_dropped, 44, "the end collector miscounted its drops");
     }
 
