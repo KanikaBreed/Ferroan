@@ -257,7 +257,19 @@ fn recorded_seat_offset() -> i64 {
         .parse()
         .expect("the recorded max_bodies is a number");
     // `boxes live N failures M missing false`
-    let words: Vec<&str> = recorded_word(case, "boxes").split_whitespace().collect();
+    let field = recorded_word(case, "boxes");
+    let words: Vec<&str> = field.split_whitespace().collect();
+    // Checked before indexing, so a recording whose `boxes` field is shorter
+    // than this function reads reports its own text and length instead of
+    // panicking on an index. The capture is a committed file and `include_str!`
+    // bakes it in, so the branch is proved by shortening the field in the
+    // worktree and restoring the file byte-identically, not by the suite passing.
+    assert!(
+        words.len() > 3,
+        "the capacity recording's `boxes` field is not `live N failures M missing ...` \
+         and holds {} words: {field:?}",
+        words.len()
+    );
     let live: i64 = words[1]
         .parse()
         .expect("the recorded live count is a number");
