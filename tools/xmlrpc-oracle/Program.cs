@@ -164,6 +164,10 @@ static class Program
                     Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
                     failed = true;
                 }
+                else if (Overlong(path, name))
+                {
+                    failed = true;
+                }
                 else
                 {
                     var onDisk = File.ReadAllBytes(path);
@@ -177,7 +181,16 @@ static class Program
                     }
                 }
             }
-            else if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+            else if (!File.Exists(path))
+            {
+                Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
+                failed = true;
+            }
+            else if (Overlong(path, name))
+            {
+                failed = true;
+            }
+            else if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             {
                 Console.Error.WriteLine($"xmlrpc: {name} does not match the pinned C#");
                 failed = true;
@@ -811,6 +824,31 @@ static class Program
     /// and by length instead of byte for byte.
     /// </summary>
     static readonly string[] RawCaptures = { "sent-allowed-raw.xml" };
+
+    /// <summary>
+    /// The largest body this oracle writes is a few hundred bytes, so a fixture
+    /// read back during `verify` is bounded before it is allocated rather than
+    /// after. A corrupt or swapped-out file must not drive an unbounded read in
+    /// the tool whose job is to check the others.
+    /// </summary>
+    const int FixtureByteCap = 1024 * 1024;
+
+    /// <summary>
+    /// Reports a fixture past <see cref="FixtureByteCap"/> and answers true. The
+    /// length comes from the directory entry, so nothing is allocated before the
+    /// cap is known.
+    /// </summary>
+    static bool Overlong(string path, string name)
+    {
+        var length = new FileInfo(path).Length;
+        if (length <= FixtureByteCap)
+        {
+            return false;
+        }
+        Console.Error.WriteLine(
+            $"xmlrpc: {name} is {length} bytes, past the {FixtureByteCap}-byte fixture cap");
+        return true;
+    }
 
     static byte[] CanonicalRequest(byte[] body)
     {
