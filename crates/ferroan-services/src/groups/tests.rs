@@ -5628,6 +5628,86 @@ async fn the_groups_store_refuses_a_batch_past_the_row_bound() {
     raw.close().await;
 }
 
+/// The row bound inside one batch chunk, on the fan-out shape:
+/// `RetrieveRolesOfGroups` puts up to `BATCH_SIZE` keys in a single `IN`, so one
+/// statement can match every role of one group, and a corrupt or restored store
+/// file can carry a hundred thousand of them under one `GroupID`. The chunk goes
+/// through the same bounded stream as every other read (`get_in` into
+/// `read_bounded`), so the refusal comes from inside the chunk, before the
+/// batch's cross-chunk total is consulted at all.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_chunk_past_the_row_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(5);
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Powers) \
+         SELECT ?, printf('00000000-0000-4000-8000-a577%08d', n), \
+                printf('q577-fan-%08d', n), '8' \
+         FROM (WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?) \
+               SELECT n FROM seq)",
+    )
+    .bind(group.to_string())
+    .bind((MAX_STORE_ROWS + 1) as i64)
+    .execute(&raw)
+    .await
+    .expect("seed the fan-out roles");
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROWS);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&[group]).await,
+            Err(StoreError::Limit)
+        ),
+        "one group's hundred thousand roles refuse inside the chunk"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROWS) > before,
+        "the chunk's kept rows report through groups.store-rows"
+    );
+    raw.close().await;
+}
+
+/// The byte bound on a batch path: one role of one group carrying a cell past
+/// `MAX_STORE_ROW_BYTES`. The batch reads take the same measured projection as
+/// the single reads, so a fan-out cannot smuggle an oversized cell past the
+/// bound this record claims for them, and the refusal reports the byte id rather
+/// than the row one.
+#[tokio::test]
+async fn the_groups_store_refuses_a_batch_past_the_byte_bound() {
+    // Serialised against the other bound probe; see BOUNDS_SERIAL.
+    let _bounds = BOUNDS_SERIAL.lock().await;
+    let (_dir, store, path) = open_sqlite().await;
+    let raw = seed_pool(&path).await;
+    let group = bound_id(6);
+    let wide = "x".repeat(MAX_STORE_ROW_BYTES + 1);
+    sqlx::query(
+        "INSERT INTO os_groups_roles (GroupID, RoleID, Name, Description, Powers) \
+         VALUES (?, ?, 'q577-wide-batch', ?, '8')",
+    )
+    .bind(group.to_string())
+    .bind(bound_id(7).to_string())
+    .bind(&wide)
+    .execute(&raw)
+    .await
+    .expect("seed the wide role");
+    drop(wide);
+    let before = limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES);
+    assert!(
+        matches!(
+            store.retrieve_roles_of_groups(&[group]).await,
+            Err(StoreError::Limit)
+        ),
+        "a batch whose row is past the byte bound refuses"
+    );
+    assert!(
+        limit_hits(ferroan_diag::GROUPS_STORE_ROW_BYTES) > before,
+        "the oversized cell reports through groups.store-row-bytes"
+    );
+    raw.close().await;
+}
+
 /// The byte bound on three paths: one cell past the bound, the running total
 /// of rows each under it, and an id cell past it. The pin decodes every cell of
 /// every row it keeps (`SQLiteGenericTableHandler.cs` 173-233), so one corrupt
