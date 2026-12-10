@@ -66,6 +66,8 @@ use ferroan_llsd::Llsd;
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::parcels::vector_text;
+
 /// `OpenMetaverse.AssetType.Texture` as an `sbyte`, which is what
 /// `Util.AddToGatheredIds` stores. The enum is in the `UtopiaSkye.OpenMetaverse.Types`
 /// 1.2.9 package and not in the pin's tree, so the value is measured from the
@@ -92,9 +94,9 @@ const NET_ASIN_NAN: f32 = f32::from_bits(0x7fc0_0000);
 ///
 /// Both variants are a C# throw the pin lets reach its caller: `SkyData` and
 /// `WaterData` index whatever `osd as OSDMap` gave them without a null check,
-/// and OpenMetaverse raises `FormatException` on the vector and rotation casts
-/// of a string. Ferroan answers them instead of panicking, so the caller that
-/// stores a cell can refuse the write the way `RegionLoaded` does.
+/// and OpenMetaverse raises on a vector or rotation cast of a string its
+/// `Parse` cannot read. Ferroan answers them instead of panicking, so the
+/// caller that stores a cell can refuse the write the way `RegionLoaded` does.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum FrameError {
     /// `ViewerSky.cs` 180 and `ViewerWater.cs` 54 cast the body to an
@@ -102,11 +104,22 @@ pub enum FrameError {
     /// `NullReferenceException`.
     #[error("the environment frame body is not a map")]
     NotAMap,
-    /// A string where the pin reads a vector or a rotation. OpenMetaverse
-    /// throws `FormatException` (`Invalid Vector3`, `Invalid Vector4`,
-    /// `Invalid Vector2`, `Invalid Quaternion`); `field` names the key and
-    /// `kind` the cast.
-    #[error("{field} is a string where the pin casts a {kind}")]
+    /// A string the pin's vector or rotation cast refuses. The cast is
+    /// OpenMetaverse's implicit `OSD` operator, which for `OSDType.String`
+    /// calls `Vector2.Parse`, `Vector3.Parse`, `Vector4.Parse` or
+    /// `Quaternion.Parse` and throws `FormatException` (`Invalid Vector3`,
+    /// `Invalid Vector4`, `Invalid Vector2`, `Invalid Quaternion`) only on
+    /// text those reject; a well-formed string is the vector it names, so
+    /// `<0.5, 0.5, 0.5>` in `cloud_color` reads as that vector and is not
+    /// refused. `field` names the key and `kind` the cast.
+    ///
+    /// The pin raises `ArgumentOutOfRangeException` rather than
+    /// `FormatException` on a text that ends immediately after the last
+    /// separator it consumed (`"0.5,"` in a `Vector2` slot). Both refuse the
+    /// frame and `ViewerDaycycle.cs` 172-175 catches everything, so the port
+    /// answers this variant for either; the measurement is in
+    /// `docs/found/Q569a.md`.
+    #[error("{field} is a string the {kind} cast refuses")]
     InvalidVector {
         field: &'static str,
         kind: &'static str,
@@ -802,11 +815,21 @@ fn x_rot(rot: &[f32; 4]) -> [f32; 3] {
 /// `sun_rotation` is `(1, 2, 3, 4)`: `Xrot` normalises it first, so the
 /// direction is exactly `(2/15, 14/15, -1/3)` and `v[2]` is a third below the
 /// horizon.
+///
+/// The middle arm's threshold is compared in `f64`, not `f32`. `ViewerEnvironment.cs`
+/// 180 is `else if (v.Z > -0.12)` where `v.Z` is a `float` and `-0.12` is a C#
+/// `double` literal, so the pin widens the float before comparing. At
+/// `v[2] == -0.12f32` the widened value is `-0.119999997317790985107421875`,
+/// which is above the `double` `-0.12`, so the pin takes the middle arm; an
+/// `f32` comparison takes the third and negates all three components. Measured
+/// against the assembly: `float z = -0.12f; z > -0.12` is `true` and
+/// `z > (float)(-0.12)` is `false`. The first arm's `0` is an `int` literal,
+/// which C# promotes to `float` beside a `float`, so that test stays in `f32`.
 fn convert_to_angles(sky: &SkyData) -> (f32, f32, [f32; 4]) {
     let v = normalize3(x_rot(&sky.sun_rotation));
     let lightnorm = if v[2] >= 0.0 {
         [v[1], v[2], v[0], 1.0]
-    } else if v[2] > -0.12 {
+    } else if f64::from(v[2]) > -0.12 {
         let m = v[1] * v[1] + v[2] * v[2];
         let m = 1.0 / m.sqrt();
         [v[1] * m, 0.0, v[0] * m, 1.0]
@@ -885,8 +908,10 @@ fn normalize_quat(value: &mut [f32; 4]) {
 
 /// An `OSD` read as OpenMetaverse's `Vector3` by the asset form's direct
 /// assignment: an array of exactly three, each component a float, and
-/// `<0, 0, 0>` for any other value that is not a string. A string throws
-/// `FormatException` in the pin.
+/// `<0, 0, 0>` for any other value. A string is not refused outright: the
+/// implicit cast reaches `OSD.AsVector3`, which for `OSDType.String` calls
+/// `Vector3.Parse`, so the text reads as the vector it names and is refused
+/// only where the pin's `Parse` throws.
 pub(crate) fn vec3_from_osd(
     value: Option<&Llsd>,
     field: &'static str,
@@ -894,7 +919,9 @@ pub(crate) fn vec3_from_osd(
 ) -> Result<[f32; 3], FrameError> {
     match value {
         None => Ok([0.0, 0.0, 0.0]),
-        Some(Llsd::String(_)) => Err(FrameError::InvalidVector { field, kind }),
+        Some(Llsd::String(text)) => {
+            vector_text::vector3(text).ok_or(FrameError::InvalidVector { field, kind })
+        }
         Some(Llsd::Array(entries)) if entries.len() == 3 => Ok([
             entries[0].as_f32(),
             entries[1].as_f32(),
@@ -905,14 +932,15 @@ pub(crate) fn vec3_from_osd(
 }
 
 /// The `Vector4` form of [`vec3_from_osd`]: an array of exactly four, and
-/// `<0, 0, 0, 0>` otherwise.
+/// `<0, 0, 0, 0>` otherwise. A string goes through `Vector4.Parse`, which
+/// takes exactly four components.
 pub(crate) fn vec4_from_osd(
     value: Option<&Llsd>,
     field: &'static str,
 ) -> Result<[f32; 4], FrameError> {
     match value {
         None => Ok([0.0, 0.0, 0.0, 0.0]),
-        Some(Llsd::String(_)) => Err(FrameError::InvalidVector {
+        Some(Llsd::String(text)) => vector_text::vector4(text).ok_or(FrameError::InvalidVector {
             field,
             kind: "Vector4",
         }),
@@ -926,7 +954,9 @@ pub(crate) fn vec4_from_osd(
     }
 }
 
-/// The `Vector2` form: an array of exactly two, and `<0, 0>` otherwise.
+/// The `Vector2` form: an array of exactly two, and `<0, 0>` otherwise. A
+/// string goes through `Vector2.Parse`, the one cast that does not stop its
+/// last component at an ASCII space.
 pub(crate) fn vec2_from_osd(
     value: Option<&Llsd>,
     field: &'static str,
@@ -934,7 +964,9 @@ pub(crate) fn vec2_from_osd(
 ) -> Result<[f32; 2], FrameError> {
     match value {
         None => Ok([0.0, 0.0]),
-        Some(Llsd::String(_)) => Err(FrameError::InvalidVector { field, kind }),
+        Some(Llsd::String(text)) => {
+            vector_text::vector2(text).ok_or(FrameError::InvalidVector { field, kind })
+        }
         Some(Llsd::Array(entries)) if entries.len() == 2 => {
             Ok([entries[0].as_f32(), entries[1].as_f32()])
         }
@@ -943,9 +975,11 @@ pub(crate) fn vec2_from_osd(
 }
 
 /// OpenMetaverse's `Quaternion` cast: an array of exactly four read as
-/// `X, Y, Z, W`, and the identity `(0, 0, 0, 1)` for any other value that is
-/// not a string. A four-wide array of non-numbers reads as four zeros, which
-/// is what the pin does, not the identity.
+/// `X, Y, Z, W`, and the identity `(0, 0, 0, 1)` for any other value. A
+/// four-wide array of non-numbers reads as four zeros, which is what the pin
+/// does, not the identity. A string goes through `Quaternion.Parse`, which
+/// takes at most four components and derives a `W` of its own from the three
+/// when the text closes the third with a `>`.
 pub(crate) fn quat_from_osd(
     value: Option<&Llsd>,
     field: &'static str,
@@ -953,7 +987,9 @@ pub(crate) fn quat_from_osd(
 ) -> Result<[f32; 4], FrameError> {
     match value {
         None => Ok([0.0, 0.0, 0.0, 1.0]),
-        Some(Llsd::String(_)) => Err(FrameError::InvalidVector { field, kind }),
+        Some(Llsd::String(text)) => {
+            vector_text::quaternion(text).ok_or(FrameError::InvalidVector { field, kind })
+        }
         Some(Llsd::Array(entries)) if entries.len() == 4 => Ok([
             entries[0].as_f32(),
             entries[1].as_f32(),
@@ -966,8 +1002,8 @@ pub(crate) fn quat_from_osd(
 
 /// The WindLight body's four-wide read, `Vector4 v4tmp = map[key]` at
 /// `ViewerSky.cs` 182-221 and the implicit `sunlight_color` cast at 224: an
-/// array of exactly four, `<0, 0, 0, 0>` for any other value that is not a
-/// string, and a `FormatException` for a string.
+/// array of exactly four, `<0, 0, 0, 0>` for any other value, and
+/// [`FrameError::InvalidVector`] for a string `Vector4.Parse` refuses.
 pub(crate) fn wl_vec4(value: Option<&Llsd>, field: &'static str) -> Result<[f32; 4], FrameError> {
     vec4_from_osd(value, field)
 }
@@ -1133,7 +1169,49 @@ mod tests {
     }
 
     #[test]
-    fn a_string_where_a_vector_belongs_is_refused() {
+    fn the_middle_lightnorm_arm_compares_in_a_double() {
+        // `ViewerEnvironment.cs` 180 is `else if (v.Z > -0.12)` where `v.Z` is
+        // a `float` and `-0.12` a C# `double` literal, so the pin widens the
+        // float before comparing. This rotation is the input that tells the
+        // two widths apart: `Xrot` normalises `(0, 0.060217574, 0, 1)` to
+        // `(0, 0.060108695, 0, 0.9981919)`, the direction it gives is
+        // `(0.9927739, 0, -0.12)`, and `normalize3` then divides by a length
+        // of exactly one, so `v[2]` is `-0.12f32` — `0xbdf5c28f`, which as a
+        // `double` is `-0.119999997317790985107421875`, above the `double`
+        // `-0.12`. The pin takes the middle arm; an `f32` comparison takes the
+        // third at 186-187 and answers `(-v.Y, -v.Z, -v.X, 1)`, which is
+        // `(0, 0.12, -0.9927739, 1)` — a different value in three of the four
+        // components, so this case cannot pass on the wrong arm. Measured
+        // against the assembly: `float z = -0.12f; z > -0.12` is `true` and
+        // `z > (float)(-0.12)` is `false`. The literals are the pin's own,
+        // which `sky_lightnorm_boundary` in `fixtures/skywater/frames.json`
+        // records through `ToWLOSD`; a float one step either side of the
+        // boundary answers the same arm under both rules and would prove
+        // nothing.
+        let mut sky = SkyData::default();
+        sky.sun_rotation = [0.0, 0.060217574, 0.0, 1.0];
+        let v = normalize3(x_rot(&sky.sun_rotation));
+        assert_eq!(
+            v[2].to_bits(),
+            0xbdf5_c28f,
+            "the input is not at the boundary"
+        );
+        assert_eq!(f64::from(v[2]), -0.119_999_997_317_790_99);
+        assert!(f64::from(v[2]) > -0.12, "the pin's widened comparison");
+        assert!(
+            !(v[2] > -0.12f32),
+            "an f32 comparison would take the third arm"
+        );
+
+        let (_sun_angle, east_angle, lightnorm) = convert_to_angles(&sky);
+        // `0x41045eaf` is the pin's `8.273116111755371`, the widening of the
+        // `f32` `1 / sqrt(v.Y² + v.Z²) · v.X` the middle arm rescales to.
+        assert_eq!(lightnorm, [0.0, 0.0, f32::from_bits(0x4104_5eaf), 1.0]);
+        assert_eq!(east_angle, 0.0);
+    }
+
+    #[test]
+    fn a_string_where_a_vector_belongs_is_refused_only_where_the_parse_throws() {
         let mut sky = SkyData::default();
         let value = Llsd::Map(ferroan_llsd::Map::from_iter([(
             "cloud_color".to_owned(),
@@ -1144,6 +1222,54 @@ mod tests {
             Err(FrameError::InvalidVector {
                 field: "cloud_color",
                 kind: "Vector3"
+            })
+        );
+        // The other side of the same cast. The implicit `OSD` operators reach
+        // `Vector3.Parse` and its siblings for a string, so well-formed text
+        // is the vector it names and `docs/found/Q569a.md` records the
+        // measurement. `fixtures/skywater/frames.json` carries the pin's own
+        // answer for each of these through a full read; the literals here are
+        // the ones the recording holds.
+        let well_formed = Llsd::Map(ferroan_llsd::Map::from_iter([
+            ("cloud_color".to_owned(), Llsd::from("<0.5, 0.5, 0.5>")),
+            (
+                "cloud_pos_density1".to_owned(),
+                Llsd::from("0.25, 0.5, 0.75"),
+            ),
+            ("sun_rotation".to_owned(), Llsd::from("<0, 0, 0>")),
+            ("moon_rotation".to_owned(), Llsd::from("<0.5, 0.5, 0.5>")),
+            ("cloud_scroll_rate".to_owned(), Llsd::from("<3, -4>")),
+        ]));
+        sky.from_osd("S", &well_formed)
+            .expect("every string parses");
+        assert_eq!(sky.cloud_color, [0.5, 0.5, 0.5]);
+        assert_eq!(sky.cloud_pos_density1, [0.25, 0.5, 0.75]);
+        // A three-component rotation derives its `W`: `1 - X*X - Y*Y - Z*Z`
+        // subtracted in that order, `sqrt` of it above `1e-6f` and `0` at or
+        // below. `<2, 0, 0>` is the clamp and `<0, 0, 0>` the identity.
+        assert_eq!(sky.sun_rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(sky.moon_rotation, [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(sky.cloud_scroll_rate, [3.0, -4.0]);
+
+        let mut windlight = SkyData::default();
+        let four_wide = Llsd::Map(ferroan_llsd::Map::from_iter([(
+            "ambient".to_owned(),
+            Llsd::from("<1, 1, 1, 1>"),
+        )]));
+        windlight
+            .from_wlosd("S", &four_wide)
+            .expect("Vector4.Parse reads it");
+        // The WindLight form drops the `W` into a three-wide field.
+        assert_eq!(windlight.ambient, [1.0, 1.0, 1.0]);
+        let three_wide = Llsd::Map(ferroan_llsd::Map::from_iter([(
+            "ambient".to_owned(),
+            Llsd::from("<1, 2, 3>"),
+        )]));
+        assert_eq!(
+            windlight.from_wlosd("S", &three_wide),
+            Err(FrameError::InvalidVector {
+                field: "ambient",
+                kind: "Vector4"
             })
         );
         assert_eq!(

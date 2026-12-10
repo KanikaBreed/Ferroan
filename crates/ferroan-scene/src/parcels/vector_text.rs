@@ -23,19 +23,27 @@
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
-// Ported from OpenMetaverse.Types/{Vector2,Vector3,Quaternion}.cs at
+// Ported from OpenMetaverse.Types/{Vector2,Vector3,Vector4,Quaternion}.cs at
 // OpenSim-NGC/libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+// `Vector4`'s acceptance and its derived `W` were measured against that
+// revision's build — the NuGet `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies the
+// pin ships — because no libopenmetaverse checkout is on this host; the
+// battery and the measured table are in `docs/found/Q569a.md`.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Acceptance and values of the string components consumed by the parcel
-//! environment, the OAR parcel reader (`Vector3.Parse`) and the viewer
-//! environment conversions (`Vector2`/`Quaternion` `Parse`, Q222).
+//! environment, the OAR parcel reader (`Vector3.Parse`), the viewer
+//! environment conversions (`Vector2`/`Quaternion` `Parse`, Q222) and the sky
+//! and water frames (`Vector2`/`Vector3`/`Vector4`/`Quaternion` `Parse`,
+//! Q569a), which reach the same four through OpenMetaverse's implicit `OSD`
+//! casts.
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Components {
     Pair,
     Triple,
+    Quad,
     Rotation,
 }
 
@@ -85,17 +93,48 @@ pub(crate) fn vector2(text: &str) -> Option<[f32; 2]> {
     Some([x, y])
 }
 
+/// `Vector4.Parse`. `None` is the `FormatException`. Measured against the
+/// 1.2.9 assembly: it takes exactly four components, needs the same seven
+/// `UTF-16` units `Quaternion.Parse` needs, and stops its last component at a
+/// `>` or an ASCII space exactly as `Vector3.Parse` does.
+pub(crate) fn vector4(text: &str) -> Option<[f32; 4]> {
+    components(text, Components::Quad)
+}
+
 /// `Quaternion.Parse`. `None` is the `FormatException`.
 pub(crate) fn quaternion(text: &str) -> Option<[f32; 4]> {
     components(text, Components::Rotation)
 }
 
-/// The components `Parse` reads, in order. A pair fills two, a triple three.
+/// The `1e-6f` the pin puts under a `W` it derives, the same threshold
+/// `Vector3.Normalize` and `Quaternion.Normalize` divide by and that
+/// `sky.rs`'s `NORMALISE_MIN_SQ` records for those, strict in both. Measured
+/// against the pinned OpenMetaverse 1.2.9: `t = 9.999999974752427e-7`, which
+/// is `1e-6f` exactly, answers `0` on four independent texts, one float below
+/// it answers `0`, and one float above it, `1.0000001111620804e-6`, answers
+/// `sqrt(t)`.
+const DERIVED_W_MIN: f32 = 1e-6;
+
+/// The `W` of a three-component rotation string. The pin subtracts in order,
+/// so this is `((1 - X*X) - Y*Y) - Z*Z` and not `1 - (X*X + Y*Y + Z*Z)`; the
+/// two differ in the last bits and the recorded values tell them apart.
+fn derived_w(x: f32, y: f32, z: f32) -> f32 {
+    let squared = 1.0 - x * x - y * y - z * z;
+    if squared > DERIVED_W_MIN {
+        squared.sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// The components `Parse` reads, in order. A pair fills two, a triple three,
+/// a quad and a rotation four; a rotation reads at most three and derives the
+/// fourth when the third is closed by a `>`.
 fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
     let minimum = match kind {
         Components::Pair => 3,
         Components::Triple => 5,
-        Components::Rotation => 7,
+        Components::Quad | Components::Rotation => 7,
     };
     if text.encode_utf16().take(minimum).count() < minimum {
         return None;
@@ -109,7 +148,12 @@ fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
         Some(_) => text,
         None => return None,
     };
-    let commas = if kind == Components::Pair { 1 } else { 2 };
+    let commas = match kind {
+        Components::Pair => 1,
+        Components::Triple => 2,
+        Components::Quad => 3,
+        Components::Rotation => 2,
+    };
     for _ in 0..commas {
         let (component, next) = rest.split_once(',')?;
         out[filled] = number(component)?;
@@ -121,12 +165,16 @@ fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
         out[filled] = number(&rest[..i])?;
         filled += 1;
         if rest.as_bytes()[i] == b'>' {
+            // Three components and a closing bracket: the pin derives the W
+            // it was not given. A comma instead continues to a fourth, and
+            // neither throws, which is why `<1, 2, 3` is refused above.
+            out[3] = derived_w(out[0], out[1], out[2]);
             return Some(out);
         }
         rest = &rest[i + 1..];
     }
     // The original search starts one character into the last component.
-    // Vector3 and Quaternion also stop at an ASCII space. Vector2 does not.
+    // Everything but the pair also stops at an ASCII space.
     let end = rest
         .char_indices()
         .skip(1)
@@ -134,4 +182,74 @@ fn components(text: &str, kind: Components) -> Option<[f32; 4]> {
         .map_or(rest.len(), |(i, _)| i);
     out[filled] = number(&rest[..end])?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quaternion;
+
+    /// A text, the four bit patterns the pinned OpenMetaverse 1.2.9 returned
+    /// for it, and what the row pins.
+    type Row = (&'static str, [u32; 3], u32, &'static str);
+
+    /// The derived `W` bit for bit, including the two ends of the clamp and
+    /// the order the subtraction runs in. Every answer here was measured
+    /// against the 1.2.9 assemblies, not read from a summary: `t` is
+    /// recomputed from the parsed components in this module's order, and the
+    /// `W` is the one the pin gave.
+    #[test]
+    fn the_derived_w_is_the_pin_s_to_the_bit() {
+        let rows: [Row; 6] = [
+            (
+                "<0.99999857, 0.0013641932, 0>",
+                [0x3f7f_ffe8, 0x3ab2_ceba, 0x0000_0000],
+                0x0000_0000,
+                "t is 1e-6f exactly (0x3586_37bd), so the strict clamp answers 0",
+            ),
+            (
+                "<0.9999991, 0.0008877721, 0>",
+                [0x3f7f_fff1, 0x3a68_b961, 0x0000_0000],
+                0x0000_0000,
+                "a second text at t = 1e-6f exactly, so the equality is not an artefact",
+            ),
+            (
+                "<0.99999905, 0.0009525485, 0>",
+                [0x3f7f_fff0, 0x3a79_b473, 0x0000_0000],
+                0x0000_0000,
+                "t is one float below 1e-6f (0x3586_37bc), so it answers 0",
+            ),
+            (
+                "<0.99999774, 0.0018788169, 0>",
+                [0x3f7f_ffda, 0x3af6_42a2, 0x0000_0000],
+                0x3a83_126f,
+                "t is one float above 1e-6f (0x3586_37be), so it answers sqrt(t)",
+            ),
+            (
+                "<0.99999905, 0, 0>",
+                [0x3f7f_fff0, 0x0000_0000, 0x0000_0000],
+                0x3ab5_04f3,
+                "t is 2^-19, well above the clamp, so it answers sqrt(t)",
+            ),
+            (
+                "<0.9, 0.1, 0.1>",
+                [0x3f66_6666, 0x3dcc_cccd, 0x3dcc_cccd],
+                0x3ed3_1a61,
+                "t is 0.17000005 subtracted in order; summing the squares first \
+                 gives 0.17000008 and a W one ulp different",
+            ),
+        ];
+        for (text, components, w, label) in rows {
+            let want = [
+                f32::from_bits(components[0]),
+                f32::from_bits(components[1]),
+                f32::from_bits(components[2]),
+                f32::from_bits(w),
+            ];
+            assert_eq!(
+                quaternion(text).map(|v| v.map(f32::to_bits)),
+                Some(want.map(f32::to_bits)),
+                "{label}: {text}"
+            );
+        }
+    }
 }

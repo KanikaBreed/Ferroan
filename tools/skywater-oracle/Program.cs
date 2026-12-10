@@ -22,7 +22,7 @@ namespace Ferroan.SkyWaterOracle;
 /// </para>
 ///
 /// <para>
-/// The fixture has two halves. <c>frames</c> records five sky frames and two
+/// The fixture has two halves. <c>frames</c> records six sky frames and two
 /// water frames: every field the pin holds, the notation its <c>ToOSD</c> and
 /// <c>ToWLOSD</c> write, and the ids <c>GatherAssets</c> collects. <c>sky</c>
 /// and <c>water</c> record one read each: the body the pin was given, the
@@ -36,9 +36,26 @@ namespace Ferroan.SkyWaterOracle;
 /// The fixed frames carry a distinct value in every field, so a dropped or
 /// swapped field changes the text. <c>sky_degenerate</c> and <c>sky_scaled</c>
 /// carry rotations that reach the two branches of OpenMetaverse's
-/// <c>Normalize</c> the angle conversion calls, and <c>sky_below_horizon</c>
+/// <c>Normalize</c> the angle conversion calls, <c>sky_below_horizon</c>
 /// carries the one rotation that reaches <c>convertToAngles</c>' third
-/// <c>lightnorm</c> branch, 186-187, which no other frame or body did.
+/// <c>lightnorm</c> branch, 186-187, which no other frame or body did, and
+/// <c>sky_lightnorm_boundary</c> the one rotation whose <c>v.Z</c> is exactly
+/// <c>-0.12f</c>, so the second branch's comparison width is recorded rather
+/// than assumed.
+/// </para>
+///
+/// <para>
+/// The reads carry both sides of every cast they exercise. A string in a
+/// vector or rotation slot is not refused outright: the implicit <c>OSD</c>
+/// operators reach <c>Vector2.Parse</c>, <c>Vector3.Parse</c>,
+/// <c>Vector4.Parse</c> and <c>Quaternion.Parse</c>, so a well-formed text is
+/// the vector it names and only text those reject throws. Each cast therefore
+/// has a malformed read and a well-formed one in both forms, and the
+/// well-formed ones are chosen so that a wrong parser cannot match them: a
+/// four-component text in a three-wide slot, a spaced one where the space
+/// stops the last component, <c>&lt;1,000, 2,000&gt;</c> where every comma
+/// splits, and a three-component rotation whose derived <c>W</c> is the
+/// identity, a real square root and the <c>1e-6f</c> clamp in turn.
 /// </para>
 /// </summary>
 static class Program
@@ -114,6 +131,26 @@ static class Program
         {
             sun_rotation = new Quaternion(1, 2, 3, 4),
         };
+        // ViewerEnvironment.convertToAngles' second lightnorm arm, 180-184, at
+        // the one value that tells its comparison width apart: `v.Z` exactly
+        // `-0.12f`. The arm is `else if (v.Z > -0.12)` where `v.Z` is a float
+        // and `-0.12` a C# `double` literal, so the pin widens the float to
+        // `-0.119999997317790985107421875`, which is above the `double` `-0.12`,
+        // and takes this arm; an `f32` comparison takes the third at 186-187
+        // and negates all three components. Measured against the assembly:
+        // `float z = -0.12f; z > -0.12` is `true`, `z > (float)(-0.12)` is
+        // `false`. `Xrot` normalises the rotation first and `normalize3` then
+        // divides by a length of exactly one, so the frame needed a rotation
+        // whose `v.Z` lands on that float. Of the four million floats scanned
+        // either side of `0.060435` in `q = (0, y, 0, 1)`, exactly one does:
+        // `0x3D76A6B4`, written below. No other frame reaches the arm this
+        // narrowly — the default, `degenerate` and `scaled` put the sun at or
+        // above the horizon, `fixed` is `-0.006734` and `below_horizon` is
+        // `-1/3`.
+        var skyLightnormBoundary = new SkyData
+        {
+            sun_rotation = new Quaternion(0, 0.060217574f, 0, 1),
+        };
         var waterDefault = new WaterData();
         var waterFixed = FixedWater();
 
@@ -124,6 +161,7 @@ static class Program
             ["sky_degenerate"] = SkyFrame(skyDegenerate),
             ["sky_scaled"] = SkyFrame(skyScaled),
             ["sky_below_horizon"] = SkyFrame(skyBelowHorizon),
+            ["sky_lightnorm_boundary"] = SkyFrame(skyLightnormBoundary),
             ["water_default"] = WaterFrame(waterDefault),
             ["water_fixed"] = WaterFrame(waterFixed),
         };
@@ -608,6 +646,62 @@ static class Program
             new OSDMap { ["legacy_haze"] = new OSDMap { ["ambient"] = "not a vector" } },
                 false, false, Haze));
 
+        // The string cases above all carry text no `Parse` can read, so they
+        // cannot tell a cast that parses a well-formed string from one that
+        // refuses every string. The implicit `OSD` casts reach
+        // `Vector2.Parse`, `Vector3.Parse`, `Vector4.Parse` and
+        // `Quaternion.Parse` for `OSDType.String` (StructuredData.cs 607-612
+        // and 1080-1086), so `<0.5, 0.5, 0.5>` in `cloud_color` is that
+        // vector and only text those reject throws. Measured against the
+        // 1.2.9 assemblies the pin ships, cast and `Parse` agreeing on every
+        // one of 328 text-and-cast pairs; `docs/found/Q569a.md` carries the
+        // table and the 18953-row differential. Each case below discriminates
+        // one rule of the parser rather than repeating one.
+        cases.Add(Read("cloud-color-vector-string", "sky_default", "Vec",
+            new OSDMap { ["cloud_color"] = "<0.5, 0.5, 0.5>" }, false, false, ["cloud_color"]));
+        // The first opening bracket may be preceded by arbitrary text, and
+        // without one the parse starts at the beginning of the string.
+        cases.Add(Read("cloud-pos-density1-bare", "sky_default", "Vec",
+            new OSDMap { ["cloud_pos_density1"] = "0.25, 0.5, 0.75" }, false, false,
+            ["cloud_pos_density1"]));
+        // A three-wide cast refuses four components, and the space around a
+        // component is what stops the last one, so a spaced four-wide text is
+        // refused where a spaced three-wide text is not.
+        cases.Add(Read("cloud-pos-density2-four", "sky_default", "Vec",
+            new OSDMap { ["cloud_pos_density2"] = "<1, 2, 3, 4>" }, false, false,
+            ["cloud_pos_density2"]));
+        cases.Add(Read("glow-spaced", "sky_default", "Vec",
+            new OSDMap { ["glow"] = "< 1 , 2 , 3 >" }, false, false, ["glow"]));
+        // A rotation string with three components and a closing bracket gets a
+        // derived `W`: `1 - X*X - Y*Y - Z*Z` subtracted in that order, and
+        // `sqrt` of it only above `1e-6f`. `<2, 0, 0>` is the clamp, `<0, 0, 0>`
+        // the identity and `<0.5, 0.5, 0.5>` a `W` that is not the default.
+        cases.Add(Read("sun-rotation-derived-w-identity", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<0, 0, 0>" }, false, false, ["sun_rotation"]));
+        cases.Add(Read("moon-rotation-derived-w", "sky_default", "Rot",
+            new OSDMap { ["moon_rotation"] = "<0.5, 0.5, 0.5>" }, false, false,
+            ["moon_rotation"]));
+        cases.Add(Read("sun-rotation-derived-w-clamped", "sky_default", "Rot",
+            new OSDMap { ["sun_rotation"] = "<2, 0, 0>" }, false, false, ["sun_rotation"]));
+        // The pair cast, which does not stop its last component at a space and
+        // splits `1,000` into `1` and `000` rather than reading one thousand.
+        cases.Add(Read("cloud-scroll-rate-vector-string", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = "<3, -4>" }, false, false,
+            ["cloud_scroll_rate"]));
+        cases.Add(Read("cloud-scroll-rate-bare-thousands", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = "1,000" }, false, false,
+            ["cloud_scroll_rate"]));
+        cases.Add(Read("cloud-scroll-rate-three-string", "sky_default", "Scroll",
+            new OSDMap { ["cloud_scroll_rate"] = "<1, 2, 3>" }, false, false,
+            ["cloud_scroll_rate"]));
+        // 377-392 reads the seven haze keys from the sub-map through the same
+        // casts, and only its malformed side was recorded.
+        cases.Add(Read("legacy-haze-ambient-vector-string", "sky_default", "Haze",
+            new OSDMap
+            {
+                ["legacy_haze"] = new OSDMap { ["ambient"] = "<0.25, 0.5, 0.75>" },
+            }, false, false, Haze));
+
         cases.Add(Read("empty-map", "sky_default", "Empty", new OSDMap(), false, false, SkyAll));
 
         // The UUID cast: a braced upper-case text, a padded one, and one a
@@ -704,6 +798,33 @@ static class Program
         Read("star-brightness-bad-string", "sky_default", "Star",
             WithKey(Body(skyDefault.ToWLOSD()), "star_brightness", "not a number"),
             false, true, ["star_brightness"]),
+
+        // The well-formed side of the same sixteen `Vector4 v4tmp` reads at
+        // 182-221 and of the `sunlight_color` cast at 224. `ambient-string`
+        // above records the throw and nothing else, so no read said what a
+        // string those `Parse` accept answers; `blue-density-comma-split` is
+        // the one that tells a four-component cast from a three-component one,
+        // because `<1,000, 2,000>` splits on every comma into `1`, `000`, `2`
+        // and `000` and the field then drops the `W`.
+        Read("ambient-vector-string", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "ambient", "<1, 1, 1, 1>"), false, true,
+            ["ambient"]),
+        Read("blue-density-comma-split", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "blue_density", "<1,000, 2,000>"), false, true,
+            ["blue_density"]),
+        Read("cloud-color-three-string", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "cloud_color", "<1, 2, 3>"), false, true,
+            ["cloud_color"]),
+        // 224 assigns the cast straight to the four-wide field, so this one
+        // keeps its `W` where the fifteen `v4tmp` reads above drop it.
+        Read("sunlight-color-vector-string", "sky_default", "Vec",
+            WithKey(Body(skyDefault.ToWLOSD()), "sunlight_color", "<0.25, 0.5, 0.75, 1>"),
+            false, true, ["sunlight_color"]),
+        // 196-198 removes the ten afterwards, so the recorded pair is the
+        // parsed one minus ten and shows the cast ran on the string.
+        Read("cloud-scroll-rate-vector-string", "sky_default", "Scroll",
+            WithKey(Body(skyDefault.ToWLOSD()), "cloud_scroll_rate", "<12, 13>"), false, true,
+            ["cloud_scroll_rate"]),
     ];
 
     static List<object> WaterAssetCases(WaterData waterDefault, WaterData waterFixed) =>
@@ -747,6 +868,12 @@ static class Program
             }, true, false, ["transp_texture"]),
         Read("name-key-ignored", "water_default", "ArgumentName",
             WithKey(Body(waterDefault.ToOSD()), "name", "FromTheMap"), true, false, ["name"]),
+        // The well-formed side of 100-101 and 114-117, whose malformed side
+        // `normal-scale-string` and `wave-direction-string` record.
+        Read("normal-scale-vector-string", "water_default", "Water",
+            new OSDMap { ["normal_scale"] = "<0.5, 0.5, 0.5>" }, true, false, ["norm_scale"]),
+        Read("wave-direction-vector-string", "water_default", "Water",
+            new OSDMap { ["wave1_direction"] = "<1, 2>" }, true, false, ["wave1_dir"]),
     ];
 
     static List<object> WaterWindlightCases(WaterData waterDefault, WaterData waterFixed) =>
@@ -762,5 +889,21 @@ static class Program
         // in the recording answered that; this one key does.
         Read("windlight-one-key", "water_default", "Water",
             new OSDMap { ["blurMultiplier"] = 0.5f }, true, true, WaterAll),
+        // 57 and 63-64 are the two widths this form uses: `normScale` is a
+        // direct `Vector3` cast and `waterFogColor` a `Vector4` whose `W` the
+        // `new Vector3` at 64 drops. `norm-scale-string` records the first one
+        // throwing and nothing recorded the second, well formed or not.
+        Read("norm-scale-vector-string", "water_default", "Water",
+            WithKey(Body(waterDefault.ToWLOSD()), "normScale", "<0.25, 0.5, 0.75>"), true, true,
+            ["norm_scale"]),
+        Read("water-fog-color-vector-string", "water_default", "Water",
+            WithKey(Body(waterDefault.ToWLOSD()), "waterFogColor", "<1, 2, 3, 4>"), true, true,
+            ["water_fog_color"]),
+        Read("water-fog-color-three-string", "water_default", "Water",
+            WithKey(Body(waterDefault.ToWLOSD()), "waterFogColor", "<1, 2, 3>"), true, true,
+            ["water_fog_color"]),
+        Read("wave-dir-vector-string", "water_default", "Water",
+            WithKey(Body(waterDefault.ToWLOSD()), "wave1Dir", "<3, 4>"), true, true,
+            ["wave1_dir"]),
     ];
 }

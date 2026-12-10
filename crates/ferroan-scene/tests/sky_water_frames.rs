@@ -725,7 +725,7 @@ fn the_two_default_frames_are_the_pins_field_initialisers() {
         "the recording's AssetType.Texture is not the port's constant"
     );
     let frames = fixture["frames"].as_object().expect("the frames object");
-    assert_eq!(frames.len(), 7, "the recording holds seven frames");
+    assert_eq!(frames.len(), 8, "the recording holds eight frames");
 
     let sky = sky_out(&SkyData::default());
     assert_eq!(
@@ -752,7 +752,7 @@ fn the_two_default_frames_are_the_pins_field_initialisers() {
 fn every_recorded_frame_writes_back_what_the_pin_wrote() {
     let fixture = fixture();
     let frames = fixture["frames"].as_object().expect("the frames object");
-    assert_eq!(frames.len(), 7, "the recording holds seven frames");
+    assert_eq!(frames.len(), 8, "the recording holds eight frames");
     for (name, frame) in frames {
         let fields = &frame["fields"];
         let (written_asset, written_windlight, gathered) = if name.starts_with("sky_") {

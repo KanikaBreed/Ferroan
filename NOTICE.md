@@ -349,7 +349,7 @@ Q383's reopen reads `Source/OpenSim.Data.MySQL/MySQLSimulationData.cs` (`LoadReg
 
 Q60b's `crates/ferroan-scene/src/parcels/overlay.rs` follows `Source/OpenSim.Region.CoreModules/World/Land/{LandManagementModule,LandChannel}.cs` at Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` and parcel flags in libopenmetaverse `OpenMetaverse/ParcelManager.cs` at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`. It retains both BSD notices.
 
-The parcel vector text parser in `crates/ferroan-scene/src/parcels/vector_text.rs` follows `OpenMetaverse.Types/{Vector2,Vector3,Quaternion}.cs` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` under the retained BSD notice.
+The parcel vector text parser in `crates/ferroan-scene/src/parcels/vector_text.rs` follows `OpenMetaverse.Types/{Vector2,Vector3,Quaternion}.cs` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` under the retained BSD notice. Q569a extended it with `Vector4.Parse` and with the `W` `Quaternion.Parse` derives from three components, both measured against the NuGet `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies that revision builds — no libopenmetaverse checkout is on this host — and recorded in `docs/found/Q569a.md`; the file's header names which part came from where. The sky and water frames reach the same four parsers through OpenMetaverse's implicit `OSD` casts.
 
 Q214's OAR size parse in `crates/ferroan-scene/src/oar/control.rs` follows `OpenMetaverse.Types/Vector3.cs` `TryParse` at that same libopenmetaverse revision. The components go through `vector_text.rs`. `control.rs` retains the openmetaverse.co BSD notice.
 

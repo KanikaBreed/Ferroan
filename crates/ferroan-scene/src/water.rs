@@ -62,8 +62,9 @@ use crate::sky::{
 ///
 /// A vector is `[f32; 3]` or `[f32; 2]`. The casts the two forms share are the
 /// OpenMetaverse ones `crate::sky` documents: an array of exactly the right
-/// count, zeros for any other value that is not a string, and a
-/// [`FrameError::InvalidVector`] for a string.
+/// count, zeros for any other value, and a string read through
+/// `Vector2.Parse` or `Vector3.Parse`, which answers the vector it names and
+/// gives a [`FrameError::InvalidVector`] only where the pin's `Parse` throws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WaterData {
     // ViewerWater.cs 35-36, the two texture ids.
@@ -298,8 +299,9 @@ mod tests {
                 kind: "Vector3"
             })
         );
-        // The WindLight form spells the same field `normScale` and reads it
-        // through the four-wide cast.
+        // The WindLight form spells the same field `normScale` and reads it at
+        // `ViewerWater.cs` 58, a direct `Vector3` cast into the field; the
+        // four-wide `v4tmp` at 63-64 is `waterFogColor`'s alone.
         let windlight = Llsd::Map(ferroan_llsd::Map::from_iter([(
             "normScale".to_owned(),
             Llsd::from("not a vector"),
