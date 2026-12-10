@@ -309,11 +309,20 @@ pub fn budget_ms(budget: RayCastBudget, config: RayBudgetConfig) -> f32 {
 /// 194–200). The C# cast of an out-of-range `double` to `long` is undefined, so a
 /// budget past `i64::MAX` ticks saturates there instead; the config parser's
 /// ceiling keeps the configured values far below it.
+///
+/// The multiply is the pin's single-precision one: `ms` is a `float` and
+/// `TimestampFrequency` a `long`, so C# rounds the frequency to float and
+/// multiplies in float, and only the `/ 1000.0` is double. Widening first
+/// rounds the product differently — `RayCastBudgetMs = 1.002`, inside the
+/// parser's range (`JoltConfig.cs` 289), has the float
+/// 1.00199997425…, whose product with a million ticks a second is 1002000.0
+/// (the float spacing there is 0.0625), so the pin allows 1002 ticks where a
+/// double product's 1001999.974 truncates to 1001.
 #[must_use]
 pub fn allowed_ticks(budget: RayCastBudget, config: RayBudgetConfig) -> i64 {
-    let ms = f64::from(budget_ms(budget, config));
-    let frequency = config.frequency.max(0) as f64;
-    let ticks = ms * frequency / 1000.0;
+    let ms = budget_ms(budget, config);
+    let frequency = config.frequency.max(0) as f32;
+    let ticks = f64::from(ms * frequency) / 1000.0;
     // A NaN is not above zero either, and the float-to-int cast below saturates it
     // to zero; saying so here keeps the conversion out of the question.
     if ticks.is_nan() || ticks <= 0.0 {
@@ -586,6 +595,31 @@ mod tests {
                 }
             )
         );
+    }
+
+    /// The pin multiplies in float (`RayBudgetTicks`, 194–200: `float ms`,
+    /// `ms * RayClock.TimestampFrequency` with the long rounded to float, then
+    /// the `/ 1000.0` in double). `RayCastBudgetMs = 1.002` is inside the
+    /// parser's range (`JoltConfig.cs` 289, 0.1 to 1000) and its float is
+    /// 1.00199997425…: at a million ticks a second the float product rounds to
+    /// 1002000.0 — the spacing there is 0.0625 — so the pin allows 1002 ticks,
+    /// where a double product's 1001999.974 truncates to 1001. At the wall
+    /// clock's billion the pin gives 1002000 and the double 1001999. A double
+    /// multiply anywhere in the allowance turns this test red.
+    #[test]
+    fn the_allowance_multiplies_in_float_as_the_pin_does() {
+        let million = RayBudgetConfig {
+            script_ms: 1.002,
+            simulator_ms: 1.002,
+            frequency: 1_000_000,
+        };
+        assert_eq!(1002, allowed_ticks(RayCastBudget::Script, million));
+        assert_eq!(1002, allowed_ticks(RayCastBudget::Simulator, million));
+        let billion = RayBudgetConfig {
+            frequency: 1_000_000_000,
+            ..million
+        };
+        assert_eq!(1002000, allowed_ticks(RayCastBudget::Script, billion));
     }
 
     /// A cast is admitted while the heartbeat has spent less than the allowance
