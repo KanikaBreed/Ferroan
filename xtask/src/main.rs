@@ -60,7 +60,11 @@
 //!
 //! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
 //! inventory store read each other's `inventoryfolders` and `inventoryitems`
-//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//! rows on one SQLite file, in both directions. `inventory cross mysql` does
+//! the same against the shared MySQL server with the pinned
+//! `MySQLXInventoryData`, and its filter also runs the row bound's refusal
+//! test, so the running-total refusal has an automated leg on that backend.
+//! No HTTP and no live harness.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
@@ -272,6 +276,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask friends service-generate|service-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
+       cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
@@ -594,6 +599,7 @@ fn main() -> ExitCode {
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "mysql"] => asset_oracle::inventory_cross_mysql(),
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
