@@ -950,6 +950,41 @@ impl Physics {
         self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
     }
 
+    /// Add a character controller (an avatar) to the same native scene, and
+    /// return its handle. `CreateCharacter`
+    /// (`JoltPhysicsBackend.cs` 3024); a non-finite position or an unusable
+    /// orientation is refused. A character past 256 live characters is
+    /// refused before any allocation and reported as
+    /// `physics.scene-characters`; removal frees the slot.
+    pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
+        self.with_scene(move |scene| scene.add_character(&desc))
+    }
+
+    /// `SetCharacterMovement` (3954): the intent the character's next step
+    /// reads. C# drops a non-finite desired velocity; the thread API refuses
+    /// it.
+    pub fn set_scene_character_movement(
+        &self,
+        handle: u32,
+        desired: [f32; 3],
+        jump: bool,
+        flying: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
+    }
+
+    /// The drain's character readout (`BuildCharacterState`, 4079) in step
+    /// order after any preceding heartbeat.
+    pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
+        self.with_scene(|scene| scene.character_states())
+    }
+
+    /// `RemoveCharacter` (3760): the query marker, the controller and the
+    /// two shapes leave the scene.
+    pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.remove_character(handle))
+    }
+
     /// Put the frame's restored prims in the region scene the camera ray
     /// casts against. Each local in `remove` leaves first. A local in `place`
     /// replaces its old body. Placement stops at the first prim past
@@ -1331,6 +1366,11 @@ impl Engine {
                     settings
                         .with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
                         .with_basic_forces(loaded.config.basic_forces_behaviour)
+                        .with_avatar(
+                            loaded.config.avatar_enhanced_edge_removal,
+                            loaded.config.avatar_push_max_speed,
+                            loaded.config.avatar_push_recovery,
+                        )
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
