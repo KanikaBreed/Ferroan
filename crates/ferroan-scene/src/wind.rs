@@ -1682,6 +1682,70 @@ mod tests {
     }
 
     #[test]
+    fn the_console_plugin_switch_takes_a_registered_plugin() {
+        let mut module = WindModule::new(&live_config(), "R", None);
+        assert_eq!(module.wind_active_model_plugin_name(), "SimpleRandomWind");
+        // The pin reaches the switch with two or more installed plugins
+        // (WindModule.cs 329–333), so the test inserts a second one.
+        module
+            .available_plugins
+            .insert("FixedWind".to_string(), Box::new(FixedWind::new(true)));
+        let params = vec![
+            "wind".to_string(),
+            "base".to_string(),
+            "wind_plugin".to_string(),
+            "FixedWind".to_string(),
+        ];
+        let out = module.handle_console_base(&params, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["FixedWind wind model plugin now active"]);
+        assert_eq!(module.wind_active_model_plugin_name(), "FixedWind");
+
+        // The switch took: the next due update generates the fixed plugin's
+        // wind and the version bumps, as the pin's `GenWind` does when the
+        // active plugin's `WindUpdate` returns true, and the packet carries
+        // the fixed matrix — cell[0] at 1.0 — the plugin reported. A module
+        // that never switched would encode SimpleRandomWind's random matrix
+        // instead. (`wind_speed` cannot show it: it asks the plugin, and the
+        // test plugin answers zeros there.)
+        let packet = module.wind_update().expect("the first frame is due");
+        assert_eq!(packet.data, compress::wind_layer_data(&[[1.0, 0.0]; 256]));
+    }
+
+    #[test]
+    fn the_console_plugin_answer_recovers_when_no_plugin_is_active() {
+        // The configured plugin is not shipped: the pin keeps
+        // `m_activeWindPlugin` null ("Defaulting to no wind", WindModule.cs
+        // 154–158) and its handler dereferences `m_activeWindPlugin.Name`
+        // (322), throwing a NullReferenceException with no console line.
+        // Ferroan answers from the registry instead; the divergence is
+        // recorded in docs/found/Q570.md.
+        let mut module = WindModule::new(
+            &config("[Wind]\nwind_update_rate = 1\nwind_plugin = ZephyrWind\n"),
+            "R",
+            None,
+        );
+        assert_eq!(module.wind_active_model_plugin_name(), "");
+
+        let params = vec![
+            "wind".to_string(),
+            "base".to_string(),
+            "wind_plugin".to_string(),
+            "SimpleRandomWind".to_string(),
+        ];
+        let out = module.handle_console_base(&params, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["SimpleRandomWind wind model plugin now active"]);
+        assert_eq!(module.wind_active_model_plugin_name(), "SimpleRandomWind");
+
+        // The switch stuck: the same command now answers the already-active
+        // line the pin prints at 324.
+        let out = module.handle_console_base(&params, ConsoleTarget::ThisRegion);
+        assert_eq!(
+            out,
+            vec!["Wind model plugin SimpleRandomWind is already active"]
+        );
+    }
+
+    #[test]
     fn the_console_param_command_reads_and_writes() {
         let mut module = WindModule::new(&live_config(), "R", None);
         let get = vec![
