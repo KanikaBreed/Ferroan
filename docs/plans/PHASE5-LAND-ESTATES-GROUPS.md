@@ -527,9 +527,9 @@ protocol work, and do not move the writers into Phase 5." Three of the four rows
 their own text that the checklist is not complete until they close. **Question:** do those
 rows close on a Pin9 reopen as written, or does the manager want a running-grid criterion
 before they are DONE? That decides whether the Phase 5 checklist can be complete while
-four rows are still open. Decided by the maintainer on 10 December 2026: the recommendation. Those rows close on a Pin9
-reopen as written, and the Phase 5 checklist is not complete while the four are still open, which
-is what the three rows' own text and section 6 already say.
+four rows are still open. Decided by the maintainer on 10 December 2026: those rows close on a Pin9
+reopen as written, and the Phase 5 checklist is not complete while the four are still open. This question
+states no recommendation; the answer recorded is the reading section 6 and the three rows' own text support.
 
 5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
 row cites and the number of distinct outcomes its "Closes on" list names, the largest are
