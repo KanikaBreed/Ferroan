@@ -872,6 +872,19 @@ fn parse_powers(text: &str) -> Option<u64> {
     Some(value)
 }
 
+/// OpenMetaverse `UUID.Parse`: the acceptance of `TryParse`, where a failure
+/// throws instead of giving nil. C#'s thrown parse leaves `SendDataUpdate`
+/// before it sends the 387, so the remote read refuses the reply: a garbage
+/// id is never a zero group.
+fn parse_uuid_strict(text: &str) -> Option<Uuid> {
+    let trimmed = text.trim_matches(' ');
+    if matches!(trimmed.len(), 32 | 36) {
+        Uuid::parse_str(trimmed).ok()
+    } else {
+        None
+    }
+}
+
 fn same_principal(stored: &str, agent: &str) -> bool {
     stored.eq_ignore_ascii_case(agent)
 }
@@ -963,9 +976,15 @@ fn memberships(response: &FieldMap) -> Result<BTreeMap<Uuid, u64>, GridError> {
 }
 
 /// Robust's `HandleGetMembership` answers with one membership map, or
-/// `NullResult`'s `RESULT=NULL` plus a REASON sibling this reader ignores.
-/// Every key is present from `GroupMembershipData`; a missing or null key
-/// reads as the zero default, as in `SendDataUpdate`.
+/// `NullResult`'s `RESULT=NULL` plus a REASON sibling this reader ignores
+/// (`GroupsServiceRemoteConnector.GetMembership` 224–244). Every key is
+/// present from `GroupMembershipData`; a missing or null key reads as the
+/// zero default, as in `SendDataUpdate`. A malformed `GroupID` or
+/// `GroupPowers` is an error, not a default: C# reads them with `UUID.Parse`
+/// and `UInt64.Parse` (`GroupsExtendedData.cs` 259, 270), which throw there,
+/// and a thrown parse leaves `SendDataUpdate` before it sends the 387. The
+/// acceptance follows those parses: `parse_uuid_strict` for the id,
+/// `parse_powers` for the mask.
 fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, GridError> {
     let row = match response.get("RESULT") {
         None => return Ok(None),
@@ -975,7 +994,7 @@ fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, Gr
     };
     let group_id = match row.get("GroupID") {
         None | Some(Field::Null) => Uuid::nil(),
-        Some(Field::Str(s)) => s.parse().map_err(|_| GridError::InvalidReply)?,
+        Some(Field::Str(s)) => parse_uuid_strict(s).ok_or(GridError::InvalidReply)?,
         _ => return Err(GridError::InvalidReply),
     };
     let text = |key: &str| match row.get(key) {
@@ -987,10 +1006,7 @@ fn active_membership(response: &FieldMap) -> Result<Option<ActiveMembership>, Gr
     let group_title = text("GroupTitle")?;
     let group_powers = match row.get("GroupPowers") {
         None | Some(Field::Null) => 0,
-        Some(Field::Str(s)) => s
-            .trim_matches(|c| matches!(c, '\t'..='\r' | ' '))
-            .parse()
-            .map_err(|_| GridError::InvalidReply)?,
+        Some(Field::Str(s)) => parse_powers(s).ok_or(GridError::InvalidReply)?,
         _ => return Err(GridError::InvalidReply),
     };
     Ok(Some(ActiveMembership {
@@ -1031,6 +1047,125 @@ mod tests {
         ] {
             assert!(memberships(&ferroan_http::parse_xml_response(&xml).unwrap()).is_err());
         }
+    }
+
+    /// `UUID.Parse`'s acceptance case by case: space padding and both hex
+    /// shapes pass, everything else is refused, and a refusal is `None`
+    /// rather than nil so the remote read can reject the reply.
+    #[test]
+    fn parse_uuid_strict_accepts_what_uuid_parse_accepts() {
+        let east = Uuid::from_u128(10);
+        let dashed = east.to_string();
+        let compact = dashed.replace('-', "");
+        assert_eq!(parse_uuid_strict(&dashed), Some(east));
+        assert_eq!(parse_uuid_strict(&compact), Some(east));
+        assert_eq!(parse_uuid_strict(&format!(" {dashed} ")), Some(east));
+        assert_eq!(parse_uuid_strict(&dashed.to_uppercase()), Some(east));
+        assert_eq!(parse_uuid_strict("broken"), None);
+        assert_eq!(parse_uuid_strict(""), None);
+        // The trim is spaces only, as in the `TryParse` port: a tab does not
+        // pad, and neither do braces.
+        assert_eq!(parse_uuid_strict(&format!("\t{dashed}")), None);
+        assert_eq!(parse_uuid_strict(&format!("{{{dashed}}}")), None);
+        // The length gate is checked, then the shape: 36 plain hex digits are
+        // not a dashed id, and 32 non-hex characters are not compact.
+        assert_eq!(parse_uuid_strict(&"0".repeat(36)), None);
+        assert_eq!(parse_uuid_strict(&"z".repeat(32)), None);
+    }
+
+    /// The remote read rejects what C#'s parse throws on, keeps the zero
+    /// defaults for missing and null keys, and answers a NULL or absent
+    /// result with no active group (`GroupsServiceRemoteConnector.cs`
+    /// 224–244, `GroupsExtendedData.cs` 259, 270).
+    #[test]
+    fn active_membership_refuses_what_the_csharp_parse_throws_on() {
+        let east = Uuid::from_u128(10);
+        let row = |body: &str| {
+            let xml = format!(
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">{body}</RESULT></ServerResponse>"
+            );
+            active_membership(&ferroan_http::parse_xml_response(&xml).unwrap())
+        };
+        let full = |group_id: &str, powers: &str| {
+            format!(
+                "<GroupID>{group_id}</GroupID><GroupName>East</GroupName><GroupTitle>Member</GroupTitle><GroupPowers>{powers}</GroupPowers>"
+            )
+        };
+        let member = ActiveMembership {
+            group_id: east,
+            group_name: "East".to_owned(),
+            group_title: "Member".to_owned(),
+            group_powers: 33554440,
+        };
+        assert_eq!(
+            row(&full(&east.to_string(), "33554440")).unwrap(),
+            Some(member.clone())
+        );
+        // A garbage id or an overflowing mask is refused, never defaulted:
+        // C#'s parse throws there and the throw skips the 387.
+        assert!(matches!(
+            row(&full("broken", "33554440")),
+            Err(GridError::InvalidReply)
+        ));
+        assert!(matches!(
+            row(&full(&east.to_string(), "18446744073709551616")),
+            Err(GridError::InvalidReply)
+        ));
+        // `UInt64.Parse` reads `-0` as zero; the old inline parse refused it.
+        assert_eq!(
+            row(&full(&east.to_string(), "-0")).unwrap(),
+            Some(ActiveMembership {
+                group_powers: 0,
+                ..member
+            })
+        );
+        // A missing key reads as its zero default: no id, no name, no title.
+        assert_eq!(
+            row("<GroupName>East</GroupName>").unwrap(),
+            Some(ActiveMembership {
+                group_id: Uuid::nil(),
+                group_name: "East".to_owned(),
+                group_title: String::new(),
+                group_powers: 0,
+            })
+        );
+        // The absent result carries no membership at all.
+        assert_eq!(active_membership(&FieldMap::new()).unwrap(), None);
+        assert_eq!(
+            active_membership(
+                &ferroan_http::parse_xml_response(
+                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>NULL</RESULT></ServerResponse>"
+                )
+                .unwrap()
+            )
+            .unwrap(),
+            None
+        );
+        // A null key is the missing key; a non-string id is refused.
+        let nulls = FieldMap::from([(
+            "RESULT".to_owned(),
+            Field::Map(FieldMap::from([
+                ("GroupID".to_owned(), Field::Null),
+                ("GroupPowers".to_owned(), Field::Null),
+            ])),
+        )]);
+        assert_eq!(
+            active_membership(&nulls).unwrap(),
+            Some(ActiveMembership {
+                group_id: Uuid::nil(),
+                group_name: String::new(),
+                group_title: String::new(),
+                group_powers: 0,
+            })
+        );
+        let typed = FieldMap::from([(
+            "RESULT".to_owned(),
+            Field::Map(FieldMap::from([("GroupID".to_owned(), Field::Int(1))])),
+        )]);
+        assert!(matches!(
+            active_membership(&typed),
+            Err(GridError::InvalidReply)
+        ));
     }
 
     fn groups() -> Config {
