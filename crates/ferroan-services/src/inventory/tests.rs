@@ -2407,7 +2407,7 @@ async fn inventory_plugins_cross_read_postgres() {
     }
     // A field name that differs from the column only in case. The pin's
     // dictionary resolves it without case, but its `Get` puts the caller's own
-    // spelling inside the quoted identifier (189, 218 and 243) and PostgreSQL
+    // spelling inside the quoted identifier (191, 221 and 245) and PostgreSQL
     // compares a quoted identifier case-sensitively, so the pin's caller gets
     // 42703 and this store gets the row. Both halves are recorded here rather
     // than left as a comment's claim, and the divergence is the one
