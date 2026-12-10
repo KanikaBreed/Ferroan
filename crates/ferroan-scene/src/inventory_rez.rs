@@ -351,7 +351,7 @@ fn parse_numeric(text: &str) -> Option<f32> {
     if is_refused_keyword(&plain) {
         return None;
     }
-    Some(plain.parse::<f32>().ok()?)
+    plain.parse::<f32>().ok()
 }
 
 /// The runtime's special-value fallback: `[+-]?nan` at the runtime's NaN
@@ -1664,6 +1664,7 @@ mod tests {
     /// away-from-zero reading of F3 fails these rows, and the probe's
     /// rows are the proof.
     #[test]
+    #[allow(clippy::excessive_precision)]
     fn the_alert_coordinates_match_the_pinned_format() {
         let cases: &[(f32, &str)] = &[
             // the ties: u/16 with u odd, exact in f32
