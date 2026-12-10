@@ -11306,7 +11306,13 @@ mod tests {
     /// each pair's recorded impact Begin sits at inset 0 from the falling
     /// box's edges, on the support's surface plane within the 1 mm the
     /// envelope allows, with the face normal inside 1 degree and the pair
-    /// closing. The corner IS the engine's face contact: "away from edges"
+    /// closing, and with the box's whole bottom face - the contact patch of a
+    /// face-face drop - at least one box half-extent inside the support's own
+    /// footprint. That last is the envelope's third clause, "away from edges",
+    /// which names no distance, so the bound is the fixture's own box
+    /// half-extent and the support's extent comes from the recording's keys:
+    /// the platform's centre and half-extents, and the field's span. The
+    /// corner IS the engine's face contact: "away from edges"
     /// names the contact - a face manifold, isolated from the support's
     /// edges - not a point inside the face, which no face manifold ever
     /// reports. On linux-x64 the Rust scene reproduces every bit of both
@@ -11326,13 +11332,43 @@ mod tests {
         // The support plane each pair's Begin sits on: the platform's top for
         // the box pair (its position plus its half height), the cooked field
         // for the terrain pair.
-        let platform_top = from_bits(fixture_bits(recording, "platform_pos"))[2]
-            + from_bits(fixture_bits(recording, "platform_half"))[2];
-        let terrain_height = hex_f32(fixture_word(
-            case_block(recording, "terrain"),
-            "terrain_field",
-        ));
-        for (case, plane) in [("drop", platform_top), ("terrain", terrain_height)] {
+        let platform_pos = from_bits(fixture_bits(recording, "platform_pos"));
+        let platform_half = from_bits(fixture_bits(recording, "platform_half"));
+        let platform_top = platform_pos[2] + platform_half[2];
+        // The support's own footprint, from the recording's keys, for the
+        // envelope's "away from edges" clause: the platform's centre and
+        // half-extents, and for the terrain pair the cooked field's span. A
+        // heightfield spans (samples - 1) * spacing from the origin at the
+        // region corner (`JoltScene.cs` 3566-3567 and 3583-3586), so the
+        // 257-square field at 1 m spacing this recording carries covers
+        // [0, 256] m; it is square, so both horizontal spans are equal and
+        // the quarter turn the scene cooks with cannot move the bound.
+        let platform_footprint = [
+            [
+                platform_pos[0] - platform_half[0],
+                platform_pos[0] + platform_half[0],
+            ],
+            [
+                platform_pos[1] - platform_half[1],
+                platform_pos[1] + platform_half[1],
+            ],
+        ];
+        let terrain_block = case_block(recording, "terrain");
+        let terrain_height = hex_f32(fixture_word(terrain_block, "terrain_field"));
+        let terrain_samples: i32 = fixture_word(terrain_block, "terrain_samples")
+            .parse()
+            .expect("terrain samples");
+        let terrain_scale = from_bits(fixture_bits(terrain_block, "terrain_scale"));
+        let terrain_pos = from_bits(fixture_bits(terrain_block, "terrain_pos"));
+        let field_span = (terrain_samples - 1) as f32 * terrain_scale[0];
+        let field_footprint = [
+            [terrain_pos[0], terrain_pos[0] + field_span],
+            [terrain_pos[1], terrain_pos[1] + field_span],
+        ];
+        for (case, plane, support) in [
+            ("drop", platform_top, platform_footprint),
+            ("terrain", terrain_height, field_footprint),
+        ] {
             let block = case_block(recording, case);
             let box_pos = from_bits(fixture_bits(block, "box_pos"));
             let box_half = from_bits(fixture_bits(block, "box_half"));
@@ -11364,6 +11400,29 @@ mod tests {
                 assert!(
                     (point[axis] - low).abs() <= 1e-6 || (point[axis] - high).abs() <= 1e-6,
                     "{case}: the Begin point {point:?} is not on a bottom-face edge (inset is not 0)"
+                );
+            }
+            // The envelope's third clause: the contact is away from the
+            // support's edges. The clause names no distance, so the bound is
+            // the fixture's own box half-extent - the box's whole bottom face,
+            // the contact patch of a face-face drop, sits at least one
+            // half-extent inside the support's footprint on every side. The
+            // support's extent comes from the recording's own keys. Measured:
+            // 1 m on the platform's near edges and 127.5 m on the field's,
+            // against a 0.5 m bound.
+            for (axis, centre, half) in [
+                (0usize, box_pos[0], box_half[0]),
+                (1, box_pos[1], box_half[1]),
+            ] {
+                let low = centre - half;
+                let high = centre + half;
+                let near = low - support[axis][0];
+                let far = support[axis][1] - high;
+                assert!(
+                    near >= half && far >= half,
+                    "{case}: the box's footprint [{low}, {high}] on axis {axis} is {near} m and {far} m inside the support's [{}, {}], under the {half} m bound",
+                    support[axis][0],
+                    support[axis][1]
                 );
             }
             // The point is on the support's surface plane, within the 1 mm
