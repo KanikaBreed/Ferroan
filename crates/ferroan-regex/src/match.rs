@@ -154,6 +154,65 @@ pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bo
     Ok(next_span(&parsed, &units, slots, start, start, &mut clock)?.is_some())
 }
 
+/// The count `Regex.Matches(input).Count` gives, each match inside its own
+/// [`MATCH_TIMEOUT`].
+///
+/// `MatchCollection.GetMatch` runs `RunSingleMatch` once per match and every
+/// run re-reads the deadline (`RegexRunner.InitializeTimeout`), so the
+/// enumeration has no total cap: a count of fast matches never times out on
+/// their total, and one slow match raises [`MatchError::Timeout`] where it
+/// stands. This is what `iwMatchString` types 3 and 4 count. The walk is the
+/// `NextMatch` walk [`captures_timeout`] makes — a search from the previous
+/// match's end, one unit past an empty match, and a stop at the subject's
+/// end — and `Regex.Matches` of `iwMatchString` carries no start index, so
+/// the count starts at 0.
+///
+/// # Errors
+///
+/// Returns the same errors as [`captures`] except [`MatchError::Argument`]
+/// (the start is always 0), and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when one search passes 250 ms.
+pub fn match_count(pattern: &str, subject: &str) -> Result<usize, MatchError> {
+    let (parsed, slots) = prepare(pattern)?;
+    let units = encode_subject(subject)?;
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    // `\G` is the end of the previous match, as in the `captures` walk.
+    let mut anchor = 0usize;
+    loop {
+        let (deadline, started) = clock(Some(MATCH_TIMEOUT));
+        let mut run = Run {
+            input: &units,
+            numbers: parsed.group_numbers(),
+            caps: vec![None; slots],
+            slots: HashMap::new(),
+            origin: anchor,
+            fault: None,
+            rtl: false,
+            deadline,
+            started,
+            steps: 0,
+        };
+        match run.search(&parsed.tree, pos)? {
+            None => break,
+            Some(hit) => {
+                count += 1;
+                if hit.end == hit.start {
+                    anchor = hit.end;
+                    if hit.end >= units.len() {
+                        break;
+                    }
+                    pos = hit.end.saturating_add(1);
+                } else {
+                    anchor = hit.end;
+                    pos = hit.end;
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
 fn collect(
     pattern: &str,
     subject: &str,
