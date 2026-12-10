@@ -41,6 +41,11 @@ default
         llSay(0, "iw-regex=" + (string)iwMatchString("abc", "a.c", 2));
         llSay(0, "iw-regex-whole=" + (string)iwMatchString("aaa", "a*", 2));
         llSay(0, "iw-regex-newline=" + (string)iwMatchString("\n", "a*", 2));
+        llSay(0, "iw-regex-alt=" + (string)iwMatchString("ay", "x|y", 2));
+        llSay(0, "iw-regex-alt-miss=" + (string)iwMatchString("a", "x|y", 2));
+        llSay(0, "iw-regex-alt-last=" + (string)iwMatchString("b", "a|b", 2));
+        llSay(0, "iw-regex-alt-first=" + (string)iwMatchString("abc", "a|c", 2));
+        llSay(0, "iw-regex-alt-both=" + (string)iwMatchString("xy", "x|y", 2));
         llSay(0, "iw-count=" + (string)iwMatchString("aaa", "a", 4));
         llSay(0, "iw-count-overlap=" + (string)iwMatchString("aaa", "aa", 4));
         llSay(0, "iw-escaped=" + (string)iwMatchString("a.c xac", "a.c", 3));

@@ -306,7 +306,8 @@ fn assert_survived(name: &str, held: &Section, worker: &ScriptThread, item: u128
 /// The four calls' ordinary answers, under the configuration the shipped ini
 /// leaves: the two VeryLow calls through, the group walk, the start's clamp and
 /// its outside branch, the replace's count and start, and every `iwMatchString`
-/// type including the culture shapes.
+/// type including the culture shapes and the five top-level alternations the
+/// ungrouped wrap lets start past unit 0.
 #[test]
 fn the_answers_match_the_phlox_recording() {
     let held = section("answers");
@@ -324,6 +325,16 @@ fn the_answers_match_the_phlox_recording() {
     assert_eq!(held.answer("iw-tail-e9-mark"), "1");
     assert_eq!(held.answer("iw-include-vacuous"), "1");
     assert_eq!(held.answer("iw-regex-newline"), "0");
+    // The five top-level alternations. The first is the shape the ungrouped
+    // "^" + pattern + "$" wrap lets start past unit 0: the pin reads the first
+    // match's length alone and answers 1, where a test on the match's index
+    // answers 0. The other four are the shapes an index test agrees with, so
+    // the family is pinned as a whole and not by the one case alone.
+    assert_eq!(held.answer("iw-regex-alt"), "1");
+    assert_eq!(held.answer("iw-regex-alt-miss"), "0");
+    assert_eq!(held.answer("iw-regex-alt-last"), "1");
+    assert_eq!(held.answer("iw-regex-alt-first"), "1");
+    assert_eq!(held.answer("iw-regex-alt-both"), "1");
     assert_eq!(held.answer("match"), "o, 4, o, 7");
     assert_eq!(held.answer("groups"), "bc, 1, b, 1, c, 2");
     assert_eq!(held.answer("group-skip"), "b, 1, b, 1");

@@ -637,19 +637,23 @@ fn iw_culture_match_capped(
 }
 
 /// `iwMatchString` type 2 (15664-15666): the pattern wrapped in `^` and `$`,
-/// and the pin asks the first match's `Length`. With both anchors a match can
-/// only start at unit 0, so the first record is group 0 of the one match, and
-/// the only zero-length shape is a subject whose last unit is a line
-/// terminator the `$` sits before — `"^a*$"` on `"\n"` matches with length 0
-/// and the pin answers 0 where a plain "does it match" answers 1 (probed).
-/// The anchored pattern bounds the walk to that one match.
+/// and the pin asks the first match's `Length` — the length alone, with no test
+/// on where the match starts. The wrap carries no grouping, so a pattern with a
+/// top-level alternation is not anchored as one unit: `^x|y$` reads `^x` or
+/// `y$`, and on `"ay"` its first match is `y` at unit 1 with length 1, so the
+/// pin answers 1 there (probed on .NET 10.0.15). An `index == 0` test in its
+/// place would answer 0, which is the divergence this reading rules out. The
+/// zero-length shape the length check does refuse is a subject whose last unit
+/// is a line terminator the `$` sits before: `"^a*$"` on `"\n"` matches with
+/// length 0 and the pin answers 0 where a plain "does it match" answers 1
+/// (probed).
 fn iw_anchored_match(subject: &str, pat: &str) -> RegexCall {
     let anchored = format!("^{pat}$");
     match ferroan_regex::captures_timeout(&anchored, subject, 0) {
         Ok(captures) => {
             let matched = captures
                 .first()
-                .is_some_and(|first| first.index == 0 && !first.units.is_empty());
+                .is_some_and(|first| !first.units.is_empty());
             RegexCall {
                 shout: None,
                 outcome: RegexOutcome::Int(i32::from(matched)),
@@ -1153,10 +1157,12 @@ mod tests {
     }
 
     /// Type 2 wraps the pattern in `^` and `$` and asks the first match's
-    /// length (15664-15666). With both anchors a match can only start at 0,
-    /// and the one zero-length shape is a subject whose last unit is a line
-    /// terminator the `$` sits before: `^a*$` on `"\n"` matches with length
-    /// 0 and the pin answers 0 there, probed.
+    /// length (15664-15666), and the length is the only thing it asks: the
+    /// wrap carries no grouping, so a top-level alternation lets the first
+    /// match begin past unit 0. The zero-length shape the length check refuses
+    /// is a subject whose last unit is a line terminator the `$` sits before:
+    /// `^a*$` on `"\n"` matches with length 0 and the pin answers 0 there,
+    /// probed.
     #[test]
     fn type_two_anchors_and_reads_the_first_length() {
         assert_eq!(answer(iw_match_string(b"abc", b"abc", 2)), 1);
@@ -1176,6 +1182,27 @@ mod tests {
             0,
             "the zero-length match the pin's Length check refuses"
         );
+        // The wrap is not a group, so the alternation splits the whole pattern
+        // and the later branch can supply the first match from anywhere:
+        // `^x|y$` on `"ay"` matches `y` at unit 1 with length 1, and the pin
+        // answers 1. A test on the match's index answers 0 here instead, which
+        // is why `regex-calls.txt`'s `iw-regex-alt` records the shape.
+        assert_eq!(
+            answer(iw_match_string(b"ay", b"x|y", 2)),
+            1,
+            "the first match starts past unit 0 and only its length is read"
+        );
+        assert_eq!(
+            answer(iw_match_string(b"a", b"x|y", 2)),
+            0,
+            "the same wrap on a subject neither branch reaches"
+        );
+        // The three alternation shapes where the first branch already matches
+        // at unit 0, where an index test and a length test agree: the pin
+        // answers 1 for each (probed).
+        assert_eq!(answer(iw_match_string(b"b", b"a|b", 2)), 1);
+        assert_eq!(answer(iw_match_string(b"abc", b"a|c", 2)), 1);
+        assert_eq!(answer(iw_match_string(b"xy", b"x|y", 2)), 1);
         // A pattern that does not parse is not caught here either, and the
         // engine quotes the pattern it was given: the wrapped one (15665).
         let call = iw_match_string(b"abc", b"(a", 2);

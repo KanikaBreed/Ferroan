@@ -27,7 +27,10 @@
 //                      its outside branch, the replace's count and start, every
 //                      iwMatchString type including the default, the type 2
 //                      first-match-length quirk on a subject ending in a line
-//                      terminator, and the culture shapes under the en-US
+//                      terminator, the five top-level alternations the ungrouped
+//                      "^" + pattern + "$" wrap lets start past unit 0 (one of
+//                      them answers 1 where a test on the match's index answers
+//                      0), and the culture shapes under the en-US
 //                      culture the runs take (Culture.cs 84) — the decomposed
 //                      pair against the plain letter, the trailing ignorable,
 //                      and the all-ignorable pattern the runtime's vacuous
@@ -155,6 +158,11 @@ internal static partial class Program
         + "        llSay(0, \"iw-regex=\" + (string)iwMatchString(\"abc\", \"a.c\", 2));\n"
         + "        llSay(0, \"iw-regex-whole=\" + (string)iwMatchString(\"aaa\", \"a*\", 2));\n"
         + "        llSay(0, \"iw-regex-newline=\" + (string)iwMatchString(\"\\n\", \"a*\", 2));\n"
+        + "        llSay(0, \"iw-regex-alt=\" + (string)iwMatchString(\"ay\", \"x|y\", 2));\n"
+        + "        llSay(0, \"iw-regex-alt-miss=\" + (string)iwMatchString(\"a\", \"x|y\", 2));\n"
+        + "        llSay(0, \"iw-regex-alt-last=\" + (string)iwMatchString(\"b\", \"a|b\", 2));\n"
+        + "        llSay(0, \"iw-regex-alt-first=\" + (string)iwMatchString(\"abc\", \"a|c\", 2));\n"
+        + "        llSay(0, \"iw-regex-alt-both=\" + (string)iwMatchString(\"xy\", \"x|y\", 2));\n"
         + "        llSay(0, \"iw-count=\" + (string)iwMatchString(\"aaa\", \"a\", 4));\n"
         + "        llSay(0, \"iw-count-overlap=\" + (string)iwMatchString(\"aaa\", \"aa\", 4));\n"
         + "        llSay(0, \"iw-escaped=\" + (string)iwMatchString(\"a.c xac\", \"a.c\", 3));\n"
