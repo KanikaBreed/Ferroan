@@ -72,6 +72,15 @@ const EMPTY_VERSION: &str = "x-mv:0000000000/00000000-0000-0000-0000-00000000000
 /// get writes is bounded here and refused past it, as the inventory fetch
 /// bounds its own LLSD.
 const MAX_LLSD: usize = 2 * 1024 * 1024;
+/// The serialised size of the cheapest leaf the reply's face list can hold: a
+/// nulled face, written in the spaced form the pin uses (335).
+const UNDEF_FACE_BYTES: usize = b"<undef />".len();
+/// The serialised size of the cheapest face map `media_face_osd` writes, its
+/// fifteen keys at their shortest values. `the_recorded_face_maps_measure_the_bound`
+/// measures it against the `default-entry` reply, whose face list is exactly
+/// one map, so a change to those keys moves this constant rather than quietly
+/// loosening the bound.
+const MIN_FACE_BYTES: usize = 642;
 const LLSD_MIME: &str = "application/llsd+xml";
 const TEXT_MIME: &str = "text/plain";
 
@@ -170,20 +179,32 @@ impl ObjectMedia {
         let Some(facts) = facts else {
             return bad_request();
         };
+        // The cap is on the reply and the reply is built before it is measured,
+        // so the floor goes first: a stored list too long to fit is refused here
+        // rather than after one `Llsd` per entry has been copied into a map and
+        // the whole document serialised. The check after `to_xml_spaced` stays
+        // as the backstop, and both report the same limit.
+        let refuse = |observed: u64| {
+            ferroan_diag::refuse(
+                OBJECT_MEDIA_LLSD,
+                Kind::Hard,
+                MAX_LLSD as u64,
+                observed,
+                MEDIA_CAP,
+            );
+            bad_request()
+        };
+        let floor = face_list_floor(&facts);
+        if floor > MAX_LLSD {
+            return refuse(floor as u64);
+        }
         let body = response(prim, &facts);
         // `OSDParser.SerializeLLSDXmlString` (335), not `SerializeLLSDXmlToBytes`:
         // the two write a null face `<undef />` and `<undef/>` respectively, and
         // the recording holds the first.
         let bytes = to_xml_spaced(&body);
         if bytes.len() > MAX_LLSD {
-            ferroan_diag::refuse(
-                OBJECT_MEDIA_LLSD,
-                Kind::Hard,
-                MAX_LLSD as u64,
-                bytes.len() as u64,
-                MEDIA_CAP,
-            );
-            return bad_request();
+            return refuse(bytes.len() as u64);
         }
         CapAnswer {
             handled: true,
@@ -193,6 +214,41 @@ impl ObjectMedia {
             content_range: None,
         }
     }
+}
+
+/// A lower bound on the serialised face list, so a stored list too long to fit
+/// is refused before any of it is copied into LLSD and serialised. The bound
+/// counts the leaves the filter will produce — a face below the side count with
+/// no `MediaFlags` becomes `<undef />` (307–314), the rest a map — and the text
+/// those maps carry, which the reply writes out and XML escaping only lengthens.
+///
+/// It never exceeds the body, so it refuses nothing the cap would have accepted:
+/// `the_floor_never_exceeds_a_recorded_reply` measures it against every recorded
+/// 200 and `the_recorded_face_maps_measure_the_bound` against the two shapes the
+/// recording holds. The check after `to_xml_spaced` stays as the backstop, and
+/// both report the same limit.
+fn face_list_floor(facts: &MediaFacts) -> usize {
+    let limit = facts.sides.max(0) as usize;
+    let Some(entries) = facts.entries.as_ref() else {
+        // 321–324: a part with no media list answers one null per side.
+        return limit.saturating_mul(UNDEF_FACE_BYTES);
+    };
+    let mut nulls = 0usize;
+    let mut text = 0usize;
+    for (face, entry) in entries.iter().enumerate() {
+        if face < limit && !facts.flags.get(face).copied().unwrap_or(false) {
+            nulls += 1;
+            continue;
+        }
+        text += entry.current_url.as_ref().map_or(0, String::len);
+        text += entry.home_url.as_ref().map_or(0, String::len);
+        if let Some(list) = entry.whitelist.as_ref() {
+            text += list.iter().map(String::len).sum::<usize>();
+        }
+    }
+    nulls.saturating_mul(UNDEF_FACE_BYTES)
+        + (entries.len() - nulls).saturating_mul(MIN_FACE_BYTES)
+        + text
 }
 
 /// `ObjectMediaResponse.Serialize` (326–335): the prim, the face list and the
@@ -417,6 +473,91 @@ mod tests {
             refuse_count(&after, OBJECT_MEDIA_LLSD),
             refuse_count(&before, OBJECT_MEDIA_LLSD) + 1,
             "the refusal crossed the bound and was not reported"
+        );
+
+        // The refusal came from the floor and not from the backstop: the same
+        // facts measure past the cap before a single `Llsd` exists.
+        let facts = frame
+            .object_media(uuid)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the frame holds the part");
+        assert!(
+            face_list_floor(&facts) > MAX_LLSD,
+            "the floor did not reach the cap, so the document was built first"
+        );
+    }
+
+    /// The floor never exceeds a reply the cap accepts, which is what makes it
+    /// safe to refuse on it: every recorded 200 answers, and the bound on its
+    /// face list is at or below the bytes the pin's own serializer wrote.
+    #[test]
+    fn the_floor_never_exceeds_a_recorded_reply() {
+        let mut measured = 0;
+        for row in cases()["gets"].as_array().unwrap() {
+            let label = row["label"].as_str().unwrap();
+            let Some(body) = row["body"].as_str() else {
+                // The four 400 rows carry no reply.
+                continue;
+            };
+            let floor = face_list_floor(&facts_from(row));
+            assert!(
+                floor <= body.len(),
+                "{label}: floor {floor} over a recorded body of {} bytes",
+                body.len()
+            );
+            measured += 1;
+        }
+        assert_eq!(measured, 8, "the recording has eight replies");
+    }
+
+    /// The two constants the floor is made of, measured from the recording rather
+    /// than from Ferroan's own encoder: the `default-entry` reply's face list is
+    /// one map and nothing else, and `no-face-flagged` answers two nulled faces
+    /// in the spaced form. A change to the keys `media_face_osd` writes, or to
+    /// the form the reply is written in, moves these numbers and with them the
+    /// bound, rather than quietly loosening it.
+    #[test]
+    fn the_recorded_face_maps_measure_the_bound() {
+        let recorded = |label: &str| {
+            cases()["gets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["label"].as_str().unwrap() == label)
+                .unwrap_or_else(|| panic!("the recording has no {label}"))
+                .clone()
+        };
+        let list = |row: &Value| {
+            row["body"]
+                .as_str()
+                .unwrap()
+                // The face list ends where the version key begins: splitting on
+                // `</array>` alone would stop at the whitelist's own empty array
+                // inside the first map.
+                .split("<key>object_media_data</key><array>")
+                .nth(1)
+                .and_then(|rest| rest.split("</array><key>object_media_version</key>").next())
+                .expect("the reply has a face list")
+                .to_owned()
+        };
+        assert_eq!(
+            list(&recorded("default-entry")).len(),
+            MIN_FACE_BYTES,
+            "the smallest face map"
+        );
+        let nulled = list(&recorded("no-face-flagged"));
+        assert!(
+            nulled.contains("<undef />"),
+            "the reply is in the spaced form"
+        );
+        assert!(!nulled.contains("<undef/>"), "the space is the difference");
+        assert_eq!(
+            nulled.matches("<undef />").count() * UNDEF_FACE_BYTES,
+            nulled.len(),
+            "two nulled faces and nothing else"
         );
     }
 
@@ -699,6 +840,24 @@ mod tests {
         }
         part.shape.texture = textures.to_bytes();
         part
+    }
+
+    /// What `StoredScene::media_facts` returns for a recorded row, built from
+    /// the same fields the replay builds its part from.
+    fn facts_from(row: &Value) -> MediaFacts {
+        MediaFacts {
+            sides: row["sides"].as_i64().unwrap() as i32,
+            entries: row["input_entries"]
+                .as_array()
+                .map(|items| items.iter().map(face_from).collect()),
+            flags: row["media_flags_read_back"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|face| face.as_bool().unwrap())
+                .collect(),
+            media_url: row["url"].as_str().unwrap().to_owned(),
+        }
     }
 
     fn face_from(value: &Value) -> MediaFace {
