@@ -305,9 +305,9 @@ pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
-/// The bytes one scene-call list argument carries (Q432c): sixteen per
-/// element plus every text element's bytes, charged before the boundary
-/// copies any of it.
+/// The bytes one scene-call list argument carries (Q432c): sixty-four per
+/// element — the wire width of one `FerroanSceneElement` — plus every text
+/// element's bytes, charged before the boundary copies any of it.
 pub const SCRIPT_SCENE_LIST_BYTES: &str = "script.scene-list-bytes";
 /// The nesting depth one scene-call list may carry (Q432c).
 pub const SCRIPT_SCENE_LIST_DEPTH: &str = "script.scene-list-depth";
