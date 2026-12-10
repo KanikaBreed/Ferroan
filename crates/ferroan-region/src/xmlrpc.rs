@@ -135,9 +135,17 @@ pub const REMOVE_COMPLETED_WARNING: &str = "[XML RPC MODULE]: UNABLE TO REMOVE C
 /// Ferroan cap on the open-channel map. The pin's `m_openChannels` (84) has
 /// none: `OpenXMLRPCChannel` adds one entry per item with no bound.
 pub const CHANNEL_CAP: usize = 4_096;
-/// Ferroan cap on each of `m_rpcPending` and `m_rpcPendingResponses` (92-93).
-/// The pin has none, and an entry a channel-matched reply leaves behind (see
-/// the module note) stays until the module is rebuilt.
+/// Ferroan cap on the requests one inbound post can retain: `m_rpcPending` (92)
+/// and `m_rpcPendingResponses` (93) counted together. The pin caps neither.
+///
+/// The two are counted as one because nothing drains the second. A request the
+/// script side takes leaves `m_rpcPending` and only a reply matched by message
+/// id removes it, so a request whose script never answers — the row's own
+/// `Script timeout` outcome — stays in `m_rpcPendingResponses`, as does one a
+/// channel-matched reply leaves behind (TB274). Each retained entry holds up to
+/// [`VALUE_BYTE_CAP`] bytes of text an outside post supplied, so this is a bound
+/// on externally driven memory rather than a tuning knob, and bounding the queue
+/// alone would leave the leak unbounded.
 pub const PENDING_CAP: usize = 4_096;
 /// Ferroan cap on `m_pendingSRDResponses` (85). The pin has none.
 pub const OUTBOUND_CAP: usize = 4_096;
@@ -1096,12 +1104,18 @@ impl XmlRpcModule {
 
         let cell = {
             let mut state = self.state();
-            if state.pending.len() >= PENDING_CAP {
+            // Both dictionaries are counted, because a request the script side
+            // has taken is retained until a reply matched by message id removes
+            // it and nothing else does (TB274). `has_requests` answers for
+            // `m_rpcPending` alone, as the pin's does, so it can be false while
+            // this refuses; the refusal is what reports it.
+            let retained = state.pending.len() + state.responses.len();
+            if retained >= PENDING_CAP {
                 refuse(
                     ferroan_diag::XMLRPC_PENDING,
                     Kind::Hard,
                     PENDING_CAP as u64,
-                    (state.pending.len() + 1) as u64,
+                    (retained + 1) as u64,
                     ROUTE,
                 );
                 return Err(Bound::Pending);

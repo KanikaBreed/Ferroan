@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Digest, literal lines and wire bodies from `tools/xmlrpc-oracle`, which
@@ -10,11 +13,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ferroan_region::xmlrpc::{
-    FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING, OutboundCall,
-    OutboundResult, REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS, REMOVE_COMPLETED_WARNING,
-    RemoveOutcome, ReplyError, ReplyMatch, RpcRequest, Throw, XmlRpcConfig, XmlRpcError,
-    XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid, outbound_call, parse_call,
-    port_from, try_parse_uuid,
+    Bound, FAULT_CODE, FAULT_INVALID_CHANNEL, FAULT_SCRIPT_TIMEOUT, NOT_FOUND_WARNING,
+    OutboundCall, OutboundResult, PENDING_CAP, REMOTE_REPLY_POLL_MS, REMOTE_REPLY_TIMEOUT_MS,
+    REMOVE_COMPLETED_WARNING, RemoveOutcome, ReplyError, ReplyMatch, RpcRequest, Throw,
+    XmlRpcConfig, XmlRpcError, XmlRpcModule, XmlRpcOutcome, XmlRpcReply, XmlValue, construct_uuid,
+    outbound_call, parse_call, port_from, try_parse_uuid,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -838,6 +841,57 @@ fn a_channel_matched_reply_takes_the_last_request_on_the_channel() {
     assert_eq!(timed_out, Some("first"));
     first.join().unwrap();
     second.join().unwrap();
+}
+
+/// Nothing drains `m_rpcPendingResponses` except a reply matched by message id,
+/// so a request whose script never answers — the row's own `Script timeout`
+/// outcome — retains its entry (TB274). The pin retains it without a cap;
+/// Ferroan counts both dictionaries and refuses a new post past `PENDING_CAP`.
+///
+/// Each request is queued and then drained without being answered, and the wait
+/// closure does nothing, so filling the dictionary costs thirty no-op polls per
+/// request rather than thirty milliseconds.
+#[test]
+fn the_retained_requests_are_bounded() {
+    let module = module_at(9100);
+    module
+        .open_channel(11, uuid_str(ITEM), uuid_str(CHANNEL))
+        .unwrap();
+    let body = request_body(CHANNEL, "5", "ping");
+    let call = parse_call(body.as_bytes()).unwrap();
+
+    for index in 0..PENDING_CAP {
+        let outcome = module.handle_request(&call, &mut |_| {}).unwrap();
+        assert_eq!(
+            outcome,
+            XmlRpcOutcome::Reply(XmlRpcReply::Fault {
+                code: FAULT_CODE,
+                text: FAULT_SCRIPT_TIMEOUT
+            }),
+            "request {index} should have timed out"
+        );
+        assert!(
+            module.next_completed_request().is_some(),
+            "drain {index} should have moved the request out of the queue"
+        );
+    }
+
+    // The queue is empty again, but every drained request is retained and
+    // unanswered, so the next post is refused. Bounding `m_rpcPending` alone
+    // would let this through, which is the whole point of counting both.
+    assert!(
+        !module.has_requests(),
+        "`has_requests` answers for the queue alone, as the pin's does"
+    );
+    assert_eq!(
+        module.handle_request(&call, &mut |_| {}).unwrap_err(),
+        Bound::Pending
+    );
+    assert_eq!(
+        module.remove_completed_request(uuid_str("00000000-0000-4000-8000-0000000000fe")),
+        RemoveOutcome::Unknown,
+        "an id the module never saw is still the pin's own error"
+    );
 }
 
 // ---------------------------------------------------------------- outbound
