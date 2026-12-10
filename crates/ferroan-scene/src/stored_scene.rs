@@ -1523,29 +1523,61 @@ impl StoredScene {
     }
 
     /// The group's part local ids, root first, for one worker state read. A
-    /// hidden or unknown address is absent, as in [`Self::parts_of`].
+    /// hidden or unknown address is absent, as in [`Self::parts_of`]. A
+    /// runtime linkset member resolves to the link order, root first (Q71),
+    /// as [`Self::group_local_ids`] does: the pin's group method walks the
+    /// whole group its address sits in, and the runtime layer wins over the
+    /// admitted entry a merged member still keeps for the counts.
     #[cfg(test)]
     pub(crate) fn group_locals(&self, local_id: u32) -> Option<Vec<u32>> {
         if self.hidden(local_id) {
             return None;
         }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                return runtime.link_order.get(&root_id).cloned();
+            }
+            if runtime.parts.contains_key(&local_id) {
+                return Some(vec![local_id]);
+            }
+        }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = &self.groups[self.parts[index].group];
             return Some(group.parts.iter().map(|part| part.local_id).collect());
         }
-        self.runtime()
-            .parts
-            .contains_key(&local_id)
-            .then(|| vec![local_id])
+        None
     }
 
     /// The addressed part's group with the root first: the live (posed) part
-    /// for each store position, or the rezzed prim alone. A hidden or unknown
-    /// address is absent.
+    /// for each store position, the runtime linkset's live parts in link
+    /// order for a member (Q71), or the rezzed prim alone. A hidden or
+    /// unknown address is absent.
     #[cfg(test)]
     fn group_parts(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Vec<Arc<ObjectPart>>)> {
         if self.hidden(local_id) {
             return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(&root_id) = runtime.link_of.get(&local_id) {
+                // A runtime linkset member: the live parts in link order,
+                // root first, as the pin's group walk sees them (Q71). The
+                // admitted entry of a merged member stays for the counts and
+                // the spans; this resolution wins over it.
+                let order = runtime.link_order.get(&root_id)?;
+                let mut parts = Vec::with_capacity(order.len());
+                for id in order {
+                    let prim = runtime.parts.get(id)?;
+                    parts.push(Arc::new(prim.part.clone()));
+                }
+                let root = parts.first().cloned()?;
+                return Some((root, parts));
+            }
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                let part = Arc::new(prim.part.clone());
+                return Some((Arc::clone(&part), vec![part]));
+            }
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group_index = self.parts[index].group;
@@ -1565,10 +1597,7 @@ impl StoredScene {
             let root = parts.first().cloned()?;
             return Some((root, parts));
         }
-        let runtime = self.runtime();
-        let prim = runtime.parts.get(&local_id)?;
-        let part = Arc::new(prim.part.clone());
-        Some((Arc::clone(&part), vec![part]))
+        None
     }
 
     /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
@@ -5506,6 +5535,118 @@ mod inertia_tests {
             Some(data),
             "the committed live root keeps it"
         );
+    }
+
+    /// The pin's `GetInertiaData` is a group method (`SceneObjectGroup.cs`
+    /// 6547–6571): an address inside a runtime linkset resolves to the group
+    /// and the computed branch walks every member. Q71's `ObjectLink` made
+    /// that state reachable, and the third-pass self-review found the read
+    /// helpers still answering the addressed member alone — the set path
+    /// resolved the member to the group root in the same round while this
+    /// one did not. The link is committed the way Q71's `link_runtime_tests`
+    /// commits one: members built from the live views, as the frame's commit
+    /// path builds them from a plan. Both members carry an actor mass, so
+    /// the whole-group answer differs from any single-part read: the
+    /// member-alone answer would be the 1.0 mass and the 8.0 metre offset
+    /// centre, and the root-alone one the 3.0 mass and the 4.0 metre
+    /// centre, against the group's 4.0 and 5.0.
+    #[test]
+    fn a_get_on_a_linkset_member_answers_the_whole_group() {
+        let mut first = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        first.uuid = Uuid::from_u128(0x5730_0007);
+        let mut second = case_part([10.0, 20.0, 30.0], [0.0, 0.0, 0.0, 1.0], 0);
+        second.uuid = Uuid::from_u128(0x5730_0008);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![first],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![second],
+                },
+            ]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let member_id = scene.groups[1].parts[0].local_id;
+        let member = |id: u32| {
+            let view = scene.view(id).expect("live view");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(scene.commit_link(
+            vec![member(root_id), member(member_id)],
+            (Uuid::nil(), None)
+        ));
+        assert_eq!(
+            scene.group_locals(member_id).as_deref(),
+            Some([root_id, member_id].as_slice()),
+            "the worker-read list is the link order, root first"
+        );
+        let mut states = HashMap::new();
+        states.insert(
+            root_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 3.0,
+                body_mass: 3.0,
+                center_of_mass: [14.0, 20.0, 30.0],
+            },
+        );
+        states.insert(
+            member_id,
+            ScenePrimState {
+                body: true,
+                welded: false,
+                position: [10.0, 20.0, 30.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                mass: 1.0,
+                body_mass: 1.0,
+                center_of_mass: [18.0, 20.0, 30.0],
+            },
+        );
+        // The member address resolves the group: the whole-group weighted
+        // answer, and the same answer the root address gives.
+        let got = scene
+            .inertia_data(member_id, &states)
+            .expect("the member resolves its group");
+        let at_root = scene.inertia_data(root_id, &states).expect("the root");
+        assert_eq!(got, at_root, "one group, one answer");
+        assert_eq!(
+            bits(got.mass),
+            bits(4.0),
+            "the summed mass over both members"
+        );
+        assert_eq!(
+            got.center.map(bits),
+            [5.0f32, 0.0, 0.0].map(bits),
+            "the weighted sum over both actor centres, minus the group position"
+        );
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
     }
 
     /// A rezzed part has no stored copy: the edit lands on the part itself,

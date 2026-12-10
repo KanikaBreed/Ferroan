@@ -10463,6 +10463,73 @@ mod tests {
         );
     }
 
+    /// The same group resolution through the frame's real get path: a
+    /// `GetInertiaData` request on a linked member walks the merged group
+    /// through the worker read, and one group gives one answer whichever of
+    /// its parts the request names. The solos are non-physical, so the
+    /// computed branch answers with the worker's static readouts: the worker
+    /// reads 10.0 for the default one-cubic-metre box and 80.0 for the
+    /// 2×2×2 box, and the group answer's 90.0 covers both — a member-alone
+    /// read answers 80.0 and a root-alone one 10.0, which is how the
+    /// single-part resolution this replaces failed both assertions. The
+    /// exact weighted centre lives in the stored-level test, whose states
+    /// are hand-set; this one pins the resolution through the real request,
+    /// worker and link path.
+    #[test]
+    fn a_get_on_a_linked_member_reads_the_merged_group_through_the_worker() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5737);
+        let parent = link_part(0x5737_0001, owner, [120.0, 128.0, 30.0]);
+        let mut child = link_part(0x5737_0002, owner, [130.0, 128.0, 30.0]);
+        child.shape.scale = [2.0, 2.0, 2.0];
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let got = frame
+            .get_inertia_data(child_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the member resolves its group");
+        let at_root = frame
+            .get_inertia_data(parent_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap()
+            .expect("the root resolves its group");
+        assert_eq!(
+            got.mass.to_bits(),
+            90.0f32.to_bits(),
+            "the group's two static masses, 10.0 and 80.0, summed"
+        );
+        assert_eq!(got, at_root, "one group, one answer");
+        assert_eq!(got.inertia, [0.0; 3]);
+        assert_eq!(got.rotation, [0.0; 4]);
+    }
+
     /// Q77 review: a successful crossing must release the crossed linkset's
     /// physics bodies too. C#'s silent `DeleteSceneObject`
     /// (`EntityTransferModule.cs` 2978–2988 at Pin9) closes the group, and
