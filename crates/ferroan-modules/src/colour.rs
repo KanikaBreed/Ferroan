@@ -204,6 +204,12 @@ impl Hsv {
     /// negative hue because `interpolateHSV` shifts one side's hue by 360 and
     /// the renderer never re-folds it. Rust's `%` on `i32` truncates the same
     /// way, so the arms line up without a correction.
+
+    /// The four components are clamped to 0..255 before they become bytes, which
+    /// is the pin's order — 94-101 before the casts at 106-116 — and `clamp_byte`
+    /// cites those lines. An out-of-range `s` or `v` therefore answers 0 or 255
+    /// rather than wrapping, which is what `toColor` logs at 81-84 and then
+    /// clamps rather than refuses.
     pub fn to_rgba(self) -> Rgba {
         let mut f = self.h / 60.0;
         let sector = f32_to_i32(f) % 6;
@@ -243,6 +249,16 @@ pub(crate) fn f32_to_i32(value: f32) -> i32 {
     }
 }
 
+/// `toColor`'s eight clamp lines: `if (pi < 0) pi = 0;` and its seven siblings,
+/// `TexturedMapTileRenderer.cs` 94-101. They run **before** the `(byte)` casts at
+/// 106-116, so the cast sees an `int` already inside 0..255 and cannot truncate
+/// whatever `v * 255` came to.
+///
+/// This is not a second reading of `shaded::darken`'s cast, which is a different
+/// line in a different file: `ShadedMapTileRenderer.cs` 217-219 casts
+/// `(byte)((r - hfdiffi > 0) ? r - hfdiffi : 0)` with no clamp at all, so a
+/// difference past 255 wraps there and clamps here. The pin has both behaviours
+/// and this file ports each where the pin has it.
 fn clamp_byte(value: i32) -> u8 {
     if value < 0 {
         0
@@ -440,6 +456,43 @@ mod tests {
             .to_rgba(),
             Rgba::BLACK
         );
+    }
+
+    #[test]
+    fn an_out_of_range_component_is_clamped_before_it_becomes_a_byte() {
+        // The pin clamps at 94-101 and casts at 106-116, so these two cases are
+        // where a truncating cast — `ShadedMapTileRenderer.cs` 217-219's, which
+        // has no clamp — gives a different answer. Both are asserted against the
+        // number the truncation would give, so the test names the reading it
+        // rules out instead of only the one it keeps.
+        //
+        // `v: 3.0, s: 0.0` makes all four components `(int)(3 * 255)` = 765, which
+        // clamps to 255 and truncates to 253. Arm 0 reads them as (vi, ti, pi).
+        let over = Hsv {
+            h: 0.0,
+            s: 0.0,
+            v: 3.0,
+        };
+        assert_eq!(over.to_rgba(), Rgba::rgb(255, 255, 255));
+        assert_ne!(over.to_rgba(), Rgba::rgb(253, 253, 253), "765 truncated");
+        // `s: 2.0, v: 1.0` at hue 0: pi and ti are `(int)(1 * (1 - 2) * 255)` =
+        // -255 and qi and vi are 255. -255 clamps to 0 and truncates to 1.
+        let under = Hsv {
+            h: 0.0,
+            s: 2.0,
+            v: 1.0,
+        };
+        assert_eq!(under.to_rgba(), Rgba::rgb(255, 0, 0));
+        assert_ne!(under.to_rgba(), Rgba::rgb(255, 1, 1), "-255 truncated");
+        // The four components themselves, so a mutation shows on the helper and
+        // not only on the arm that happened to be taken.
+        assert_eq!(clamp_byte(f32_to_i32(765.0)), 255);
+        assert_eq!(clamp_byte(f32_to_i32(-255.0)), 0);
+        // The bounds themselves: 255 and 0 are in range and stay, 256 and -1 do not.
+        assert_eq!(clamp_byte(255), 255);
+        assert_eq!(clamp_byte(256), 255);
+        assert_eq!(clamp_byte(0), 0);
+        assert_eq!(clamp_byte(-1), 0);
     }
 
     #[test]
