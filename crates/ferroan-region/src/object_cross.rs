@@ -728,10 +728,17 @@ mod tests {
     /// bytes once the frame carries it), the neighbour is a grid reply, and
     /// `destination_point` and `entry_position` feed both to a grid lookup
     /// and a `CreateObject` post. None of them may panic: the casts saturate
-    /// as .NET's do, the sums wrap as C#'s unchecked ints do, and the clamp
-    /// answers NaN unchanged, as `Utils.Clamp` does (`Util.cs` 644–652 at
-    /// Pin10). The entry point stays inside the neighbour's border, or is
-    /// NaN, on every input.
+    /// as .NET's do, the sums wrap as C#'s unchecked ints do, and the port's
+    /// clamp answers NaN unchanged. The shipped `Utils.Clamp` answers `max`
+    /// for NaN instead: `EntityTransferModule.cs` 2953–2954 calls it under
+    /// `using OpenMetaverse`, so the binding is libopenmetaverse's
+    /// `OpenMetaverse.Types/Utils.cs` 87–90 at `a3596616`,
+    /// `(value < max) ? (value > min ? value : min) : max` — not OpenSim's
+    /// own generic `Util.Clamp<T>` (`Source/OpenSim.Framework/Util.cs`
+    /// 644–652), which that path does not call. The divergence sits in
+    /// Q77's production `utils_clamp`, which this item does not change, and
+    /// a follow-up row owns it. The entry point stays inside the
+    /// neighbour's border, or is NaN, on every input.
     #[test]
     fn the_crossing_arithmetic_holds_on_fuzzed_coordinates() {
         let mut rng = FuzzRng(0x0579_0000_0000_0007);
@@ -778,10 +785,14 @@ mod tests {
                 entry[2] == target[2] || (entry[2].is_nan() && target[2].is_nan()),
                 "iteration {iteration}: Z moved from {target:?} to {entry:?}"
             );
-            // The clamp itself, on random triples: NaN passes through and
-            // only NaN passes through, and a value lands inside ordered
-            // bounds. Unordered bounds answer `max`, as C#'s two comparisons
-            // in order do.
+            // The clamp itself, on random triples: the port answers NaN
+            // unchanged and only NaN, and a value lands inside ordered
+            // bounds, where the shipped `Utils.Clamp` answers the same. For
+            // NaN the shipped clamp answers `max` — the divergence the test
+            // doc above names — so these assertions pin the port, not the
+            // pin. Unordered bounds check only the NaN equivalence: at a
+            // value equal to `max` there the port answers `min` and the
+            // shipped clamp answers `max`, and no assertion covers it.
             let value = fuzz_coordinate(&mut rng);
             let min = fuzz_coordinate(&mut rng);
             let max = fuzz_coordinate(&mut rng);
