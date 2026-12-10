@@ -28,6 +28,25 @@ ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 md-5 = "0.10.6"
+# The two RSA functions of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`
+# (LSLSystemAPI.cs 20749-20799 at the pin). The pin signs and verifies with
+# .NET's `RSA.SignData` / `RSA.VerifyData` under PKCS#1 v1.5 over SHA1, SHA256,
+# SHA384 and SHA512 and base64s the answer, so the same four primitives are
+# needed here. All four are pure Rust and all four are already in the
+# workspace's `Cargo.lock` with a `[[package]]` entry of their own — `rsa`
+# and `sha1` through `sqlx-mysql`, `sha2` through this crate's build script and
+# the Jolt and service crates, `base64` through `sqlx-core`, `reqwest` and the
+# viewer-side crates — so no crate enters the build graph that was not already
+# there and no native library is added (AGENTS.md section 2). Adding
+# these four to this crate changes `Cargo.lock` by three lines, all of them in
+# this crate's own dependency list, and no `[[package]]` entry. Each declares
+# `MIT OR Apache-2.0`, read from the vendored `Cargo.toml` and not recalled.
+# The `oid` feature is what lets `Pkcs1v15Sign::new` derive the DigestInfo
+# prefix from the digest instead of a byte sequence written here by hand.
+base64 = "0.23"
+rsa = "0.9"
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.10", features = ["oid"] }
 tracing = "0.1"
 uuid = "1.27.0"
 
@@ -35,7 +54,6 @@ uuid = "1.27.0"
 ferroan-physics = { path = "../ferroan-physics" }
 ferroan-testkit = { path = "../ferroan-testkit" }
 serde_json = "1.0.154"
-sha2 = "0.10.9"
 
 [build-dependencies]
 sha2 = "0.10.9"

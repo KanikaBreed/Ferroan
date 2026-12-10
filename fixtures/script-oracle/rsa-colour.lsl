@@ -1,0 +1,185 @@
+string F(float f)
+{
+    if (f != f) return "nan";
+    string s = "+";
+    if (f < 0.0)
+    {
+        s = "-";
+        f = -f;
+    }
+    else if (f == 0.0)
+    {
+        if (llAtan2(0.0, f) > 1.0) s = "-";
+        return s + "0";
+    }
+    if (f - f != 0.0) return s + "inf";
+    integer e = 0;
+    while (f >= 2.0)
+    {
+        f = f / 2.0;
+        e = e + 1;
+    }
+    while (f < 1.0)
+    {
+        f = f * 2.0;
+        e = e - 1;
+    }
+    return s + (string)((integer)(f * 8388608.0)) + "p" + (string)(e - 23);
+}
+
+string V(vector v)
+{
+    return "<" + F(v.x) + "," + F(v.y) + "," + F(v.z) + ">";
+}
+
+default
+{
+    state_entry()
+    {
+        string privKey = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCp1jG1HPmVXL5y\n" + "oqN6ldGy3UATZq9SOsm9xvVZ08mb0X9TYkubdcOxFcnhbrdAZ/XbWFch2x5dR+2x\n" + "RaViPToPtkivA4+YT7MrjQiXc8oS/ql6Rgv5VWEQ3gHQVrfOjBbguCydYXEY1f9D\n" + "ASzG4D4wZpGjJYzYGqcbSAQ0xv0DRIZGxknKvY34I1lrsJu+smusASpL3hRQkdMV\n" + "Af+UMdNZfblv6S5BkCrl2fzExnVUahZjfVXr/kdGXLRfAjnyROPfNQhsLVgh7wmw\n" + "uvP1B9zXM1eThefi8tacx/ZBIIc4Sh3ixVWNQxZy56CJxZjVJLQZ8wEs8okYojEv\n" + "E5+NMgwzAgMBAAECggEABe5sTGSRD6pUuTD85jcW3IxL98fj4sp/nGUdnhMYPQNG\n" + "bLJHubIvMQWo+0dTY9ukA0Xei4wl6O2uKD0qcKsUVmzwG0ygiZoFXXjOqAHSbAwz\n" + "/W7QB3ErGdyAnuoOzH12ZXq8WoxT16FoCZfTT7Up9theL1IMZslN5+7OVsy5FJGt\n" + "Y+l0N8XUDrESgNfSGU1otvQO5DUZ0LAUIO6de7xxnIdZsdshXtHBkOU6FJT3x81t\n" + "+YMFk6wQxNNpUx5LpjJ9p1LZGmmYLPezDy+kaOQwAgIef/r3whZ/5hYsD5G9F9O1\n" + "8Dl4I5i3pYTa/1aIS3r03OJI/CrQ0uJnpBF5BUDygQKBgQDuFQWSuwobfPtUC74U\n" + "xiHrpn+fDqb2tVPyE4KXhebxS68DeWWvroGfyM7QvdgjFaz2WexzqrBFb+f7rvoK\n" + "SE9mlWQ3ZEKaFpjxIRbdgDC973X5PtlBLgJDG+nYxVJFethvFWCVLWHpsQTj1q/T\n" + "wZvTZlkuJ72NRoERd9RdM/yawwKBgQC2nlSy/K50kgawyBwTDysS0PwaYErA+W4y\n" + "I9G5wXuWg6IrfkAz/8hCVra6i0mjlcGUTL4sOLXA9IAz4s8llk120mTyRAOBzoEh\n" + "5vBehFfH3WQC6qgHDBvAWzvUAWA2eC/OwO7G91yP1EMjT4CmKOoabvnlFttN3K9K\n" + "1iv9JQBR0QKBgQCZzDqtbuY4m6Q/xtYj1VpUQFpxBaYV+U0hNDlIaNenSJzmQaXO\n" + "t4xFDBOOBRV6lKYG/lAg6EK2mHPjwkUEH3IrcpYqsjnUEIT8P8Plksnp6KbtPAxc\n" + "brxHXeDSh6V9/L2UBNs/gvGdZR0jkaxDvu5KwfMaPdHVUZZPEnm9O7gSwQKBgGHF\n" + "w3NQ9dZTmGFtwhoyNM2ONmuowl0vLmCJ7O+XN6QONfUzUwyEFaPu6UZW7MY4l7ve\n" + "mrLyad01Cq688EsffbnwSzuqTnZhKaINEwSHtre7QKCPIgcj5HfIYO/RDMIc9vur\n" + "MCw2o8gdzRRKrIZJwY0FfaW55xB45yEaKdMOzG0BAoGBAL3wQprIlD0aQixiwWN1\n" + "SjvaxdiM7tOKluULsYlr3gJeb3lUnAmMM+x/orieprwYhv3X7/sVV8JCrXcmyD3w\n" + "g2MeVFqxf5Q20TESUbrMqh820lnZry4v9IF1U72WqfGIJBtAqqrm0LAq2tS4f9rJ\n" + "0k4Hd7s6tBCdYJfj/UnYTe0w\n" + "-----END PRIVATE KEY-----\n"
+            ;
+        string pubKey = "-----BEGIN PUBLIC KEY-----\n" + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\n" + "st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\n" + "D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\n" + "MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\n" + "WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\n" + "1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\n" + "MwIDAQAB\n" + "-----END PUBLIC KEY-----\n";
+        string mismatchedPem = "-----BEGIN PRIVATE KEY-----\n" + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\n" + "st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\n" + "D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\n" + "MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\n" + "WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\n" + "1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\n" + "MwIDAQAB\n" + "-----END PRIVATE KEY-----\n";
+        string data = "Ferroan Q344 RSA test data";
+        string wide = "Ferroan " + llChar(233) + llChar(255) + " " + llChar(26085);
+        llSay(0, "sign_sha1 " + (string)(llSignRSA(data, privKey, "SHA1")));
+        llSay(0, "sign_sha256 " + (string)(llSignRSA(data, privKey, "SHA256")));
+        llSay(0, "sign_sha384 " + (string)(llSignRSA(data, privKey, "SHA384")));
+        llSay(0, "sign_sha512 " + (string)(llSignRSA(data, privKey, "SHA512")));
+        llSay(0, "sign_sha224 " + (string)(llSignRSA(data, privKey, "SHA224")));
+        llSay(0, "sign_bad_algorithm " + (string)(llSignRSA(data, privKey, "NOPE")));
+        llSay(0, "sign_empty_algorithm " + (string)(llSignRSA(data, privKey, "")));
+        llSay(0, "sign_lower_algorithm " + (string)(llSignRSA(data, privKey, "sha384")));
+        llSay(0, "sign_bad_pem " + (string)(llSignRSA(data, "not a pem", "SHA256")));
+        llSay(0, "sign_empty_pem " + (string)(llSignRSA(data, "", "SHA256")));
+        llSay(0, "sign_public_pem " + (string)(llSignRSA(data, pubKey, "SHA256")));
+        llSay(0, "sign_mismatched_pem " + (string)(llSignRSA(data, mismatchedPem, "SHA256")));
+        llSay(0, "sign_wide_sha256 " + (string)(llSignRSA(wide, privKey, "SHA256")));
+        llSay(0, "sign_empty_data " + (string)(llSignRSA("", privKey, "SHA256")));
+        llSay(0, "sign_sha256_repeat " + (string)(llSignRSA(data, privKey, "SHA256")));
+        llSay(0, "verify_sha1 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA1"), pubKey, "SHA1")));
+        llSay(0, "verify_sha256 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA256"), pubKey, "SHA256")));
+        llSay(0, "verify_sha384 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA384"), pubKey, "SHA384")));
+        llSay(0, "verify_sha512 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA512"), pubKey, "SHA512")));
+        llSay(0, "verify_sha224 " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA256"), pubKey, "SHA224")));
+        llSay(0, "verify_bad_algorithm " + (string)(llVerifyRSA(data, "", pubKey, "NOPE")));
+        llSay(0, "verify_bad_signature " + (string)(llVerifyRSA(data, "!!!", pubKey, "SHA256")));
+        llSay(0, "verify_incomplete_b64 " + (string)(llVerifyRSA(data, "YQ", pubKey, "SHA256")));
+        llSay(0, "verify_empty_signature " + (string)(llVerifyRSA(data, "", pubKey, "SHA256")));
+        llSay(0, "verify_short_signature " + (string)(llVerifyRSA(data, "YWJj", pubKey, "SHA256")));
+        llSay(0, "verify_bad_pem " + (string)(llVerifyRSA(data, "YWJj", "not a pem", "SHA256")));
+        llSay(0, "verify_cross_algorithm " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA384"), pubKey, "SHA256")));
+        llSay(0, "verify_wrong_data " + (string)(llVerifyRSA(wide, llSignRSA(data, privKey, "SHA256"), pubKey, "SHA256")));
+        llSay(0, "verify_private_pem " + (string)(llVerifyRSA(data, llSignRSA(data, privKey, "SHA256"), privKey, "SHA256")));
+        llSay(0, "verify_data_is_key " + (string)(llVerifyRSA(pubKey, llSignRSA(data, privKey, "SHA256"), pubKey, "SHA256")));
+        llSay(0, "verify_form_feed " + (string)(llVerifyRSA(data, llGetSubString(llSignRSA(data, privKey, "SHA256"), 0, 99) + llChar(12) + llGetSubString(llSignRSA(data, privKey, "SHA256"), 100, 10000), pubKey, "SHA256")));
+        llSay(0, "linear2srgb_zero " + (string)(V(llLinear2sRGB(<0.0,0.0,0.0>))));
+        llSay(0, "linear2srgb_one " + (string)(V(llLinear2sRGB(<1.0,1.0,1.0>))));
+        llSay(0, "linear2srgb_at_threshold " + (string)(V(llLinear2sRGB(<0.0031308,0.0031308,0.0031308>))));
+        llSay(0, "linear2srgb_below_threshold " + (string)(V(llLinear2sRGB(<0.0031307,0.003,0.0>))));
+        llSay(0, "linear2srgb_just_over_threshold " + (string)(V(llLinear2sRGB(<0.00313085,0.0031308,0.0031307>))));
+        llSay(0, "linear2srgb_mid " + (string)(V(llLinear2sRGB(<0.5,0.25,0.1>))));
+        llSay(0, "linear2srgb_under_zero " + (string)(V(llLinear2sRGB(<-0.5,-0.0031308,-1.0>))));
+        llSay(0, "linear2srgb_over_one " + (string)(V(llLinear2sRGB(<1.5,2.0,1.0000001>))));
+        llSay(0, "linear2srgb_neg_zero " + (string)(V(llLinear2sRGB(<-0.0,0.0,0.5>))));
+        llSay(0, "linear2srgb_neg_zero_runtime " + (string)(V(llLinear2sRGB(<-1.0 * llSqrt(0.0),0.0,0.5>))));
+        llSay(0, "linear2srgb_nan " + (string)(V(llLinear2sRGB(<llSqrt(-1.0),0.5,0.25>))));
+        llSay(0, "linear2srgb_large " + (string)(V(llLinear2sRGB(<1.0e30,0.0,-1.0e30>))));
+        llSay(0, "llsrgb2linear_zero " + (string)(V(llsRGB2Linear(<0.0,0.0,0.0>))));
+        llSay(0, "llsrgb2linear_one " + (string)(V(llsRGB2Linear(<1.0,1.0,1.0>))));
+        llSay(0, "llsrgb2linear_at_threshold " + (string)(V(llsRGB2Linear(<0.04045,0.04045,0.04045>))));
+        llSay(0, "llsrgb2linear_below_threshold " + (string)(V(llsRGB2Linear(<0.04044,0.02,0.0>))));
+        llSay(0, "llsrgb2linear_just_over_threshold " + (string)(V(llsRGB2Linear(<0.040455,0.04045,0.04044>))));
+        llSay(0, "llsrgb2linear_mid " + (string)(V(llsRGB2Linear(<0.5,0.25,0.1>))));
+        llSay(0, "llsrgb2linear_under_zero " + (string)(V(llsRGB2Linear(<-0.5,-0.04045,-1.0>))));
+        llSay(0, "llsrgb2linear_over_one " + (string)(V(llsRGB2Linear(<1.5,2.0,1.0000001>))));
+        llSay(0, "llsrgb2linear_nan " + (string)(V(llsRGB2Linear(<llSqrt(-1.0),0.5,0.25>))));
+        llSay(0, "roundtrip_linear_srgb " + (string)(V(llLinear2sRGB(llsRGB2Linear(<0.5,0.25,0.75>)))));
+        llSay(0, "roundtrip_srgb_linear " + (string)(V(llsRGB2Linear(llLinear2sRGB(<0.5,0.25,0.75>)))));
+        llSay(0, "temp_999 " + (string)(V(osTemperature2sRGB(999.0))));
+        llSay(0, "temp_1000 " + (string)(V(osTemperature2sRGB(1000.0))));
+        llSay(0, "temp_1001 " + (string)(V(osTemperature2sRGB(1001.0))));
+        llSay(0, "temp_1900 " + (string)(V(osTemperature2sRGB(1900.0))));
+        llSay(0, "temp_2000 " + (string)(V(osTemperature2sRGB(2000.0))));
+        llSay(0, "temp_6599 " + (string)(V(osTemperature2sRGB(6599.0))));
+        llSay(0, "temp_6600 " + (string)(V(osTemperature2sRGB(6600.0))));
+        llSay(0, "temp_20000 " + (string)(V(osTemperature2sRGB(20000.0))));
+        llSay(0, "temp_40000 " + (string)(V(osTemperature2sRGB(40000.0))));
+        llSay(0, "temp_40001 " + (string)(V(osTemperature2sRGB(40001.0))));
+        llSay(0, "temp_nan " + (string)(V(osTemperature2sRGB(llSqrt(-1.0)))));
+        llSay(0, "colorconvert_0_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 0, 1))));
+        llSay(0, "colorconvert_0_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 0, 2))));
+        llSay(0, "colorconvert_1_0 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 1, 0))));
+        llSay(0, "colorconvert_2_0 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 2, 0))));
+        llSay(0, "colorconvert_1_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 1, 2))));
+        llSay(0, "colorconvert_2_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 2, 1))));
+        llSay(0, "colorconvert_0_0 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 0, 0))));
+        llSay(0, "colorconvert_3_3 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 3, 3))));
+        llSay(0, "colorconvert_5_1 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, 5, 1))));
+        llSay(0, "colorconvert_neg1_2 " + (string)(V(iwColorConvert(<0.2,0.4,0.6>, -1, 2))));
+        llSay(0, "colorconvert_grey " + (string)(V(iwColorConvert(<0.5,0.5,0.5>, 0, 1))));
+        llSay(0, "colorconvert_grey_hsv " + (string)(V(iwColorConvert(<0.5,0.5,0.5>, 0, 2))));
+        llSay(0, "colorconvert_hsv_s_zero " + (string)(V(iwColorConvert(<0.3,0.0,0.7>, 2, 0))));
+        llSay(0, "colorconvert_hsl_s_zero " + (string)(V(iwColorConvert(<0.3,0.0,0.7>, 1, 0))));
+        llSay(0, "colorconvert_negative_max " + (string)(V(iwColorConvert(<-0.2,-0.4,-0.6>, 0, 1))));
+        llSay(0, "colorconvert_zero_max " + (string)(V(iwColorConvert(<0.0,0.0,-1.0>, 0, 1))));
+        llSay(0, "colorconvert_hue_wrap " + (string)(V(iwColorConvert(<1.2,0.5,0.5>, 1, 0))));
+        llSay(0, "colorconvert_hue_six " + (string)(V(iwColorConvert(<1.0,0.5,0.5>, 2, 0))));
+        llSay(0, "colorconvert_nan " + (string)(V(iwColorConvert(<llSqrt(-1.0),0.4,0.6>, 0, 1))));
+        llSay(0, "colorconvert_roundtrip " + (string)(V(iwColorConvert(iwColorConvert(<0.2,0.4,0.6>, 0, 1), 1, 0))));
+        llSay(0, "colorconvert_hsv_i0 " + (string)(V(iwColorConvert(<0.05,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_i2 " + (string)(V(iwColorConvert(<0.35,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_i3 " + (string)(V(iwColorConvert(<0.55,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_i4 " + (string)(V(iwColorConvert(<0.75,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_i5 " + (string)(V(iwColorConvert(<0.9,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_over " + (string)(V(iwColorConvert(<1.2,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_huge " + (string)(V(iwColorConvert(<4.0e8,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_huge_neg " + (string)(V(iwColorConvert(<-4.0e8,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_neg " + (string)(V(iwColorConvert(<-0.1,0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_hsv_nan " + (string)(V(iwColorConvert(<llSqrt(-1.0),0.6,0.8>, 2, 0))));
+        llSay(0, "colorconvert_gmax_hsv " + (string)(V(iwColorConvert(<0.4,0.6,0.2>, 0, 2))));
+        llSay(0, "colorconvert_gmax_hsl " + (string)(V(iwColorConvert(<0.4,0.6,0.2>, 0, 1))));
+        llSay(0, "name_red " + (string)(V(iwNameToColor("Red"))));
+        llSay(0, "name_red_lower " + (string)(V(iwNameToColor("red"))));
+        llSay(0, "name_red_upper " + (string)(V(iwNameToColor("RED"))));
+        llSay(0, "name_mixed_case " + (string)(V(iwNameToColor("aLiCeBlUe"))));
+        llSay(0, "name_unknown " + (string)(V(iwNameToColor("NotAColour"))));
+        llSay(0, "name_empty " + (string)(V(iwNameToColor(""))));
+        llSay(0, "name_spaces_only " + (string)(V(iwNameToColor("   "))));
+        llSay(0, "name_white_smoke " + (string)(V(iwNameToColor("White Smoke"))));
+        llSay(0, "name_white_smoke_lower " + (string)(V(iwNameToColor("white smoke"))));
+        llSay(0, "name_inner_space " + (string)(V(iwNameToColor("Re d"))));
+        llSay(0, "name_padded " + (string)(V(iwNameToColor("  Red  "))));
+        llSay(0, "name_tab " + (string)(V(iwNameToColor("Red" + llChar(9)))));
+        llSay(0, "name_transparent " + (string)(V(iwNameToColor("Transparent"))));
+        llSay(0, "name_grey " + (string)(V(iwNameToColor("Grey"))));
+        llSay(0, "name_dark_grey " + (string)(V(iwNameToColor("Dark Grey"))));
+        llSay(0, "name_gray " + (string)(V(iwNameToColor("Gray"))));
+        llSay(0, "name_gray_lower " + (string)(V(iwNameToColor("gray"))));
+        llSay(0, "name_graytext " + (string)(V(iwNameToColor("Gray Text"))));
+        llSay(0, "name_dotnetgray " + (string)(V(iwNameToColor("Dot Net Gray"))));
+        llSay(0, "name_last_entry " + (string)(V(iwNameToColor("RebeccaPurple"))));
+        llSay(0, "name_first_entry " + (string)(V(iwNameToColor("ActiveBorder"))));
+        llSay(0, "name_controllightlight " + (string)(V(iwNameToColor("ControlLightLight"))));
+        llSay(0, "name_inactivecaption " + (string)(V(iwNameToColor("InactiveCaption"))));
+        llSay(0, "name_windowframe " + (string)(V(iwNameToColor("WindowFrame"))));
+        llSay(0, "name_beige " + (string)(V(iwNameToColor("Beige"))));
+        llSay(0, "name_cadetblue " + (string)(V(iwNameToColor("CadetBlue"))));
+        llSay(0, "name_darkblue " + (string)(V(iwNameToColor("DarkBlue"))));
+        llSay(0, "name_darkorange " + (string)(V(iwNameToColor("DarkOrange"))));
+        llSay(0, "name_darkviolet " + (string)(V(iwNameToColor("DarkViolet"))));
+        llSay(0, "name_fuchsia " + (string)(V(iwNameToColor("Fuchsia"))));
+        llSay(0, "name_honeydew " + (string)(V(iwNameToColor("Honeydew"))));
+        llSay(0, "name_lawngreen " + (string)(V(iwNameToColor("LawnGreen"))));
+        llSay(0, "name_lightpink " + (string)(V(iwNameToColor("LightPink"))));
+        llSay(0, "name_limegreen " + (string)(V(iwNameToColor("LimeGreen"))));
+        llSay(0, "name_mediumseagreen " + (string)(V(iwNameToColor("MediumSeaGreen"))));
+        llSay(0, "name_moccasin " + (string)(V(iwNameToColor("Moccasin"))));
+        llSay(0, "name_orchid " + (string)(V(iwNameToColor("Orchid"))));
+        llSay(0, "name_pink " + (string)(V(iwNameToColor("Pink"))));
+        llSay(0, "name_salmon " + (string)(V(iwNameToColor("Salmon"))));
+        llSay(0, "name_slategray " + (string)(V(iwNameToColor("SlateGray"))));
+        llSay(0, "name_turquoise " + (string)(V(iwNameToColor("Turquoise"))));
+        llSay(0, "name_buttonhighlight " + (string)(V(iwNameToColor("ButtonHighlight"))));
+    }
+}

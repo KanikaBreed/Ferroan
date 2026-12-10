@@ -93,6 +93,8 @@
 mod dotnet_tables;
 mod net;
 mod omv;
+// The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
+mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -101,6 +103,7 @@ mod omv;
 // `crate::functions::` paths keep resolving for the shim's C entry.
 mod strings;
 
+pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
     get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,

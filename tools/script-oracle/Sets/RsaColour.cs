@@ -1,0 +1,295 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// rsa-colour.txt: P4.F1.10's RSA and colour cases (Q344): one llSay line per case on
+// channel 0, the case name and the answer, written with its channel and bytes. The
+// script is rsa-colour.lsl and the name and expression of every line is
+// rsa-colour-cases.txt, from the same list. The Rust compare in
+// crates/ferroan-scripting/tests/rsa_colour.rs replays every case on the Ferroan
+// engine and reads the same text back.
+//
+// The run is `RunSaidCases`, the said-case run of P4.F1.2 onward: floats are said
+// through the script's own F and V functions, which write an exact text of sign,
+// 24-bit significand and power of two, so an answer one ulp off the pin does not
+// match. Every line says `(string)(expr)`, the form the int set uses: the row answers
+// three types - `llSignRSA` a string, `llVerifyRSA` an integer and `V(...)` a string -
+// and LSL will not concatenate a string with an integer. A signature is said as the
+// base64 text `llSignRSA` answers, which is the byte-exact comparison: the pin signs
+// with .NET's `RSA.SignData` under PKCS#1 v1.5, which is deterministic, so the same key,
+// data and algorithm answer the same text on every run.
+//
+// The key is a throwaway 2048-bit pair generated for this row and held in the prelude
+// below, not a credential and not a secret: it guards nothing, and it is what makes
+// the recording reproducible. `ImportFromPem` reads four PEM labels; the prelude builds
+// the PKCS#8 private block and the SubjectPublicKeyInfo block the cases name, plus a
+// third that carries the public body under a private label, which the pin refuses.
+// Each block is held as its 64-character lines joined with `+` and a `\n` between them,
+// which is the form a PEM is written in. The pin's compiler was measured to accept a
+// single 1216-character string literal, so the split is the readable form and not a way
+// round a limit. The two data strings are a fixed ASCII one and a
+// non-ASCII one built with `llChar` the way the strings run builds them, so the source
+// stays ASCII and the UTF-8 bytes the pin hashes are the bytes Ferroan hashes.
+//
+// The verify cases chain a sign into the verify they test, because the signature a
+// real script verifies is one it made. That is not a round trip through Ferroan: the
+// recorded value is what the pin answered, and the sign cases above already pin
+// Ferroan's own signature bytes to the pin's, so a chained 1 in the replay is Ferroan
+// verifying the pin's signature. Three cases break the chain on purpose - another
+// algorithm's signature, another datum, and the key as the data - and each must answer
+// 0, which is what makes the hash and the data part of the comparison rather than the
+// key alone.
+//
+// None of the three `os`/`iw` names is gated: `osTemperature2sRGB` (11960-11985),
+// `iwColorConvert` (18245-18255) and `iwNameToColor` (18257-18261) carry no `OsslCheck`,
+// so the run records their bodies whatever `AllowOSFunctions` says and the gate is not
+// part of this row's evidence - Q418's `ossl` set records it for the names that do check
+// it. Ferroan's engine declares all three at their full length through the routing patch,
+// so the same source compiles on both sides.
+//
+// `llSRGB2Linear` is the one spelling of the row the pinned SLua compiler does not
+// declare: its `builtins.txt` carries `llLinear2sRGB`, `llSignRSA`, `llVerifyRSA` and
+// `llsRGB2Linear`, and no `llSRGB2Linear`. The script therefore calls `llsRGB2Linear`,
+// which the pin forwards to `llSRGB2Linear` at 21550, so both engines run the same body
+// and the recording still compares it; docs/found/Q344.md records the gap and the
+// Phlox-versus-builtins argument order of the two RSA declarations, which agrees on
+// every argument because all seven are strings.
+
+namespace Ferroan.ScriptOracle;
+
+internal static partial class Program
+{
+    private sealed class RsaColourSet : RecordingSet
+    {
+        public override string Name => "rsa-colour";
+
+        public override string Record(string revision, bool yengine) =>
+            RunSaidCases(revision, yengine, "rsa-colour", RsaColourScript(), RsaColourCases.Length);
+
+        public override IEnumerable<(string Name, string Text)> Inputs =>
+            new[]
+            {
+                ("rsa-colour.lsl", RsaColourScript()),
+                ("rsa-colour-cases.txt", CasesText(RsaColourCases)),
+            };
+    }
+
+    // ── RSA and colour (P4.F1.10) ─────────────────────────────────────────────
+
+    /// <summary>
+    /// The LSL prelude: the two PEM blocks and the third that mixes them, the two data
+    /// strings. Each line is an LSL statement inside `state_entry`, and each PEM literal
+    /// carries the `\n` escape the pin's compiler reads.
+    /// </summary>
+    private const string RsaColourPrelude =
+        "        string privKey = \"-----BEGIN PRIVATE KEY-----\\n\" + " +
+        "\"MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCp1jG1HPmVXL5y\\n\" + " +
+        "\"oqN6ldGy3UATZq9SOsm9xvVZ08mb0X9TYkubdcOxFcnhbrdAZ/XbWFch2x5dR+2x\\n\" + " +
+        "\"RaViPToPtkivA4+YT7MrjQiXc8oS/ql6Rgv5VWEQ3gHQVrfOjBbguCydYXEY1f9D\\n\" + " +
+        "\"ASzG4D4wZpGjJYzYGqcbSAQ0xv0DRIZGxknKvY34I1lrsJu+smusASpL3hRQkdMV\\n\" + " +
+        "\"Af+UMdNZfblv6S5BkCrl2fzExnVUahZjfVXr/kdGXLRfAjnyROPfNQhsLVgh7wmw\\n\" + " +
+        "\"uvP1B9zXM1eThefi8tacx/ZBIIc4Sh3ixVWNQxZy56CJxZjVJLQZ8wEs8okYojEv\\n\" + " +
+        "\"E5+NMgwzAgMBAAECggEABe5sTGSRD6pUuTD85jcW3IxL98fj4sp/nGUdnhMYPQNG\\n\" + " +
+        "\"bLJHubIvMQWo+0dTY9ukA0Xei4wl6O2uKD0qcKsUVmzwG0ygiZoFXXjOqAHSbAwz\\n\" + " +
+        "\"/W7QB3ErGdyAnuoOzH12ZXq8WoxT16FoCZfTT7Up9theL1IMZslN5+7OVsy5FJGt\\n\" + " +
+        "\"Y+l0N8XUDrESgNfSGU1otvQO5DUZ0LAUIO6de7xxnIdZsdshXtHBkOU6FJT3x81t\\n\" + " +
+        "\"+YMFk6wQxNNpUx5LpjJ9p1LZGmmYLPezDy+kaOQwAgIef/r3whZ/5hYsD5G9F9O1\\n\" + " +
+        "\"8Dl4I5i3pYTa/1aIS3r03OJI/CrQ0uJnpBF5BUDygQKBgQDuFQWSuwobfPtUC74U\\n\" + " +
+        "\"xiHrpn+fDqb2tVPyE4KXhebxS68DeWWvroGfyM7QvdgjFaz2WexzqrBFb+f7rvoK\\n\" + " +
+        "\"SE9mlWQ3ZEKaFpjxIRbdgDC973X5PtlBLgJDG+nYxVJFethvFWCVLWHpsQTj1q/T\\n\" + " +
+        "\"wZvTZlkuJ72NRoERd9RdM/yawwKBgQC2nlSy/K50kgawyBwTDysS0PwaYErA+W4y\\n\" + " +
+        "\"I9G5wXuWg6IrfkAz/8hCVra6i0mjlcGUTL4sOLXA9IAz4s8llk120mTyRAOBzoEh\\n\" + " +
+        "\"5vBehFfH3WQC6qgHDBvAWzvUAWA2eC/OwO7G91yP1EMjT4CmKOoabvnlFttN3K9K\\n\" + " +
+        "\"1iv9JQBR0QKBgQCZzDqtbuY4m6Q/xtYj1VpUQFpxBaYV+U0hNDlIaNenSJzmQaXO\\n\" + " +
+        "\"t4xFDBOOBRV6lKYG/lAg6EK2mHPjwkUEH3IrcpYqsjnUEIT8P8Plksnp6KbtPAxc\\n\" + " +
+        "\"brxHXeDSh6V9/L2UBNs/gvGdZR0jkaxDvu5KwfMaPdHVUZZPEnm9O7gSwQKBgGHF\\n\" + " +
+        "\"w3NQ9dZTmGFtwhoyNM2ONmuowl0vLmCJ7O+XN6QONfUzUwyEFaPu6UZW7MY4l7ve\\n\" + " +
+        "\"mrLyad01Cq688EsffbnwSzuqTnZhKaINEwSHtre7QKCPIgcj5HfIYO/RDMIc9vur\\n\" + " +
+        "\"MCw2o8gdzRRKrIZJwY0FfaW55xB45yEaKdMOzG0BAoGBAL3wQprIlD0aQixiwWN1\\n\" + " +
+        "\"SjvaxdiM7tOKluULsYlr3gJeb3lUnAmMM+x/orieprwYhv3X7/sVV8JCrXcmyD3w\\n\" + " +
+        "\"g2MeVFqxf5Q20TESUbrMqh820lnZry4v9IF1U72WqfGIJBtAqqrm0LAq2tS4f9rJ\\n\" + " +
+        "\"0k4Hd7s6tBCdYJfj/UnYTe0w\\n\" + \"-----END PRIVATE KEY-----\\n\"\n            ;\n        " +
+        "string pubKey = \"-----BEGIN PUBLIC KEY-----\\n\" + " +
+        "\"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\\n\" + " +
+        "\"st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\\n\" + " +
+        "\"D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\\n\" + " +
+        "\"MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\\n\" + " +
+        "\"WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\\n\" + " +
+        "\"1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\\n\" + \"MwIDAQAB\\n\" + " +
+        "\"-----END PUBLIC KEY-----\\n\";\n        string mismatchedPem = \"-----BEGIN PRIVATE " +
+        "KEY-----\\n\" + \"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqdYxtRz5lVy+cqKjepXR\\n\" + " +
+        "\"st1AE2avUjrJvcb1WdPJm9F/U2JLm3XDsRXJ4W63QGf121hXIdseXUftsUWlYj06\\n\" + " +
+        "\"D7ZIrwOPmE+zK40Il3PKEv6pekYL+VVhEN4B0Fa3zowW4LgsnWFxGNX/QwEsxuA+\\n\" + " +
+        "\"MGaRoyWM2BqnG0gENMb9A0SGRsZJyr2N+CNZa7CbvrJrrAEqS94UUJHTFQH/lDHT\\n\" + " +
+        "\"WX25b+kuQZAq5dn8xMZ1VGoWY31V6/5HRly0XwI58kTj3zUIbC1YIe8JsLrz9Qfc\\n\" + " +
+        "\"1zNXk4Xn4vLWnMf2QSCHOEod4sVVjUMWcuegicWY1SS0GfMBLPKJGKIxLxOfjTIM\\n\" + \"MwIDAQAB\\n\" + " +
+        "\"-----END PRIVATE KEY-----\\n\";\n        string data = \"Ferroan Q344 RSA test data\";\n      " +
+        "  string wide = \"Ferroan \" + llChar(233) + llChar(255) + \" \" + llChar(26085);\n";
+
+    /// <summary>
+    /// The 139 cases, in the order the script says them: 31 for the two RSA functions (15 sign, 16
+    /// verify), 23 for the sRGB conversions and the round trip between them (12 linear, 9 sRGB, 2 round
+    /// trip), 11 for the blackbody fit, 32 for the colour-space conversions and 42 for the name table
+    /// (42 of the 175 entries, every eighth, plus the spellings and the boundaries the table cannot
+    /// show). Every input is a literal or made at run time like the vector cases; no case calls a
+    /// function this row does not deliver, so the Rust compare can replay each one.
+    /// </summary>
+    private static readonly (string Name, string Expr)[] RsaColourCases =
+    {
+        ("sign_sha1", "llSignRSA(data, privKey, \"SHA1\")"),
+        ("sign_sha256", "llSignRSA(data, privKey, \"SHA256\")"),
+        ("sign_sha384", "llSignRSA(data, privKey, \"SHA384\")"),
+        ("sign_sha512", "llSignRSA(data, privKey, \"SHA512\")"),
+        ("sign_sha224", "llSignRSA(data, privKey, \"SHA224\")"),
+        ("sign_bad_algorithm", "llSignRSA(data, privKey, \"NOPE\")"),
+        ("sign_empty_algorithm", "llSignRSA(data, privKey, \"\")"),
+        ("sign_lower_algorithm", "llSignRSA(data, privKey, \"sha384\")"),
+        ("sign_bad_pem", "llSignRSA(data, \"not a pem\", \"SHA256\")"),
+        ("sign_empty_pem", "llSignRSA(data, \"\", \"SHA256\")"),
+        ("sign_public_pem", "llSignRSA(data, pubKey, \"SHA256\")"),
+        ("sign_mismatched_pem", "llSignRSA(data, mismatchedPem, \"SHA256\")"),
+        ("sign_wide_sha256", "llSignRSA(wide, privKey, \"SHA256\")"),
+        ("sign_empty_data", "llSignRSA(\"\", privKey, \"SHA256\")"),
+        ("sign_sha256_repeat", "llSignRSA(data, privKey, \"SHA256\")"),
+        ("verify_sha1", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA1\"), pubKey, \"SHA1\")"),
+        ("verify_sha256", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
+        ("verify_sha384", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA384\")"),
+        ("verify_sha512", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA512\"), pubKey, \"SHA512\")"),
+        ("verify_sha224", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA224\")"),
+        ("verify_bad_algorithm", "llVerifyRSA(data, \"\", pubKey, \"NOPE\")"),
+        ("verify_bad_signature", "llVerifyRSA(data, \"!!!\", pubKey, \"SHA256\")"),
+        ("verify_incomplete_b64", "llVerifyRSA(data, \"YQ\", pubKey, \"SHA256\")"),
+        ("verify_empty_signature", "llVerifyRSA(data, \"\", pubKey, \"SHA256\")"),
+        ("verify_short_signature", "llVerifyRSA(data, \"YWJj\", pubKey, \"SHA256\")"),
+        ("verify_bad_pem", "llVerifyRSA(data, \"YWJj\", \"not a pem\", \"SHA256\")"),
+        ("verify_cross_algorithm", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA384\"), pubKey, \"SHA256\")"),
+        ("verify_wrong_data", "llVerifyRSA(wide, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
+        ("verify_private_pem", "llVerifyRSA(data, llSignRSA(data, privKey, \"SHA256\"), privKey, \"SHA256\")"),
+        ("verify_data_is_key", "llVerifyRSA(pubKey, llSignRSA(data, privKey, \"SHA256\"), pubKey, \"SHA256\")"),
+        ("verify_form_feed", "llVerifyRSA(data, llGetSubString(llSignRSA(data, privKey, \"SHA256\"), 0, 99) + llChar(12) + llGetSubString(llSignRSA(data, privKey, \"SHA256\"), 100, 10000), pubKey, \"SHA256\")"),
+        ("linear2srgb_zero", "V(llLinear2sRGB(<0.0,0.0,0.0>))"),
+        ("linear2srgb_one", "V(llLinear2sRGB(<1.0,1.0,1.0>))"),
+        ("linear2srgb_at_threshold", "V(llLinear2sRGB(<0.0031308,0.0031308,0.0031308>))"),
+        ("linear2srgb_below_threshold", "V(llLinear2sRGB(<0.0031307,0.003,0.0>))"),
+        ("linear2srgb_just_over_threshold", "V(llLinear2sRGB(<0.00313085,0.0031308,0.0031307>))"),
+        ("linear2srgb_mid", "V(llLinear2sRGB(<0.5,0.25,0.1>))"),
+        ("linear2srgb_under_zero", "V(llLinear2sRGB(<-0.5,-0.0031308,-1.0>))"),
+        ("linear2srgb_over_one", "V(llLinear2sRGB(<1.5,2.0,1.0000001>))"),
+        ("linear2srgb_neg_zero", "V(llLinear2sRGB(<-0.0,0.0,0.5>))"),
+        ("linear2srgb_neg_zero_runtime", "V(llLinear2sRGB(<-1.0 * llSqrt(0.0),0.0,0.5>))"),
+        ("linear2srgb_nan", "V(llLinear2sRGB(<llSqrt(-1.0),0.5,0.25>))"),
+        ("linear2srgb_large", "V(llLinear2sRGB(<1.0e30,0.0,-1.0e30>))"),
+        ("llsrgb2linear_zero", "V(llsRGB2Linear(<0.0,0.0,0.0>))"),
+        ("llsrgb2linear_one", "V(llsRGB2Linear(<1.0,1.0,1.0>))"),
+        ("llsrgb2linear_at_threshold", "V(llsRGB2Linear(<0.04045,0.04045,0.04045>))"),
+        ("llsrgb2linear_below_threshold", "V(llsRGB2Linear(<0.04044,0.02,0.0>))"),
+        ("llsrgb2linear_just_over_threshold", "V(llsRGB2Linear(<0.040455,0.04045,0.04044>))"),
+        ("llsrgb2linear_mid", "V(llsRGB2Linear(<0.5,0.25,0.1>))"),
+        ("llsrgb2linear_under_zero", "V(llsRGB2Linear(<-0.5,-0.04045,-1.0>))"),
+        ("llsrgb2linear_over_one", "V(llsRGB2Linear(<1.5,2.0,1.0000001>))"),
+        ("llsrgb2linear_nan", "V(llsRGB2Linear(<llSqrt(-1.0),0.5,0.25>))"),
+        ("roundtrip_linear_srgb", "V(llLinear2sRGB(llsRGB2Linear(<0.5,0.25,0.75>)))"),
+        ("roundtrip_srgb_linear", "V(llsRGB2Linear(llLinear2sRGB(<0.5,0.25,0.75>)))"),
+        ("temp_999", "V(osTemperature2sRGB(999.0))"),
+        ("temp_1000", "V(osTemperature2sRGB(1000.0))"),
+        ("temp_1001", "V(osTemperature2sRGB(1001.0))"),
+        ("temp_1900", "V(osTemperature2sRGB(1900.0))"),
+        ("temp_2000", "V(osTemperature2sRGB(2000.0))"),
+        ("temp_6599", "V(osTemperature2sRGB(6599.0))"),
+        ("temp_6600", "V(osTemperature2sRGB(6600.0))"),
+        ("temp_20000", "V(osTemperature2sRGB(20000.0))"),
+        ("temp_40000", "V(osTemperature2sRGB(40000.0))"),
+        ("temp_40001", "V(osTemperature2sRGB(40001.0))"),
+        ("temp_nan", "V(osTemperature2sRGB(llSqrt(-1.0)))"),
+        ("colorconvert_0_1", "V(iwColorConvert(<0.2,0.4,0.6>, 0, 1))"),
+        ("colorconvert_0_2", "V(iwColorConvert(<0.2,0.4,0.6>, 0, 2))"),
+        ("colorconvert_1_0", "V(iwColorConvert(<0.2,0.4,0.6>, 1, 0))"),
+        ("colorconvert_2_0", "V(iwColorConvert(<0.2,0.4,0.6>, 2, 0))"),
+        ("colorconvert_1_2", "V(iwColorConvert(<0.2,0.4,0.6>, 1, 2))"),
+        ("colorconvert_2_1", "V(iwColorConvert(<0.2,0.4,0.6>, 2, 1))"),
+        ("colorconvert_0_0", "V(iwColorConvert(<0.2,0.4,0.6>, 0, 0))"),
+        ("colorconvert_3_3", "V(iwColorConvert(<0.2,0.4,0.6>, 3, 3))"),
+        ("colorconvert_5_1", "V(iwColorConvert(<0.2,0.4,0.6>, 5, 1))"),
+        ("colorconvert_neg1_2", "V(iwColorConvert(<0.2,0.4,0.6>, -1, 2))"),
+        ("colorconvert_grey", "V(iwColorConvert(<0.5,0.5,0.5>, 0, 1))"),
+        ("colorconvert_grey_hsv", "V(iwColorConvert(<0.5,0.5,0.5>, 0, 2))"),
+        ("colorconvert_hsv_s_zero", "V(iwColorConvert(<0.3,0.0,0.7>, 2, 0))"),
+        ("colorconvert_hsl_s_zero", "V(iwColorConvert(<0.3,0.0,0.7>, 1, 0))"),
+        ("colorconvert_negative_max", "V(iwColorConvert(<-0.2,-0.4,-0.6>, 0, 1))"),
+        ("colorconvert_zero_max", "V(iwColorConvert(<0.0,0.0,-1.0>, 0, 1))"),
+        ("colorconvert_hue_wrap", "V(iwColorConvert(<1.2,0.5,0.5>, 1, 0))"),
+        ("colorconvert_hue_six", "V(iwColorConvert(<1.0,0.5,0.5>, 2, 0))"),
+        ("colorconvert_nan", "V(iwColorConvert(<llSqrt(-1.0),0.4,0.6>, 0, 1))"),
+        ("colorconvert_roundtrip", "V(iwColorConvert(iwColorConvert(<0.2,0.4,0.6>, 0, 1), 1, 0))"),
+        ("colorconvert_hsv_i0", "V(iwColorConvert(<0.05,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_i2", "V(iwColorConvert(<0.35,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_i3", "V(iwColorConvert(<0.55,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_i4", "V(iwColorConvert(<0.75,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_i5", "V(iwColorConvert(<0.9,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_over", "V(iwColorConvert(<1.2,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_huge", "V(iwColorConvert(<4.0e8,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_huge_neg", "V(iwColorConvert(<-4.0e8,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_neg", "V(iwColorConvert(<-0.1,0.6,0.8>, 2, 0))"),
+        ("colorconvert_hsv_nan", "V(iwColorConvert(<llSqrt(-1.0),0.6,0.8>, 2, 0))"),
+        ("colorconvert_gmax_hsv", "V(iwColorConvert(<0.4,0.6,0.2>, 0, 2))"),
+        ("colorconvert_gmax_hsl", "V(iwColorConvert(<0.4,0.6,0.2>, 0, 1))"),
+        ("name_red", "V(iwNameToColor(\"Red\"))"),
+        ("name_red_lower", "V(iwNameToColor(\"red\"))"),
+        ("name_red_upper", "V(iwNameToColor(\"RED\"))"),
+        ("name_mixed_case", "V(iwNameToColor(\"aLiCeBlUe\"))"),
+        ("name_unknown", "V(iwNameToColor(\"NotAColour\"))"),
+        ("name_empty", "V(iwNameToColor(\"\"))"),
+        ("name_spaces_only", "V(iwNameToColor(\"   \"))"),
+        ("name_white_smoke", "V(iwNameToColor(\"White Smoke\"))"),
+        ("name_white_smoke_lower", "V(iwNameToColor(\"white smoke\"))"),
+        ("name_inner_space", "V(iwNameToColor(\"Re d\"))"),
+        ("name_padded", "V(iwNameToColor(\"  Red  \"))"),
+        ("name_tab", "V(iwNameToColor(\"Red\" + llChar(9)))"),
+        ("name_transparent", "V(iwNameToColor(\"Transparent\"))"),
+        ("name_grey", "V(iwNameToColor(\"Grey\"))"),
+        ("name_dark_grey", "V(iwNameToColor(\"Dark Grey\"))"),
+        ("name_gray", "V(iwNameToColor(\"Gray\"))"),
+        ("name_gray_lower", "V(iwNameToColor(\"gray\"))"),
+        ("name_graytext", "V(iwNameToColor(\"Gray Text\"))"),
+        ("name_dotnetgray", "V(iwNameToColor(\"Dot Net Gray\"))"),
+        ("name_last_entry", "V(iwNameToColor(\"RebeccaPurple\"))"),
+        ("name_first_entry", "V(iwNameToColor(\"ActiveBorder\"))"),
+        ("name_controllightlight", "V(iwNameToColor(\"ControlLightLight\"))"),
+        ("name_inactivecaption", "V(iwNameToColor(\"InactiveCaption\"))"),
+        ("name_windowframe", "V(iwNameToColor(\"WindowFrame\"))"),
+        ("name_beige", "V(iwNameToColor(\"Beige\"))"),
+        ("name_cadetblue", "V(iwNameToColor(\"CadetBlue\"))"),
+        ("name_darkblue", "V(iwNameToColor(\"DarkBlue\"))"),
+        ("name_darkorange", "V(iwNameToColor(\"DarkOrange\"))"),
+        ("name_darkviolet", "V(iwNameToColor(\"DarkViolet\"))"),
+        ("name_fuchsia", "V(iwNameToColor(\"Fuchsia\"))"),
+        ("name_honeydew", "V(iwNameToColor(\"Honeydew\"))"),
+        ("name_lawngreen", "V(iwNameToColor(\"LawnGreen\"))"),
+        ("name_lightpink", "V(iwNameToColor(\"LightPink\"))"),
+        ("name_limegreen", "V(iwNameToColor(\"LimeGreen\"))"),
+        ("name_mediumseagreen", "V(iwNameToColor(\"MediumSeaGreen\"))"),
+        ("name_moccasin", "V(iwNameToColor(\"Moccasin\"))"),
+        ("name_orchid", "V(iwNameToColor(\"Orchid\"))"),
+        ("name_pink", "V(iwNameToColor(\"Pink\"))"),
+        ("name_salmon", "V(iwNameToColor(\"Salmon\"))"),
+        ("name_slategray", "V(iwNameToColor(\"SlateGray\"))"),
+        ("name_turquoise", "V(iwNameToColor(\"Turquoise\"))"),
+        ("name_buttonhighlight", "V(iwNameToColor(\"ButtonHighlight\"))"),
+    };
+
+    /// <summary>
+    /// The script: the exact float text of the vector run, then the prelude, then one
+    /// `llSay` per case in list order.
+    /// </summary>
+    private static string RsaColourScript()
+    {
+        var sb = new StringBuilder(ExactText);
+        sb.Append("default\n{\n    state_entry()\n    {\n");
+        sb.Append(RsaColourPrelude);
+        foreach (var (name, expr) in RsaColourCases)
+        {
+            sb.Append("        llSay(0, \"").Append(name).Append(" \" + (string)(").Append(expr).Append("));\n");
+        }
+        sb.Append("    }\n}\n");
+        return sb.ToString();
+    }
+}

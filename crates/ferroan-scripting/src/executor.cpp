@@ -72,11 +72,13 @@ using Luau::Executor::kDefaultMemoryLimit;
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind; the function id says which slots the call uses.
+/// four string arguments and up to two integer arguments, in call order
+/// within each kind; the function id says which slots the call uses. Q344
+/// raised the string count from three to four for `llVerifyRSA`, which takes
+/// `(data, signature, publicKeyPem, algorithm)`.
 struct FerroanPureArgs {
-    const uint8_t *str[3];
-    size_t str_len[3];
+    const uint8_t *str[4];
+    size_t str_len[4];
     int32_t str_count;
     int32_t ints[2];
     int32_t int_count;
@@ -99,6 +101,10 @@ enum : int32_t {
     FERROAN_PURE_IW_REVERSE_STRING = 12,
     FERROAN_PURE_IW_CHAR2INT = 13,
     FERROAN_PURE_IW_INT2CHAR = 14,
+    // The two RSA functions of P4.F1.10 (Q344). The bodies are Rust, in
+    // crates/ferroan-scripting/src/functions/rsa.rs.
+    FERROAN_PURE_SIGN_RSA = 15,
+    FERROAN_PURE_VERIFY_RSA = 16,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1497,14 +1503,64 @@ int ll_int2char(lua_State *L) {
     return pure_invoke(L, FERROAN_PURE_IW_INT2CHAR, args);
 }
 
+// The two RSA functions of P4.F1.10 (Q344). Phlox at Pin10 7dbaf74dd6 declares
+// them at LSLSystemAPI.cs 20749 and 20775 as
+// `llSignRSA(string data, string privateKeyPem, string algorithm)` and
+// `llVerifyRSA(string data, string signature, string publicKeyPem, string
+// algorithm)`. The pinned SLua compiler declares the SL order instead —
+// builtins.txt 475 `llSignRSA(private_key, msg, algorithm)` and 520
+// `llVerifyRSA(public_key, msg, signature, algorithm)` — and every argument of
+// both is a string, so the two orders compile to the same call and the shim
+// reads the arguments in the Phlox order D124 makes the reference.
+// docs/found/Q344.md records the difference.
+//
+// Neither body throws: the pin catches every exception and answers `""` and
+// `0`, so an unknown algorithm, a PEM `ImportFromPem` refuses and a signature
+// that will not base64-decode all come back as an ordinary result and the
+// script goes on.
+
+int ll_sign_rsa(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t data_len = 0;
+    args.str[0] = pure_string(L, 1, &data_len);
+    args.str_len[0] = data_len;
+    size_t key_len = 0;
+    args.str[1] = pure_string(L, 2, &key_len);
+    args.str_len[1] = key_len;
+    size_t algorithm_len = 0;
+    args.str[2] = pure_string(L, 3, &algorithm_len);
+    args.str_len[2] = algorithm_len;
+    args.str_count = 3;
+    return pure_invoke(L, FERROAN_PURE_SIGN_RSA, args);
+}
+
+int ll_verify_rsa(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t data_len = 0;
+    args.str[0] = pure_string(L, 1, &data_len);
+    args.str_len[0] = data_len;
+    size_t signature_len = 0;
+    args.str[1] = pure_string(L, 2, &signature_len);
+    args.str_len[1] = signature_len;
+    size_t key_len = 0;
+    args.str[2] = pure_string(L, 3, &key_len);
+    args.str_len[2] = key_len;
+    size_t algorithm_len = 0;
+    args.str[3] = pure_string(L, 4, &algorithm_len);
+    args.str_len[3] = algorithm_len;
+    args.str_count = 4;
+    return pure_invoke(L, FERROAN_PURE_VERIFY_RSA, args);
+}
+
 void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_pushcfunction(L, fn, name);
     lua_rawsetfield(L, -2, name);
 }
 
 // Registers the stripped names the LSL compiler imports on a table: the
-// eleven `ll` functions of P4.F1.7 and the four `iw` functions whose LSL
-// names strip to the same shape (`SubStringIndex` is the dispatch entry).
+// eleven `ll` functions of P4.F1.7, the four `iw` functions whose LSL names
+// strip to the same shape (`SubStringIndex` is the dispatch entry), and the two
+// RSA functions of P4.F1.10 (Q344), `SignRSA` and `VerifyRSA`.
 void register_pure(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -1522,6 +1578,8 @@ void register_pure(lua_State *L, const char *table) {
         pure_set(L, "ReverseString", ll_reverse_string);
         pure_set(L, "Char2Int", ll_char2int);
         pure_set(L, "Int2Char", ll_int2char);
+        pure_set(L, "SignRSA", ll_sign_rsa);
+        pure_set(L, "VerifyRSA", ll_verify_rsa);
     }
     lua_pop(L, 1);
 }
@@ -2059,6 +2117,729 @@ void populate_vector(IEnvironment &, lua_State *L) {
     register_rotation(L, "llcompat");
 }
 
+// ── The F1.10 colour family (Q344) ─────────────────────────────────────────
+//
+// Phlox at Pin10 7dbaf74dd6 declares the three `ll` spellings at
+// LSLSystemAPI.cs 17068-17092, with `llsRGB2Linear` forwarding to
+// `llSRGB2Linear` at 21550, `osTemperature2sRGB` at 11960-11985, and
+// `iwColorConvert` and `iwNameToColor` at 18245-18261 with their five helpers
+// at 18266-18348. Each body below is the pin's own arithmetic, widened and
+// narrowed where C# does: `Math.Pow` and `MathF.Pow` run on doubles and their
+// answer narrows to float, an int literal beside a float is float arithmetic
+// because the literal converts, and `Math.Clamp` leaves a NaN alone. The
+// build compiles this file with `-ffp-contract=off` (build.rs 895), so no
+// product below is fused into an FMA on a host that has one.
+//
+// Four things about reachability are recorded in docs/found/Q344.md and
+// summarised here so the bodies are not read as dead code:
+//   * `llSRGB2Linear` is Phlox's own spelling (17081) and the pinned SLua
+//     compiler does not declare it. builtins.txt carries `llLinear2sRGB`
+//     (257), `llSignRSA` (475), `llVerifyRSA` (520) and `llsRGB2Linear` (530)
+//     and no `llSRGB2Linear`, so an LSL call to that spelling is a parse
+//     error on Ferroan's engine while the pin's compiler accepts it. The body
+//     is installed and the recording reaches it through `llsRGB2Linear`.
+//   * builtins.txt 475 and 520 declare the SL argument order,
+//     `llSignRSA(private_key, msg, algorithm)` and `llVerifyRSA(public_key,
+//     msg, signature, algorithm)`. The pin's Phlox takes `(data,
+//     privateKeyPem, algorithm)` (20749) and `(data, signature,
+//     publicKeyPem, algorithm)` (20775). D124 makes Phlox the reference, so
+//     the bodies follow Phlox; every argument of both is a string, which is
+//     why the two orders compile to the same call and the difference is
+//     invisible to the compiler.
+//   * The LSL compiler chops the leading `ll` off a builtin's name and
+//     imports the rest from the `ll` table (LSLCompiler.cpp 2065-2068 and
+//     1699), so `llLinear2sRGB`, `llSRGB2Linear` and `llsRGB2Linear` are three
+//     entries and two bodies: the last two cut to `SRGB2Linear` and
+//     `sRGB2Linear` and share `ll_srgb2linear`, as the pin's forward does.
+//   * The `os*` and `iw*` names are declared by D167's patch
+//     (slua-patch/ossl-builtins.txt 61, 62 and 366) and route to the `ossl`
+//     and `iw` tables under their full names. None of the three bodies is
+//     gated: `osTemperature2sRGB` (11960-11985), `iwColorConvert` (18245-18255)
+//     and `iwNameToColor` (18257-18261) carry no `OsslCheck`, so the gate does
+//     not change what any of them answers and Q418's `ossl` recording covers
+//     the gate for the names that do check it.
+//
+// The float rules below were measured on the pin's runtime (.NET 10.0.15 on
+// x64) rather than recalled, and docs/found/Q344.md carries the measurements:
+// `Math.Min`/`Math.Max` propagate a NaN in both argument orders and answer a
+// signed zero on a tie the way `fmin`/`fmax` do; an unchecked `(int)` cast
+// saturates and answers 0 for a NaN; `Math.Clamp` leaves a NaN alone and
+// answers -0 for a -0, while `Math.Max(0f, Math.Min(1f, -0f))` answers +0, so
+// the two clamps are two functions here and not one.
+
+// The vector push for either width the pin's luaconf.h allows (139: 3), the
+// same guard the snapshot vector case uses.
+void push_vector3(lua_State *L, float x, float y, float z) {
+#if LUA_VECTOR_SIZE == 4
+    lua_pushvector(L, x, y, z, 0.0f);
+#else
+    lua_pushvector(L, x, y, z);
+#endif
+}
+
+// .NET's `Math.Min` and `Math.Max` on floats, which `std::min` and `std::max`
+// are not: a NaN in either argument answers a NaN here and the other argument
+// there, and on a numerical tie the pin answers -0 for a Min when either
+// argument is -0 (+0 when both are +0) and -0 for a Max only when both are -0.
+// A non-zero tie answers itself.
+float fmin(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    if (a < b) {
+        return a;
+    }
+    if (b < a) {
+        return b;
+    }
+    if (a == 0.0f) {
+        return (std::signbit(a) || std::signbit(b)) ? -0.0f : a;
+    }
+    return a;
+}
+
+float fmax(float a, float b) {
+    if (std::isnan(a) || std::isnan(b)) {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+    if (a > b) {
+        return a;
+    }
+    if (b > a) {
+        return b;
+    }
+    if (a == 0.0f) {
+        return (std::signbit(a) && std::signbit(b)) ? -0.0f : 0.0f;
+    }
+    return a;
+}
+
+// `Math.Clamp(value, 0f, 1.0f)` (11971, 11976, 11982 and 11984): the pin's
+// two comparisons in its own order, so a NaN answers a NaN and an infinity
+// clamps to the nearer bound. A -0 stays -0, which is what `Math.Clamp`
+// answers and what `srgb_clamp` below does not.
+float clamp01(float value) {
+    if (value < 0.0f) {
+        return 0.0f;
+    }
+    if (value > 1.0f) {
+        return 1.0f;
+    }
+    return value;
+}
+
+// `Math.Max(0f, Math.Min(1f, ToSRGB(c)))`, the clamp inside `llLinear2sRGB`
+// (17077-17079) and `llSRGB2Linear` (17090-17092). It is **not** `Math.Clamp`
+// and the two differ on a -0: measured on the pin's runtime (.NET 10.0.15 on
+// x64, docs/found/Q344.md) `Math.Clamp(-0f, 0f, 1f)` answers -0 while
+// `Math.Max(0f, Math.Min(1f, -0f))` answers +0, because `Math.Max` answers +0
+// on a tie unless both arguments are -0. `ToSRGB(-0f)` and `ToLinear(-0f)`
+// both answer -0 - `-0f * 12.92f` and `-0f / 12.92f` keep the sign - so a
+// script that passes `-0.0` in the x slot reaches exactly this difference, and
+// `linear2srgb_neg_zero` in the recording is that case. `fmin` and `fmax`
+// above carry the pin's NaN and tie rules, which the C library's do not,
+// so the pair answers +0 here as there.
+float srgb_clamp(float value) {
+    return fmax(0.0f, fmin(1.0f, value));
+}
+
+// `MathF.Pow` is `(float)Math.Pow((double)x, (double)y)` on the pin's runtime.
+float mathf_pow(float base, float exponent) {
+    return static_cast<float>(
+        std::pow(static_cast<double>(base), static_cast<double>(exponent)));
+}
+
+// The pin's unchecked `(int)vH` (18295). .NET 10 on x64 saturates: a NaN
+// answers 0, an infinity or a value past the range answers the nearer bound,
+// and the rest truncate toward zero. The C++ cast is undefined outside the
+// range, so the bounds are taken by hand.
+int32_t truncate_float(float value) {
+    if (std::isnan(value)) {
+        return 0;
+    }
+    if (value >= 2147483648.0f) {
+        return std::numeric_limits<int32_t>::max();
+    }
+    if (value < -2147483648.0f) {
+        return std::numeric_limits<int32_t>::min();
+    }
+    return static_cast<int32_t>(value);
+}
+
+// `ToSRGB`, the local function inside `llLinear2sRGB` (17071-17075): at or
+// below 0.0031308f the line `c * 12.92f`, else
+// `1.055f * (float)Math.Pow(c, 1.0 / 2.4) - 0.055f`. `Math.Pow` runs on
+// doubles, so `c` widens and the answer narrows before the two float steps.
+float to_srgb(float c) {
+    if (c <= 0.0031308f) {
+        return c * 12.92f;
+    }
+    return 1.055f * static_cast<float>(std::pow(static_cast<double>(c), 1.0 / 2.4)) - 0.055f;
+}
+
+// `ToLinear`, inside `llSRGB2Linear` (17084-17088). `(c + 0.055) / 1.055` and
+// the exponent 2.4 are doubles, so the whole power runs in double and narrows
+// once at the end.
+float to_linear(float c) {
+    if (c <= 0.04045f) {
+        return c / 12.92f;
+    }
+    return static_cast<float>(std::pow((static_cast<double>(c) + 0.055) / 1.055, 2.4));
+}
+
+int ll_linear2srgb(lua_State *L) {
+    // Phlox 17068-17079: each component through `ToSRGB`, then `Math.Max` over
+    // `Math.Min`, which is `srgb_clamp` and not `clamp01`.
+    const float *v = luaL_checkvector(L, 1);
+    push_vector3(L, srgb_clamp(to_srgb(v[0])), srgb_clamp(to_srgb(v[1])), srgb_clamp(to_srgb(v[2])));
+    return 1;
+}
+
+int ll_srgb2linear(lua_State *L) {
+    // Phlox 17081-17092, and 21550 forwards `llsRGB2Linear` here.
+    const float *v = luaL_checkvector(L, 1);
+    push_vector3(L, srgb_clamp(to_linear(v[0])), srgb_clamp(to_linear(v[1])), srgb_clamp(to_linear(v[2])));
+    return 1;
+}
+
+int ll_os_temperature2srgb(lua_State *L) {
+    // Phlox 11960-11985. The two endpoints are literals there and the tests
+    // are `<=` and `>=`, so 1000 and 40000 answer them and 6600 takes the
+    // second branch. Every literal in the two polynomials carries an `f`
+    // suffix, so the arithmetic is float; `MathF.Pow` widens and narrows
+    // around the power. The `temp <= 19.0f` arm at 11972 cannot be reached,
+    // because the `<= 1000f` test above has already returned; it is kept
+    // because the pin has it, and the recording says so.
+    float temp = (float)luaL_checknumber(L, 1);
+    if (temp <= 1000.0f) {
+        push_vector3(L, 1.0f, 0.0401f, 0.0f);
+        return 1;
+    }
+    if (temp >= 40000.0f) {
+        push_vector3(L, 0.3277f, 0.5022f, 1.0f);
+        return 1;
+    }
+    if (temp < 6600.0f) {
+        float green = temp - 1000.0f;
+        green = ((((-7.87308e-13f * green) - 7.10085e-9f) * green) + 0.00022693f) * green +
+                0.0374249f;
+        green = clamp01(green);
+        if (temp <= 19.0f) {
+            push_vector3(L, 1.0f, green, 0.0f);
+            return 1;
+        }
+        float blue = temp - 1900.0f;
+        blue = ((((-5.97E-12f * blue) + 5.49E-08f) * blue) + 8.85465E-05f) * blue - 0.0058959f;
+        blue = clamp01(blue);
+        push_vector3(L, 1.0f, green, blue);
+        return 1;
+    }
+    temp = 0.01f * (temp - 6000.0f);
+    float red = 1.897315f * mathf_pow(temp, -0.346837f) + 0.0622044f;
+    red = clamp01(red);
+    float green = 1.261989f * mathf_pow(temp, -0.251708f) + 0.200836f;
+    green = clamp01(green);
+    push_vector3(L, red, green, 1.0f);
+    return 1;
+}
+
+// `H2RGB` (18266-18273): one wrap on each side, then the four ranges in the
+// pin's order. The products are left-associative in both languages, so
+// `(v2 - v1) * 6.0f * vH` is the pin's `(v2 - v1) * 6f * vH`.
+float h2rgb(float v1, float v2, float vH) {
+    if (vH < 0.0f) {
+        vH += 1.0f;
+    }
+    if (vH > 1.0f) {
+        vH -= 1.0f;
+    }
+    if ((6.0f * vH) < 1.0f) {
+        return (v1 + (v2 - v1) * 6.0f * vH);
+    }
+    if ((2.0f * vH) < 1.0f) {
+        return (v2);
+    }
+    if ((3.0f * vH) < 2.0f) {
+        return (v1 + (v2 - v1) * ((2.0f / 3.0f) - vH) * 6.0f);
+    }
+    return v1;
+}
+
+// `HSL_TO_RGB` (18275-18287). `1 + S` and `2 * L` are float because the int
+// literals convert, and a zero saturation answers the lightness three times.
+void hsl_to_rgb(float h, float s, float l, float out[3]) {
+    if (s == 0.0f) {
+        out[0] = l;
+        out[1] = l;
+        out[2] = l;
+        return;
+    }
+    float v2 = (l < 0.5f) ? (l * (1.0f + s)) : ((l + s) - (s * l));
+    float v1 = 2.0f * l - v2;
+    out[0] = h2rgb(v1, v2, h + (1.0f / 3.0f));
+    out[1] = h2rgb(v1, v2, h);
+    out[2] = h2rgb(v1, v2, h - (1.0f / 3.0f));
+}
+
+// `HSV_TO_RGB` (18289-18311). `if (vH == 6) vH = 0` catches only the exact
+// six, so a value just past it and a negative one both fall to the last arm;
+// the cast saturates as .NET does, and `vH - i` converts the int to float.
+void hsv_to_rgb(float h, float s, float v, float out[3]) {
+    if (s == 0.0f) {
+        out[0] = v;
+        out[1] = v;
+        out[2] = v;
+        return;
+    }
+    float vH = h * 6.0f;
+    if (vH == 6.0f) {
+        vH = 0.0f;
+    }
+    int32_t i = truncate_float(vH);
+    float fraction = vH - static_cast<float>(i);
+    float v1 = v * (1.0f - s);
+    float v2 = v * (1.0f - s * fraction);
+    float v3 = v * (1.0f - s * (1.0f - fraction));
+    if (i == 0) {
+        out[0] = v;
+        out[1] = v3;
+        out[2] = v1;
+    } else if (i == 1) {
+        out[0] = v2;
+        out[1] = v;
+        out[2] = v1;
+    } else if (i == 2) {
+        out[0] = v1;
+        out[1] = v;
+        out[2] = v3;
+    } else if (i == 3) {
+        out[0] = v1;
+        out[1] = v2;
+        out[2] = v;
+    } else if (i == 4) {
+        out[0] = v3;
+        out[1] = v1;
+        out[2] = v;
+    } else {
+        out[0] = v;
+        out[1] = v1;
+        out[2] = v2;
+    }
+}
+
+// `RGB_TO_HSV` (18313-18334). `S = delta / max` divides by zero when the
+// largest component is zero and another is not, which answers an infinity or a
+// NaN as IEEE does on both sides. The value is the maximum before the delta
+// test, as the pin initialises it.
+void rgb_to_hsv(float r, float g, float b, float out[3]) {
+    float minimum = fmin(fmin(r, g), b);
+    float maximum = fmax(fmax(r, g), b);
+    float delta = maximum - minimum;
+    float h = 0.0f;
+    float s = 0.0f;
+    float v = maximum;
+    if (delta != 0.0f) {
+        s = delta / maximum;
+        float vr = (((maximum - r) / 6.0f) + (maximum / 2.0f)) / delta;
+        float vg = (((maximum - g) / 6.0f) + (maximum / 2.0f)) / delta;
+        float vb = (((maximum - b) / 6.0f) + (maximum / 2.0f)) / delta;
+        if (r == maximum) {
+            h = vb - vg;
+        } else if (g == maximum) {
+            h = (1.0f / 3.0f) + vr - vb;
+        } else if (b == maximum) {
+            h = (2.0f / 3.0f) + vg - vr;
+        }
+        if (h < 0.0f) {
+            h += 1.0f;
+        }
+        if (h > 1.0f) {
+            h -= 1.0f;
+        }
+    }
+    out[0] = h;
+    out[1] = s;
+    out[2] = v;
+}
+
+// `RGB_TO_HSL` (18336-18357). The same shape with `L = (max + min) / 2` and
+// the saturation split at 0.5; the pin compares `max == R` here and `R == max`
+// in `RGB_TO_HSV`, which is the same float comparison in both orders.
+void rgb_to_hsl(float r, float g, float b, float out[3]) {
+    float minimum = fmin(fmin(r, g), b);
+    float maximum = fmax(fmax(r, g), b);
+    float delta = maximum - minimum;
+    float h = 0.0f;
+    float s = 0.0f;
+    float l = (maximum + minimum) / 2.0f;
+    if (delta != 0.0f) {
+        s = (l < 0.5f) ? (delta / (maximum + minimum)) : (delta / (2.0f - maximum - minimum));
+        float vr = (((maximum - r) / 6.0f) + (maximum / 2.0f)) / delta;
+        float vg = (((maximum - g) / 6.0f) + (maximum / 2.0f)) / delta;
+        float vb = (((maximum - b) / 6.0f) + (maximum / 2.0f)) / delta;
+        if (maximum == r) {
+            h = vb - vg;
+        } else if (maximum == g) {
+            h = (1.0f / 3.0f) + vr - vb;
+        } else if (maximum == b) {
+            h = (2.0f / 3.0f) + vg - vr;
+        }
+        if (h < 0.0f) {
+            h += 1.0f;
+        }
+        if (h > 1.0f) {
+            h -= 1.0f;
+        }
+    }
+    out[0] = h;
+    out[1] = s;
+    out[2] = l;
+}
+
+int ll_iw_color_convert(lua_State *L) {
+    // Phlox 18245-18255. The same space answers the input unchanged; a source
+    // space of 1 or 2 converts to RGB first and a target space of 1 or 2
+    // converts out of RGB. Any other space number is treated as already RGB on
+    // both sides, so 0 to 0, 3 to 3 and 5 to 1 all answer what they say.
+    const float *input = luaL_checkvector(L, 1);
+    int32_t color1 = pure_int(L, 2);
+    int32_t color2 = pure_int(L, 3);
+    float r = input[0];
+    float g = input[1];
+    float b = input[2];
+    float out[3];
+    if (color1 == color2) {
+        push_vector3(L, r, g, b);
+        return 1;
+    }
+    if (color1 == 1) {
+        hsl_to_rgb(r, g, b, out);
+        r = out[0];
+        g = out[1];
+        b = out[2];
+    } else if (color1 == 2) {
+        hsv_to_rgb(r, g, b, out);
+        r = out[0];
+        g = out[1];
+        b = out[2];
+    }
+    if (color2 == 1) {
+        rgb_to_hsl(r, g, b, out);
+    } else if (color2 == 2) {
+        rgb_to_hsv(r, g, b, out);
+    } else {
+        push_vector3(L, r, g, b);
+        return 1;
+    }
+    push_vector3(L, out[0], out[1], out[2]);
+    return 1;
+}
+
+// The 175 `KnownColor` names `System.Drawing.Color.FromName` resolves, each
+// with its R, G and B. Generated from the pin's runtime, not recalled; see the
+// comment above `ll_iw_name_to_color` and docs/found/Q344.md for how.
+struct KnownColour {
+    const char *name;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+};
+
+const KnownColour kKnownColours[] = {
+    {"ActiveBorder", 212, 208, 200},
+    {"ActiveCaption", 0, 84, 227},
+    {"ActiveCaptionText", 255, 255, 255},
+    {"AppWorkspace", 128, 128, 128},
+    {"Control", 236, 233, 216},
+    {"ControlDark", 172, 168, 153},
+    {"ControlDarkDark", 113, 111, 100},
+    {"ControlLight", 241, 239, 226},
+    {"ControlLightLight", 255, 255, 255},
+    {"ControlText", 0, 0, 0},
+    {"Desktop", 0, 78, 152},
+    {"GrayText", 172, 168, 153},
+    {"Highlight", 49, 106, 197},
+    {"HighlightText", 255, 255, 255},
+    {"HotTrack", 0, 0, 128},
+    {"InactiveBorder", 212, 208, 200},
+    {"InactiveCaption", 122, 150, 223},
+    {"InactiveCaptionText", 216, 228, 248},
+    {"Info", 255, 255, 225},
+    {"InfoText", 0, 0, 0},
+    {"Menu", 255, 255, 255},
+    {"MenuText", 0, 0, 0},
+    {"ScrollBar", 212, 208, 200},
+    {"Window", 255, 255, 255},
+    {"WindowFrame", 0, 0, 0},
+    {"WindowText", 0, 0, 0},
+    {"Transparent", 255, 255, 255},
+    {"AliceBlue", 240, 248, 255},
+    {"AntiqueWhite", 250, 235, 215},
+    {"Aqua", 0, 255, 255},
+    {"Aquamarine", 127, 255, 212},
+    {"Azure", 240, 255, 255},
+    {"Beige", 245, 245, 220},
+    {"Bisque", 255, 228, 196},
+    {"Black", 0, 0, 0},
+    {"BlanchedAlmond", 255, 235, 205},
+    {"Blue", 0, 0, 255},
+    {"BlueViolet", 138, 43, 226},
+    {"Brown", 165, 42, 42},
+    {"BurlyWood", 222, 184, 135},
+    {"CadetBlue", 95, 158, 160},
+    {"Chartreuse", 127, 255, 0},
+    {"Chocolate", 210, 105, 30},
+    {"Coral", 255, 127, 80},
+    {"CornflowerBlue", 100, 149, 237},
+    {"Cornsilk", 255, 248, 220},
+    {"Crimson", 220, 20, 60},
+    {"Cyan", 0, 255, 255},
+    {"DarkBlue", 0, 0, 139},
+    {"DarkCyan", 0, 139, 139},
+    {"DarkGoldenrod", 184, 134, 11},
+    {"DarkGray", 169, 169, 169},
+    {"DarkGreen", 0, 100, 0},
+    {"DarkKhaki", 189, 183, 107},
+    {"DarkMagenta", 139, 0, 139},
+    {"DarkOliveGreen", 85, 107, 47},
+    {"DarkOrange", 255, 140, 0},
+    {"DarkOrchid", 153, 50, 204},
+    {"DarkRed", 139, 0, 0},
+    {"DarkSalmon", 233, 150, 122},
+    {"DarkSeaGreen", 143, 188, 143},
+    {"DarkSlateBlue", 72, 61, 139},
+    {"DarkSlateGray", 47, 79, 79},
+    {"DarkTurquoise", 0, 206, 209},
+    {"DarkViolet", 148, 0, 211},
+    {"DeepPink", 255, 20, 147},
+    {"DeepSkyBlue", 0, 191, 255},
+    {"DimGray", 105, 105, 105},
+    {"DodgerBlue", 30, 144, 255},
+    {"Firebrick", 178, 34, 34},
+    {"FloralWhite", 255, 250, 240},
+    {"ForestGreen", 34, 139, 34},
+    {"Fuchsia", 255, 0, 255},
+    {"Gainsboro", 220, 220, 220},
+    {"GhostWhite", 248, 248, 255},
+    {"Gold", 255, 215, 0},
+    {"Goldenrod", 218, 165, 32},
+    {"Gray", 128, 128, 128},
+    {"Green", 0, 128, 0},
+    {"GreenYellow", 173, 255, 47},
+    {"Honeydew", 240, 255, 240},
+    {"HotPink", 255, 105, 180},
+    {"IndianRed", 205, 92, 92},
+    {"Indigo", 75, 0, 130},
+    {"Ivory", 255, 255, 240},
+    {"Khaki", 240, 230, 140},
+    {"Lavender", 230, 230, 250},
+    {"LavenderBlush", 255, 240, 245},
+    {"LawnGreen", 124, 252, 0},
+    {"LemonChiffon", 255, 250, 205},
+    {"LightBlue", 173, 216, 230},
+    {"LightCoral", 240, 128, 128},
+    {"LightCyan", 224, 255, 255},
+    {"LightGoldenrodYellow", 250, 250, 210},
+    {"LightGray", 211, 211, 211},
+    {"LightGreen", 144, 238, 144},
+    {"LightPink", 255, 182, 193},
+    {"LightSalmon", 255, 160, 122},
+    {"LightSeaGreen", 32, 178, 170},
+    {"LightSkyBlue", 135, 206, 250},
+    {"LightSlateGray", 119, 136, 153},
+    {"LightSteelBlue", 176, 196, 222},
+    {"LightYellow", 255, 255, 224},
+    {"Lime", 0, 255, 0},
+    {"LimeGreen", 50, 205, 50},
+    {"Linen", 250, 240, 230},
+    {"Magenta", 255, 0, 255},
+    {"Maroon", 128, 0, 0},
+    {"MediumAquamarine", 102, 205, 170},
+    {"MediumBlue", 0, 0, 205},
+    {"MediumOrchid", 186, 85, 211},
+    {"MediumPurple", 147, 112, 219},
+    {"MediumSeaGreen", 60, 179, 113},
+    {"MediumSlateBlue", 123, 104, 238},
+    {"MediumSpringGreen", 0, 250, 154},
+    {"MediumTurquoise", 72, 209, 204},
+    {"MediumVioletRed", 199, 21, 133},
+    {"MidnightBlue", 25, 25, 112},
+    {"MintCream", 245, 255, 250},
+    {"MistyRose", 255, 228, 225},
+    {"Moccasin", 255, 228, 181},
+    {"NavajoWhite", 255, 222, 173},
+    {"Navy", 0, 0, 128},
+    {"OldLace", 253, 245, 230},
+    {"Olive", 128, 128, 0},
+    {"OliveDrab", 107, 142, 35},
+    {"Orange", 255, 165, 0},
+    {"OrangeRed", 255, 69, 0},
+    {"Orchid", 218, 112, 214},
+    {"PaleGoldenrod", 238, 232, 170},
+    {"PaleGreen", 152, 251, 152},
+    {"PaleTurquoise", 175, 238, 238},
+    {"PaleVioletRed", 219, 112, 147},
+    {"PapayaWhip", 255, 239, 213},
+    {"PeachPuff", 255, 218, 185},
+    {"Peru", 205, 133, 63},
+    {"Pink", 255, 192, 203},
+    {"Plum", 221, 160, 221},
+    {"PowderBlue", 176, 224, 230},
+    {"Purple", 128, 0, 128},
+    {"Red", 255, 0, 0},
+    {"RosyBrown", 188, 143, 143},
+    {"RoyalBlue", 65, 105, 225},
+    {"SaddleBrown", 139, 69, 19},
+    {"Salmon", 250, 128, 114},
+    {"SandyBrown", 244, 164, 96},
+    {"SeaGreen", 46, 139, 87},
+    {"SeaShell", 255, 245, 238},
+    {"Sienna", 160, 82, 45},
+    {"Silver", 192, 192, 192},
+    {"SkyBlue", 135, 206, 235},
+    {"SlateBlue", 106, 90, 205},
+    {"SlateGray", 112, 128, 144},
+    {"Snow", 255, 250, 250},
+    {"SpringGreen", 0, 255, 127},
+    {"SteelBlue", 70, 130, 180},
+    {"Tan", 210, 180, 140},
+    {"Teal", 0, 128, 128},
+    {"Thistle", 216, 191, 216},
+    {"Tomato", 255, 99, 71},
+    {"Turquoise", 64, 224, 208},
+    {"Violet", 238, 130, 238},
+    {"Wheat", 245, 222, 179},
+    {"White", 255, 255, 255},
+    {"WhiteSmoke", 245, 245, 245},
+    {"Yellow", 255, 255, 0},
+    {"YellowGreen", 154, 205, 50},
+    {"ButtonFace", 240, 240, 240},
+    {"ButtonHighlight", 255, 255, 255},
+    {"ButtonShadow", 160, 160, 160},
+    {"GradientActiveCaption", 185, 209, 234},
+    {"GradientInactiveCaption", 215, 228, 242},
+    {"MenuBar", 240, 240, 240},
+    {"MenuHighlight", 51, 153, 255},
+    {"RebeccaPurple", 102, 51, 153},
+};
+
+// The lookup is an ordinal-ignore-case comparison over the table and nothing
+// else: the pin resolves no name outside the enum, has no `Grey` spellings, no
+// trimming and no alias, and a name it does not know answers ARGB 0. The table
+// keeps the canonical `KnownColor` spelling so a reader can check a row against
+// the runtime, and A-Z folds on the entry side against the input the caller has
+// already lower-cased. Every table name is ASCII letters. The pin's fold is
+// Unicode simple case, which also maps the Kelvin sign and the ligatures; no
+// simple-case fold of a non-ASCII scalar reaches one of these 175 names, and
+// the measurement is in docs/found/Q344.md.
+const KnownColour *find_known_colour(const char *folded, size_t len) {
+    for (const KnownColour &entry : kKnownColours) {
+        size_t at = 0;
+        while (at < len && entry.name[at] != '\0') {
+            char right = entry.name[at];
+            if (right >= 'A' && right <= 'Z') {
+                right = static_cast<char>(right - 'A' + 'a');
+            }
+            if (folded[at] != right) {
+                break;
+            }
+            ++at;
+        }
+        if (at == len && entry.name[at] == '\0') {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+int ll_iw_name_to_color(lua_State *L) {
+    // Phlox 18257-18261: `Color.FromName(name.Replace(" ", null))`, then R, G
+    // and B over 255. The replacement deletes every U+0020 and nothing else —
+    // a tab, a line feed and a Unicode space all survive and make the name
+    // unresolvable — so "White Smoke", "Re d" and "  Red  " reach the table and
+    // "white smoke" does not. `Transparent` has alpha 0 and RGB 255, so it
+    // answers white, not black. A name the table does not have answers ARGB 0,
+    // so the vector is <0, 0, 0>.
+    //
+    // The bound is `pure_string`'s: an LSL string is at most
+    // FERROAN_EXECUTOR_CHUNK_BYTES (ferroan_executor.h 28, 1 MiB), and
+    // deleting spaces only shrinks it, so the buffer below is at most that.
+    size_t len = 0;
+    const uint8_t *text = pure_string(L, 1, &len);
+    std::string folded;
+    folded.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        const uint8_t byte = text[i];
+        if (byte == 0x20) {
+            continue;
+        }
+        folded.push_back(static_cast<char>(byte));
+    }
+    for (char &c : folded) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    const KnownColour *entry = find_known_colour(folded.c_str(), folded.size());
+    const float r = entry == nullptr ? 0.0f : static_cast<float>(entry->r) / 255.0f;
+    const float g = entry == nullptr ? 0.0f : static_cast<float>(entry->g) / 255.0f;
+    const float b = entry == nullptr ? 0.0f : static_cast<float>(entry->b) / 255.0f;
+    push_vector3(L, r, g, b);
+    return 1;
+}
+
+// The three `ll` colour spellings, on both builtin tables where the F1.3 and
+// F1.5 families install.
+void register_colour(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        pure_set(L, "Linear2sRGB", ll_linear2srgb);
+        pure_set(L, "SRGB2Linear", ll_srgb2linear);
+        pure_set(L, "sRGB2Linear", ll_srgb2linear);
+    }
+    lua_pop(L, 1);
+}
+
+// The two `iw` names, each under the cut name an SLua script calls and the full
+// name the patched LSL compiler imports (D167), the shape `register_iw` uses.
+void register_iw_colour(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    // The table stays on the stack while the entries go in; `lua_setglobal`
+    // pops it last, so both paths leave the stack where they found it.
+    pure_set(L, "ColorConvert", ll_iw_color_convert);
+    pure_set(L, "NameToColor", ll_iw_name_to_color);
+    pure_set(L, "iwColorConvert", ll_iw_color_convert);
+    pure_set(L, "iwNameToColor", ll_iw_name_to_color);
+    lua_setglobal(L, "iw");
+}
+
+// The one `os*` name this row delivers. `register_ossl` gives every declared
+// name it has not already bound the placeholder, so this runs before it, and
+// `osTemperature2sRGB` is ungated in the pin, so there is no gate check here.
+void register_ossl_colour(lua_State *L) {
+    lua_getglobal(L, "ossl");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+    }
+    pure_set(L, "osTemperature2sRGB", ll_os_temperature2srgb);
+    lua_setglobal(L, "ossl");
+}
+
+// The F1.10 colour family installs at the same three sites as the F1.2, F1.3
+// and F1.5 families, and before `register_ossl`, which keeps a name a row has
+// already bound.
+void populate_colour(IEnvironment &, lua_State *L) {
+    register_colour(L, "ll");
+    register_colour(L, "llcompat");
+    register_iw_colour(L);
+    register_ossl_colour(L);
+}
+
 // A script run here sees the memory functions, the pure string functions of
 // P4.F1.7, the F1.2, F1.3 and F1.5 families and the five JSON functions of
 // P4.F2.6 and P4.F2.7 (Q360, Q361) too, so LSL `llGetMemoryLimit` and SLua
@@ -2075,6 +2856,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    populate_colour(environment, L);
     register_ossl(L);
 }
 
@@ -2808,6 +3590,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_json(L);
+    populate_colour(environment, L);
     register_ossl(L);
 }
 
@@ -4296,6 +5079,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_iw(L);
     populate_json(L);
+    populate_colour(environment, L);
     register_ossl(L);
 }
 

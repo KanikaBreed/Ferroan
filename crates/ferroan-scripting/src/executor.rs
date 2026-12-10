@@ -2753,12 +2753,15 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// four string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout, and `checked` refuses a call
+/// whose counts do not match the id's own, so a slot past the count is never
+/// read. Q344 raised the string count from three to four for `llVerifyRSA`,
+/// which takes `(data, signature, publicKeyPem, algorithm)`.
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
-    pub(crate) str_ptr: [*const u8; 3],
-    pub(crate) str_len: [usize; 3],
+    pub(crate) str_ptr: [*const u8; 4],
+    pub(crate) str_len: [usize; 4],
     pub(crate) str_count: c_int,
     pub(crate) ints: [c_int; 2],
     pub(crate) int_count: c_int,
@@ -2781,6 +2784,10 @@ pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
 pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
 pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
 pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+/// `llSignRSA(data, privateKeyPem, algorithm)` (Q344).
+pub(crate) const PURE_SIGN_RSA: c_int = 15;
+/// `llVerifyRSA(data, signature, publicKeyPem, algorithm)` (Q344).
+pub(crate) const PURE_VERIFY_RSA: c_int = 16;
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -2841,8 +2848,8 @@ pub unsafe extern "C" fn ferroan_pure_call(
     use crate::functions::{
         PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
         delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
+        replace_sub_string, reverse_string, sign_rsa, string_length, string_trim, sub_string_index,
+        sub_string_index_iw, to_lower, to_upper, verify_rsa,
     };
 
     if args.is_null() {
@@ -2960,6 +2967,17 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
         PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        // The two RSA functions of P4.F1.10 (Q344). Neither throws: the pin's
+        // bodies catch every exception and answer the type's zero, so an
+        // unknown algorithm, a PEM the runtime refuses and a signature that
+        // will not decode all answer here without a fault, and the script goes
+        // on. `llVerifyRSA` takes four strings, which is why the argument block
+        // carries four.
+        PURE_SIGN_RSA => {
+            checked(3, 0).map(|()| Outcome::Str(sign_rsa(str_at(0), str_at(1), str_at(2))))
+        }
+        PURE_VERIFY_RSA => checked(4, 0)
+            .map(|()| Outcome::Int(verify_rsa(str_at(0), str_at(1), str_at(2), str_at(3)))),
         _ => {
             write_err(err, err_cap, "pure call without a function id");
             Err(PURE_INTERNAL)
