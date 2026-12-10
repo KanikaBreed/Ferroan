@@ -1659,6 +1659,72 @@ impl StoredScene {
             .map(|prim| prim.part.local_id)
     }
 
+    /// The local id a live part answers to by UUID, `None` when no live part
+    /// carries it. A removed part is hidden, as [`Self::speaker`] reads it,
+    /// and answers `None`: the scene call's part owner resolves through this
+    /// and the null host answers for it (Q432c). A region-start session's
+    /// part is an admitted part, which this index covers; a runtime-only
+    /// part answers through its local id instead.
+    pub(crate) fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        (!self.hidden(local_id)).then_some(local_id)
+    }
+
+    /// The scale the addressed part reports to its own script (Q432c's
+    /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
+    /// `m_host` is the part itself, so a child answers the child's scale).
+    /// A runtime part reports its live scale; a stored part the state the
+    /// edit authority reads and writes (`gather_edit`: the posed overlay
+    /// over the admitted snapshot), so a scale the part's own script wrote
+    /// reads back. A hidden part is absent, as every live-state read is.
+    pub(crate) fn part_scale(&self, local_id: u32) -> Option<[f32; 3]> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return Some(prim.part.shape.scale);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        Some(part.shape.scale)
+    }
+
+    /// The root's `PrimFlags.Physics` bit for the addressed part, as
+    /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
+    /// 510-514, cited by `llSetScale`'s physical-prim no-op,
+    /// `LSLSystemAPI.cs` 2043). A runtime member reports its live root and
+    /// a stored child its group's root, resolving exactly as
+    /// [`Self::describe`] does. A hidden part is absent.
+    pub(crate) fn root_uses_physics(&self, local_id: u32) -> Option<bool> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if runtime.parts.contains_key(&local_id) {
+                // A member reports the linkset's root; a solo runtime prim
+                // is its own root (Q71).
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                return Some(root.part.flags & PHYSICS != 0);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let group = &self.groups[entry.group];
+        let root = group.parts.first()?;
+        Some(root.flags & PHYSICS != 0)
+    }
+
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
