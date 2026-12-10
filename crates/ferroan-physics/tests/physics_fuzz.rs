@@ -14,8 +14,9 @@
 //!   the box goes to `FlagWorld::add_box`, which reports `physics.body-finite`
 //!   and refuses before the native call.
 //! * [`Physics::add_scene_box`], which puts one wood box in the region scene
-//!   the heartbeat steps. That scene enforces the same rule a layer up and
-//!   answers `NativeError::Bounds` before it reaches the world.
+//!   the heartbeat steps. That scene refuses a non-finite descriptor a layer
+//!   up and answers `NativeError::Bounds` before it reaches the world, on a
+//!   wider rule than the world's: it covers the box's gravity factor too.
 //!
 //! The contract both owe is the pin's, and it is quoted rather than invented
 //! here. Pin9 `CreateBody` refuses a descriptor whose position is not finite
