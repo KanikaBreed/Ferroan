@@ -15599,10 +15599,17 @@ mod tests {
         let stand_measured = walk_speed_measure(&stand.positions, &stand.times);
         let walk_measured = walk_speed_measure(&walk.positions, &walk.times);
         let run_measured = walk_speed_measure(&run.positions, &run.times);
+        // The stand channel sets no SteadyFromPath, so the fixture's number is
+        // the mean of the samples the scenario's Steady predicate accepts
+        // (Harness.cs 2149) and not the path measure `walk_speed_measure`
+        // takes: two definitions that both read zero on an avatar that never
+        // moves, so comparing them would compare a coincidence. What the
+        // fixture claims is asserted on its own; the port's own measurement is
+        // the `abs` below.
         assert_eq!(
-            stand_measured.to_bits(),
             stand.steady_horizontal.to_bits(),
-            "the stand speed the pin measured"
+            0.0f32.to_bits(),
+            "the harness reported a stand speed"
         );
         assert_eq!(
             walk_measured.to_bits(),
@@ -15624,6 +15631,82 @@ mod tests {
             run_measured - walk_measured > WALK * 0.1,
             "walk and run report alike: {walk_measured} and {run_measured}"
         );
+    }
+
+    /// Q145: the writer's refusal and its readout. A non-finite buoyancy is
+    /// refused and leaves the stored one, as the pin checks the value before
+    /// the table and returns (4428-4434), and a handle the scene does not hold
+    /// answers `Body` as the pin's `TryGet` miss does. The readout is the step's
+    /// asked vertical velocity: in the air with buoyancy 1 stored, the scale at
+    /// 4118 makes `gz` zero and the step asks no gravity at all, and with none
+    /// stored it asks half a step of it. The control runs last in the same
+    /// scene, so the first reading is the stored value and not a zero the step
+    /// could not have produced.
+    #[test]
+    fn a_refused_buoyancy_leaves_the_stored_one() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let handle = physics
+            .add_scene_character(crate::MarkerDesc {
+                // Three metres of air over the course, so the ground hold is
+                // not what answers and the step's gravity is visible.
+                position: [170.0, 60.0, 25.0 + 3.0 + stand_half],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            })
+            .expect("character");
+        physics
+            .set_scene_character_buoyancy(handle, 1.0)
+            .expect("buoyancy");
+
+        // A handle the scene does not hold, then the three non-finite values.
+        assert_eq!(
+            physics.set_scene_character_buoyancy(0x0200_0000, 0.5),
+            Err(crate::NativeError::Body),
+            "a handle the scene does not hold was accepted"
+        );
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(
+                physics.set_scene_character_buoyancy(handle, bad),
+                Err(crate::NativeError::Bounds),
+                "{bad} was accepted"
+            );
+        }
+
+        physics
+            .set_scene_character_movement(handle, [0.0, 0.0, 0.0], false, false)
+            .expect("movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let asked = physics.scene_character_states().expect("states")[0].asked_velocity[2];
+        assert!(
+            asked.abs() < 1e-6,
+            "the refused writes moved the stored buoyancy: asked {asked}"
+        );
+
+        // The control: the same avatar with none stored asks a step of gravity.
+        physics
+            .set_scene_character_buoyancy(handle, 0.0)
+            .expect("buoyancy");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let asked = physics.scene_character_states().expect("states")[0].asked_velocity[2];
+        assert!(asked < -0.1, "the control did not fall: asked {asked}");
     }
 
     /// Q145: the create, the step and the remove the row closes on, on the run
