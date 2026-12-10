@@ -343,3 +343,14 @@ pub const OSSL_LIST_ENTRIES: &str = "ossl.list-entries";
 
 /// Rows in one Robust Experience store read.
 pub const EXPERIENCE_LIST_ROWS: &str = "experience.list-rows";
+/// Regions held by the Null regions provider per process.
+pub const REGIONS_NULL_REGIONS: &str = "regions.null-regions";
+
+/// Rows one regions lookup may return.
+pub const REGIONS_RESULTS: &str = "regions.results";
+
+/// Additional fields on one regions row.
+pub const REGIONS_FIELDS: &str = "regions.fields";
+
+/// Bytes in one regions row: its name, ids, field keys and field values.
+pub const REGIONS_ROW_BYTES: &str = "regions.row-bytes";
