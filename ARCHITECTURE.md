@@ -14,19 +14,19 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-diag`](crates/ferroan-diag/README.md) | Limit readouts, recent events and diagnostic dumps | 0 | In use by the region and Robust |
 | [`ferroan-log`](crates/ferroan-log/README.md) | Logging: stdout, `LOGDIR`, JSON, OTLP and the remote console | 0 | In use by the region and Robust |
 | [`ferroan-llsd`](crates/ferroan-llsd/README.md) | LLSD in XML, binary and notation | 0 | Done |
-| [`ferroan-http`](crates/ferroan-http/README.md) | Robust forms, XML replies and LLSD over HTTP | 0 | Done |
+| [`ferroan-http`](crates/ferroan-http/README.md) | Robust forms, XML replies, LLSD over HTTP, and the `ControlPlaneAccess` trusted-host policy shared by the region and the grid services | 0 | Done |
 | [`ferroan-protocol`](crates/ferroan-protocol/README.md) | LLUDP messages from the message template, framing and reliability | 0 | Done |
 | [`ferroan-capture`](crates/ferroan-capture/README.md) | Capture files, the HTTP logging proxy and redaction | 0 | Done |
 | [`ferroan-bot`](tools/bot/README.md) | Headless viewer for the live harness (`tools/bot`) | 0 | Done; scenarios grow with each phase |
 | [`xtask`](xtask/README.md) | Repository tasks: checks, oracles, fixtures and the live harness | 0 | In use |
 | [`ferroan-testkit`](crates/ferroan-testkit/README.md) | Dev-only test helpers: temp dirs that leave nothing behind on drop and a panic-catching test body for database teardown | 0 | In use by the crates whose tests write scratch space |
-| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini); inventory, grid and login planned |
+| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide), including estates and Experiences (off unless listed, as in the shipped grid ini); the inventory service, grid and login planned |
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability and the event queue | 2 | In progress |
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
 | [`ferroan-scene`](crates/ferroan-scene/README.md) | The frame thread, terrain, stored prims, parcels, estates and OAR loads | 2 | In progress; gate pending |
 | [`ferroan-physics`](crates/ferroan-physics/README.md) | Jolt physics for one region (the only crate that links Jolt) | 3 | In progress |
-| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua and YEngine state (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
+| [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua, YEngine state and the engine routing that refuses a script only YEngine can compile (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
 | [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
@@ -68,3 +68,4 @@ The current compatibility target is [KanikaBreed/OpenSim-Tranquillity](https://g
 - **Unsafe code in two places.** The workspace forbids unsafe code. `ferroan-physics` allows it only in the `native` module, wrapping Jolt. `ferroan-scripting` allows it only in the `executor` module, wrapping Linden's SLua engine through the C interface ([D123](docs/DECISIONS.md)). Every unsafe block in those crates needs a `SAFETY` comment covering ownership, lifetime, threading and bounds.
 - **Threads.** tokio runs networking and services. The region frame loop, Jolt and the SLua engine each get their own thread ([D6](docs/DECISIONS.md)). Linden's engine requires that each VM environment be used by one thread at a time.
 - **No plug-in loading.** Region modules are compiled in. Third-party C# modules cannot load into Ferroan.
+- **One file per script oracle recording (Q432).** Each recording set of `tools/script-oracle` is its own file under `tools/script-oracle/Sets/`, found by reflection, and writes its recording, its inputs and its own `<set>.sha256`; no row edits a joined digest or a set listing, so open rows do not collide on the oracle's files. The recipe is in [tools/script-oracle/README.md](tools/script-oracle/README.md).

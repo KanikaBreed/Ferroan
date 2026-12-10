@@ -30,4 +30,12 @@ camera-tip
 camera-unlink
 hull-cells
 scene-contacts
+linkset
+linkset-cyl
 prim-cells
+linkset-cells
+cut-ray
+convex
+materials
+landing-ray
+rez-ray

@@ -1,0 +1,374 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2025 Utopia Skye LLC
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data/IGroupsData.cs
+//   Source/OpenSim.Data.SQLite/SQLiteGroupsData.cs
+//   Source/OpenSim.Data.Model/Core/OsGroupsGroup.cs, OsGroupsMembership.cs,
+//   OsGroupsRole.cs, OsGroupsRolemembership.cs, OsGroupsPrincipal.cs,
+//   OsGroupsInvite.cs and OsGroupsNotice.cs, for the DTO shapes and the
+//   column sets of the eight os_groups_Store tables
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The MPL-2.0 parts remain available under MPL-2.0 as part of Ferroan's
+// MIT-licensed work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT AND MPL-2.0
+
+//! The groups store's rows and constants: the eight `IGroupsData` DTOs, the
+//! column sets of the eight `os_groups_Store` version 2 tables, the `LIKE`
+//! escape of `SQLiteGroupsData.EscapeLike` and `GroupsBatch.Size`.
+//!
+//! The column lists follow the `os_groups_Store` SQLite migration at the pin
+//! (`fixtures/db/sqlite/os_groups_Store.db` materialises it) and the seven
+//! `OsGroups*.cs` records, which carry the same columns. `data_columns` are
+//! the columns a DTO's `Data` dictionary carries: every column except the
+//! declared fields, in table order, because that is the order
+//! `SQLiteGenericTableHandler.CheckColumnNames` fills `Data` in.
+
+use std::collections::BTreeMap;
+
+use uuid::Uuid;
+
+/// The `[Groups] Realm` default (`GroupsServiceBase.cs` 43, the `[Groups]`
+/// override at 68). Each table is the realm plus the suffix its
+/// `SqliteGroupsHandler` was built with (`SQLiteGroupsData.cs` 55-62).
+pub const DEFAULT_REALM: &str = "os_groups";
+
+/// `GroupsBatch.Size` (`IGroupsData.cs` 180): how many keys one lookup
+/// statement carries, after `Distinct()` and before `Chunk()` (185).
+pub const BATCH_SIZE: usize = 500;
+
+/// The 14 days `DeleteOldInvites` and `DeleteOldNotices` keep rows
+/// (`SQLiteGroupsData.cs` 164 and 177-179).
+pub const OLD_ROWS_SECONDS: i64 = 14 * 24 * 60 * 60;
+
+/// One of the eight tables. `columns` is every column in the migration's
+/// order; `data_columns` is the `Data` dictionary's share of it; the two
+/// integer lists name the columns the plugin's reader converts through the
+/// declared type before `ToString()` (`SQLiteGenericTableHandler.cs` 219):
+/// an `int(N)` column answers the `Int32` it wraps to, and a `bigint(20)`
+/// column the saturating `Int64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Table {
+    /// The realm suffix: `os_groups` plus this is the table name.
+    pub suffix: &'static str,
+    /// Every column, in the migration's order.
+    pub columns: &'static [&'static str],
+    /// The columns the DTO's `Data` carries, in the same order.
+    pub data_columns: &'static [&'static str],
+    /// The `int(N)` columns, in the migration's order. The invites'
+    /// `TMStamp` is not one: it is `timestamp`-declared, which the plugin
+    /// converts to a `DateTime` and throws on, a divergence
+    /// `docs/found/Q33a.md` records.
+    pub int_columns: &'static [&'static str],
+    /// The `bigint(20)` columns, rendered as `Int64` without wrapping.
+    pub bigint_columns: &'static [&'static str],
+}
+
+/// `m_Groups`: `os_groups_groups`, the table whose handler also runs the
+/// migration (`SQLiteGroupsData.cs` 54-55).
+pub const GROUPS: Table = Table {
+    suffix: "_groups",
+    columns: &[
+        "GroupID",
+        "Location",
+        "Name",
+        "Charter",
+        "InsigniaID",
+        "FounderID",
+        "MembershipFee",
+        "OpenEnrollment",
+        "ShowInList",
+        "AllowPublish",
+        "MaturePublish",
+        "OwnerRoleID",
+    ],
+    data_columns: &[
+        "Location",
+        "Name",
+        "Charter",
+        "InsigniaID",
+        "FounderID",
+        "MembershipFee",
+        "OpenEnrollment",
+        "ShowInList",
+        "AllowPublish",
+        "MaturePublish",
+        "OwnerRoleID",
+    ],
+    int_columns: &[
+        "MembershipFee",
+        "ShowInList",
+        "AllowPublish",
+        "MaturePublish",
+    ],
+    bigint_columns: &[],
+};
+
+/// `m_Membership`: `os_groups_membership`.
+pub const MEMBERSHIP: Table = Table {
+    suffix: "_membership",
+    columns: &[
+        "GroupID",
+        "PrincipalID",
+        "SelectedRoleID",
+        "Contribution",
+        "ListInProfile",
+        "AcceptNotices",
+        "AccessToken",
+    ],
+    data_columns: &[
+        "SelectedRoleID",
+        "Contribution",
+        "ListInProfile",
+        "AcceptNotices",
+        "AccessToken",
+    ],
+    int_columns: &["Contribution", "ListInProfile", "AcceptNotices"],
+    bigint_columns: &[],
+};
+
+/// `m_Roles`: `os_groups_roles`.
+pub const ROLES: Table = Table {
+    suffix: "_roles",
+    columns: &[
+        "GroupID",
+        "RoleID",
+        "Name",
+        "Description",
+        "Title",
+        "Powers",
+    ],
+    data_columns: &["Name", "Description", "Title", "Powers"],
+    int_columns: &[],
+    bigint_columns: &["Powers"],
+};
+
+/// `m_RoleMembership`: `os_groups_rolemembership`. `RoleMembershipData` has
+/// no `Data` field, so every column is declared.
+pub const ROLEMEMBERSHIP: Table = Table {
+    suffix: "_rolemembership",
+    columns: &["GroupID", "RoleID", "PrincipalID"],
+    data_columns: &[],
+    int_columns: &[],
+    bigint_columns: &[],
+};
+
+/// `m_Invites`: `os_groups_invites`. `TMStamp` keeps the column's
+/// `CURRENT_TIMESTAMP` (UTC text) when `Data` does not carry it
+/// (`SQLiteGroupsData.cs` 163).
+pub const INVITES: Table = Table {
+    suffix: "_invites",
+    columns: &["InviteID", "GroupID", "RoleID", "PrincipalID", "TMStamp"],
+    data_columns: &["TMStamp"],
+    int_columns: &[],
+    bigint_columns: &[],
+};
+
+/// `m_Notices`: `os_groups_notices`. `TMStamp` is a Unix time the service
+/// writes (`SQLiteGroupsData.cs` 176).
+pub const NOTICES: Table = Table {
+    suffix: "_notices",
+    columns: &[
+        "GroupID",
+        "NoticeID",
+        "TMStamp",
+        "FromName",
+        "Subject",
+        "Message",
+        "HasAttachment",
+        "AttachmentType",
+        "AttachmentName",
+        "AttachmentItemID",
+        "AttachmentOwnerID",
+    ],
+    data_columns: &[
+        "TMStamp",
+        "FromName",
+        "Subject",
+        "Message",
+        "HasAttachment",
+        "AttachmentType",
+        "AttachmentName",
+        "AttachmentItemID",
+        "AttachmentOwnerID",
+    ],
+    int_columns: &["TMStamp", "HasAttachment", "AttachmentType"],
+    bigint_columns: &[],
+};
+
+/// `m_Principals`: `os_groups_principals`. `PrincipalData` has no `Data`
+/// field.
+pub const PRINCIPALS: Table = Table {
+    suffix: "_principals",
+    columns: &["PrincipalID", "ActiveGroupID"],
+    data_columns: &[],
+    int_columns: &[],
+    bigint_columns: &[],
+};
+
+/// `m_Bans`: `os_groups_bans` (GroupAPIv1). `Data["BanTime"]` is when, in
+/// Unix seconds (`IGroupsData.cs` 45).
+pub const BANS: Table = Table {
+    suffix: "_bans",
+    columns: &["GroupID", "PrincipalID", "BanTime"],
+    data_columns: &["BanTime"],
+    int_columns: &["BanTime"],
+    bigint_columns: &[],
+};
+
+/// The eight tables in `SQLiteGroupsData`'s constructor order.
+pub const TABLES: [Table; 8] = [
+    GROUPS,
+    MEMBERSHIP,
+    ROLES,
+    ROLEMEMBERSHIP,
+    INVITES,
+    NOTICES,
+    PRINCIPALS,
+    BANS,
+];
+
+/// `GroupData` (`IGroupsData.cs` 32-36): `GroupID` plus the `Data`
+/// dictionary of the other group columns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupData {
+    pub group_id: Uuid,
+    pub data: BTreeMap<String, String>,
+}
+
+/// `MembershipData` (`IGroupsData.cs` 38-43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MembershipData {
+    pub group_id: Uuid,
+    pub principal_id: String,
+    pub data: BTreeMap<String, String>,
+}
+
+/// `BanData` (`IGroupsData.cs` 45-51).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BanData {
+    pub group_id: Uuid,
+    pub principal_id: String,
+    pub data: BTreeMap<String, String>,
+}
+
+/// `RoleData` (`IGroupsData.cs` 53-58).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleData {
+    pub group_id: Uuid,
+    pub role_id: Uuid,
+    pub data: BTreeMap<String, String>,
+}
+
+/// `RoleMembershipData` (`IGroupsData.cs` 60-65): no `Data` field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleMembershipData {
+    pub group_id: Uuid,
+    pub role_id: Uuid,
+    pub principal_id: String,
+}
+
+/// `PrincipalData` (`IGroupsData.cs` 67-71): no `Data` field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrincipalData {
+    pub principal_id: String,
+    pub active_group_id: Uuid,
+}
+
+/// `InvitationData` (`IGroupsData.cs` 73-80).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvitationData {
+    pub invite_id: Uuid,
+    pub group_id: Uuid,
+    pub role_id: Uuid,
+    pub principal_id: String,
+    pub data: BTreeMap<String, String>,
+}
+
+/// `NoticeData` (`IGroupsData.cs` 82-87).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeData {
+    pub group_id: Uuid,
+    pub notice_id: Uuid,
+    pub data: BTreeMap<String, String>,
+}
+
+/// OpenMetaverse `UUID.TryParse`, as `SQLiteGenericTableHandler.DoQuery`
+/// applies it to a read `GroupID`, `RoleID`, `InviteID`, `NoticeID` or
+/// `ActiveGroupID`: dashed or compact hex, with ASCII space padding; a tab,
+/// braces, parentheses and `urn:uuid:` fail, and the result is nil
+/// (`SQLiteGenericTableHandler.cs` 194-200 starts from `UUID.Zero`). The
+/// same semantics as `ferroan_scene::omv_uuid`, which this crate cannot
+/// reach; probed against the pin's `UtopiaSkye.OpenMetaverse` 1.2.9 on
+/// .NET 10 over fifteen spellings, all answering alike.
+pub fn omv_uuid(text: &str) -> Uuid {
+    omv_uuid_parsed(text).unwrap_or_else(Uuid::nil)
+}
+
+/// The same parse, answering whether it succeeded.
+///
+/// `PGSQLXInventoryData.MoveItem` (132-135) and `MoveFolder` (247-251) test
+/// `UUID.TryParse` and answer false without writing when it fails, so the
+/// caller has to tell a failure apart from an id that parsed to the zero UUID,
+/// which is one the pin accepts and stores. [`omv_uuid`] cannot: both come back
+/// nil. The PostgreSQL inventory store is the first caller that needs the
+/// difference, and the rule stays here so the two cannot drift.
+pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
+    let text = text.trim_matches(' ');
+    if matches!(text.len(), 32 | 36) {
+        return Uuid::parse_str(text).ok();
+    }
+    None
+}
+
+/// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a
+/// backslash, because `RetrieveGroups` escapes `LIKE` with `\` (80).
+pub fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch == '\\' || ch == '%' || ch == '_' {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The bound search pattern of `RetrieveGroups` (81): `"%" + EscapeLike(text)
+/// + "%"`. The text is a parameter, never part of the statement.
+pub fn search_pattern(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().saturating_add(2));
+    out.push('%');
+    out.push_str(&escape_like(text));
+    out.push('%');
+    out
+}

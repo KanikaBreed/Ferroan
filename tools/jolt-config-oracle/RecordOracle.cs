@@ -36,10 +36,32 @@
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes linkset.txt: a two-part linkset through the deferred weld,
+// its unequal densities and turned child, the mass-weighted centre, the
+// spinning-child delink and the shape counts (LinksetOracle.cs).
+// It also writes linkset-cyl.txt: the same walk over two uncut cylinders, the
+// one analytic shape the pin cooks with a non-identity axis correction, so the
+// rotation and centre of mass a part's correction turns are compared
+// (LinksetCylOracle.cs).
 // It also writes prim-cells.txt: the hole two physical default-type prims
 // keep, the rays down them on the Static|Dynamic filter, the convex
 // contrast that fills the hole, and each actor's mass bits
 // (PrimCellsOracle.cs).
+// It also writes linkset-cells.txt: a two-metre cut child welded into a box
+// root, the shape density the weld writes per hull through MakeShapePrivate —
+// which first re-cooks the child's cells at its own size, because the scaled
+// record it was placed with takes no density — the mass sum the welded
+// linkset carries, and rays whose answers name the struck child while the cut
+// hole stays open inside the compound (LinksetCellsOracle.cs).
+// It also writes cut-ray.txt: the P3.7a cut box mesher-cooked and cast through
+// JoltScene.RaycastWorld, a hit through the cut and a miss through the opening
+// (CutRayOracle.cs).
+// It also writes convex.txt: one explicit convex hull of a physical cut-box
+// part of shape type CONVEX, its non-zero mass and its rest through sleep
+// (ConvexOracle.cs).
+// It also writes materials.txt: the four live setters on one rate-0 scene,
+// the preset tables and the guards' refusals, and the sleep-and-wake cases
+// (MaterialsOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -189,7 +211,15 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("linkset").Append('\n');
+        manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
+        manifest.Append("linkset-cells").Append('\n');
+        manifest.Append("cut-ray").Append('\n');
+        manifest.Append("convex").Append('\n');
+        manifest.Append("materials").Append('\n');
+        manifest.Append("landing-ray").Append('\n');
+        manifest.Append("rez-ray").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -267,9 +297,33 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string linkset = LinksetText();
+        RejectMachinePaths(linkset, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
+        string linksetCyl = LinksetCylText();
+        RejectMachinePaths(linksetCyl, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cyl.txt"), linksetCyl);
         string primCells = PrimCellsText();
         RejectMachinePaths(primCells, reference);
         File.WriteAllText(Path.Combine(directory, "prim-cells.txt"), primCells);
+        string linksetCells = LinksetCellsText();
+        RejectMachinePaths(linksetCells, reference);
+        File.WriteAllText(Path.Combine(directory, "linkset-cells.txt"), linksetCells);
+        string cutRay = CutRayText();
+        RejectMachinePaths(cutRay, reference);
+        File.WriteAllText(Path.Combine(directory, "cut-ray.txt"), cutRay);
+        string convex = ConvexText();
+        RejectMachinePaths(convex, reference);
+        File.WriteAllText(Path.Combine(directory, "convex.txt"), convex);
+        string materials = MaterialsText();
+        RejectMachinePaths(materials, reference);
+        File.WriteAllText(Path.Combine(directory, "materials.txt"), materials);
+        string landingRay = LandingRayText();
+        RejectMachinePaths(landingRay, reference);
+        File.WriteAllText(Path.Combine(directory, "landing-ray.txt"), landingRay);
+        string rezRay = RezRayText();
+        RejectMachinePaths(rezRay, reference);
+        File.WriteAllText(Path.Combine(directory, "rez-ray.txt"), rezRay);
     }
 
 
