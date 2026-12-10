@@ -146,7 +146,7 @@ fn extend(low: &mut f32, high: &mut f32, min: f32, max: f32) {
     }
 }
 
-fn check_prim_count(count: usize, limit: u64) -> Option<()> {
+pub(crate) fn check_prim_count(count: usize, limit: u64) -> Option<()> {
     let observed = u64::try_from(count).unwrap_or(u64::MAX);
     if observed > limit {
         refuse(

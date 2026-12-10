@@ -893,6 +893,11 @@ mod tests {
         );
     }
 
+    /// The rule the pin's `UInt64.Parse` answers, case by case. The last three
+    /// blocks were measured rather than assumed (Q577): .NET 10.0.15 on this
+    /// host, `ulong.TryParse` under `NumberStyles.Integer`, invariant culture
+    /// and under en-US, ar-SA, hi-IN, th-TH, fa-IR and de-DE, which refused the
+    /// same shapes in every one of them.
     #[test]
     fn power_text_follows_uint64_try_parse() {
         assert_eq!(parse_powers(" 8 "), Some(8));
@@ -905,6 +910,24 @@ mod tests {
         assert_eq!(parse_powers("+ 8"), None);
         assert_eq!(parse_powers("nope"), None);
         assert_eq!(parse_powers(""), None);
+        // The digits are ASCII only: no culture's Unicode digit shapes parse.
+        assert_eq!(parse_powers("\u{661}\u{662}\u{663}"), None);
+        assert_eq!(parse_powers("\u{6f5}"), None);
+        assert_eq!(parse_powers("\u{967}\u{968}\u{969}"), None);
+        assert_eq!(parse_powers("\u{ff11}\u{ff12}\u{ff13}"), None);
+        // The trim is ASCII whitespace and nothing else, so a digit behind
+        // NBSP or FIGURE SPACE is not read.
+        assert_eq!(parse_powers("\u{b}8"), Some(8));
+        assert_eq!(parse_powers("8\u{c}"), Some(8));
+        assert_eq!(parse_powers("\u{a0}8"), None);
+        assert_eq!(parse_powers("\u{2007}8"), None);
+        // A run past `u64::MAX` refuses; the parse does not saturate.
+        assert_eq!(parse_powers("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(parse_powers("18446744073709551616"), None);
+        assert_eq!(parse_powers("99999999999999999999"), None);
+        // Leading zeros are no shape of their own; an inner space is not read.
+        assert_eq!(parse_powers("000000000000000000008"), Some(8));
+        assert_eq!(parse_powers("8 8"), None);
     }
 
     struct Scratch {
@@ -1453,8 +1476,39 @@ mod tests {
         assert!(ferroan_diag::render().contains("groups.membership-rows"));
     }
 
+    /// How many times a limit id has refused in this process, read from
+    /// `ferroan_diag::metrics()` — the same shape as the services groups tests'
+    /// helper (`crates/ferroan-services/src/groups/tests.rs`).
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The two tests below are the only ones in this crate that move the
+    /// `groups.column-bytes` counter, and libtest runs their bodies in parallel
+    /// against one process-global diagnostics state, so they share this mutex:
+    /// a refusal from one landing between another's `before` snapshot and its
+    /// re-read would satisfy the counter delta even when that read never
+    /// reported. Each holds the guard for its whole body.
+    ///
+    /// The rendered ring is not evidence for either: `ferroan_diag` logs at most
+    /// one line per id per `RATE_INTERVAL` (60 s, `crates/ferroan-diag/src/lib.rs`
+    /// 27) and counts the rest as suppressed without logging them (`take_log`,
+    /// 479-505), while `count_hit` (474-477) runs before that check in
+    /// `finish_record` (442-458) and always increments. So the second refusal of
+    /// the pair leaves no line to find, which is why both tests read the counter.
+    static COLUMN_BYTES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
     #[tokio::test]
     async fn a_ten_megabyte_role_id_is_refused() {
+        let _serial = COLUMN_BYTES_SERIAL.lock().await;
         let scratch = Scratch::new();
         let db = scratch.groups("groups.db");
         apply_sql(
@@ -1483,10 +1537,579 @@ mod tests {
         ferroan_db::close_sqlx_pool(&pool).await;
         drop(role_id);
         let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
-        assert!(matches!(
-            client.memberships(Uuid::from_u128(1)).await,
-            Err(GridError::Store(_))
-        ));
-        assert!(ferroan_diag::render().contains("groups.column-bytes"));
+        let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
+        let read = client.memberships(Uuid::from_u128(1)).await;
+        assert!(
+            matches!(read, Err(GridError::Store(_))),
+            "a 10 MiB selected value refuses: {read:?}"
+        );
+        assert!(
+            limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES) > before,
+            "the refusal reports through groups.column-bytes"
+        );
     }
+
+    // ------------------------------------------------------------- Q577 fuzz
+
+    /// splitmix64 — the deterministic generator the services groups fuzz
+    /// (`crates/ferroan-services/tests/groups_fuzz.rs`) uses; a fixed seed
+    /// makes every round reproducible, and the round counts below are fixed.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// The edge-case text corpus: the `UUID.TryParse` spellings the pin's
+    /// probes pin, integer text the plugin's integer read answers, `LIKE`
+    /// metacharacters and Unicode shapes. No raw control character XML 1.0
+    /// forbids: `xml_text` drops them, and the pin's reader would never show
+    /// one to the connector.
+    fn fuzz_corpus() -> &'static [&'static str] {
+        &[
+            "",
+            " ",
+            "  padded  ",
+            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-00000000000a",
+            "0000000000000000000000000000000a",
+            "00000000-0000-0000-0000-00000000000A",
+            "{00000000-0000-0000-0000-00000000000a}",
+            "urn:uuid:00000000-0000-0000-0000-00000000000a",
+            "\t00000000-0000-0000-0000-00000000000a",
+            " 00000000-0000-0000-0000-00000000000a",
+            "00000000-0000-000-0000-00000000000a",
+            "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz",
+            "not-a-uuid",
+            "0",
+            "-1",
+            "+7",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-0",
+            " 8 ",
+            "8\t",
+            "abc",
+            "1.5",
+            "12abc",
+            "١٢٣",
+            "%",
+            "_",
+            "\\",
+            "a'b\"c&d<e>f",
+            "café",
+            "𝄞",
+            "line\nbreak",
+            "NULL",
+        ]
+    }
+
+    /// Escape text for XML element content, dropping the control characters
+    /// XML 1.0 forbids (other than tab, line feed and carriage return).
+    fn xml_text(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                c if (c as u32) < 0x20 && c != '\t' && c != '\n' && c != '\r' => {}
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// One junk id text: a spelling of a seeded `Uuid`, unique per round by
+    /// the row counter, from the corpus or the seeded draw.
+    fn junk_id(rng: &mut FuzzRng, id: Uuid, counter: usize) -> String {
+        let dashed = id.to_string();
+        match rng.below(9) {
+            0 => dashed.to_ascii_uppercase(),
+            1 => id.as_simple().to_string(),
+            2 => format!(" {dashed}"),
+            3 => format!("  {dashed}  "),
+            4 => format!("{{{dashed}}}"),
+            5 => format!("urn:uuid:{dashed}"),
+            6 => format!("{}-{}-{}", &dashed[..9], &dashed[10..20], counter),
+            7 => {
+                let mut chars: Vec<char> = dashed.chars().collect();
+                chars[30] = 'z';
+                chars.into_iter().collect()
+            }
+            _ => format!("{}-q577-{counter:04}", rng.pick_corpus()),
+        }
+    }
+
+    impl FuzzRng {
+        fn pick_corpus(&mut self) -> &'static str {
+            let corpus = fuzz_corpus();
+            corpus[(self.next() as usize) % corpus.len()]
+        }
+
+        fn uuid(&mut self) -> Uuid {
+            let hi = self.next();
+            let lo = self.next();
+            let mut bytes = [0u8; 16];
+            bytes[0..8].copy_from_slice(&hi.to_be_bytes());
+            bytes[8..16].copy_from_slice(&lo.to_be_bytes());
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes)
+        }
+    }
+
+    /// Escape text for a SQL literal: single quotes double, as every
+    /// statement below builds its literals by hand.
+    fn sql_text(text: &str) -> String {
+        text.replace('\'', "''")
+    }
+
+    /// A generated `ServerResponse` document. `rows` non-empty shapes the
+    /// document the way the pin's connector answers a membership read: a
+    /// `RESULT` list of row maps, each with a lowercase dashed `GroupID` and
+    /// decimal `GroupPowers`, plus the fixture's other fields. An empty
+    /// `rows` draws one of the shapes the connector must refuse or skip: a
+    /// missing, `NULL`, text or empty `RESULT`, a row that is not a map, a
+    /// row with a missing, nested or junk `GroupID` or `GroupPowers`, or a
+    /// document nested past the XML depth cap.
+    fn fuzz_response(rng: &mut FuzzRng, rows: &[(Uuid, u64)]) -> String {
+        if !rows.is_empty() {
+            let mut out =
+                String::from("<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">");
+            for (index, (group, powers)) in rows.iter().enumerate() {
+                out.push_str(&format!(
+                    "<m-{index} type=\"List\"><Active>True</Active><GroupID>{group}</GroupID>\
+                     <GroupName>q577</GroupName><GroupPowers>{powers}</GroupPowers>\
+                     <GroupTitle>Member</GroupTitle></m-{index}>"
+                ));
+            }
+            out.push_str("</RESULT></ServerResponse>");
+            return out;
+        }
+        let mut out = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+        match rng.below(8) {
+            0 => {}
+            1 => out.push_str("<RESULT>NULL</RESULT>"),
+            2 => out.push_str(&format!("<RESULT>{}</RESULT>", rng.pick_corpus())),
+            3 => out.push_str("<RESULT type=\"List\"/>"),
+            4 => {
+                out.push_str("<RESULT type=\"List\"><m-0>");
+                out.push_str(&xml_text(rng.pick_corpus()));
+                out.push_str("</m-0></RESULT>");
+            }
+            5 => {
+                out.push_str("<RESULT type=\"List\"><m-0 type=\"List\">");
+                match rng.below(4) {
+                    0 => {}
+                    1 => out.push_str(&format!("<GroupID>{}</GroupID>", {
+                        let id = rng.uuid();
+                        xml_text(&junk_id(rng, id, 0))
+                    })),
+                    2 => out.push_str("<GroupID type=\"List\"><a>x</a></GroupID>"),
+                    _ => out.push_str(&format!(
+                        "<GroupPowers>{}</GroupPowers>",
+                        xml_text(rng.pick_corpus())
+                    )),
+                }
+                out.push_str("</m-0></RESULT>");
+            }
+            6 => {
+                out.push_str("<RESULT type=\"List\">");
+                let count = 1 + rng.below(3);
+                for index in 0..count {
+                    out.push_str(&format!("<m-{index} type=\"List\">"));
+                    if rng.below(2) == 0 {
+                        out.push_str(&format!("<GroupID>{}</GroupID>", {
+                            let id = rng.uuid();
+                            xml_text(&junk_id(rng, id, index as usize))
+                        }));
+                    }
+                    if rng.below(2) == 0 {
+                        out.push_str(&format!(
+                            "<GroupPowers>{}</GroupPowers>",
+                            xml_text(rng.pick_corpus())
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "<GroupName>{}</GroupName>",
+                        xml_text(rng.pick_corpus())
+                    ));
+                    out.push_str(&format!("</m-{index}>"));
+                }
+                out.push_str("</RESULT>");
+            }
+            _ => {
+                // Past the 64-level depth cap: the parser refuses it, which
+                // is the structured refusal the connector's caller sees.
+                out.push_str("<RESULT type=\"List\">");
+                for _ in 0..70 {
+                    out.push_str("<a type=\"List\">");
+                }
+                out.push('x');
+                for _ in 0..70 {
+                    out.push_str("</a>");
+                }
+                out.push_str("</RESULT>");
+            }
+        }
+        out.push_str("</ServerResponse>");
+        out
+    }
+
+    /// The remote membership parse never panics: generated documents of every
+    /// shape the corpus draws answer `Ok` or a structured `GridError`, and a
+    /// generated valid document answers the map it seeded. No server and no
+    /// network: the documents go through the same `parse_xml_response` the
+    /// connector's caller uses.
+    #[test]
+    fn the_remote_membership_parses_never_panic() {
+        let mut rng = FuzzRng(0x0577_5EED_C0DE_2026);
+        // The valid documents: the seeded rows come back as the seeded map.
+        for round in 0..64 {
+            let count = 1 + rng.below(3);
+            let rows: Vec<(Uuid, u64)> = (0..count)
+                .map(|_| (rng.uuid(), rng.below(u64::MAX)))
+                .collect();
+            let xml = fuzz_response(&mut rng, &rows);
+            let map = memberships(
+                &ferroan_http::parse_xml_response(&xml).expect("the generated document parses"),
+            )
+            .expect("a valid response parses");
+            let expected: BTreeMap<Uuid, u64> = rows.into_iter().collect();
+            assert_eq!(map, expected, "the valid document of round {round}");
+            // The record test `remote_group_exists` applies to the same
+            // parse: a `RESULT` map is a record.
+            let doc = fuzz_response(&mut rng, &[(Uuid::nil(), 0)]);
+            let map = ferroan_http::parse_xml_response(&doc).expect("the record document parses");
+            assert!(matches!(map.get("RESULT"), Some(Field::Map(_))));
+        }
+        // The junk documents: structured, never a panic.
+        for _ in 0..512 {
+            let xml = fuzz_response(&mut rng, &[]);
+            if let Ok(map) = ferroan_http::parse_xml_response(&xml) {
+                let _ = memberships(&map);
+                let _ = matches!(map.get("RESULT"), Some(Field::Map(_)));
+            }
+        }
+    }
+
+    /// The local membership reads never panic on junk rows: seeded junk group
+    /// ids, junk role ids and junk powers text are skipped or refused with a
+    /// structured error, and the known-good membership still answers its map.
+    #[tokio::test]
+    async fn the_local_membership_reads_never_panic_on_junk_rows() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let mut rng = FuzzRng(0x0577_0000_0000_0001);
+        let agent = Uuid::from_u128(0x577_1000_0000_0000_0000_0000_0000_0000);
+        let gid = Uuid::from_u128(0x577_2000_0000_0000_0000_0000_0000_0000);
+        let rol = Uuid::from_u128(0x577_3000_0000_0000_0000_0000_0000_0000);
+        let nil = Uuid::nil();
+        // The known-good set: the agent holds `rol` in `gid`, whose powers
+        // are 8, and the owner role is the nil id, so no owners shortcut.
+        let mut sql = format!(
+            "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
+             VALUES ('{gid}','q577-good','{nil}');
+             INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+             VALUES ('{gid}','{rol}','Land','8');
+             INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+             VALUES ('{gid}','{agent}','{rol}');
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+             VALUES ('{gid}','{rol}','{agent}');"
+        );
+        // Thirty-two junk rows: memberships under junk group spellings for
+        // this agent, roles and held roles under junk role ids with junk
+        // powers text, and principals of their own.
+        for counter in 0..32 {
+            let group_id = rng.uuid();
+            let junk_group = junk_id(&mut rng, group_id, counter);
+            let role_id = rng.uuid();
+            let junk_role = junk_id(&mut rng, role_id, counter + 64);
+            let junk_powers = rng.pick_corpus();
+            let junk_name = rng.pick_corpus();
+            sql.push_str(&format!(
+                "INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+                 VALUES ('{}','{agent}','{nil}');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{}','{}','{}');
+                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+                 VALUES ('{gid}','{}','q577-other-{counter:04}');",
+                sql_text(&junk_group),
+                sql_text(&junk_role),
+                sql_text(junk_name),
+                sql_text(junk_powers),
+                sql_text(&junk_role),
+            ));
+        }
+        // The seeding pool's hundred commits need not put the journal on
+        // disk: this host's fsync is ~300 ms, and at the default setting the
+        // seeding alone spends the whole test waiting on it (the services
+        // fuzz seeding pool sets the same two pragmas for the same reason).
+        // The rows the test reads are the ones committed before the reader
+        // pool opens, so the pragmas change no answer.
+        let sql = format!("PRAGMA synchronous = OFF;\nPRAGMA journal_mode = MEMORY;\n{sql}");
+        apply_sql(&db, &sql).await;
+        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let map = client
+            .memberships(agent)
+            .await
+            .expect("the junk rows answer structured");
+        assert_eq!(
+            map,
+            BTreeMap::from([(gid, 8)]),
+            "the junk rows are skipped and the known-good membership answers"
+        );
+        assert!(client.group_exists(gid).await);
+        assert!(!client.group_exists(Uuid::from_u128(0x577_9999)).await);
+        assert!(!client.group_exists(nil).await);
+    }
+
+    /// The column-byte bound at its edge: a selected value of exactly
+    /// `groups.column-bytes` bytes is read without reporting, one byte more
+    /// refuses the read with a structured store error and moves that id's
+    /// refusal counter. Both halves are attributable to this read: the counter
+    /// delta is taken under `COLUMN_BYTES_SERIAL`, and the ring's rendered line
+    /// is not evidence because the second refusal of an id inside
+    /// `RATE_INTERVAL` is suppressed.
+    #[tokio::test]
+    async fn the_column_byte_bound_admits_1024_and_refuses_1025() {
+        let _serial = COLUMN_BYTES_SERIAL.lock().await;
+        for (size, admitted) in [(1024usize, true), (1025, false)] {
+            let scratch = Scratch::new();
+            let db = scratch.groups("groups.db");
+            let agent = Uuid::from_u128(0x577_4000_0000_0000_0000_0000_0000_0000);
+            let gid = Uuid::from_u128(0x577_5000_0000_0000_0000_0000_0000_0000);
+            let rol = Uuid::from_u128(0x577_6000_0000_0000_0000_0000_0000_0000);
+            let nil = Uuid::nil();
+            let mut wide = rol.to_string();
+            wide.extend(std::iter::repeat_n('a', size - rol.to_string().len()));
+            let sql = format!(
+                "INSERT INTO os_groups_groups(GroupID,Name,OwnerRoleID) \
+                 VALUES ('{gid}','q577-wide','{nil}');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{rol}','Land','8');
+                 INSERT INTO os_groups_roles(GroupID,RoleID,Name,Powers) \
+                 VALUES ('{gid}','{wide}','Unheld','0');
+                 INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) \
+                 VALUES ('{gid}','{agent}','{rol}');
+                 INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID) \
+                 VALUES ('{gid}','{rol}','{agent}');"
+            );
+            apply_sql(&db, &sql).await;
+            let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+            let before = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
+            let read = client.memberships(agent).await;
+            let after = limit_hits(ferroan_diag::GROUPS_COLUMN_BYTES);
+            if admitted {
+                assert_eq!(
+                    read.expect("a value at the bound is read"),
+                    BTreeMap::from([(gid, 8)])
+                );
+                assert_eq!(
+                    after, before,
+                    "a value at the bound is read without reporting"
+                );
+            } else {
+                assert!(
+                    matches!(read, Err(GridError::Store(_))),
+                    "a value one byte past the bound refuses: {read:?}"
+                );
+                // The delta, not the ring: `a_ten_megabyte_role_id_is_refused`
+                // refuses the same id, and whichever of the two reports second
+                // has its line suppressed, so a rendered-line assertion here
+                // passed or failed on that test's schedule rather than on this
+                // read's behaviour. The counter increments on every refusal.
+                assert!(
+                    after > before,
+                    "the 1,025-byte read reports through groups.column-bytes"
+                );
+            }
+        }
+    }
+
+    /// The powers parser never panics on seeded text, and every seeded text
+    /// reaches it: the decimal-alphabet texts whose trimmed form carries no
+    /// minus sign answer what a decimal parse of them answers, the
+    /// minus-prefixed ones answer what the pin's minus rule answers, and the
+    /// rest — Arabic-Indic digits and corpus junk — answer `None`, as the
+    /// table test's measured junk shapes do.
+    ///
+    /// The value expectations are never `parse_powers`'s own answer: a text of
+    /// the decimal alphabet whose trimmed form carries no minus sign must answer
+    /// exactly what trimming it and parsing it as `u64` answers, `None`
+    /// included past `u64::MAX`, so a parser that invented, transposed or
+    /// saturated a digit fails here. The minus sign is where the two rules part
+    /// company — the pin answers `Some(0)` for `-0`, which a decimal parse
+    /// refuses — so those texts are judged by the rule the table test pins:
+    /// `Some(0)` when the rest is zeros and `None` otherwise. The trim, the
+    /// sign and the Unicode digits are pinned case by case by
+    /// `power_text_follows_uint64_try_parse`, and all three expectations were
+    /// cross-checked against .NET's `ulong.TryParse` under the invariant
+    /// culture on every one of the 4,096 seeded texts (the record's Notes name
+    /// the probe and its version).
+    #[test]
+    fn the_powers_parser_never_panics_on_seeded_text() {
+        let mut rng = FuzzRng(0x0577_0000_0000_0002);
+        let mut compared = 0usize;
+        let mut minus_rule = 0usize;
+        let mut junk = 0usize;
+        for _ in 0..PURE_FUZZ_ROUNDS {
+            let text = seeded_powers_text(&mut rng);
+            if decimal_alphabet(&text) {
+                if assert_decimal_text(&text) {
+                    compared += 1;
+                } else {
+                    minus_rule += 1;
+                }
+            } else {
+                // Outside the decimal alphabet, every character the generator
+                // can draw is one the parser's trim does not remove and its
+                // digit test refuses, so the pin's rule answers `None` — the
+                // table test pins the junk shapes it was measured with. A
+                // corpus edit that drew a character the parser trims but the
+                // alphabet excludes (VT or FF) turns this assertion red rather
+                // than skipping the text.
+                assert_eq!(parse_powers(&text), None, "the junk text {text:?}");
+                junk += 1;
+            }
+        }
+        // The floors are coverage guards, not values: the fixed seed compares
+        // 552 of the 4,096 texts against a decimal parse, judges 66 by the
+        // minus rule and 3,478 as junk, and a corpus change that cut any of
+        // those counts below its floor would leave the sweep testing almost
+        // none of them.
+        assert!(
+            compared >= 512,
+            "the seeded sweep compared {compared} texts against a decimal parse"
+        );
+        assert!(
+            minus_rule >= 48,
+            "the seeded sweep judged {minus_rule} texts by the minus rule"
+        );
+        assert!(
+            junk >= 2_800,
+            "the seeded sweep judged {junk} texts against the junk rule"
+        );
+
+        // The decimal alphabet on its own, and half of it as a pure digit run of
+        // nineteen to twenty-five digits: a run of twenty or more is what a
+        // saturating parser gets wrong, and the seeded sweep above reaches one
+        // almost never.
+        let mut digits = FuzzRng(0x0577_0000_0000_0003);
+        for round in 0..DIGIT_FUZZ_ROUNDS {
+            let mut text = String::new();
+            if round % 2 == 0 {
+                let len = 19 + digits.below(7);
+                for _ in 0..len {
+                    text.push((b'0' + (digits.next() as u8 % 10)) as char);
+                }
+            } else {
+                let len = 1 + digits.below(12);
+                for _ in 0..len {
+                    text.push(match digits.below(8) {
+                        0..=5 => (b'0' + (digits.next() as u8 % 10)) as char,
+                        6 => ' ',
+                        _ => ['+', '-', '\t'][(digits.next() as usize) % 3],
+                    });
+                }
+            }
+            assert_decimal_text(&text);
+        }
+
+        // The boundary itself, spelled out.
+        for (text, expected) in [
+            ("18446744073709551615", Some(u64::MAX)),
+            (" 18446744073709551615 ", Some(u64::MAX)),
+            ("+18446744073709551615", Some(u64::MAX)),
+            ("18446744073709551616", None),
+            (" 18446744073709551616 ", None),
+            ("-18446744073709551616", None),
+        ] {
+            assert_eq!(parse_powers(text), expected, "the boundary {text:?}");
+        }
+    }
+
+    /// One seeded powers text: digits, the two signs, the spaces and the
+    /// whitespace XML 1.0 allows, a corpus character and an Arabic-Indic digit.
+    fn seeded_powers_text(rng: &mut FuzzRng) -> String {
+        let mut text = String::new();
+        let len = rng.below(24);
+        for _ in 0..len {
+            text.push(match rng.below(5) {
+                0 => (b'0' + (rng.next() as u8 % 10)) as char,
+                1 => ['+', '-', ' '][(rng.next() as usize) % 3],
+                2 => ['\t', '\r', '\n'][(rng.next() as usize) % 3],
+                3 => rng.pick_corpus().chars().next().unwrap_or('x'),
+                _ => char::from_u32(0x660 + rng.below(10) as u32).unwrap_or('0'),
+            });
+        }
+        text
+    }
+
+    /// The alphabet both sides of the comparison share: ASCII digits, the two
+    /// signs and the whitespace the parser trims. A text outside it carries a
+    /// character whose answer is the pin's rule rather than a decimal parse's,
+    /// so the sweep judges those against the rule instead — `None` for every
+    /// character this generator can draw outside the alphabet — and not against
+    /// a decimal parse.
+    fn decimal_alphabet(text: &str) -> bool {
+        text.bytes().all(|byte| {
+            matches!(
+                byte,
+                b'0'..=b'9' | b'+' | b'-' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+        })
+    }
+
+    /// One seeded text of the decimal alphabet, judged against the reference
+    /// rather than against the parser's own answer. A trimmed text carrying no
+    /// minus sign must answer exactly what trimming it and parsing it as `u64`
+    /// answers, `None` included past `u64::MAX`. A text whose trimmed form
+    /// starts with '-' is judged by the pin's minus rule the table test pins —
+    /// `Some(0)` when the rest is zeros, `None` otherwise — a decimal parse
+    /// refusing every one of them. `str::trim` is std's and not the parser's,
+    /// so the two normalisations agree only on that alphabet, which is why the
+    /// sweeps filter on it. Answers whether the decimal comparison ran, so each
+    /// sweep counts only real comparisons.
+    fn assert_decimal_text(text: &str) -> bool {
+        let trimmed = text.trim();
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            let expected = if !rest.is_empty() && rest.bytes().all(|byte| byte == b'0') {
+                Some(0)
+            } else {
+                None
+            };
+            assert_eq!(
+                parse_powers(text),
+                expected,
+                "parse_powers({text:?}) disagrees with the pin's minus rule"
+            );
+            false
+        } else {
+            assert_eq!(
+                parse_powers(text),
+                trimmed.parse::<u64>().ok(),
+                "parse_powers({text:?}) disagrees with a decimal parse of it"
+            );
+            true
+        }
+    }
+
+    /// The pure-function round count of this module's fuzzes.
+    const PURE_FUZZ_ROUNDS: usize = 4096;
+
+    /// The decimal-alphabet round count, which is what reaches the overflow
+    /// boundary the seeded sweep almost never does.
+    const DIGIT_FUZZ_ROUNDS: usize = 512;
 }

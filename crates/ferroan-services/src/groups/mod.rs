@@ -49,4 +49,4 @@ pub use model::{
     omv_uuid, omv_uuid_parsed, search_pattern,
 };
 pub use postgres::PgGroupsStore;
-pub use store::{GroupsStore, StoreError};
+pub use store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
