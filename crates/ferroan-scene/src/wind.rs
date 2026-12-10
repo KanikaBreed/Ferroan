@@ -66,7 +66,9 @@ use ferroan_config::Config;
 use uuid::Uuid;
 
 use crate::compress;
-use crate::wind_volumes::{ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console};
+use crate::wind_volumes::{
+    ClockMs, WindVolumeLimits, WindVolumeStore, console as volume_console, dotnet_general_text,
+};
 
 /// `WindModule.DefaultFrameUpdateRate`: frames between wind updates.
 pub const DEFAULT_FRAME_UPDATE_RATE: i32 = 150;
@@ -815,12 +817,12 @@ impl WindModule {
                 return out;
             };
             match self.wind_param_set(&plugin, &param, value) {
-                Ok(()) => out.push(format!("{param} set to {}", format_float(value))),
+                Ok(()) => out.push(format!("{param} set to {}", dotnet_general_text(value))),
                 Err(message) => out.push(message),
             }
         } else {
             match self.wind_param_get(&plugin, &param) {
-                Ok(value) => out.push(format!("{param} : {}", format_float(value))),
+                Ok(value) => out.push(format!("{param} : {}", dotnet_general_text(value))),
                 Err(message) => out.push(message),
             }
         }
@@ -980,14 +982,6 @@ fn parse_console_float(text: &str) -> Result<f32, ()> {
     } else {
         Err(())
     }
-}
-
-/// A float the way the pin's console prints it (`{1}` on a float): the
-/// shortest round-trippable text. Rust's `Display` matches .NET for the values
-/// a wind parameter takes; a magnitude past .NET's general format switches to
-/// exponent text here (docs/found/Q570.md).
-fn format_float(value: f32) -> String {
-    format!("{value}")
 }
 
 /// Plugin discovery: the pin scans loaded assemblies for `IWindModelPlugin`
@@ -1808,6 +1802,51 @@ mod tests {
         // Wrong shape.
         let out = module.handle_console_param(&["wind".to_string()], ConsoleTarget::ThisRegion);
         assert_eq!(out, vec!["Usage: wind <plugin> <param> [value]"]);
+    }
+
+    #[test]
+    fn the_console_param_echo_prints_the_pings_general_format() {
+        // The pin prints a parameter value through string.Format's general
+        // format under the console culture, so an operator-typed 1e20 echoes
+        // back `1E+20` and not the expanded decimal Rust's Display writes;
+        // the strings are measured on .NET 10 and recorded in
+        // docs/found/Q570.md. The exponent edges stay fixed below 9 and
+        // above -5, so 1e8 keeps its digits.
+        let mut module = WindModule::new(&live_config(), "R", None);
+        let set = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+            "1e20".to_string(),
+        ];
+        let out = module.handle_console_param(&set, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["strength set to 1E+20"]);
+
+        let get = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+        ];
+        let out = module.handle_console_param(&get, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["strength : 1E+20"]);
+
+        let fixed = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+            "1e8".to_string(),
+        ];
+        let out = module.handle_console_param(&fixed, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["strength set to 100000000"]);
+
+        let small = vec![
+            "wind".to_string(),
+            "SimpleRandomWind".to_string(),
+            "strength".to_string(),
+            "1e-7".to_string(),
+        ];
+        let out = module.handle_console_param(&small, ConsoleTarget::ThisRegion);
+        assert_eq!(out, vec!["strength set to 1E-07"]);
     }
 
     #[test]

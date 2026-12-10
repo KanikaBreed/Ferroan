@@ -831,10 +831,11 @@ pub fn read_finite(
 }
 
 /// .NET's `float.ToString()`, for the values this warning can carry. Rust's
-/// Display writes `inf` and `-inf` where .NET writes `Infinity` and
-/// `-Infinity`; the wind oracle records the pin's text. Finite values agree
-/// with Display for the wind defaults the pin passes (1, 2.5); a finite
-/// default past about seven digits would not (docs/found/Q570.md).
+/// Display writes `inf` and `-inf` where the pin's recorded warning text
+/// writes `Infinity` and `-Infinity` (the wind oracle's `read_finite` cases),
+/// so the non-finite branches keep that recorded text; the finite half is
+/// [`dotnet_general_text`], which is the pin's general format for every value,
+/// not only the small defaults Display happens to match (docs/found/Q570.md).
 fn dotnet_float_text(value: f32) -> String {
     if value.is_nan() {
         "NaN".to_string()
@@ -845,7 +846,33 @@ fn dotnet_float_text(value: f32) -> String {
             "-Infinity".to_string()
         }
     } else {
-        format!("{value}")
+        dotnet_general_text(value)
+    }
+}
+
+/// `float.ToString()` in the console culture's general format: the shortest
+/// round-trippable digits, in scientific form from exponent 9 and at -5 with
+/// the `E` marker, a sign and at least two digits — `1E+20` and `1E-07`,
+/// where Rust's `Display` writes the expanded decimal `100000000000000000000`
+/// and `0.0000001`. The wind console prints a parameter value through it, and
+/// so does the finite half of the warning above. This is `ferroan-format`'s
+/// rendering of one `Value::Single`: the port of .NET 10's number formatting
+/// that `tools/format-oracle` records, and the wind probe of 10 Dec 2026
+/// measured the same strings on the runtime (docs/found/Q570.md). The
+/// constant `"{0}"` and its one matching argument can neither fail to parse
+/// nor fail to render; the fallback keeps a future regression in the log
+/// instead of panicking or printing the wrong culture's text.
+pub(crate) fn dotnet_general_text(value: f32) -> String {
+    let Ok(parsed) = ferroan_format::parse(Some("{0}")) else {
+        tracing::error!("ferroan-scene: the constant \"{{0}}\" format failed to parse");
+        return format!("{value}");
+    };
+    match ferroan_format::render(&parsed, &[ferroan_format::Value::Single(value)]) {
+        Ok(text) => text,
+        Err(error) => {
+            tracing::error!("ferroan-scene: a Single argument failed to render: {error}");
+            format!("{value}")
+        }
     }
 }
 
@@ -1319,5 +1346,49 @@ mod tests {
         });
         assert_eq!(value, 1.0);
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn dotnet_general_text_matches_the_strings_measured_on_net_10() {
+        // Measured on .NET 10 (en-US) on 2026-12-10 and recorded in
+        // docs/found/Q570.md; the same edges the format-numbers fixture
+        // records through tools/format-oracle (its `1E-05` and the
+        // 3.4E+38 class of cases).
+        assert_eq!(dotnet_general_text(1e20), "1E+20");
+        assert_eq!(dotnet_general_text(-1e20), "-1E+20");
+        assert_eq!(dotnet_general_text(1e9), "1E+09");
+        assert_eq!(dotnet_general_text(1e8), "100000000");
+        assert_eq!(dotnet_general_text(12345678.0), "12345678");
+        assert_eq!(dotnet_general_text(1e-4), "0.0001");
+        assert_eq!(dotnet_general_text(1e-5), "1E-05");
+        assert_eq!(dotnet_general_text(1e-7), "1E-07");
+        assert_eq!(dotnet_general_text(3.4e38), "3.4E+38");
+        assert_eq!(dotnet_general_text(2.5), "2.5");
+        assert_eq!(dotnet_general_text(1.0), "1");
+        assert_eq!(dotnet_general_text(-0.0), "-0");
+        assert_eq!(dotnet_general_text(f32::NAN), "NaN");
+        assert_eq!(dotnet_general_text(f32::INFINITY), "∞");
+        assert_eq!(dotnet_general_text(f32::NEG_INFINITY), "-∞");
+    }
+
+    #[test]
+    fn the_read_finite_warning_prints_a_general_format_default() {
+        // The default half of the warning is the general text for any value,
+        // not only the small defaults Display happens to match
+        // (docs/found/Q570.md); the non-finite half keeps the fixture-recorded
+        // Infinity text the test above pins.
+        let mut warnings = Vec::new();
+        let value = read_finite(
+            |_| Some(f32::INFINITY),
+            "SimpleRandomWind",
+            "strength",
+            1e20,
+            &mut |line| warnings.push(line),
+        );
+        assert_eq!(value, 1e20);
+        assert_eq!(
+            warnings[0],
+            "[SimpleRandomWind] strength = Infinity is not a finite number; using the default 1E+20."
+        );
     }
 }
