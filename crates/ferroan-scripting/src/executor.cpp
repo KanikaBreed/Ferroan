@@ -1940,18 +1940,19 @@ int ll_stop_point_at(lua_State *L) {
 // not a child agent. The harness has no granter, so the recorded behaviour
 // is the silent case, and Ferroan's scripting layer has no LoadURL packet
 // path at all, so the call is the silent no-op the recording shows;
-// docs/found/Q481.md records the unported branch. The engine declares this
-// one `integer` (builtins.txt 324) where the pin declares it void
-// (ISystemAPI.cs 1066, Defaults.cs 4510-4516), so an expression that uses the
-// call's value compiles here and not at the pin, and the VM then reads a
-// result slot. Answering nothing left that slot unfilled and the engine
-// refused the cast with "unable to cast!", which stopped the script; the
-// binding now answers the declared type's zero, the way the OSSL placeholder
-// answers its own form's, so the slot is always defined. A statement call
-// discards the value either way, the recording's is one, and the divergence
-// from the pin's void body is recorded in docs/found/Q481.md, not matched.
+// docs/found/Q481.md records the unported branch. The pin declares it void
+// (ISystemAPI.cs 1066, Defaults.cs 4510-4516) and the engine's table now says
+// the same: it ships `integer` at builtins.txt 324 and
+// slua-patch/ll-declarations.patch corrects the copy, so an expression that
+// uses the call's value does not compile here either. The engine refuses a
+// void call's value where one is needed ("May not cast none to string",
+// logger.cc 209), as it refuses llCloseFloater's and llPointAt's, and the VM
+// therefore never reads a result slot from this call, which answers nothing,
+// as the pin's body does. A statement call discards nothing either way and the
+// recording's is one.
 int ll_open_floater(lua_State *L) {
-    return push_lsl_default(L, static_cast<uint8_t>(LSLIType::LST_INTEGER));
+    (void)L;
+    return 0;
 }
 
 // llCloseFloater (LSLSystemAPI.cs 21190-21194): the pin's stub — a viewer-

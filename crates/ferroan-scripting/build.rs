@@ -16,13 +16,13 @@
 //! `Luau.Executor`, the `libtailslide` sources (including the checked-in
 //! scanner and parser), `builtins.txt` and `LSLBuiltins/src/builtins_embedded.h.in`.
 //!
-//! Ferroan patches that pinned tree (D167, Q418). The engine is built from a
-//! copy, `slua-patched`, never from the pristine `slua-src` the sources
-//! fingerprint checks. The copy takes `slua-patch/ossl-routing.patch`, a
-//! unified diff applied strictly (every context and removed line must match
-//! at the hunk's own line, with no fuzz), and `slua-patch/ossl-builtins.txt`,
-//! the generated `os*` and `iw*` declarations, appended to `builtins.txt`.
-//! The patch fingerprint is SHA-256 over those two files in the same
+//! Ferroan patches that pinned tree (D167, Q418; Q481 added the two `ll*`
+//! files). The engine is built from a copy, `slua-patched`, never from the
+//! pristine `slua-src` the sources fingerprint checks. The copy takes the two
+//! unified diffs [`PATCH_DIFFS`] lists, each applied strictly (every context
+//! and removed line must match at the hunk's own line, with no fuzz), and the
+//! declaration files among [`PATCH_FILES`], appended to `builtins.txt`.
+//! The patch fingerprint is SHA-256 over all four in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
 //! `ferroan_ossl_forms.inc` from the declarations for the shim.
@@ -51,10 +51,20 @@ const SOURCES_FINGERPRINT: &str =
     "bc0f0eb932ea37ae6c5f37ef6b488fbcf6c5a1264386d6bdbc4533f2dd727f22";
 
 /// The patch files, under `slua-patch/` in this crate, in fingerprint order.
-const PATCH_FILES: &[&str] = &["ossl-builtins.txt", "ll-builtins.txt", "ossl-routing.patch"];
+const PATCH_FILES: &[&str] = &[
+    "ossl-builtins.txt",
+    "ll-builtins.txt",
+    "ossl-routing.patch",
+    "ll-declarations.patch",
+];
+
+/// The diffs of [`PATCH_FILES`], applied to the copy in this order, before the
+/// declaration files are appended. Each one is a unified diff over paths
+/// relative to the slua root.
+const PATCH_DIFFS: &[&str] = &["ossl-routing.patch", "ll-declarations.patch"];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "38ce24454c50a9e4e0de339c1442370938d8b5d49653ba7ddba492e6496d38cf";
+const PATCH_FINGERPRINT: &str = "ea900750c810e60483164f7c6c5ec1925a9c1d2dc13855ae3d0f2c115ae04da3";
 
 /// The most parameters one OSSL or `iw*` form may declare. Keep equal to
 /// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
@@ -428,9 +438,12 @@ fn prepare_patched(
             .map_err(|error| Fail(format!("could not remove the old patched copy: {error}")))?;
     }
     copy_tree(src, patched)?;
-    let diff = fs::read_to_string(manifest.join("slua-patch/ossl-routing.patch"))
-        .map_err(|error| Fail(format!("could not read ossl-routing.patch: {error}")))?;
-    apply_patch(patched, &diff)?;
+    for name in PATCH_DIFFS {
+        let relative = format!("slua-patch/{name}");
+        let diff = fs::read_to_string(manifest.join(&relative))
+            .map_err(|error| Fail(format!("could not read {relative}: {error}")))?;
+        apply_patch(patched, &diff)?;
+    }
     let declarations = fs::read_to_string(manifest.join("slua-patch/ossl-builtins.txt"))
         .map_err(|error| Fail(format!("could not read ossl-builtins.txt: {error}")))?;
     // Q481: the Phlox-only `ll*` names a row binds, appended the same way.

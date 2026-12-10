@@ -22,12 +22,14 @@
 //! path for a loaded prim's scripts — and compares every line. A run that
 //! faulted or was killed would hand a `Fault` or `Killed` note instead of the
 //! says, so the comparison also proves neither not-implemented call stopped
-//! the script and neither floater call threw. The two tests beside it exercise
-//! the names in the other two environments that install them — the default run,
-//! which compares the three getters' answers in one say because `run_script`
-//! keeps only the first, and the quanta (scheduled) run, which prints all seven
-//! — where a registration missing there would answer `nil` as the JSON getters'
-//! review found (Q360).
+//! the script and neither floater call threw. The three tests beside it cover
+//! the rest: the two other environments that install the names — the default
+//! run, which compares the three getters' answers in one say because
+//! `run_script` keeps only the first, and the quanta (scheduled) run, which
+//! prints all seven, where a registration missing there would answer `nil` as
+//! the JSON getters' review found (Q360) — and the compile surface, which
+//! refuses the expression form of `llOpenFloater`'s call as the pin does, the
+//! one place this row's declaration is not a recording's.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -35,7 +37,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, HostSay, RegionNote, RegionSink,
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, ExecError, HostSay, RegionNote, RegionSink,
     ScriptThread, StartRouting,
 };
 use uuid::Uuid;
@@ -252,28 +254,54 @@ fn the_default_run_answers_the_three_getters() {
     worker.stop().unwrap();
 }
 
-/// The engine's own table declares `llOpenFloater` `integer`
-/// (`builtins.txt` 324) where the pin declares it void (`ISystemAPI.cs` 1066,
-/// `Defaults.cs` 4510-4516), so an expression that uses the call's value
-/// compiles here and not at the pin, and the VM reads a result slot the
-/// binding has to fill. The binding answers the declared type's zero, so the
-/// say below carries `value 0` and not whatever the stack held; the
-/// recording's statement form discards the value either way and is unchanged.
-/// `docs/found/Q481.md` records the divergence.
+/// The pin declares `llOpenFloater` void (`ISystemAPI.cs` 1066, its compiler
+/// table `Defaults.cs` 4510-4516), so a script that uses the call's value does
+/// not compile at the pin. The engine's table is what LSL resolves against and
+/// it shipped this one `integer` (`builtins.txt` 324), so the expression form
+/// used to compile here while the pin refused it;
+/// `slua-patch/ll-declarations.patch` corrects the copy the build makes, the
+/// two tables agree, and the engine refuses the same expression for the reason
+/// the pin does: a void call's value is not a value (`logger.cc` 209, "May not
+/// cast %s to %s"), the refusal every other void call's value meets. The
+/// statement form the recording uses still runs and still says, so what the
+/// correction removes is the call's value and not the name.
+///
+/// Nothing here is measured against a recording: the recording's call is a
+/// statement (`gamecontrol.lsl`) and the fixture is unchanged. The pin's side of
+/// the comparison is the pin's own compiler, run on the same expression: it
+/// refuses the cast with "Cannot cast void to string" and the declaration with
+/// "Cannot assign void to integer", while the statement form and an integer
+/// call's value compile (`docs/found/Q481.md` records the verdicts and the
+/// probe that printed them). The refusal is measured on the default-script run,
+/// the path the two tests beside it use; the production region start is the
+/// replay's, and its script calls the name as a statement.
 #[test]
-fn an_expression_form_reads_the_floater_call_as_zero() {
+fn an_expression_form_of_the_floater_call_is_refused() {
     let source = b"default\n{\n    state_entry()\n    {\n\
         llSay(0, \"value \" + (string)llOpenFloater(\"floater\", \"\", []));\n\
     }\n}\n";
     let mut worker = ScriptThread::start().unwrap();
+    match worker.run_script(source, true) {
+        Err(ExecError::Compile(message)) => assert!(
+            message.contains("May not cast none to string"),
+            "the refusal is not the engine's void-value one: {message:?}"
+        ),
+        other => panic!("the expression form compiled, as it did before the patch: {other:?}"),
+    }
+
+    // The recording's own form, a statement call, still runs and still says.
+    let source = b"default\n{\n    state_entry()\n    {\n\
+        llOpenFloater(\"floater\", \"http://example.invalid/\", []);\n\
+        llSay(0, \"after openfloater\");\n\
+    }\n}\n";
     let (say, _) = worker.run_script(source, true).unwrap();
     assert_eq!(
         say,
         HostSay {
             channel: 0,
-            message: b"value 0".to_vec(),
+            message: b"after openfloater".to_vec(),
         },
-        "the expression form did not read a defined value"
+        "the statement form did not run"
     );
     worker.stop().unwrap();
 }
