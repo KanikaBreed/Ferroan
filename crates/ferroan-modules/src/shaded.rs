@@ -68,6 +68,17 @@ use crate::map_tile::{Terrain, TileFailure};
 /// 110-113; the pin logs a mismatch with the bitmap it was handed (82-86) and
 /// carries on, so there is nothing to report here.
 pub fn render(terrain: &Terrain, water: Rgba) -> Result<Bitmap, TileFailure> {
+    // The mismatch `create_map_tile` refuses, for a caller that reaches the
+    // renderer directly. `cells`, `width` and `height` are three public fields
+    // and nothing ties them together, and a buffer shorter than the grid would
+    // draw the cells it does not hold as 0 — under every water height in a sane
+    // region — instead of answering an error.
+    if !terrain.holds_its_grid() {
+        return Err(TileFailure::Dimensions {
+            width: terrain.width,
+            height: terrain.height,
+        });
+    }
     let width = terrain.width;
     let height = terrain.height;
     let mut map = Bitmap::new(width, height).ok_or(TileFailure::Dimensions { width, height })?;

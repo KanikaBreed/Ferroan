@@ -134,6 +134,17 @@ impl<'f> Renderer<'f> {
 
     /// `TexturedMapTileRenderer.TerrainToBitmap` (297-442).
     pub fn render(&mut self, terrain: &Terrain) -> Result<Bitmap, TileFailure> {
+        // The mismatch `create_map_tile` refuses, for a caller that reaches the
+        // renderer directly. `cells`, `width` and `height` are three public
+        // fields and nothing ties them together, and a buffer shorter than the
+        // grid would draw the cells it does not hold as 0, which is under every
+        // water height in a sane region, instead of answering an error.
+        if !terrain.holds_its_grid() {
+            return Err(TileFailure::Dimensions {
+                width: terrain.width,
+                height: terrain.height,
+            });
+        }
         let width = terrain.width;
         let height = terrain.height;
         // `x / (hm.Width - 1)` and `y / (hm.Height - 1)` are integer divisions

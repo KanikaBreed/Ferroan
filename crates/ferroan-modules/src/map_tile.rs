@@ -74,11 +74,29 @@ pub struct Terrain<'a> {
 }
 
 impl Terrain<'_> {
+    /// Whether `cells` holds the grid `width` and `height` name.
+    ///
+    /// The three are public fields and nothing ties them together, so a `Terrain`
+    /// can be built whose buffer is shorter than the grid. `cell` then reads the
+    /// cells the buffer does not hold as 0, which is under every water height in
+    /// a sane region, and the tile comes out water where the heightmap was never
+    /// short: a wrong answer with no error, and the reason every public entry
+    /// point that draws refuses the mismatch instead. That is `create_map_tile`,
+    /// `shaded::render` and `textured::Renderer::render`, each of which answers
+    /// `TileFailure::Dimensions` carrying the grid it was asked for. A grid of no
+    /// cells at all is not a mismatch and is left to the renderers, which refuse
+    /// it in their own words.
+    pub fn holds_its_grid(&self) -> bool {
+        let declared = (self.width.max(0) as u64) * (self.height.max(0) as u64);
+        declared == 0 || self.cells.len() as u64 == declared
+    }
+
     /// One cell, `hm[x, y]`. An index outside the map is 0, which is the value
     /// the pin's own comparison height starts at (`ShadedMapTileRenderer.cs`
     /// 143). A cell the buffer does not hold reads as 0 too, so `cell` cannot
-    /// run past the end of `cells`; `create_map_tile` refuses a `Terrain` whose
-    /// three fields disagree rather than drawing the missing cells as water.
+    /// run past the end of `cells`; [`holds_its_grid`](Self::holds_its_grid) is
+    /// what the drawing entry points test, and each of them refuses a `Terrain`
+    /// whose three fields disagree rather than drawing the missing cells as water.
     pub fn cell(&self, x: i32, y: i32) -> f32 {
         match self.index(x, y) {
             Some(index) => self.cells[index],
@@ -228,10 +246,11 @@ pub fn create_map_tile(
     // does not hold as 0, which is under every water height in a sane region,
     // and answer an all-water tile for a heightmap that was never short. The
     // tile fails instead, with the variant that already means the heightmap
-    // cannot size a bitmap. A grid of no cells at all is left to the renderers,
-    // which refuse it in their own words.
-    let declared = (terrain.width.max(0) as u64) * (terrain.height.max(0) as u64);
-    if declared > 0 && terrain.cells.len() as u64 != declared {
+    // cannot size a bitmap. Both renderers test the same predicate for callers
+    // that reach them directly, so this is the first of the three rather than
+    // the only one. A grid of no cells at all is left to the renderers, which
+    // refuse it in their own words.
+    if !terrain.holds_its_grid() {
         return Err(TileFailure::Dimensions {
             width: terrain.width,
             height: terrain.height,
@@ -355,14 +374,39 @@ mod tests {
             "the textured renderer's path"
         );
 
-        // `render` is public, so the same `Terrain` can be drawn without going
-        // through `create_map_tile`. What it draws there is the renderer's own
-        // business and this test does not pin it; that it draws at all, at the
-        // size the grid names, is the point.
-        let map = textured::Renderer::new(&MapColours::defaults(), &fetch)
-            .render(&short)
-            .unwrap();
-        assert_eq!((map.width(), map.height()), (4, 2));
+        // Both renderers are public too, and refuse the same `Terrain` rather
+        // than drawing the cells the buffer does not hold as water. `create_map_tile`
+        // is not the only way in, so it is not the only one that has to say so.
+        assert_eq!(
+            textured::Renderer::new(&MapColours::defaults(), &fetch)
+                .render(&short)
+                .err(),
+            expected,
+            "the textured renderer reached directly"
+        );
+        assert_eq!(
+            shaded::render(&short, MapColours::defaults().water).err(),
+            expected,
+            "the shaded renderer reached directly"
+        );
+
+        // The refusal is the mismatch and not the size: a buffer that holds the
+        // grid it names still draws.
+        let whole = Terrain {
+            cells: Cow::Borrowed(&cells),
+            width: 2,
+            height: 2,
+            water_height: 20.0,
+            start_heights: [10.0; 4],
+            height_ranges: [60.0; 4],
+            terrain_textures: [Uuid::nil(); 4],
+        };
+        assert!(
+            whole.holds_its_grid(),
+            "a buffer that holds the grid is no mismatch"
+        );
+        let drawn = shaded::render(&whole, MapColours::defaults().water).unwrap();
+        assert_eq!((drawn.width(), drawn.height()), (2, 2));
     }
 
     #[test]

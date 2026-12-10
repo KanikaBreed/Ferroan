@@ -82,17 +82,30 @@ impl Rgba {
 /// are the same method.
 ///
 /// A value that is not `#` followed by exactly six characters is opaque black,
-/// as the pin's own fallback. A value that is, but whose pairs are not hex
+/// as the pin's own fallback at 72. A value that is, but whose pairs are not hex
 /// digits, is an error: C#'s `byte.Parse(..., NumberStyles.HexNumber)` throws
 /// `FormatException`, and neither renderer catches it, so the throw reaches
 /// `MapImageModule.CreateMapTile`'s `catch (Exception)` and the whole tile comes
 /// back null. Ferroan reports it instead of drawing a black tile.
+///
+/// The length test counts **UTF-16 code units**, because C#'s `string.Length`
+/// does (`ShadedMapTileRenderer.cs` 64, `htmlColor.StartsWith("#") &&
+/// htmlColor.Length == 7`) and not bytes. The two differ on a key outside ASCII,
+/// and the key is configuration text: `#A589é` is six units over seven bytes, so
+/// the pin answers opaque black and so does this, where a byte count would have
+/// taken it for a well-formed key; `#A589€6` is seven units over nine bytes, so
+/// the pin reaches `byte.Parse` on `€6` and throws, and an emoji is two units, so
+/// a seven-unit key ending in one reaches it on a surrogate half. Both are errors
+/// here, which is the null tile there.
 pub fn html_to_rgba(text: &str) -> Result<Rgba, ColourError> {
-    let bytes = text.as_bytes();
-    if bytes.first() == Some(&b'#') && bytes.len() == 7 {
-        let red = hex_pair(&bytes[1..3]).ok_or_else(|| bad(text))?;
-        let green = hex_pair(&bytes[3..5]).ok_or_else(|| bad(text))?;
-        let blue = hex_pair(&bytes[5..7]).ok_or_else(|| bad(text))?;
+    // `string.Length`, and the three `Substring` calls beside it, both count code
+    // units. A key is a few bytes of configuration, so the units are collected
+    // rather than indexed into.
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.first() == Some(&u16::from(b'#')) && units.len() == 7 {
+        let red = hex_pair(&units[1..3]).ok_or_else(|| bad(text))?;
+        let green = hex_pair(&units[3..5]).ok_or_else(|| bad(text))?;
+        let blue = hex_pair(&units[5..7]).ok_or_else(|| bad(text))?;
         return Ok(Rgba::rgb(red, green, blue));
     }
     Ok(Rgba::BLACK)
@@ -121,20 +134,26 @@ impl fmt::Display for ColourError {
 
 impl std::error::Error for ColourError {}
 
-/// Two hex digits, as `byte.Parse` with `NumberStyles.HexNumber` reads them.
-/// That style allows one or two digits and nothing else: no sign, no space, no
-/// `0x`. The substring is always two characters here, so a non-digit is the
-/// only failure.
-fn hex_pair(pair: &[u8]) -> Option<u8> {
+/// Two UTF-16 code units, as `byte.Parse` with `NumberStyles.HexNumber` reads
+/// the two-character substring the pin takes. That style allows one or two hex
+/// digits and nothing else: no sign, no space, no `0x`. The substring is always
+/// two units here, so a non-digit is the only failure — and a surrogate half is
+/// one, which is what makes an emoji key an error rather than a black tile, as
+/// `byte.Parse` on a lone half is a `FormatException` at the pin.
+fn hex_pair(pair: &[u16]) -> Option<u8> {
     let mut value: u8 = 0;
-    for &digit in pair {
-        let nibble = match digit {
-            b'0'..=b'9' => digit - b'0',
-            b'a'..=b'f' => digit - b'a' + 10,
-            b'A'..=b'F' => digit - b'A' + 10,
+    for &unit in pair {
+        // The three ASCII ranges as code units: `'0'..='9'` is 0x30..=0x39,
+        // `'a'..='f'` is 0x61..=0x66 and `'A'..='F'` is 0x41..=0x46. A pattern
+        // cannot hold `b'0' as u16`, which is a cast and not a constant
+        // expression, so the numbers are written out and named here.
+        let nibble: u16 = match unit {
+            0x30..=0x39 => unit - 0x30,
+            0x61..=0x66 => unit - 0x61 + 10,
+            0x41..=0x46 => unit - 0x41 + 10,
             _ => return None,
         };
-        value = value.wrapping_mul(16).wrapping_add(nibble);
+        value = value.wrapping_mul(16).wrapping_add(nibble as u8);
     }
     Some(value)
 }
@@ -287,6 +306,38 @@ mod tests {
         assert!(html_to_rgba("#1 FFFF").is_err());
         assert_eq!(html_to_rgba("#000000").unwrap(), Rgba::rgb(0, 0, 0));
         assert_eq!(html_to_rgba("#FFFFFF").unwrap(), Rgba::rgb(255, 255, 255));
+    }
+
+    /// The length test counts UTF-16 code units, as `string.Length` does at
+    /// `ShadedMapTileRenderer.cs` 64, and not bytes. A key is configuration text
+    /// and can hold either, so the two counts are asserted beside the answer each
+    /// one gives: a byte count takes the first of these three for a well-formed
+    /// key and reads `é`'s two bytes as the blue pair, and misses the other two.
+    #[test]
+    fn a_key_outside_ascii_is_counted_in_code_units_not_bytes() {
+        // Six units over seven bytes: the pin's `Length == 7` fails, so it answers
+        // opaque black at 72 and so does this.
+        assert_eq!("#A589é".len(), 7, "the example must be seven bytes");
+        assert_eq!("#A589é".encode_utf16().count(), 6, "...and six code units");
+        assert_eq!(html_to_rgba("#A589é").unwrap(), Rgba::BLACK);
+
+        // Seven units over nine bytes: the pin reaches `byte.Parse` on `€6` and
+        // throws, which `CreateMapTile`'s catch turns into a null tile.
+        assert_eq!("#A589€6".len(), 9);
+        assert_eq!("#A589€6".encode_utf16().count(), 7);
+        assert!(html_to_rgba("#A589€6").is_err());
+
+        // An emoji is one character and two code units, so this is seven units and
+        // the blue pair is a surrogate half, which `byte.Parse` also refuses.
+        assert_eq!("#A589😀".len(), 9);
+        assert_eq!("#A589😀".encode_utf16().count(), 7);
+        assert!(html_to_rgba("#A589😀").is_err());
+
+        // The section 1 default still reads, and reads the same as before.
+        assert_eq!(
+            html_to_rgba("#A58976").unwrap(),
+            Rgba::rgb(0xA5, 0x89, 0x76)
+        );
     }
 
     #[test]
