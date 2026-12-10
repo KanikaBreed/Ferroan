@@ -86,16 +86,35 @@ fn the_key_cap_reports_from_both_readers() {
     );
 }
 
-/// A merge that only updates keys already held is not refused by either cap,
-/// and keeps the value it was given. Without this the two tests above would
-/// also pass if every merge were refused.
+/// A merge that updates keys already held is not refused by either cap, and
+/// keeps the value it was given rather than the one it already held.
+///
+/// Two wrong merges would otherwise pass this control. One refuses everything,
+/// which the two cap tests above would also pass. The other drops the update,
+/// and for a long time so did this test: `section_text(64)` gives `s0` the key
+/// `k` the value `v`, so an incoming `k=v` is indistinguishable from no update
+/// at all, and the assertion held with the `clone_from` in `Config::merge`
+/// deleted. The incoming key therefore carries `updated`, which is what the
+/// value half now reads, and the two counts pin that it replaced the held key
+/// instead of joining it — a merge that pushed a second `k` into `s0` would
+/// hold 66 entries and two keys under that name.
 #[test]
 fn a_merge_that_updates_is_not_refused() {
     let mut base = Config::parse(&section_text(64)).expect("parse");
-    let extra = Config::parse("[s0]\nk=v\n[brand-new]\nk=v\n").expect("parse");
+    let extra = Config::parse("[s0]\nk=updated\n[brand-new]\nk=v\n").expect("parse");
     base.merge(&extra)
         .expect("an update inside the caps was refused");
-    assert_eq!(base.get("s0", "k"), Some("v"));
+    assert_eq!(base.get("s0", "k"), Some("updated"));
+    assert_eq!(
+        base.keys("s0").count(),
+        1,
+        "the updated key was stored a second time"
+    );
+    assert_eq!(
+        base.entries().len(),
+        65,
+        "the 64 held keys plus the new section's one"
+    );
     assert_eq!(base.section_names().count(), 65);
 }
 
