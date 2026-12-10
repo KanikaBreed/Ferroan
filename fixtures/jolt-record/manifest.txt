@@ -39,4 +39,5 @@ convex
 materials
 landing-ray
 rez-ray
+hull-fallback
 push-box
