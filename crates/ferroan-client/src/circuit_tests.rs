@@ -540,7 +540,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
-            | SceneCall::DeRezDelete(_)
+            | SceneCall::DeRezDelete { .. }
             | SceneCall::DeRezTake { .. }
             | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
@@ -3925,6 +3925,100 @@ async fn a_coarse_location_update_leaves_unreliable_with_the_csharp_layout() {
     assert_eq!(state.unacked.len(), 1, "only the kill waits for an ack");
 }
 
+/// The `UpdateCreateInventoryItem` reply's task-outbox arm (Q213): the
+/// packet class's constructor sets both the reliable flag and zero coding,
+/// as the template says, so the datagram carries both, the reliable window
+/// holds it until its ack, and the one-block body decodes back to the
+/// recipient, the item owner and the NUL-terminated text.
+#[tokio::test]
+async fn the_create_update_reply_rides_reliable_and_zero_coded() {
+    use ferroan_protocol::msgs::UpdateCreateInventoryItem;
+    use ferroan_protocol::msgs::update_create_inventory_item::{AgentData, InventoryData};
+    let source = Arc::new(BlockFeed::default());
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source.clone(),
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let recipient = Uuid::from_u128(0x51);
+    let owner = Uuid::from_u128(0x52);
+    let name = b"box 41\0".to_vec();
+    let description = b"first\0".to_vec();
+    let message = UpdateCreateInventoryItem {
+        agent_data: AgentData {
+            agent_id: recipient,
+            sim_approved: true,
+            transaction_id: Uuid::nil(),
+        },
+        inventory_data: vec![InventoryData {
+            item_id: Uuid::from_u128(0x100),
+            folder_id: Uuid::from_u128(0x13),
+            callback_id: 0,
+            creator_id: Uuid::from_u128(0x53),
+            owner_id: owner,
+            group_id: Uuid::nil(),
+            base_mask: 0x8e00f,
+            owner_mask: 0x8e00f,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0x82000,
+            group_owned: false,
+            asset_id: Uuid::from_u128(0x200),
+            type_: 6,
+            inv_type: 6,
+            flags: 0,
+            sale_type: 0,
+            sale_price: 0,
+            name: name.clone(),
+            description: description.clone(),
+            creation_date: 1_700_000_000,
+            crc: 1109,
+        }],
+        omitted_trailing_blocks: 0,
+    };
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::CreateUpdate(Box::new(message)));
+    }
+    for _ in 0..20 {
+        state.maintain(&io).await.unwrap();
+        if !io.sent.lock().unwrap().is_empty() {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+    }
+    let sent = io.sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "the one-block reply leaves as one datagram");
+    let packet = parse_packet(&sent[0]).unwrap();
+    assert_eq!(packet.id, UpdateCreateInventoryItem::ID);
+    assert!(packet.reliable(), "the packet class's constructor sets it");
+    assert_ne!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the packet class's constructor sets it"
+    );
+    assert!(!packet.resent());
+    assert!(packet.acks.is_empty());
+    let decoded = packet.decode::<UpdateCreateInventoryItem>().unwrap();
+    assert_eq!(decoded.agent_data.agent_id, recipient);
+    assert_eq!(decoded.inventory_data.len(), 1);
+    let block = &decoded.inventory_data[0];
+    assert_eq!(block.owner_id, owner);
+    assert_eq!(block.name, name);
+    assert_eq!(block.description, description);
+    assert_eq!(block.crc, 1109);
+    assert_eq!(
+        state.unacked.len(),
+        1,
+        "the reliable packet waits for its ack"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_circuit_sends_the_captured_full_before_terse_and_resends_the_same_body() {
     use ferroan_protocol::msgs::{ImprovedTerseObjectUpdate, ObjectUpdate};
@@ -4585,8 +4679,10 @@ fn derez(
     wire(&message, sequence, &[])
 }
 
-/// One posted DeRez call: the take-copy flag, the folder a take carries (none
-/// for a delete) and the collected local ids.
+/// One posted DeRez call: the take-copy flag, the folder the packet carried
+/// and the collected local ids. Every action carries the packet's
+/// `DestinationID`; a delete reads it too, at `CreateItemForObject` 813–818
+/// and 869–871.
 #[derive(Debug, PartialEq, Eq)]
 struct DerezCall {
     take_copy: bool,
@@ -4597,7 +4693,8 @@ struct DerezCall {
 /// `HandlerDeRezObject` (`LLClientView.cs` 9218–9276): the destination picks
 /// the action. TakeCopy (1) and Take (4) post one `DeRezTake` carrying that
 /// packet's `DestinationID` as the folder and every collected local id; Delete
-/// (6) posts `DeRezDelete` with no folder; SaveToExisting (0), GodTakeCopy (5)
+/// (6) posts `DeRezDelete` carrying its `DestinationID` the same way, because
+/// the delete's folder decision reads it; SaveToExisting (0), GodTakeCopy (5)
 /// and Return (9) have no Ferroan path and post nothing. A split take posts
 /// once, when its last packet arrives, with the completing packet's fields.
 #[tokio::test]
@@ -4621,9 +4718,12 @@ async fn the_derez_destination_selects_the_action_and_folder() {
                     folder: Some(destination_id),
                     ids: local_ids,
                 }),
-                SceneCall::DeRezDelete(local_ids) => calls.push(DerezCall {
+                SceneCall::DeRezDelete {
+                    destination_id,
+                    local_ids,
+                } => calls.push(DerezCall {
                     take_copy: false,
-                    folder: None,
+                    folder: Some(destination_id),
                     ids: local_ids,
                 }),
                 _ => {}
@@ -4664,7 +4764,8 @@ async fn the_derez_destination_selects_the_action_and_folder() {
         ),
     )
     .await;
-    // Delete posts the delete call, with no folder.
+    // Delete posts the delete call with the packet's destination, which its
+    // folder decision reads.
     handle_packet(
         &mut state,
         &io,
@@ -4695,7 +4796,7 @@ async fn the_derez_destination_selects_the_action_and_folder() {
             },
             DerezCall {
                 take_copy: false,
-                folder: None,
+                folder: Some(folder),
                 ids: vec![10],
             },
         ]

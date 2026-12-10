@@ -47,6 +47,18 @@ sealed class RecordingBackend : IPhysicsBackend
     internal int CameraCasts;
     internal readonly List<RayHit[]> CameraScripts = new();
     internal readonly List<uint> CameraFilters = new();
+    // Off unless the sensor query is recording OverlapSphere and
+    // TryGetBodyState (JoltScene.cs 963-994). The scripted hits are the
+    // backend's answer: each query consumes the next script and fills the
+    // caller's span as CollectUniqueBodies does (unique, at most the span),
+    // and the stored states answer the identity loop. SensorLog keeps the
+    // query and resolve calls in the order the handler made them, as the
+    // replay compares them. A query stays unexpected when this is clear.
+    internal bool RecordSensor;
+    internal readonly List<SensorHit[]> SensorScripts = new();
+    internal int SensorQueries;
+    internal readonly Dictionary<uint, uint> SensorStates = new();
+    internal readonly List<string> SensorLog = new();
 
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
@@ -94,6 +106,7 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly record struct GravityWrite(uint Body, float Factor);
     internal readonly record struct Movement(Vector3 Velocity, bool Jump, bool Flying);
     internal readonly record struct ShapeCall(float HalfHeight, float Radius);
+    internal readonly record struct SensorHit(uint Handle, uint? UserData);
 
     public string Name => "recording";
     public string Version => "0";
@@ -505,6 +518,18 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool TryGetBodyState(BodyId body, out BodyState state)
     {
         state = default;
+        if (RecordSensor)
+        {
+            if (SensorStates.TryGetValue(body.Value, out uint userData))
+            {
+                state.UserData = userData;
+                SensorLog.Add("resolve " + body.Value.ToString(CultureInfo.InvariantCulture)
+                    + " -> " + userData.ToString("X8", CultureInfo.InvariantCulture));
+                return true;
+            }
+            SensorLog.Add("resolve " + body.Value.ToString(CultureInfo.InvariantCulture) + " -> gone");
+            return false;
+        }
         if (RecordCrossing)
             return false;
         return Unexpected<bool>();
@@ -607,8 +632,39 @@ sealed class RecordingBackend : IPhysicsBackend
             return 0;
         return Unexpected<long>();
     }
+    static string SensorHex(float value) =>
+        BitConverter.ToInt32(BitConverter.GetBytes(value), 0).ToString("X8", CultureInfo.InvariantCulture);
+
     public int OverlapSphere(Vector3 center, float radius, QueryFilter filter, Span<BodyId> results)
     {
+        if (RecordSensor)
+        {
+            // CollectUniqueBodies (JoltPhysicsBackend.cs 4894-4910): the
+            // script stands in for the collide results, the span for the
+            // caller's window, unique handles in order, at most the span.
+            SensorLog.Add("overlap " + SensorHex(center.X) + " " + SensorHex(center.Y) + " "
+                + SensorHex(center.Z) + " " + SensorHex(radius) + " "
+                + ((uint)filter).ToString(CultureInfo.InvariantCulture) + " "
+                + results.Length.ToString(CultureInfo.InvariantCulture));
+            SensorHit[] script = SensorQueries < SensorScripts.Count
+                ? SensorScripts[SensorQueries]
+                : Array.Empty<SensorHit>();
+            SensorQueries++;
+            int n = 0;
+            foreach (SensorHit hit in script)
+            {
+                if (n >= results.Length)
+                    break;
+                if (hit.UserData.HasValue)
+                    SensorStates[hit.Handle] = hit.UserData.Value;
+                bool dup = false;
+                for (int j = 0; j < n; j++)
+                    if (results[j].Value == hit.Handle) { dup = true; break; }
+                if (!dup)
+                    results[n++] = new BodyId(hit.Handle);
+            }
+            return n;
+        }
         return Unexpected<int>();
     }
     public int OverlapBox(Vector3 center, Vector3 halfExtents, Quaternion orientation, QueryFilter filter, Span<BodyId> results)
