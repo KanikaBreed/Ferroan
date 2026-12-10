@@ -98,9 +98,16 @@ impl XmlValue {
     }
 
     /// What `.ToString()` returns for this value. A `Nil` never reaches it:
-    /// the handlers null-check before they stringify. `Real` follows the
-    /// shortest round-trippable text .NET 10 writes (`1.5`, not `1.500000`),
-    /// which is Rust's `Display` for the doubles a login call carries.
+    /// the handlers null-check before they stringify. `Real` agrees with
+    /// the pin's spelling for the in-range doubles a login call carries
+    /// (`1.5`, not `1.500000`); past that the pin's `.NET 10` text switches
+    /// to the exponent form (`1E+20`, `1E-05`, `-2.5E-07`) and writes
+    /// `Infinity`, `-Infinity`, `NaN` and `-0`, where Rust's `Display`
+    /// expands and writes `inf`. The probe that recorded the pin's spelling
+    /// is in `docs/found/Q36a.md`; no login reply carries a `Real`, and the
+    /// stringified members the credential and scope rules compare are not
+    /// quoted in any reply, so the first surface that puts a `Real` on the
+    /// wire matches the pinned spelling then.
     pub fn clr_string(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),

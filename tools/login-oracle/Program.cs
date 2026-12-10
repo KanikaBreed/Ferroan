@@ -242,6 +242,10 @@ static class Program
         // The FormatException's quoted text: padded, so a parser that
         // quotes the trimmed string differs from the runtime's.
         outputs["fault-set-login-level-padded.xml"] = SetLoginLevelFault(" junk ");
+        // The level's white set is the parser's own: U+00A0 is not white
+        // to Int32.Parse (the Q36a probe ran the matrix over it), so the
+        // NBSP-padded level faults quoting the original, NBSP and all.
+        outputs["fault-set-login-level-nbsp.xml"] = SetLoginLevelFault("\u00A05");
         // A whitespace-only level deserializes to null (request-types.json's
         // sp member), so the handler's null check answers the failure hash
         // instead of any fault.

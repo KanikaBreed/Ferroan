@@ -36,12 +36,16 @@
 //! (LLLoginServiceInConnector.cs 80–103) requires the section (86–88),
 //! requires a non-empty `LocalServiceModule`, reads `HasProxy` (90) and the
 //! four DoS-protection options (91–99) whose registration is commented out
-//! (108–110). The reads are Nini's: a probe of the pin's own `nini-core.dll`
-//! recorded that `GetBoolean` answers only a trimmed, case-insensitive
-//! `true` or `false` and throws on anything else — `on`, `yes`, `1` and the
-//! empty value included — while `GetInt` is `Int32.Parse`'s rules (trim,
-//! one sign, ASCII digits, the i32 range; no group separator). The estate
-//! lane's lenient booleans are not Nini's, so this module has its own.
+//! (108–110). The reads are Nini's, and the Q36a probe of the pin's own
+//! `nini-core.dll` settled their exact tolerance: `GetBoolean` strips every
+//! NUL from the value, trims trailing white at Unicode width, trims a
+//! leading space or tab, and then compares case-insensitively — `on`,
+//! `yes`, `1`, the empty value, a leading NBSP or VT and a `TRUE` padded
+//! with a leading ideographic space all threw. `GetInt` is `Int32.Parse`
+//! over the value's `TrimEnd()`: the parser's own white set and NUL-tail
+//! rule inside, the Unicode trailing trim outside — a `5` with a trailing
+//! NBSP reads 5, a leading one does not. The estate lane's lenient booleans
+//! are not Nini's, so this module has its own.
 //!
 //! The login connector never calls `ServiceAuth.Create` — the inventory,
 //! presence, authentication, grid-user, friends, alias and avatar connectors
@@ -161,15 +165,20 @@ impl LoginSetup {
     }
 }
 
-/// Nini Core's `GetBoolean`: a trimmed, case-insensitive `true` or `false`;
-/// anything else throws in the pin, so it refuses here. The probe of the
-/// pin's `nini-core.dll` recorded `off`, `on`, `yes`, `1`, `0` and the empty
-/// value all throwing.
+/// Nini Core's `GetBoolean`, probed against the pin's own `nini-core.dll`:
+/// it strips every NUL from the value, trims trailing white at Unicode
+/// width (.NET's `TrimEnd()`), trims a leading space or tab — a leading
+/// NBSP, VT or ideographic space threw — and then compares
+/// case-insensitively; anything else throws in the pin, so it refuses here.
+/// The earlier probe recorded `off`, `on`, `yes`, `1`, `0` and the empty
+/// value all throwing; the Q36a probe recorded the NUL and white grammar.
 fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
-    match text.trim().to_ascii_lowercase().as_str() {
+    let cleaned = text.replace('\0', "");
+    let value = cleaned.trim_end().trim_start_matches([' ', '\t']);
+    match value.to_ascii_lowercase().as_str() {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(LoginError::Config(format!(
@@ -178,14 +187,18 @@ fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result
     }
 }
 
-/// Nini Core's `GetInt`: `Int32.Parse`'s rules, whose failure texts the
-/// login handlers already carry ([`parse_int32`]); a value it refuses threw
-/// a `FormatException` or an `OverflowException` in the pin.
+/// Nini Core's `GetInt`, probed: `Int32.Parse` over the value's
+/// `TrimEnd()` — the trailing white the parser's own set refuses is
+/// stripped at Unicode width first (a `5` with a trailing NBSP reads 5),
+/// and the parser then runs the wire grammar inside ([`parse_int32`], NUL
+/// tails included: a `7` with a NUL and a space reads 7, a leading NUL
+/// does not). A value it refuses threw a `FormatException` or an
+/// `OverflowException` in the pin.
 fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i32, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
-    match parse_int32(text) {
+    match parse_int32(text.trim_end()) {
         Ok(value) => Ok(value),
         Err(Int32Error::Format) => Err(LoginError::Config(format!(
             "{section} {key} is not an integer"
@@ -257,8 +270,29 @@ mod tests {
         assert!(LoginSetup::open(&config).unwrap().proxy);
         config.set("LoginService", "HasProxy", "");
         assert!(LoginSetup::open(&config).is_err());
+        // The Q36a probe's Nini grammar: a trailing NBSP reads, a leading
+        // one does not; a tab reads, a VT does not; a NUL strips from
+        // anywhere in a boolean.
+        config.set("LoginService", "HasProxy", "true\u{A0}");
+        assert!(LoginSetup::open(&config).unwrap().proxy);
+        config.set("LoginService", "HasProxy", "\u{A0}true");
+        assert!(LoginSetup::open(&config).is_err());
+        config.set("LoginService", "HasProxy", "\ttrue");
+        assert!(LoginSetup::open(&config).unwrap().proxy);
+        config.set("LoginService", "HasProxy", "\u{B}true");
+        assert!(LoginSetup::open(&config).is_err());
+        config.set("LoginService", "HasProxy", "t\u{0}rue");
+        assert!(LoginSetup::open(&config).unwrap().proxy);
         config.set("LoginService", "HasProxy", "false");
         config.set("LoginService", "DOSRequestTimeFrameMS", "1,000");
+        assert!(LoginSetup::open(&config).is_err());
+        config.set("LoginService", "DOSRequestTimeFrameMS", "5\u{A0}");
+        assert_eq!(LoginSetup::open(&config).unwrap().dos.request_time_frame_ms, 5);
+        config.set("LoginService", "DOSRequestTimeFrameMS", "7\u{0} ");
+        assert_eq!(LoginSetup::open(&config).unwrap().dos.request_time_frame_ms, 7);
+        config.set("LoginService", "DOSRequestTimeFrameMS", "\u{0}7");
+        assert!(LoginSetup::open(&config).is_err());
+        config.set("LoginService", "DOSRequestTimeFrameMS", "7\u{0}5");
         assert!(LoginSetup::open(&config).is_err());
         config.set("LoginService", "DOSRequestTimeFrameMS", " 7 ");
         config.set("LoginService", "DOSMaxRequestsInTimeFrame", "99999999999999");

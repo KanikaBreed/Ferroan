@@ -294,10 +294,11 @@ fn the_faults_are_the_recorded_bytes() {
 }
 
 /// `set_login_level`'s `Int32.Parse` (171) on every recorded input: junk,
-/// overflow, the group separator, the padded text whose quote settles, and
-/// the whitespace-only level the deserializer answers with null. A parser
-/// that trims differently, accepts separators or quotes the trimmed text
-/// differs by a byte from these files.
+/// overflow, the group separator, the padded text whose quote settles, the
+/// NBSP level the parser's own white set refuses, and the whitespace-only
+/// level the deserializer answers with null. A parser that trims
+/// differently, accepts separators, trims Unicode white or quotes the
+/// trimmed text differs by a byte from these files.
 #[test]
 fn set_login_level_parsing_is_the_recorded_behaviour() {
     let recorder = Recorder::default();
@@ -308,6 +309,7 @@ fn set_login_level_parsing_is_the_recorded_behaviour() {
         ("99999999999999", "fault-set-login-level-overflow.xml"),
         ("1,000", "fault-set-login-level-groups.xml"),
         (" junk ", "fault-set-login-level-padded.xml"),
+        ("\u{A0}5", "fault-set-login-level-nbsp.xml"),
     ] {
         let body = call(
             "set_login_level",
@@ -1046,6 +1048,7 @@ async fn the_set_login_level_route_answers_the_recorded_faults() {
         ("99999999999999", "fault-set-login-level-overflow.xml"),
         ("1,000", "fault-set-login-level-groups.xml"),
         (" junk ", "fault-set-login-level-padded.xml"),
+        ("\u{A0}5", "fault-set-login-level-nbsp.xml"),
     ] {
         let body = call(
             "set_login_level",

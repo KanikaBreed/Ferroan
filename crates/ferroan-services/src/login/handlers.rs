@@ -432,16 +432,34 @@ pub(crate) enum Int32Error {
     Overflow,
 }
 
+/// The white `Int32.Parse` skips at the front and the back of a level: the
+/// six ASCII controls and the space, and nothing else. This is not
+/// `char::is_whitespace`: the `docs/found/Q28c.md` probe ran the pin's
+/// parses over U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029,
+/// U+202F, U+205F and U+3000 and the pin refused every one, and the Q36a
+/// re-run on the oracle's runtime refused U+0085, U+00A0 and U+3000 over
+/// `Int32.Parse` itself (`fault-set-login-level-nbsp.xml` records the
+/// wire case). [`crate::inventory::pgsql`] carries the same set for the
+/// estate parser.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
 /// `Int32.Parse` under the default `NumberStyles.Integer`: leading and
-/// trailing whitespace, one optional sign, ASCII digits — no group
-/// separator (`fault-set-login-level-groups.xml` records the
+/// trailing white from [`PIN_WHITE`], one optional sign, ASCII digits — no
+/// group separator (`fault-set-login-level-groups.xml` records the
 /// `FormatException` for `"1,000"`) — and the i32 range
-/// (`fault-set-login-level-overflow.xml`). The estate module's dotnet i32
-/// parser is not it: that one trims NUL bytes, which `Char.IsWhiteSpace`
-/// does not, so `"7\0"` would answer 7 here and a `FormatException` at the
-/// pin.
+/// (`fault-set-login-level-overflow.xml`).
+///
+/// The tail is the runtime's rule and not a trim set: after the digits it
+/// skips trailing white and then requires everything left to be NUL, so
+/// `"7\0"`, `"7\0\0"` and `"7 \0"` answer 7 while `"7\0 "` answers the
+/// `FormatException` — a NUL before white refuses. The trims run NUL-first
+/// for that reason, as `crate::inventory::pgsql`'s `parsed` does. A leading
+/// or interior NUL is never skipped.
 pub(crate) fn parse_int32(text: &str) -> Result<i32, Int32Error> {
-    let trimmed = text.trim();
+    let trimmed = text
+        .trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE);
     let (negative, digits) = match trimmed.as_bytes().first() {
         Some(b'+') => (false, &trimmed[1..]),
         Some(b'-') => (true, &trimmed[1..]),
@@ -595,16 +613,40 @@ mod tests {
             "Value was either too large or too small for an Int32."
         );
         assert_eq!(parse_int32("1,000"), Err(Int32Error::Format));
-        // Whitespace and one sign are allowed; a NUL is not whitespace.
+        // The parser's own white set and one sign: a white before the sign
+        // reads, a white after it refuses, and the digits run together.
         assert_eq!(parse_int32(" 7 "), Ok(7));
+        assert_eq!(parse_int32("\t7"), Ok(7));
+        assert_eq!(parse_int32(" -7"), Ok(-7));
         assert_eq!(parse_int32("+7"), Ok(7));
         assert_eq!(parse_int32("007"), Ok(7));
+        assert_eq!(parse_int32("0000000000000000000007"), Ok(7));
+        assert_eq!(parse_int32("+ 7"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("+\t7"), Err(Int32Error::Format));
         assert_eq!(parse_int32("-2147483648"), Ok(i32::MIN));
         assert_eq!(parse_int32("-2147483649"), Err(Int32Error::Overflow));
         assert_eq!(parse_int32("2147483648"), Err(Int32Error::Overflow));
+        assert_eq!(parse_int32("99999999999999999999"), Err(Int32Error::Overflow));
         assert_eq!(parse_int32(""), Err(Int32Error::Format));
         assert_eq!(parse_int32("-"), Err(Int32Error::Format));
-        assert_eq!(parse_int32("7\0"), Err(Int32Error::Format));
+        // The Q36a probe: the pin's white is the six ASCII controls and the
+        // space, so every Unicode whitespace refuses, leading or trailing.
+        assert_eq!(parse_int32("\u{A0}5"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("5\u{A0}"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("7\u{3000}"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("\u{85}5"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("5\u{85}"), Err(Int32Error::Format));
+        // The tail rule the probe recorded: NULs after the digits — and
+        // white before them — answer the number; a NUL before white
+        // refuses, and a leading or interior NUL never skips.
+        assert_eq!(parse_int32("7\0"), Ok(7));
+        assert_eq!(parse_int32("7\0\0"), Ok(7));
+        assert_eq!(parse_int32("7 \0"), Ok(7));
+        assert_eq!(parse_int32("+7\0"), Ok(7));
+        assert_eq!(parse_int32("7\0 "), Err(Int32Error::Format));
+        assert_eq!(parse_int32("21\0 "), Err(Int32Error::Format));
+        assert_eq!(parse_int32("\u{0}7"), Err(Int32Error::Format));
+        assert_eq!(parse_int32("7\u{0}5"), Err(Int32Error::Format));
     }
 
     #[test]
