@@ -660,6 +660,36 @@ mod tests {
             .collect()
     }
 
+    /// A numeric field of an [`item_fields`] map, naming the field when the
+    /// body lacks it or does not parse. The mock records what the worker sent,
+    /// so a missing key means the request builder changed, not that the test
+    /// is wrong.
+    fn number_field(fields: &HashMap<String, String>, key: &str) -> i64 {
+        fields
+            .get(key)
+            .unwrap_or_else(|| panic!("the recorded body carries no {key}"))
+            .parse()
+            .unwrap_or_else(|error| panic!("{key}: {error}"))
+    }
+
+    /// A uuid field of an [`item_fields`] map, the same way.
+    fn uuid_field(fields: &HashMap<String, String>, key: &str) -> Uuid {
+        Uuid::parse_str(
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("the recorded body carries no {key}")),
+        )
+        .unwrap_or_else(|error| panic!("{key}: {error}"))
+    }
+
+    /// A text field of an [`item_fields`] map, panicking when it is absent.
+    fn text_field_of(fields: &HashMap<String, String>, key: &str) -> String {
+        fields
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| panic!("the recorded body carries no {key}"))
+    }
+
     async fn mock_services(
         mode: MockMode,
         folder: Uuid,
@@ -1196,7 +1226,17 @@ mod tests {
 
     /// One admitted group with a pinned root uuid, local id and owner, and
     /// the masks the frame tests' admitted prims carry, so the store proof's
-    /// admission reads the same as the frame's.
+    /// admission reads the same as the frame's. The creator, the sale fields
+    /// and the two outer masks are set to values no other field of the copy
+    /// shares: the store proof compares each delivered reply block with the
+    /// `ADDITEM` body the worker recorded for it, and a field whose value two
+    /// other fields also carry cannot show a mirror that reads the wrong one.
+    /// `base_mask` stays equal to `owner_mask` and cannot be given a different
+    /// value here: `add_permissions` (`AddPermissions` 665–712) returns the
+    /// same value for both in either arm — the propagate arm assigns one `base`
+    /// to both fields, and the other arm's `current` is `effective` masked by a
+    /// set `effective` is already a subset of — so a mirror that reads the
+    /// wrong one produces the same bytes in every implementation.
     fn admitted_group(root: u128, local_id: u32, owner: Uuid) -> ferroan_scene::ObjectGroup {
         use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
         let mut group = root_group(root, 0);
@@ -1206,9 +1246,16 @@ mod tests {
         part.owner_id = owner;
         part.last_owner_id = owner;
         part.name = format!("box {root:x}");
+        // A creator text that parses, so `Item.CreatorIdAsUuid`'s parse is
+        // observable instead of always falling back to zero.
+        part.creator_id = Uuid::from_u128(0x45).to_string();
         part.owner_mask = PERM_ALL_AND_EXPORT;
         part.base_mask = PERM_ALL_AND_EXPORT;
         part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.everyone_mask = PERM_MOVE;
+        part.group_mask = PERM_TRANSFER;
+        part.sale_price = 250;
+        part.sale_type = 1;
         group
     }
 
@@ -1670,21 +1717,135 @@ mod tests {
             vec!["box 41".to_owned(), "box 42".to_owned()],
             "the take and the trashed delete answered; the plain delete did not"
         );
+        // The delivered wire block against the item the worker actually sent to
+        // the inventory service. `copy_bundle` mirrors the added `InvItem` into
+        // a `CreateUpdateItem` field by field, and nothing else in this item
+        // observes that mirror: the frame's replays build their own item, the
+        // circuit test builds its own message, and every other worker test posts
+        // into a frame with no viewer, so the reply is dropped unread. A swapped
+        // pair here — the next-owner mask where the current one belongs, a sale
+        // field, the creator, the folder an add fallback moved it to — is
+        // wire-visible and passes all of them. The two sides are different code
+        // (`inventory.rs`'s request builder and this mirror), and the request
+        // builder's own field names are pinned against the bundle by
+        // `a_worker_stores_the_terminated_xml_and_every_item_field`, so the
+        // chain runs bundle → recorded body → reply block with no Ferroan round
+        // trip. Matched by name, the one field both carry in the clear.
+        let adds = services.bodies("ADDITEM");
+        assert_eq!(adds.len(), 2, "the plain delete queued no copy");
         for reply in &replies {
             assert_eq!(
                 reply.agent_data.agent_id, owner,
                 "the reply went to the deleter"
             );
+            let block = &reply.inventory_data[0];
             assert_eq!(
-                reply.inventory_data[0].owner_id, owner,
+                block.owner_id, owner,
                 "the item owner is the deleter's own object"
             );
+            let wire_name = String::from_utf8_lossy(&block.name)
+                .trim_end_matches('\0')
+                .to_owned();
+            let matching: Vec<&String> = adds
+                .iter()
+                .filter(|body| {
+                    item_fields(body).get("Name").map(String::as_str) == Some(wire_name.as_str())
+                })
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "exactly one recorded add is named {wire_name}"
+            );
+            let sent = item_fields(matching[0]);
+            assert_eq!(
+                block.folder_id,
+                uuid_field(&sent, "Folder"),
+                "the folder the add left it in"
+            );
+            assert_eq!(block.item_id, uuid_field(&sent, "ID"), "the item id");
+            assert_eq!(block.asset_id, uuid_field(&sent, "AssetID"), "the asset id");
+            assert_eq!(block.group_id, uuid_field(&sent, "GroupID"), "the group id");
+            assert_eq!(
+                block.creator_id,
+                Uuid::parse_str(&text_field_of(&sent, "CreatorId")).unwrap_or_default(),
+                "the creator, parsed the way `Item.CreatorIdAsUuid` parses it"
+            );
+            assert_eq!(
+                block.group_owned,
+                text_field_of(&sent, "GroupOwned") == "True",
+                "group owned"
+            );
+            assert_eq!(
+                block.base_mask,
+                number_field(&sent, "BasePermissions") as u32,
+                "the base mask"
+            );
+            assert_eq!(
+                block.owner_mask,
+                number_field(&sent, "CurrentPermissions") as u32,
+                "the current permissions are the wire's owner mask"
+            );
+            assert_eq!(
+                block.group_mask,
+                number_field(&sent, "GroupPermissions") as u32,
+                "the group mask"
+            );
+            assert_eq!(
+                block.everyone_mask,
+                number_field(&sent, "EveryOnePermissions") as u32,
+                "the everyone mask"
+            );
+            assert_eq!(
+                block.next_owner_mask,
+                number_field(&sent, "NextPermissions") as u32,
+                "the next-owner mask"
+            );
+            assert_eq!(
+                block.type_,
+                number_field(&sent, "AssetType") as i8,
+                "the asset type"
+            );
+            assert_eq!(
+                block.inv_type,
+                number_field(&sent, "InvType") as i8,
+                "the inv type"
+            );
+            // `LLClientView.cs` 2905: `Flags = Item.Flags & 0x2000ff`. The
+            // recorded body carries the item's own flags, so the mask is
+            // applied here rather than read off the packet builder, which is
+            // what makes this a check of the mirror and not of itself.
+            assert_eq!(
+                block.flags,
+                number_field(&sent, "Flags") as u32 & 0x0020_00ff,
+                "the flags, masked as the packet masks them"
+            );
+            assert_eq!(
+                block.sale_type,
+                number_field(&sent, "SaleType") as u8,
+                "the sale type"
+            );
+            assert_eq!(
+                block.sale_price,
+                number_field(&sent, "SalePrice") as i32,
+                "the sale price"
+            );
+            assert_eq!(
+                block.creation_date,
+                number_field(&sent, "CreationDate") as i32,
+                "the creation date the worker stamped"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&block.name).trim_end_matches('\0'),
+                text_field_of(&sent, "Name"),
+                "the name on the wire"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&block.description).trim_end_matches('\0'),
+                text_field_of(&sent, "Description"),
+                "the description on the wire"
+            );
         }
-        assert_eq!(
-            services.bodies("ADDITEM").len(),
-            2,
-            "the plain delete queued no copy"
-        );
 
         // The rows go through the worker's queue and the writer's SQL; the
         // reopened store is the check. A snapshot the writer holds retries
