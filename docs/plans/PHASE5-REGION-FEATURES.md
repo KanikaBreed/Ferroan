@@ -394,19 +394,30 @@ question is not a row: Q672 reads a plain `READY`, and Q602, Q603 and Q605 each 
 an `after` list from dependencies that do resolve (Q333, Q602 and Q604). **Question:** are those four held until item 1 is answered,
 or worked with the recommendation as section 5 states it?
 
-4. **Sixteen rows state a prerequisite in prose, with no queue id.** P5.40 (Q627) "The
-Phase 2 presence."; P5.42 (Q629) "Phase 3 for position samples."; P5.43 (Q630) "P4.7 for
-the listen the script row will use."; P5.48 (Q600) "The existing linkset JSON parser.";
-P5.55 (Q645) "The grid region record."; P5.56a (Q671) "The C# grid name lookup.";
-P5.57 (Q672) "The terrain heightmap."; P5.59 (Q675) "Pin9's map service."; P5.61 (Q602)
-"The texture entry and the asset cache."; P5.64 (Q678) "P2.0e4 terrain and object load.";
-P5.65 (Q679) "The asset service."; P5.67 (Q682) "The inventory service." and "P2.0e4.5a
-for the owner rewrite."; P5.70 (Q608) "The media face the object reader already stores.";
-P5.72 (Q610) "The sound asset."; P5.74 (Q688) "The region HTTP server."; P5.76a (Q694)
-"Pin9's account service." Seven of the sixteen carry only that prose and so read `READY` with no `after` in the queue: P5.40, P5.48, P5.55, P5.57, P5.70, P5.72 and P5.74. The other nine also have a dependency that resolves to a queue id, so they carry an `after` list and only their prose half is unchecked: Q629 after Q628, Q630 after Q241 and Q628, Q671 after Q645, Q675 after Q674, Q602 after Q333, Q678 after Q676, Q679 after Q678, Q682 after Q218 and Q694 after Q688. Queue rule 1 also requires a row's TASKS.md dependencies to
-be DONE, so a prose prerequisite that is a real row does gate the work, but one that is
-not a row cannot be checked at all. **Question:** resolve each to a queue id, or leave the
-prose? Q582 left them as this plan writes them.
+4. **Fifteen rows state a prerequisite in prose, with no queue id for it.**
+P5.40 (Q627) "The Phase 2 presence."; P5.42 (Q629) "Phase 3 for position
+samples."; P5.48 (Q600) "The existing linkset JSON parser."; P5.55 (Q645) "The
+grid region record."; P5.56a (Q671) "The C# grid name lookup."; P5.57 (Q672)
+"The terrain heightmap."; P5.59 (Q675) "Pin9's map service."; P5.61 (Q602)
+"The texture entry and the asset cache."; P5.64 (Q678) "P2.0e4 terrain and
+object load."; P5.65 (Q679) "The asset service."; P5.67 (Q682) "The inventory
+service."; P5.70 (Q608) "The media face the object reader already stores.";
+P5.72 (Q610) "The sound asset."; P5.74 (Q688) "The region HTTP server.";
+P5.76a (Q694) "Pin9's account service." Seven of the fifteen carry only that
+prose and so read `READY` with no `after` in the queue: P5.40, P5.48, P5.55,
+P5.57, P5.70, P5.72 and P5.74. The other eight also have a dependency that
+resolves to a queue id, so they carry an `after` list and only their prose
+half is unchecked: Q629 after Q628, Q671 after Q645, Q675 after Q674,
+Q602 after Q333, Q678 after Q676, Q679 after Q678, Q682 after Q218 and
+Q694 after Q688. P5.43 (Q630) is not in that list: its prerequisite is P4.7,
+which the row gives with its queue id (Q241), and the phrase "for the listen
+the script row will use" is a gloss on it rather than a second prerequisite.
+P5.67's other fragment, "P2.0e4.5a for the owner rewrite", is likewise given
+with Q218, so it too is gated. Queue rule 1 also requires a row's TASKS.md
+dependencies to be DONE, so a prose prerequisite that is a real row does gate
+the work, but one that is not a row cannot be checked at all. **Question:**
+resolve each to a queue id, or leave the prose? Q582 left them as this plan
+writes them.
 
 5. **Rows that measure largest, if a further split is wanted.** By the lines of C# each
 row cites and the number of distinct outcomes its evidence names, the largest are P5.51a
