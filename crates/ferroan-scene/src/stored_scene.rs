@@ -65,6 +65,8 @@ use uuid::Uuid;
 
 use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
 
+#[cfg(test)]
+use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
 #[cfg(test)]
@@ -73,7 +75,7 @@ use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleL
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
-use crate::{ObjectGroup, ObjectPart, PhysicsInertia, PriorityEntity};
+use crate::{ObjectGroup, ObjectPart, PriorityEntity};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
@@ -582,21 +584,6 @@ struct RuntimeObjects {
     /// Roots whose physics bodies the frame has not yet brought up to date.
     /// At most one entry per live or removed root.
     physics_dirty: BTreeSet<u32>,
-    /// The root's `PhysicsInertia` a `SetInertiaData` wrote. An entry replaces
-    /// the stored value on the backup path; it never reaches a viewer, which
-    /// the wire carries no inertia in.
-    inertia: HashMap<u32, InertiaOverlay>,
-}
-
-/// What `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
-/// leaves on `RootPart.PhysicsInertia`: the parsed value a negative mass
-/// clears, and the `ToXml2` cell text the column writer persists. A cleared
-/// override stores `None` for both; the writer then spells the column empty,
-/// as `SQLiteSimulationData` does for a null `PhysicsInertia`.
-#[derive(Clone, Debug, PartialEq)]
-struct InertiaOverlay {
-    parsed: Option<PhysicsInertia>,
-    raw: Option<String>,
 }
 
 impl RuntimeObjects {
@@ -2348,12 +2335,18 @@ impl StoredScene {
     /// `fixtures/regionstore/inertia.json` records the flag false for every
     /// case, cleared included. This edit therefore does not stamp the dirty
     /// set: the value reaches a backup only once another edit dirties the
-    /// root, as in C#. The address may be any part of the group; the stored
-    /// override always lands on the root. A rezzed part is its own group's
-    /// root — `add_prim` rezzes one part per request and `root_local`
-    /// resolves a runtime part to itself — so there the addressed part is
-    /// the root too; `docs/found/Q573.md` records the evidence and the
-    /// revisit note for a future multi-part rez. The answer is that root's
+    /// root, as in C#. The address may be any part of the group, and the
+    /// override always lands on the group root's part, as the pin's
+    /// `RootPart.PhysicsInertia` does: the root of an admitted group takes it
+    /// on its stored part, posed the way the other stored edits are, and a
+    /// rezzed prim or a runtime linkset member takes it on the root's live
+    /// part — Q71's `ObjectLink` made a runtime linkset reachable, so a
+    /// member's address resolves to the linkset root here as `root_local`
+    /// does. The field rides on the part from there: the take, copy,
+    /// duplicate, crossing and backup all serialize it the way
+    /// `SceneObjectSerializer.cs` 1766 does for every part, and the wire
+    /// block it rides on is untouched — the wire carries no inertia.
+    /// `docs/found/Q573.md` records the evidence. The answer is that root's
     /// local id, or `None` for a hidden or unknown part.
     #[cfg(test)]
     pub(crate) fn set_inertia_data(&self, local_id: u32, data: &PhysicsInertia) -> Option<u32> {
@@ -2370,40 +2363,57 @@ impl StoredScene {
             return None;
         }
         let root = self.root_local(local_id)?;
-        let stored = self.by_local_id.contains_key(&local_id);
-        let mut runtime = self.runtime();
-        if runtime.parts.contains_key(&local_id) {
-            if let Some(prim) = runtime.parts.get_mut(&local_id) {
-                prim.part.phys_inertia = data.cloned();
-                prim.part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+        {
+            let mut runtime = self.runtime();
+            if runtime.parts.contains_key(&root) {
+                // A rezzed prim and every runtime linkset member keeps its
+                // live state here; the pin's group method writes
+                // `RootPart.PhysicsInertia`, so the value lands on the
+                // root's live part even when the address named a member.
+                if let Some(prim) = runtime.parts.get_mut(&root) {
+                    prim.part.phys_inertia = data.cloned();
+                    prim.part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+                }
+                return Some(root);
             }
-            return Some(root);
         }
-        if !stored {
+        if !self.by_local_id.contains_key(&local_id) {
             return None;
         }
-        runtime.inertia.insert(
+        // The pin's field is a plain part field every serializer carries —
+        // `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+        // for the take, copy and OAR, and `SceneObjectPart.Copy`'s
+        // MemberwiseClone carries it to duplicates — so the override lands on
+        // the root's stored part the way the posed edits do. `view`, the
+        // take, the crossing, the backup and Q71's link and duplicate all
+        // carry it from there; the posed entry keeps the current wire block,
+        // which the inertia never touches.
+        let current = self.view(root)?;
+        let mut part = (*current.part).clone();
+        part.phys_inertia = data.cloned();
+        part.raw.phys_inertia = data.map(crate::xml::inertia_cell);
+        let mut runtime = self.runtime();
+        runtime.posed.insert(
             root,
-            InertiaOverlay {
-                parsed: data.cloned(),
-                raw: data.map(crate::xml::inertia_cell),
+            PosedPart {
+                part: Arc::new(part),
+                update: Arc::clone(&current.update),
             },
         );
         Some(root)
     }
 
-    /// Tests only: the root's stored `SetInertiaData` override, parsed and
-    /// as the exact cell text the backup writer persists. `None` is no
-    /// override stored for this root; the inner `None`s a cleared override.
+    /// Tests only: the root's stored `SetInertiaData` override as its part
+    /// carries it — parsed and as the exact cell text the backup writer
+    /// persists. `None` is a hidden or unknown root; the inner `None`s a
+    /// cleared override or one never set.
     #[cfg(test)]
-    pub(crate) fn inertia_overlay_for_test(
+    pub(crate) fn inertia_stored_for_test(
         &self,
         root: u32,
     ) -> Option<(Option<PhysicsInertia>, Option<String>)> {
-        self.runtime()
-            .inertia
-            .get(&root)
-            .map(|overlay| (overlay.parsed.clone(), overlay.raw.clone()))
+        let part = self.view(root)?.part;
+        Some((part.phys_inertia.clone(), part.raw.phys_inertia.clone()))
     }
 
     pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
@@ -3700,7 +3710,10 @@ impl StoredScene {
     /// The group the backup would save for `root`: a runtime linkset merged
     /// in link order with the metadata its commit carried, a runtime solo, or
     /// the admitted group with the text overlay applied (Q71). A child id and
-    /// a hidden part have none.
+    /// a hidden part have none. A `SetInertiaData` override rides on its
+    /// part through `view` in the admitted branch and through the live parts
+    /// in the runtime one, so every serialized row carries it as the pin's
+    /// per-part serializer does (`SceneObjectSerializer.cs` 1766).
     fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
         {
             let runtime = self.runtime();
@@ -3741,23 +3754,13 @@ impl StoredScene {
             }
             let group_index = self.parts[index].group;
             let stored = &self.groups[group_index];
-            // A `SetInertiaData` override lands on the root of the backup
-            // copy. The guard ends here: `view` and `with_text` take it too.
-            let overlay = self.runtime().inertia.get(&root).cloned();
             let mut parts = Vec::with_capacity(stored.parts.len());
-            for (position, part) in stored.parts.iter().enumerate() {
+            for part in stored.parts.iter() {
                 if self.hidden(part.local_id) {
                     return None;
                 }
                 let view = self.view(part.local_id)?;
-                let mut merged = (*self.with_text(Arc::clone(&view.part))).clone();
-                if position == 0
-                    && let Some(overlay) = &overlay
-                {
-                    merged.phys_inertia = overlay.parsed.clone();
-                    merged.raw.phys_inertia = overlay.raw.clone();
-                }
-                parts.push(merged);
+                parts.push((*self.with_text(Arc::clone(&view.part))).clone());
             }
             return Some(crate::ObjectGroup {
                 from_item_id: stored.from_item_id,
@@ -5396,6 +5399,8 @@ mod inertia_tests {
             inertia: [2.0, 3.0, 4.0],
             rotation: [0.1, 0.2, 0.3, 0.9],
         };
+        // The admitted wire block first: the set must leave it untouched.
+        let before_update = scene.view(root).expect("root view").update;
         // A child's address still lands on the root, as the group-level C#
         // method does.
         assert_eq!(scene.set_inertia_data(child_id, &data), Some(root));
@@ -5409,8 +5414,30 @@ mod inertia_tests {
             "nor mark physics dirty"
         );
         let view = scene.view(root).expect("root view").part;
-        assert!(view.phys_inertia.is_none(), "the wire view stays empty");
-        assert!(view.raw.phys_inertia.is_none());
+        // The override sits on the root's part, as the pin's plain
+        // `RootPart.PhysicsInertia` field does: parsed, and as the pin's
+        // recorded `ToXml2` cell text for these very values (the fixture's
+        // `row-values` input is these literals). The take, the backup and
+        // the link all carry it from the part.
+        assert_eq!(view.phys_inertia, Some(data.clone()));
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        assert_eq!(
+            view.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "the cell text is the recorded ToXml2"
+        );
+        // The wire stays empty: the posed entry keeps the admitted update
+        // block's exact allocation, and the wire carries no inertia in it.
+        assert!(
+            Arc::ptr_eq(&before_update, &scene.view(root).expect("root view").update),
+            "the wire block is untouched"
+        );
         // An unknown part is refused, and so is a clear's own return: the
         // cleared root is still answered with its local id.
         assert_eq!(scene.set_inertia_data(9999, &data), None);
@@ -5419,6 +5446,66 @@ mod inertia_tests {
             ..data.clone()
         };
         assert_eq!(scene.set_inertia_data(root, &cleared), Some(root));
+        // The clear nulls the part's field: parsed and cell text both gone.
+        let cleared_view = scene.view(root).expect("root view").part;
+        assert!(cleared_view.phys_inertia.is_none(), "the cleared override");
+        assert!(cleared_view.raw.phys_inertia.is_none());
+    }
+
+    /// The take and copy paths serialize the group the pin serializes:
+    /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+    /// for every part of the take, copy and OAR, and `SceneObjectPart.Copy`'s
+    /// MemberwiseClone carries the field to duplicates. The override lives on
+    /// the root's part, so a take whose next-owner mask narrows the root —
+    /// the branch that replaces the snapshot's root with the view-built part,
+    /// where the old root-keyed overlay was lost — carries it, and the
+    /// narrowed live root the take commits carries it too.
+    #[test]
+    fn a_take_snapshot_keeps_the_stored_override() {
+        let mut root_part = case_part([128.0, 128.0, 27.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root_part.uuid = Uuid::from_u128(0x5730_0004);
+        // Mask 0 makes the take narrow the root: PERM_MOVE lands, the part
+        // changes, and the replace branch runs.
+        root_part.next_owner_mask = 0;
+        let (scene, root) = admit(vec![root_part]);
+        let fixture = fixture();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        let data = PhysicsInertia {
+            mass: le(row["input"]["mass"].as_str().unwrap()),
+            center: le3(&row["input"]["center"]),
+            inertia: le3(&row["input"]["inertia"]),
+            rotation: le4(&row["input"]["aux"]),
+        };
+        assert_eq!(scene.set_inertia_data(root, &data), Some(root));
+        let prepared = scene.take_copy_prepare(root).expect("the take prepares");
+        assert_eq!(prepared.group.parts.len(), 1);
+        let part = &prepared.group.parts[0];
+        assert_eq!(part.local_id, root);
+        assert_eq!(
+            part.phys_inertia,
+            Some(data.clone()),
+            "the take snapshot keeps the override"
+        );
+        assert_eq!(
+            part.raw.phys_inertia.as_deref(),
+            Some(row["store_cell"].as_str().unwrap()),
+            "as the pin's recorded cell text"
+        );
+        let commit = prepared
+            .commit
+            .as_ref()
+            .expect("the narrowed mask takes the replace branch");
+        assert_eq!(commit.root, root);
+        assert_eq!(
+            commit.part.phys_inertia,
+            Some(data),
+            "the committed live root keeps it"
+        );
     }
 
     /// A rezzed part has no stored copy: the edit lands on the part itself,

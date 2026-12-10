@@ -689,11 +689,9 @@ fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
 #[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub(crate) struct InertiaObservation {
-    /// The root's stored override: parsed and as the exact cell text the
-    /// backup writer persists (`InertiaOverlay` in `stored_scene.rs`).
-    /// `None` is no override stored — an unknown or hidden root, or a part
-    /// with neither a stored row nor a runtime entry; the inner `None`s a
-    /// cleared override.
+    /// The root's stored override as its part carries it: parsed and as the
+    /// exact cell text the backup writer persists. `None` is a hidden or
+    /// unknown root; the inner `None`s a cleared override or one never set.
     pub(crate) stored: Option<(Option<crate::PhysicsInertia>, Option<String>)>,
     /// Every `(root, data)` pair [`submit_inertia`] has forwarded, in
     /// hand-off order.
@@ -4591,7 +4589,7 @@ fn submit_inertia(physics: &Physics, scene: &mut Scene) {
 #[cfg(test)]
 fn inertia_observation_for_test(scene: &Scene, root: u32) -> InertiaObservation {
     InertiaObservation {
-        stored: scene.objects.inertia_overlay_for_test(root),
+        stored: scene.objects.inertia_stored_for_test(root),
         forwarded: scene.inertia_forwarded.clone(),
     }
 }
@@ -10279,6 +10277,190 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(none.is_none());
+    }
+
+    /// The fixture's `row-values` input as the literals those hex words
+    /// spell, and the pin's recorded `ToXml2` cell text for them.
+    fn fixture_row_values() -> (crate::PhysicsInertia, String) {
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/inertia.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let row = fixture["sets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|set| set["name"] == "row-values")
+            .expect("the fixture records the row-values set");
+        (
+            crate::PhysicsInertia {
+                mass: 500.0,
+                center: [0.25, 0.5, 0.75],
+                inertia: [2.0, 3.0, 4.0],
+                rotation: [0.1, 0.2, 0.3, 0.9],
+            },
+            row["store_cell"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    /// Q573 review fix: the pin keeps `PhysicsInertia` on the part —
+    /// `SceneObjectSerializer.cs` 1766 writes `sop.PhysicsInertia?.ToXml2(writer)`
+    /// for every part, and a link never moves the field off the part that
+    /// holds it — so a stored group linked over the runtime layer carries
+    /// its old root's override into the merged linkset, and the merged
+    /// group's backup writes the absorbed root's row with it. The overlay
+    /// this replaced was keyed by the old root and applied only at position
+    /// zero of a group whose root still held that id, so both the merge's
+    /// read of the part and the child's row lost it.
+    #[test]
+    fn a_linked_childs_backup_row_keeps_the_override() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5735);
+        let parent = link_part(0x5735_0001, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(0x5735_0002, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xA1),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let (data, cell) = fixture_row_values();
+        assert!(frame.set_inertia_data(child_id, &data).is_ok());
+        // The observation answers after the drain that applied the set, so
+        // the merge below reads the posed part.
+        let observed = frame
+            .inertia_observation(child_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            observed.stored,
+            Some((Some(data.clone()), Some(cell.clone()))),
+            "the stored group's root carries the override"
+        );
+        // `HandleObjectLink`: the child's solo group merges under the parent.
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        // The absorbed root keeps the field on its part through the merge:
+        // the link reads the live parts, and the pin never moves the field.
+        let member = frame.objects.view(child_id).expect("member view").part;
+        assert_eq!(
+            member.phys_inertia,
+            Some(data.clone()),
+            "the merge carries the override on the part"
+        );
+        // The merged linkset's backup writes every member's row: the
+        // absorbed root's row keeps the override and the pin's cell text.
+        let policy = crate::persist::BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        };
+        let prepared = frame
+            .objects
+            .collect_backup(i64::MAX, &policy, true, true, &mut || 0);
+        assert_eq!(
+            prepared.batch.save.len(),
+            1,
+            "the merged group backs up once"
+        );
+        let group = &prepared.batch.save[0];
+        assert_eq!(group.parts.len(), 2);
+        assert_eq!(group.parts[0].local_id, parent_id);
+        let child_row = &group.parts[1];
+        assert_eq!(child_row.local_id, child_id);
+        assert_eq!(
+            child_row.phys_inertia,
+            Some(data.clone()),
+            "the child's row keeps the override"
+        );
+        assert_eq!(
+            child_row.raw.phys_inertia.as_deref(),
+            Some(cell.as_str()),
+            "as the pin's recorded cell text"
+        );
+    }
+
+    /// Q71 made runtime linksets reachable, and the pin's group method
+    /// always writes `RootPart.PhysicsInertia`
+    /// (`SceneObjectGroup.cs` 6573–6590): an address inside a linked set
+    /// lands the override on the linkset's root part, not on the addressed
+    /// member. The second-pass round's no-op premise — every runtime part
+    /// is its own group's root — held only while no link path existed;
+    /// `docs/found/Q573.md` records the revisit.
+    #[test]
+    fn a_set_on_a_linkset_member_lands_on_the_root_part() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(0x5736);
+        let parent = link_part(0x5736_0001, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(0x5736_0002, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![parent],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, _owner_feed, _alive) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let parent_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        frame.object_link(owner, parent_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![parent_id, child_id])
+        });
+        let (data, cell) = fixture_row_values();
+        // The address names the member; the group method's field is the
+        // root's.
+        assert!(frame.set_inertia_data(child_id, &data).is_ok());
+        let observed = frame
+            .inertia_observation(parent_id)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            observed.stored,
+            Some((Some(data.clone()), Some(cell.clone()))),
+            "the root's part carries the override"
+        );
+        let root_part = frame.objects.view(parent_id).expect("root view").part;
+        assert_eq!(root_part.phys_inertia, Some(data.clone()));
+        let member = frame.objects.view(child_id).expect("member view").part;
+        assert!(
+            member.phys_inertia.is_none(),
+            "the member's own field stays clear"
+        );
     }
 
     /// Q77 review: a successful crossing must release the crossed linkset's
@@ -21082,4 +21264,3 @@ mod tests {
         );
     }
 }
-
