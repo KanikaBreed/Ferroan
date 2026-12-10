@@ -121,6 +121,7 @@ use crate::executor::{
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, run_conformance};
+use crate::ossl_gate::{OsslError, OsslGate};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
@@ -468,6 +469,13 @@ enum Command {
         /// `lastReportedSimFPS` of the interval this report closes.
         sim_fps: Option<f32>,
         publish: Box<dyn FnOnce(ScriptWire) + Send>,
+    },
+    /// The OSSL gate's master switch for the scripts this thread runs from
+    /// now on (Q418): `None` on, `Some` the gate's denial text. The reply is
+    /// whether the shim took it.
+    Ossl {
+        denial: Option<String>,
+        reply: Sender<bool>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
     Clock {
@@ -1804,6 +1812,39 @@ impl ScriptThread {
         Ok(removed)
     }
 
+    /// Puts `gate`'s master switch in front of every `os*` name the scripts
+    /// on this thread call from now on (Q418, D167). While
+    /// `AllowOSFunctions` is false ([`OsslGate::check`] refuses), a call of
+    /// an `os*` name that no row has bound yet kills the script with the
+    /// gate's exact text, the pin's `TerminateWithError` stop, through the
+    /// same path as any other kill. While it is true, that call answers as
+    /// Phlox answers a function it does not implement. The threat levels
+    /// and `Allow_` lines are each function's own row. A thread that never
+    /// gets a gate runs with the switch on, as the pin's `OsslGate(null)`
+    /// does. Commands run in order, so a script started after this returns
+    /// sees it. The region frame (`ferroan-scene`) calls this with the gate
+    /// read from the region ini as soon as it starts the thread.
+    pub fn set_ossl_gate(&self, gate: &OsslGate) -> Result<(), ScheduleError> {
+        let denial = match gate.check() {
+            Ok(()) => None,
+            Err(OsslError::Denied { message }) => Some(message),
+            Err(other) => return Err(ScheduleError::Engine(other.to_string())),
+        };
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::Ossl { denial, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        match rx.recv() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ScheduleError::Engine(
+                "the OSSL gate's denial text is longer than the shim takes".to_owned(),
+            )),
+            Err(_) => Err(ScheduleError::Closed),
+        }
+    }
+
     /// One region frame. The time measured since the previous frame is
     /// converted to whole milliseconds once, and `clock` becomes the pair
     /// the script accessors read. This returns once the command is queued.
@@ -2475,6 +2516,10 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let held = rezzed.len().saturating_add(sessions.len());
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));
+            }
+            Command::Ossl { denial, reply } => {
+                note(&ran);
+                let _ = reply.send(executor::set_ossl_denial(denial.as_deref()));
             }
             Command::Clock { reply } => {
                 note(&ran);
