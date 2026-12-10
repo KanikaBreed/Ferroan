@@ -1,0 +1,14 @@
+{
+  "kind": "xml-parse",
+  "input": "<ServerResponse><a><![CDATA[x<y]]></a><b>2</b></ServerResponse>",
+  "parsed": {
+    "a": {
+      "t": "str",
+      "v": "x<y"
+    },
+    "b": {
+      "t": "str",
+      "v": "2"
+    }
+  }
+}

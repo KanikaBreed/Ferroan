@@ -34,11 +34,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "conformance")]
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_diag::{
-    Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE,
-    SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY,
-    SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS,
-    SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_START_SAYS, drop_bound, hit, refuse,
+    Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
+    SCRIPT_CLOCK_FINITE, SCRIPT_JSON_BYTES, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
+    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_REPLACE_CHARS, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
+    drop_bound, hit, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -86,6 +87,71 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
         return Err(ExecError::Chunk);
     }
     Ok(())
+}
+
+/// Bytes one saved thread payload may carry, saved out and restored in.
+///
+/// The engine's `serializeState` writes the payload and `restoreState` reads
+/// one, and neither caps the size: the engine materialises a save in an
+/// uncapped `std::string` and reads a restore buffer at the length it is
+/// handed. This is the bound on both directions, so a payload Ferroan saves
+/// is one Ferroan reads back. The shim enforces it on both sides — the
+/// restore entries refuse their input lengths, and the two save entries
+/// refuse a serialised payload past the cap before they write the length or
+/// copy — and the caller here refuses again on the lengths it is handed.
+/// `FERROAN_EXECUTOR_STATE_BYTES` in `ferroan_executor.h` is the same
+/// number.
+pub const STATE_BYTES: u64 = 8_388_608;
+
+/// Bytes one restored asset (compiled bytecode) may carry.
+///
+/// The asset the restore path builds the image from is bounded here before
+/// the engine reads its header. `FERROAN_EXECUTOR_ASSET_BYTES` in
+/// `ferroan_executor.h` is the same number.
+pub const ASSET_BYTES: u64 = 8_388_608;
+
+/// The engine's default memory limit: the most one restored script may hold.
+///
+/// `kDefaultMemoryLimit` at the pinned slua (`Executor/include/Luau/Executor.h`
+/// 24, 131,072 bytes). The engine's `restoreState` applies the payload's own
+/// limit with `setMemoryLimitUnsafe` and refuses only 0 and above
+/// `INT32_MAX` (`Executor/src/Script.cpp` 845–847, 887), so a stored or
+/// crossing payload — outside input — can carry a heap of up to 2 GiB.
+/// Ferroan's runtime never allows more than the default: `ll.SetMemoryLimit`
+/// accepts only it, and the engine's `setMemoryLimit` cannot raise a limit
+/// at or below it (`Script.cpp` 1163–1174). Both restore entries refuse a
+/// restored session above this bound before the handle is handed over, and
+/// report it on `script.restored-memory` with the payload's own limit.
+pub const DEFAULT_MEMORY_LIMIT: i64 = 131_072;
+
+/// Refuse a saved payload or a restored asset past its cap and report it on
+/// `script.state-bytes` or `script.asset-bytes`. A caller checks this before
+/// it copies the bytes; the shim checks the same caps again before the
+/// engine reads them.
+fn admit_saved_len(len: usize, state: bool) -> Result<(), ExecError> {
+    let len = u64::try_from(len).unwrap_or(u64::MAX);
+    let (cap, id, route) = if state {
+        (STATE_BYTES, SCRIPT_STATE_BYTES, "script.saved-state")
+    } else {
+        (ASSET_BYTES, SCRIPT_ASSET_BYTES, "script.restore-asset")
+    };
+    if len > cap {
+        refuse(id, Kind::Hard, cap, len, route);
+        return Err(ExecError::Saved);
+    }
+    Ok(())
+}
+
+/// Refuse a source or a saved payload past its cap, the state half of
+/// [`admit_saved_len`].
+pub fn admit_state_len(len: usize) -> Result<(), ExecError> {
+    admit_saved_len(len, true)
+}
+
+/// Refuse a restored asset past its cap, the asset half of
+/// [`admit_saved_len`].
+pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
+    admit_saved_len(len, false)
 }
 
 /// Says one drive of a region-start session hands out, and the message bytes
@@ -610,6 +676,35 @@ fn faulted_says(
     read_says(&says[..says_len.min(says.len())]).unwrap_or_default()
 }
 
+/// The longest OSSL gate denial the shim takes, in bytes. Keep this equal to
+/// `FERROAN_EXECUTOR_OSSL_DENIAL_BYTES` in `src/ferroan_executor.h`. The
+/// gate's master-switch text is a fixed sentence and an optional `(OWNER)`
+/// prefix, far under it.
+pub(crate) const OSSL_DENIAL_BYTES: usize = 1024;
+
+/// The OSSL gate's master switch for every script the calling thread runs
+/// from now on (Q418). `None` turns it on. `Some(text)` turns it off: a call
+/// of an `os*` name no row has bound kills the script with `text`, as the
+/// pin's tick catch stops a script on the gate's `VMException`. Returns
+/// false, and changes nothing, when `text` is longer than
+/// [`OSSL_DENIAL_BYTES`].
+pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
+    let bytes = denial.map(str::as_bytes).unwrap_or(&[]);
+    if bytes.len() > OSSL_DENIAL_BYTES {
+        return false;
+    }
+    // SAFETY: ownership: `bytes` is borrowed for the call and the shim copies
+    // it into its own thread-local string before returning; it keeps no
+    // pointer. Lifetime: the slice outlives the call. Threading: the value
+    // is thread-local in the shim, so it only affects scripts this thread
+    // runs, and the call does not touch any engine state. Bounds: the length
+    // is the slice's own and is at most OSSL_DENIAL_BYTES, the cap the shim
+    // checks again; an empty slice passes a dangling but unread pointer with
+    // length 0.
+    let code = unsafe { ferroan_executor_set_ossl_denial(bytes.as_ptr().cast(), bytes.len()) };
+    code == 0
+}
+
 /// Open one fresh region start of a loaded prim's LSL item through the shim
 /// and keep it.
 ///
@@ -823,6 +918,566 @@ pub(crate) fn region_continue(
     .map_err(RegionFault::from)
 }
 
+/// Serialize one kept region-start session's thread into `buf`.
+///
+/// The engine's `serializeState` writes the executor state only: sleep,
+/// memory limit, fault, the state registers and the thread blob. The script
+/// must not be inside an execute call; the script thread calls this between
+/// its drives, and the shim refuses while one of its own drives is in
+/// flight. The payload is bounded by [`STATE_BYTES`] before it is kept: a
+/// longer one is refused on `script.state-bytes`, so a payload Ferroan saves
+/// is one Ferroan reads back. `buf` grows to the payload and holds it.
+pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    let mut len = 0usize;
+    let mut big_len = 0usize;
+    loop {
+        let out = if buf.is_empty() {
+            ptr::null_mut()
+        } else {
+            buf.as_mut_ptr()
+        };
+        // SAFETY:
+        // Ownership: `session.raw` is the handle the session owns; the call
+        // neither frees it nor keeps it. `buf`, `len`, `big_len` and `err`
+        // are ours and live past the call.
+        // Lifetime: the shim copies the payload into `buf` and writes the
+        // lengths and `err` for the call only.
+        // Threading: the script thread owns the session and is the caller;
+        // `RegionSession` is not `Send`.
+        // Bounds: `buf.len()` is the capacity the shim may write, and the
+        // shim never writes past it. A zero-length buffer passes a null
+        // pointer, which the shim refuses to write.
+        let code = unsafe {
+            ferroan_executor_region_save(
+                session.raw,
+                out,
+                buf.len(),
+                &mut len,
+                &mut big_len,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+            )
+        };
+        match code {
+            0 => return Ok(()),
+            2 => {
+                // The payload does not fit `buf`. The engine always writes a
+                // header, so an empty payload cannot come back; the guard
+                // keeps a zero length from looping on the empty buffer. A
+                // payload past the cap never reaches this arm: the shim
+                // refuses it first, with code 3. The check stays as the
+                // caller's own application of the bound, so this side does
+                // not depend on the shim's discipline.
+                if len == 0 {
+                    return Ok(());
+                }
+                let wide = u64::try_from(len).unwrap_or(u64::MAX);
+                if wide > STATE_BYTES {
+                    refuse(
+                        SCRIPT_STATE_BYTES,
+                        Kind::Hard,
+                        STATE_BYTES,
+                        wide,
+                        "script.saved-state",
+                    );
+                    return Err(ExecError::Saved);
+                }
+                buf.resize(len, 0);
+            }
+            3 => {
+                // The shim refused the payload it serialised at the C entry
+                // point, before it wrote the usable length or copied; the
+                // observed length it hands back is the readout's value.
+                let observed = u64::try_from(big_len).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_STATE_BYTES,
+                    Kind::Hard,
+                    STATE_BYTES,
+                    observed,
+                    "script.saved-state",
+                );
+                return Err(ExecError::Saved);
+            }
+            _ => return Err(ExecError::Engine(message_from(&err))),
+        }
+    }
+}
+
+/// Restore one saved thread onto a fresh instance of the source's image.
+///
+/// The engine's `restoreState` rebuilds the instance from the payload the
+/// session saved: the registers come back as they were, a handler in flight
+/// resumes where it stopped, a pending state change is still pending, and a
+/// sleep the payload carries parks the session until the host serves it.
+/// The item's own LSL source is compiled the way the fresh start compiles
+/// it, and the payload is bounded by [`STATE_BYTES`]; both are checked before
+/// the call and the shim checks them again before the engine reads them. The
+/// compile carries no routing: a refusal here is an ordinary error, the
+/// YEngine-only refusal being the start and rez paths' (Q294, D125). A
+/// payload whose memory limit is above [`DEFAULT_MEMORY_LIMIT`] is refused
+/// on `script.restored-memory`: the engine applies the payload's own limit,
+/// and Ferroan's runtime never allows more than the default. The
+/// session drives through [`region_continue`] like a fresh start's, and the
+/// record reports the restored sleep and whether any work is left.
+pub(crate) fn region_restore(
+    source: &[u8],
+    state: &[u8],
+    clock: crate::stats::RegionClock,
+) -> Result<(RegionSession, RegionStart), RegionFault> {
+    admit_source_len(source.len())?;
+    admit_state_len(state.len())?;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut restored_limit = 0i64;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call returns the one handle of this session; this value
+    // frees it through `ferroan_executor_region_close` in `Drop`, and nothing
+    // else frees it. `source` and `state` are borrowed for the call: the shim
+    // compiles the source, builds the image and restores the payload from
+    // them, and keeps neither.
+    // Lifetime: the shim keeps `err` and the out scalars for the call
+    // only. The record's host context points into the session itself.
+    // Threading: the script thread is the caller; the handle is opened,
+    // driven and closed on this thread, and `RegionSession` is not `Send`.
+    // Bounds: both lengths are at most their caps, checked above, and the
+    // shim checks them again before the engine reads them. `err.len()` is
+    // the capacity the shim writes.
+    let raw = unsafe {
+        ferroan_executor_region_restore(
+            source.as_ptr(),
+            source.len(),
+            state.as_ptr(),
+            state.len(),
+            clock.sim_fps,
+            clock.time_dilation,
+            &mut sleep,
+            &mut finished,
+            &mut restored_limit,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if raw.is_null() {
+        // The shim writes the restored limit whenever the payload parsed,
+        // including the refusal below, so the readout reports the payload's
+        // own value rather than the cap.
+        if restored_limit > DEFAULT_MEMORY_LIMIT {
+            let observed = u64::try_from(restored_limit).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_RESTORED_MEMORY,
+                Kind::Hard,
+                DEFAULT_MEMORY_LIMIT as u64,
+                observed,
+                "script.restore",
+            );
+            return Err(RegionFault {
+                says: Vec::new(),
+                error: ExecError::MemoryLimit,
+                // A refused restore never ran, so it cannot be a kill (Q336).
+                killed: false,
+            });
+        }
+        return Err(RegionFault {
+            says: Vec::new(),
+            error: ExecError::Engine(message_from(&err)),
+            // A refused restore never ran, so it cannot be a kill (Q336).
+            killed: false,
+        });
+    }
+    // A restored session posts nothing and has run nothing: the queued and
+    // ran flags stay false, and the says are empty until a drive makes them.
+    let start = RegionStart {
+        queued_state_entry: false,
+        queued_changed: false,
+        ran_state_entry: false,
+        ran_changed: false,
+        says: Vec::new(),
+        says_truncated: false,
+        sleep,
+        finished: finished != 0,
+        paused: false,
+    };
+    Ok((
+        RegionSession {
+            raw,
+            _nosend: PhantomData,
+        },
+        start,
+    ))
+}
+
+#[cfg(feature = "golden-fixtures")]
+/// The handler run answered: the handler ran to completion.
+pub const RUN_OK: i32 = 0;
+#[cfg(feature = "golden-fixtures")]
+/// The handler was preempted or yielded mid-execution; resume it later.
+pub const RUN_PREEMPTED: i32 = 1;
+#[cfg(feature = "golden-fixtures")]
+/// LSL only: the handler requested a state change and finished.
+pub const RUN_STATE_CHANGE: i32 = 2;
+#[cfg(feature = "golden-fixtures")]
+/// The handler errored; the fault fields were updated.
+pub const RUN_FAULT: i32 = 3;
+#[cfg(feature = "golden-fixtures")]
+/// The script has no handler for this event.
+pub const RUN_NOT_RUN: i32 = 4;
+#[cfg(feature = "golden-fixtures")]
+/// A handler is already in flight; the dispatch was refused.
+pub const RUN_REFUSED: i32 = 5;
+
+#[cfg(feature = "golden-fixtures")]
+/// `moving_start`, the event's index in the engine's registry.
+///
+/// The registry counts from 1 in file order
+/// (`LSLBuiltins.h` `LUAU_LSL_EVENTS` at the pinned `slua`); `moving_start`
+/// is the 29th event there. The shim refuses an index its registry does not
+/// know before the engine sees it.
+pub const EVENT_MOVING_START: i32 = 29;
+
+#[cfg(feature = "golden-fixtures")]
+/// The registers a restored script carries, read once at the open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedRegisters {
+    /// The handler in flight, a bit mask; 0 between handlers.
+    pub current_handler: i64,
+    /// The last non-zero handler in flight, for attribution after the fact.
+    pub sticky_handler: i64,
+    /// The events awaiting dispatch.
+    pub current_events: i64,
+    /// The current LSL state; 0 for an SLua script.
+    pub current_state: i32,
+    /// A handler thread holds a resumable in-progress handler.
+    pub handler_active: bool,
+    /// The sleep the payload carries, in seconds; 0 is not parked.
+    pub sleep: f32,
+}
+
+#[cfg(feature = "golden-fixtures")]
+/// One dispatch or resume of a restored script.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedRun {
+    /// The run's [`HandlerRunStatus`](crate::executor#handler-run-status),
+    /// one of [`RUN_OK`], [`RUN_PREEMPTED`], [`RUN_STATE_CHANGE`],
+    /// [`RUN_FAULT`], [`RUN_NOT_RUN`] or [`RUN_REFUSED`].
+    pub status: i32,
+    /// A handler thread holds a resumable in-progress handler after the run.
+    pub handler_active: bool,
+    /// The sleep the run left, in seconds.
+    pub sleep: f32,
+    /// Every `print` the script has made since the open, one line each.
+    pub printed: Vec<u8>,
+}
+
+#[cfg(feature = "golden-fixtures")]
+impl SavedRun {
+    /// The status as a name, for a test's message.
+    pub fn status_name(&self) -> &'static str {
+        match self.status {
+            RUN_OK => "Ok",
+            RUN_PREEMPTED => "Preempted",
+            RUN_STATE_CHANGE => "StateChange",
+            RUN_FAULT => "Fault",
+            RUN_NOT_RUN => "NotRun",
+            RUN_REFUSED => "Refused",
+            _ => "Unknown",
+        }
+    }
+}
+
+#[cfg(feature = "golden-fixtures")]
+/// One restored script kept outside the region sessions.
+///
+/// [`Self::open`] builds the image from the asset bytes, instantiates the
+/// script and restores the saved payload onto it — the engine's
+/// `restoreState`, the same call the region restore path uses. This is the
+/// harness the golden-fixture evidence runs: a payload the pinned engine
+/// saved is restored here, its registers are read, the scenario's verify
+/// dispatches and resumes, and [`Self::save`] serializes the thread again.
+/// The value is not `Send`: the opening thread owns the handle.
+pub struct SavedThread {
+    raw: *mut FerroanSaved,
+    _nosend: PhantomData<*const ()>,
+}
+
+#[cfg(feature = "golden-fixtures")]
+impl SavedThread {
+    /// Restore one saved thread onto a fresh instance of the asset's image.
+    ///
+    /// Both buffers are bounded before the call ([`ASSET_BYTES`],
+    /// [`STATE_BYTES`]) and reported on `script.asset-bytes` or
+    /// `script.state-bytes`. The engine refuses a payload it does not read:
+    /// truncated, another version, another flavor, a handler register that
+    /// disagrees with its thread, or a state the asset lacks. A payload
+    /// whose memory limit is above [`DEFAULT_MEMORY_LIMIT`] is refused on
+    /// `script.restored-memory`, as the region restore entry refuses it. The
+    /// reply is the restored registers.
+    pub fn open(asset: &[u8], state: &[u8]) -> Result<(Self, SavedRegisters), ExecError> {
+        admit_asset_len(asset.len())?;
+        admit_state_len(state.len())?;
+        let mut current_handler = 0i64;
+        let mut sticky_handler = 0i64;
+        let mut current_events = 0i64;
+        let mut current_state = 0i32;
+        let mut handler_active = 0i32;
+        let mut sleep = 0f32;
+        let mut restored_limit = 0i64;
+        let mut err = [0u8; 512];
+        // SAFETY:
+        // Ownership: the call returns the one handle of this value; `Drop`
+        // frees it and nothing else does. `asset` and `state` are borrowed
+        // for the call: the shim builds the image and restores the payload
+        // from them and keeps neither.
+        // Lifetime: the shim keeps `err` and the out scalars for the call
+        // only. The print record's host context points into the session.
+        // Threading: the caller owns the value and is not `Send`; the shim
+        // keeps no cross-thread reference to it.
+        // Bounds: both lengths are at most their caps, checked above, and
+        // the shim checks them again before the engine reads them.
+        // `err.len()` is the capacity the shim writes.
+        let raw = unsafe {
+            ferroan_executor_saved_open(
+                asset.as_ptr(),
+                asset.len(),
+                state.as_ptr(),
+                state.len(),
+                &mut current_handler,
+                &mut sticky_handler,
+                &mut current_events,
+                &mut current_state,
+                &mut handler_active,
+                &mut sleep,
+                &mut restored_limit,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+            )
+        };
+        if raw.is_null() {
+            // The shim writes the restored limit whenever the payload
+            // parsed, including the refusal below, so the readout reports
+            // the payload's own value rather than the cap.
+            if restored_limit > DEFAULT_MEMORY_LIMIT {
+                let observed = u64::try_from(restored_limit).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_RESTORED_MEMORY,
+                    Kind::Hard,
+                    DEFAULT_MEMORY_LIMIT as u64,
+                    observed,
+                    "script.restore",
+                );
+                return Err(ExecError::MemoryLimit);
+            }
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        Ok((
+            Self {
+                raw,
+                _nosend: PhantomData,
+            },
+            SavedRegisters {
+                current_handler,
+                sticky_handler,
+                current_events,
+                current_state,
+                handler_active: handler_active != 0,
+                sleep,
+            },
+        ))
+    }
+
+    /// Dispatch one event and run it in one bounded window.
+    ///
+    /// `event` is a registry index (see [`EVENT_MOVING_START`]); the shim
+    /// refuses an index its registry does not know. A script with a handler
+    /// in flight is refused with [`RUN_REFUSED`], as the engine refuses a
+    /// dispatch over a resumable handler. A faulted script reports
+    /// [`RUN_FAULT`].
+    pub fn dispatch(&mut self, event: i32) -> Result<SavedRun, ExecError> {
+        self.run(false, event)
+    }
+
+    /// Resume the handler in flight (or the staged main) in one bounded
+    /// window.
+    pub fn resume(&mut self) -> Result<SavedRun, ExecError> {
+        self.run(true, 0)
+    }
+
+    fn run(&mut self, resume: bool, event: i32) -> Result<SavedRun, ExecError> {
+        let mut status = 0i32;
+        let mut handler_active = 0i32;
+        let mut sleep = 0f32;
+        // The print record the shim fills caps at 4 KiB; the buffer is
+        // larger so the run's own record is never the reason for a refusal.
+        let mut printed = vec![0u8; 8192];
+        let mut printed_len = 0usize;
+        let mut err = [0u8; 512];
+        // SAFETY:
+        // Ownership: `self.raw` is the handle this value owns; the call
+        // neither frees it nor keeps it. `printed` and `err` are ours and
+        // live past the call; the shim copies the record into `printed`.
+        // Lifetime: the shim keeps `err`, `status`, `handler_active`,
+        // `sleep` and `printed_len` for the call only.
+        // Threading: the opening thread owns this value; it is not `Send`,
+        // and the print callback runs on this same thread.
+        // Bounds: `printed.len()` is 8192, above the record's own 4 KiB cap;
+        // `err.len()` is the capacity the shim writes.
+        let code = unsafe {
+            if resume {
+                ferroan_executor_saved_resume(
+                    self.raw,
+                    &mut status,
+                    &mut handler_active,
+                    &mut sleep,
+                    printed.as_mut_ptr(),
+                    printed.len(),
+                    &mut printed_len,
+                    err.as_mut_ptr().cast::<c_char>(),
+                    err.len(),
+                )
+            } else {
+                ferroan_executor_saved_dispatch(
+                    self.raw,
+                    event,
+                    &mut status,
+                    &mut handler_active,
+                    &mut sleep,
+                    printed.as_mut_ptr(),
+                    printed.len(),
+                    &mut printed_len,
+                    err.as_mut_ptr().cast::<c_char>(),
+                    err.len(),
+                )
+            }
+        };
+        if code != 0 && code != 2 {
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        if printed_len > printed.len() {
+            return Err(ExecError::Engine(
+                "print record exceeds the buffer".to_owned(),
+            ));
+        }
+        printed.truncate(printed_len);
+        if code == 2 {
+            // The run answered, but its record does not fit the buffer; the
+            // length above is the full record, so this cannot happen with
+            // the 8 KiB buffer. Report it rather than hand back a cut record.
+            return Err(ExecError::Engine(
+                "print record exceeds the buffer".to_owned(),
+            ));
+        }
+        Ok(SavedRun {
+            status,
+            handler_active: handler_active != 0,
+            sleep,
+            printed,
+        })
+    }
+
+    /// Serialize the restored script's thread again, bounded by
+    /// [`STATE_BYTES`].
+    pub fn save(&mut self, buf: &mut Vec<u8>) -> Result<(), ExecError> {
+        let mut err = [0u8; 512];
+        let mut len = 0usize;
+        let mut big_len = 0usize;
+        loop {
+            let out = if buf.is_empty() {
+                ptr::null_mut()
+            } else {
+                buf.as_mut_ptr()
+            };
+            // SAFETY:
+            // Ownership: `self.raw` is the handle this value owns; the call
+            // neither frees it nor keeps it. `buf`, `len`, `big_len` and
+            // `err` are ours and live past the call.
+            // Lifetime: the shim copies the payload into `buf` and writes
+            // the lengths and `err` for the call only.
+            // Threading: the opening thread owns this value; it is not
+            // `Send`.
+            // Bounds: `buf.len()` is the capacity the shim may write, and
+            // the shim never writes past it. A zero-length buffer passes a
+            // null pointer, which the shim refuses to write.
+            let code = unsafe {
+                ferroan_executor_saved_save(
+                    self.raw,
+                    out,
+                    buf.len(),
+                    &mut len,
+                    &mut big_len,
+                    err.as_mut_ptr().cast::<c_char>(),
+                    err.len(),
+                )
+            };
+            match code {
+                0 => return Ok(()),
+                2 => {
+                    // As in the region save: the shim refuses a payload past
+                    // the cap before this length is written, and the check
+                    // stays as the caller's own application of the bound.
+                    if len == 0 {
+                        return Ok(());
+                    }
+                    let wide = u64::try_from(len).unwrap_or(u64::MAX);
+                    if wide > STATE_BYTES {
+                        refuse(
+                            SCRIPT_STATE_BYTES,
+                            Kind::Hard,
+                            STATE_BYTES,
+                            wide,
+                            "script.saved-state",
+                        );
+                        return Err(ExecError::Saved);
+                    }
+                    buf.resize(len, 0);
+                }
+                3 => {
+                    // As in the region save: the shim's cap refusal carries
+                    // the observed length, and the readout reports it.
+                    let observed = u64::try_from(big_len).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_STATE_BYTES,
+                        Kind::Hard,
+                        STATE_BYTES,
+                        observed,
+                        "script.saved-state",
+                    );
+                    return Err(ExecError::Saved);
+                }
+                _ => return Err(ExecError::Engine(message_from(&err))),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "golden-fixtures")]
+impl fmt::Debug for SavedThread {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The handle is an opaque native pointer; the registers are the
+        // state worth reading, and `open` reports them beside the handle.
+        formatter.write_str("SavedThread { .. }")
+    }
+}
+
+#[cfg(feature = "golden-fixtures")]
+impl Drop for SavedThread {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `raw` is the handle `open` returned and this value
+        // still owns. This is the one free, and the pointer is cleared so a
+        // second drop does not free it.
+        // Lifetime: no borrow of the session outlives this call.
+        // Threading: drop runs on the thread that owns the value; the type
+        // is not `Send`, so the instance is not freed from another thread.
+        // Bounds: the call takes that one pointer and no buffer.
+        unsafe { ferroan_executor_saved_close(self.raw) }
+        self.raw = ptr::null_mut();
+    }
+}
+
 /// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,
 /// little endian, one record per say.
 fn read_says(packed: &[u8]) -> Result<Vec<HostSay>, ExecError> {
@@ -1021,6 +1676,13 @@ pub enum ExecError {
     Open,
     /// The chunk is longer than [`CHUNK_BYTES`].
     Chunk,
+    /// The saved thread payload or the restored asset is longer than
+    /// [`STATE_BYTES`] or [`ASSET_BYTES`].
+    Saved,
+    /// The restored payload's memory limit is above [`DEFAULT_MEMORY_LIMIT`]:
+    /// the engine applied it from the payload, and Ferroan refuses the
+    /// session rather than hand one script a heap past the default.
+    MemoryLimit,
     /// The script thread already holds its one command.
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
@@ -1059,6 +1721,11 @@ impl fmt::Display for ExecError {
         match self {
             Self::Open => formatter.write_str("script engine did not open"),
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
+            Self::Saved => formatter.write_str("saved script state or asset is past its byte cap"),
+            Self::MemoryLimit => write!(
+                formatter,
+                "the saved state carries a memory limit above {DEFAULT_MEMORY_LIMIT}"
+            ),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
             Self::Compile(message) => formatter.write_str(message),
@@ -1827,6 +2494,81 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_region_save(
+        region: *mut FerroanRegion,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+        big_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_region_restore(
+        source: *const u8,
+        len: usize,
+        state: *const u8,
+        state_len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        memory_limit: *mut i64,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> *mut FerroanRegion;
+    #[cfg(feature = "golden-fixtures")]
+    fn ferroan_executor_saved_open(
+        asset: *const u8,
+        asset_len: usize,
+        state: *const u8,
+        state_len: usize,
+        current_handler: *mut i64,
+        sticky_handler: *mut i64,
+        current_events: *mut i64,
+        current_state: *mut i32,
+        handler_active: *mut i32,
+        sleep: *mut f32,
+        memory_limit: *mut i64,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> *mut FerroanSaved;
+    #[cfg(feature = "golden-fixtures")]
+    fn ferroan_executor_saved_dispatch(
+        saved: *mut FerroanSaved,
+        event: c_int,
+        status: *mut i32,
+        handler_active: *mut i32,
+        sleep: *mut f32,
+        printed: *mut u8,
+        printed_cap: usize,
+        printed_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
+    fn ferroan_executor_saved_resume(
+        saved: *mut FerroanSaved,
+        status: *mut i32,
+        handler_active: *mut i32,
+        sleep: *mut f32,
+        printed: *mut u8,
+        printed_cap: usize,
+        printed_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
+    fn ferroan_executor_saved_save(
+        saved: *mut FerroanSaved,
+        out: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+        big_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
+    fn ferroan_executor_saved_close(saved: *mut FerroanSaved);
     fn ferroan_executor_run_snapshot_script(
         source: *const u8,
         len: usize,
@@ -1858,6 +2600,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
@@ -3147,6 +3890,12 @@ pub unsafe extern "C" fn ferroan_json_list2json(
     }
     let result = crate::json::list_2_json(&kind_text, Some(&built));
     write_json_out(out, out_len, out_cap, result)
+}
+
+#[repr(C)]
+#[cfg(feature = "golden-fixtures")]
+struct FerroanSaved {
+    _private: [u8; 0],
 }
 
 #[repr(C)]
