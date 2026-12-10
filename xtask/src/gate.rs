@@ -1941,7 +1941,7 @@ mod tests {
         ));
         assert!(matches!(
             get("object-cross").unwrap().ferroan,
-            Ferroan::Deny
+            Ferroan::Allow(33)
         ));
         assert!(get("link").is_none());
     }
