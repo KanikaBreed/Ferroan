@@ -231,6 +231,87 @@ pub fn grid_service(writing: bool) -> ExitCode {
     }
 }
 
+/// The same cross-read against the pinned PostgreSQL plugin: Rust writes
+/// `regions` rows and the plugin reads them, then the reverse, in the default
+/// `regions` realm and in a configured one. The C# constructor runs the
+/// `GridStore` migration.
+///
+/// The two connection strings default to the containers
+/// `cargo xtask schema servers` uses. A value already in the environment wins,
+/// so a machine whose canonical PostgreSQL port belongs to another run can
+/// point this one at its own container.
+///
+/// After the cross-read the same task runs the two database-bound tests that
+/// need the database but nothing the plugin wrote, the way `inventory cross
+/// postgres` runs its three further tests. They read the `regions` table the
+/// plugin's constructor migrates, so they run after it and not beside it.
+pub fn grid_postgres_cross() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, _) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    if !run_regions(&root, &dll, &["postgres_regions_plugins_cross_read"]) {
+        return ExitCode::FAILURE;
+    }
+    if !run_regions(
+        &root,
+        &dll,
+        &[
+            "postgres_regions_lookup_bound_refuses_the_extra_row",
+            "postgres_regions_store_of_an_empty_field_list_writes_nothing",
+        ],
+    ) {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// One selection of the PostgreSQL regions tests: a fresh `cargo test` carrying
+/// the task's environment, so the cross-read finishes and migrates the table
+/// before the two tests that read it start.
+fn run_regions(root: &Path, dll: &Path, filters: &[&str]) -> bool {
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONS_PG_CROSS", "1")
+        .env(GRID_CROSS.oracle_env, dll);
+    for (name, default) in [
+        (
+            "FERROAN_POSTGRES_URL",
+            "postgres://ferroan:ferroan@127.0.0.1:15432/ferroan?sslmode=disable",
+        ),
+        (
+            &format!("{}_POSTGRES", GRID_CROSS.ado_prefix),
+            "Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false",
+        ),
+    ] {
+        if env::var_os(name).is_none() {
+            command.env(name, default);
+        }
+    }
+    // The filters go after `--`: `cargo test` takes one test name of its own,
+    // while libtest takes any number and runs the tests matching any of them.
+    command.args(["test", "-p", "ferroan-services", "--lib", "--"]);
+    command.args(filters);
+    command.args(["--nocapture"]);
+    println!(
+        "$ cargo test -p ferroan-services --lib -- {} --nocapture",
+        filters.join(" ")
+    );
+    match command.status() {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("grid: {} exited with {status}", filters.join(" "));
+            false
+        }
+        Err(error) => {
+            eprintln!("grid: could not run cargo: {error}");
+            false
+        }
+    }
+}
+
 const GROUPS_CROSS: PluginCross = PluginCross {
     label: "groups",
     artifacts: ".scratch/groups-oracle/artifacts",
@@ -386,6 +467,18 @@ pub fn avatar_service(writing: bool) -> ExitCode {
 /// Record or verify the XBakes HTTP responses, directory contents and console output.
 pub fn avatar_bakes(writing: bool) -> ExitCode {
     service_http(&AVATAR_CROSS, writing, &[("bakes", "bakes.json", None)])
+}
+
+/// Record or check the pinned connector's deferred-save forms (Q52): the
+/// `AvatarServicesConnector` posts, through a recording handler in front of
+/// the pinned Robust avatar service, so the fixture is the wire bytes the
+/// connector emits, the replies the service gives and the rows it stores.
+pub fn avatar_connector(writing: bool) -> ExitCode {
+    service_http(
+        &AVATAR_CROSS,
+        writing,
+        &[("connector", "connector.json", None)],
+    )
 }
 
 /// Record or check the pinned viewer bake GET on SQLite.
@@ -633,13 +726,31 @@ fn library_oracle_run(action: &[&str]) -> ExitCode {
 
 /// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
 /// `SQLiteXInventoryData` reads them, then the reverse, on one SQLite file. No
-/// MySQL, no PostgreSQL, no HTTP and no live harness; those are P1.5b to P1.5g.
+/// MySQL, no PostgreSQL, no HTTP and no live harness; MySQL is
+/// [`inventory_cross_mysql`] and PostgreSQL is P1.5c.
 pub fn inventory_cross_sqlite() -> ExitCode {
     run_plugin_cross(
         &INVENTORY_CROSS,
         "inventory_plugins_cross_read",
         "FERROAN_INVENTORY_CROSS",
         false,
+    )
+}
+
+/// Rust writes `inventoryfolders` and `inventoryitems` rows and the pinned
+/// `MySQLXInventoryData` reads them, then the reverse, on the shared MySQL
+/// server the other cross-reads use. The filter also runs the row bound's
+/// refusal test, so the running-total refusal has an automated leg on this
+/// backend; the inventory module's mutex serialises the pair inside the one
+/// cargo test process, so the bound's 45,000 rows cannot land between the
+/// cross-read's before-and-after counts. No PostgreSQL, no HTTP and no live
+/// harness; PostgreSQL is P1.5c.
+pub fn inventory_cross_mysql() -> ExitCode {
+    run_plugin_cross(
+        &INVENTORY_CROSS,
+        "inventory_mysql",
+        "FERROAN_INVENTORY_MYSQL_CROSS",
+        true,
     )
 }
 

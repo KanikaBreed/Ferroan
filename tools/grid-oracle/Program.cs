@@ -5,12 +5,17 @@ using OpenSim.Data;
 using OpenSim.Data.Null;
 
 // The pinned regions plugins and the pinned grid service: the Null provider's
-// recorded sequence, a MySQL cross-read, and the `POST /grid` service suite on
-// the Null and MySQL providers. The caller names the realm, so the Rust
-// provider and the plugin read one table without either side deriving its
-// name; the connection strings stay in the environment.
-if (args is ["mysql", var phase, var prefix, var realm])
-    return MysqlCross.Run(phase, prefix, realm);
+// recorded sequence, the MySQL and PostgreSQL cross-reads, and the `POST /grid`
+// service suite on the Null and MySQL providers. The caller names the realm, so
+// the Rust provider and the plugin read one table without either side deriving
+// its name; the connection strings stay in the environment.
+switch (args)
+{
+    case ["mysql", var phase, var prefix, var realm]:
+        return MysqlCross.Run(phase, prefix, realm);
+    case ["postgres", var phase, var prefix, var realm]:
+        return PgsqlCross.Run(phase, prefix, realm);
+}
 
 if (args.Length == 5 && args[0] is ("service" or "service-mysql") && args[1] is ("generate" or "verify")
     && ushort.TryParse(args[3], out var port) && port != 0)
@@ -31,6 +36,7 @@ if (args.Length == 4 && args[0] is ("generate" or "verify") && args[2] == "--rev
 
 Console.Error.WriteLine(
     "usage: GridOracle mysql <phase> <prefix> <realm>\n" +
+    "       GridOracle postgres <phase> <prefix> <realm>\n" +
     "       GridOracle service|service-mysql generate|verify <pin> <port> <fixture>\n" +
     "       GridOracle generate|verify <directory> --revision <pin>");
 return 2;

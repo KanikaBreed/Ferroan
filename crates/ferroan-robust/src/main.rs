@@ -3,7 +3,7 @@
 
 //! The grid-services process. This build listens for the asset, user-account,
 //! user-alias, authentication, authorization, avatar, agent-preferences,
-//! estate, Experience, friends, grid, mute-list and grid-user routes whose ini
+//! estate, Experience, friends, inventory, grid and mute-list routes whose ini
 //! sections are present. It also serves the configured XBakes connector on
 //! this listener. When the appearance connector is selected, the viewer bake
 //! read is served on the connector's public port. A port of 0, or
@@ -25,13 +25,18 @@
 //! PostgreSQL version 1. A friends database must already be a FriendsStore:
 //! SQLite version 2, MySQL version 4, or PostgreSQL version 3. A mute-list
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
-//! or PostgreSQL version 2. This program does not create or migrate those
+//! or PostgreSQL version 2. An inventory database must already be a
+//! XInventoryStore: SQLite version 3, the only backend the inventory service
+//! reads have. This program does not create or migrate those
 //! files. User aliases need a table the pin does not ship for SQLite; the
 //! process refuses to start that section until the table exists.
-//! Authorization does not open a database. The estate and
-//! Experience connectors are served only when listed in `[ServiceList]` or
+//! Authorization does not open a database. The estate, Experience and
+//! inventory connectors are served only when listed in `[ServiceList]` or
 //! `[Startup] ServiceConnectors` (or, with no list, when their section is
-//! present); the shipped grid ini lists neither. An estate database must
+//! present). The shipped grid ini comments the first two out and lists the
+//! inventory one on the port `[Network]` itself uses, so it serves
+//! `POST /xinventory`; an ini that drops that line does not, and an ini with no
+//! list at all serves all three from their sections. An estate database must
 //! already be an EstateStore: SQLite version 13, MySQL version 38, or
 //! PostgreSQL version 16. An Experience database must be MySQL Experience
 //! version 4, the only Experience store the pin has. A grid service regions
@@ -49,8 +54,8 @@ use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
-    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, MuteListHttp, PresenceHttp,
-    authorization_router, listen_address, network_port, open_authorization,
+    EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, InventoryHttp, MuteListHttp,
+    PresenceHttp, authorization_router, listen_address, network_port, open_authorization,
 };
 
 mod status;
@@ -115,6 +120,8 @@ fn run() -> Result<(), String> {
         let friends = config
             .section_names()
             .any(|name| name == "FriendsService");
+        let inventory =
+            InventoryHttp::selected(config, port).map_err(|error| error.to_string())?;
         let mutelist = config
             .section_names()
             .any(|name| name == "MuteListService");
@@ -132,6 +139,7 @@ fn run() -> Result<(), String> {
             && !avatars
             && !agentprefs
             && !friends
+            && !inventory
             && !mutelist
             && !estates
             && !experiences
@@ -139,7 +147,7 @@ fn run() -> Result<(), String> {
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, GridService, FriendsService or MuteListService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GridUserService, GridService, FriendsService, InventoryService or MuteListService section"
                     .to_string(),
             );
         }
@@ -257,6 +265,14 @@ fn run() -> Result<(), String> {
             pools = pools.friends(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: friends service on {listen}:{port}");
+        }
+        if inventory {
+            let http = InventoryHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.inventory(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: inventory service on {listen}:{port}");
         }
         if mutelist {
             let http = MuteListHttp::open(config)

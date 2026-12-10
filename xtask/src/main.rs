@@ -60,7 +60,11 @@
 //!
 //! `inventory cross sqlite` has the pinned `SQLiteXInventoryData` and the Rust
 //! inventory store read each other's `inventoryfolders` and `inventoryitems`
-//! rows on one SQLite file, in both directions. No HTTP and no live harness.
+//! rows on one SQLite file, in both directions. `inventory cross mysql` does
+//! the same against the shared MySQL server with the pinned
+//! `MySQLXInventoryData`, and its filter also runs the row bound's refusal
+//! test, so the running-total refusal has an automated leg on that backend.
+//! No HTTP and no live harness.
 //!
 //! `oar generate` builds the OAR oracle and writes the control-file fixture.
 //! `oar verify` rebuilds it and compares that fixture. Neither starts a region.
@@ -183,6 +187,7 @@ mod group_memberships;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
+mod inventory_service;
 mod jolt;
 mod licence;
 mod limit_ids;
@@ -269,12 +274,16 @@ usage: cargo xtask check [--docs-only]
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask friends service-generate|service-verify
+       cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
+       cargo xtask inventory cross mysql
+       cargo xtask inventory service-generate|service-verify
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
+       cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
@@ -293,6 +302,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask avatar bakes-generate|bakes-verify
        cargo xtask appearance service-generate|service-verify
        cargo xtask avatar service-generate|service-verify
+       cargo xtask avatar connector-generate|connector-verify
        cargo xtask avatar appearance-generate|appearance-verify
        cargo xtask avatar cross
        cargo xtask groups cross sqlite
@@ -327,10 +337,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask link generate|verify
        cargo xtask take generate|verify
+       cargo xtask rez generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
+       cargo xtask skywater generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -410,8 +423,12 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["link", "generate"] => access_oracle::run("link", "LinkOracle", true),
+        ["link", "verify"] => access_oracle::run("link", "LinkOracle", false),
         ["take", "generate"] => access_oracle::run("take", "TakeOracle", true),
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
+        ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
+        ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -422,6 +439,8 @@ fn main() -> ExitCode {
         ["creator-name", "verify"] => {
             access_oracle::run("creator-name", "CreatorNameOracle", false)
         }
+        ["skywater", "generate"] => access_oracle::run("skywater", "SkyWaterOracle", true),
+        ["skywater", "verify"] => access_oracle::run("skywater", "SkyWaterOracle", false),
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -550,6 +569,7 @@ fn main() -> ExitCode {
         ["jolt", "generate"] => jolt::generate(true),
         ["jolt", "verify"] => jolt::generate(false),
         ["grid", "cross", "mysql"] => asset_oracle::grid_mysql_cross(),
+        ["grid", "cross", "postgres"] => asset_oracle::grid_postgres_cross(),
         ["grid", "generate"] => fixture_oracle::run(
             "grid",
             "GridOracle.csproj",
@@ -582,10 +602,15 @@ fn main() -> ExitCode {
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
+        ["friends", "parse-generate"] => friends_oracle::parse(true),
+        ["friends", "parse-verify"] => friends_oracle::parse(false),
         ["mutelist", "service-generate"] => friends_oracle::mutelist_service(true),
         ["mutelist", "service-verify"] => friends_oracle::mutelist_service(false),
         ["inventory", "cross", "sqlite"] => asset_oracle::inventory_cross_sqlite(),
+        ["inventory", "cross", "mysql"] => asset_oracle::inventory_cross_mysql(),
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
+        ["inventory", "service-generate"] => inventory_service::inventory_service(true),
+        ["inventory", "service-verify"] => inventory_service::inventory_service(false),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -615,6 +640,8 @@ fn main() -> ExitCode {
         ["appearance", "service-verify"] => asset_oracle::appearance_service(false),
         ["avatar", "service-generate"] => asset_oracle::avatar_service(true),
         ["avatar", "service-verify"] => asset_oracle::avatar_service(false),
+        ["avatar", "connector-generate"] => asset_oracle::avatar_connector(true),
+        ["avatar", "connector-verify"] => asset_oracle::avatar_connector(false),
         ["avatar", "cross"] => asset_oracle::avatar_cross(),
         ["groups", "cross", "sqlite"] => asset_oracle::groups_cross_sqlite(),
         ["groups", "cross", "postgres"] => asset_oracle::groups_cross_postgres(),
@@ -1067,6 +1094,8 @@ mod tests {
             "       cargo xtask live run bakes grid --region ferroan\n",
             "       cargo xtask live run bakes grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
+            "       cargo xtask live run set-appearance grid --region ferroan\n",
+            "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
