@@ -610,8 +610,13 @@ mod tests {
     /// 1.00199997425…: at a million ticks a second the float product rounds to
     /// 1002000.0 — the spacing there is 0.0625 — so the pin allows 1002 ticks,
     /// where a double product's 1001999.974 truncates to 1001. At the wall
-    /// clock's billion the pin gives 1002000 and the double 1001999. A double
-    /// multiply anywhere in the allowance turns this test red.
+    /// clock's billion the pin gives 1002000 and the double 1001999. The
+    /// parser's ceiling at that billion is the review's worked case: 1000 ms
+    /// times 1e9 is 1e12, past the 24-bit mantissa — the spacing over
+    /// [2^39, 2^40) is 65536 — so the product rounds to 999,999,995,904 and
+    /// the pin allows 999,999,995 ticks, where a double product's exact 1e12
+    /// allows 1,000,000,000. A double multiply anywhere in the allowance turns
+    /// this test red.
     #[test]
     fn the_allowance_multiplies_in_float_as_the_pin_does() {
         let million = RayBudgetConfig {
@@ -626,6 +631,19 @@ mod tests {
             ..million
         };
         assert_eq!(1002000, allowed_ticks(RayCastBudget::Script, billion));
+        // The parser's ceiling (`JoltConfig.cs` 289–290) at the wall clock's
+        // billion: the float product 1000 times 1e9 rounds down to
+        // 999,999,995,904, and the pin truncates 999999995.904 to 999,999,995.
+        let ceiling = RayBudgetConfig {
+            script_ms: 1000.0,
+            simulator_ms: 1000.0,
+            frequency: 1_000_000_000,
+        };
+        assert_eq!(999_999_995, allowed_ticks(RayCastBudget::Script, ceiling));
+        assert_eq!(
+            999_999_995,
+            allowed_ticks(RayCastBudget::Simulator, ceiling)
+        );
     }
 
     /// A cast is admitted while the heartbeat has spent less than the allowance
