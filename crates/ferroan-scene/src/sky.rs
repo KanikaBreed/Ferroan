@@ -793,6 +793,15 @@ fn x_rot(rot: &[f32; 4]) -> [f32; 3] {
 
 /// `ViewerEnvironment.convertToAngles`, 174-210, returning `sun_angle`,
 /// `east_angle` and `lightnorm`. The commented block at 197-204 is not code.
+///
+/// `lightnorm` has three arms on the normalised `Xrot` direction's Z, and the
+/// recording reaches each: `v[2] >= 0` answers `(v[1], v[2], v[0], 1)` at
+/// 178-179, `-0.12 < v[2] < 0` answers the rescaled pair with a zero second at
+/// 180-184, and `v[2] <= -0.12` negates all three at 186-187. The third is the
+/// one no frame or recorded body reached until `sky_below_horizon`, whose
+/// `sun_rotation` is `(1, 2, 3, 4)`: `Xrot` normalises it first, so the
+/// direction is exactly `(2/15, 14/15, -1/3)` and `v[2]` is a third below the
+/// horizon.
 fn convert_to_angles(sky: &SkyData) -> (f32, f32, [f32; 4]) {
     let v = normalize3(x_rot(&sky.sun_rotation));
     let lightnorm = if v[2] >= 0.0 {

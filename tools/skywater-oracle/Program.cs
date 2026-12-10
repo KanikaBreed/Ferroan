@@ -22,7 +22,7 @@ namespace Ferroan.SkyWaterOracle;
 /// </para>
 ///
 /// <para>
-/// The fixture has two halves. <c>frames</c> records four sky frames and two
+/// The fixture has two halves. <c>frames</c> records five sky frames and two
 /// water frames: every field the pin holds, the notation its <c>ToOSD</c> and
 /// <c>ToWLOSD</c> write, and the ids <c>GatherAssets</c> collects. <c>sky</c>
 /// and <c>water</c> record one read each: the body the pin was given, the
@@ -36,7 +36,9 @@ namespace Ferroan.SkyWaterOracle;
 /// The fixed frames carry a distinct value in every field, so a dropped or
 /// swapped field changes the text. <c>sky_degenerate</c> and <c>sky_scaled</c>
 /// carry rotations that reach the two branches of OpenMetaverse's
-/// <c>Normalize</c> the angle conversion calls.
+/// <c>Normalize</c> the angle conversion calls, and <c>sky_below_horizon</c>
+/// carries the one rotation that reaches <c>convertToAngles</c>' third
+/// <c>lightnorm</c> branch, 186-187, which no other frame or body did.
 /// </para>
 /// </summary>
 static class Program
@@ -98,6 +100,20 @@ static class Program
             sun_rotation = new Quaternion(2, 0, 0, 0),
             moon_rotation = new Quaternion(0, 0, 0, 0.5f),
         };
+        // ViewerEnvironment.convertToAngles' third lightnorm branch, 186-187:
+        // v.Z <= -0.12 answers (-v.Y, -v.Z, -v.X, 1). Xrot normalises the
+        // quaternion first, so (1, 2, 3, 4) becomes (1, 2, 3, 4)/sqrt(30) and v
+        // is (4/30, 28/30, -10/30), that is (2/15, 14/15, -1/3), whose own
+        // length is 1 — so v.Z is -1/3, well past the -0.12 the branch tests,
+        // and the sun sits 19.5 degrees below the horizon. The other four sky
+        // frames put the sun at or above it, which is the first branch, or
+        // within 0.12 of it — sky_fixed's v.Z is -0.006734, the second — so
+        // nothing recorded reached this branch and a sign or component error in
+        // it would have left every frame and all 63 reads green.
+        var skyBelowHorizon = new SkyData
+        {
+            sun_rotation = new Quaternion(1, 2, 3, 4),
+        };
         var waterDefault = new WaterData();
         var waterFixed = FixedWater();
 
@@ -107,6 +123,7 @@ static class Program
             ["sky_fixed"] = SkyFrame(skyFixed),
             ["sky_degenerate"] = SkyFrame(skyDegenerate),
             ["sky_scaled"] = SkyFrame(skyScaled),
+            ["sky_below_horizon"] = SkyFrame(skyBelowHorizon),
             ["water_default"] = WaterFrame(waterDefault),
             ["water_fixed"] = WaterFrame(waterFixed),
         };

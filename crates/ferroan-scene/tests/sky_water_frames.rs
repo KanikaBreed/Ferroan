@@ -6,12 +6,12 @@
 //! and `WaterData` (`Source/OpenSim.Framework/ViewerSky.cs` and
 //! `ViewerWater.cs`) and from `ViewerEnvironment`'s four angle statics.
 //!
-//! Three things are compared, and none of them is a Ferroan round trip. The six
-//! recorded frames: a Rust frame built from the recorded fields writes back the
-//! notation the pin wrote, in both forms, and gathers the assets the pin
-//! gathered. The 63 recorded reads: a fresh Rust frame reads the recorded body
-//! and answers the fields, the notation and the error the pin answered. And the
-//! two default frames: the port's own field initialisers are the pin's.
+//! Three things are compared, and none of them is a Ferroan round trip. The
+//! seven recorded frames: a Rust frame built from the recorded fields writes
+//! back the notation the pin wrote, in both forms, and gathers the assets the
+//! pin gathered. The 63 recorded reads: a fresh Rust frame reads the recorded
+//! body and answers the fields, the notation and the error the pin answered.
+//! And the two default frames: the port's own field initialisers are the pin's.
 //!
 //! Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -628,7 +628,7 @@ fn the_two_default_frames_are_the_pins_field_initialisers() {
         "the recording's AssetType.Texture is not the port's constant"
     );
     let frames = fixture["frames"].as_object().expect("the frames object");
-    assert_eq!(frames.len(), 6, "the recording holds six frames");
+    assert_eq!(frames.len(), 7, "the recording holds seven frames");
 
     let sky = sky_out(&SkyData::default());
     assert_eq!(
@@ -655,7 +655,7 @@ fn the_two_default_frames_are_the_pins_field_initialisers() {
 fn every_recorded_frame_writes_back_what_the_pin_wrote() {
     let fixture = fixture();
     let frames = fixture["frames"].as_object().expect("the frames object");
-    assert_eq!(frames.len(), 6, "the recording holds six frames");
+    assert_eq!(frames.len(), 7, "the recording holds seven frames");
     for (name, frame) in frames {
         let fields = &frame["fields"];
         let (written_asset, written_windlight, gathered) = if name.starts_with("sky_") {
