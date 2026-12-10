@@ -25,10 +25,15 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/TerrainCompressor.cs
-//     (CreatePatchFromTerrainData, dct16x16, EncodePatch)
+//     (CreatePatchFromTerrainData, dct16x16, EncodePatch; for the wind layer,
+//     CreateLayerDataPacketStandardSize, CreatePatchtStandardSize,
+//     PrescanPatch(float[]) and the float[] CompressPatch overload)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (SendLayerTopRight, SendLayerBottomLeft, SendLayerData)
+//     (SendLayerTopRight, SendLayerBottomLeft, SendLayerData; for the wind
+//     layer, SendWindData)
 //   KanikaBreed/OpenSim-Tranquillity @ c70fee205f64ee8672a8d607cef6a733931da951
+//   The wind layer rechecked at OpenSim-NGC/OpenSim-Tranquillity @
+//   7dbaf74dd6d4c520d31875b7e37a31fade29323a (Q570)
 // The commented IDCT in that file is not the live path and is not ported.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -47,6 +52,8 @@ const POSITIVE: u32 = 6;
 const NEGATIVE: u32 = 7;
 const LAND: u8 = 0x4c;
 const LAND_EXTENDED: u8 = 0x4d;
+/// `TerrainPatch.LayerType.Wind`, the layer type `SendWindData` writes.
+pub(crate) const WIND_LAYER: u8 = 0x37;
 const REGION: i32 = 256;
 
 // TerrainCompressor.cs writes these double literals. Shortening them changes
@@ -122,6 +129,68 @@ pub(crate) fn land_patch_bits(map: &Heightmap) -> Vec<((i32, i32), Vec<bool>)> {
             ((px, py), bits.bits())
         })
         .collect()
+}
+
+/// The wind `LayerData` body `LLClientView.SendWindData` builds (Q570): the
+/// group header, the X patch then the Y patch through
+/// `CreateLayerDataPacketStandardSize`, and the end marker. Both patches sit
+/// at (0, 0), the `TerrainPatch` defaults, so their `PatchIDs` are 0.
+///
+/// The standard-size path has no flat-terrain shortcut and its `CompressPatch`
+/// overload groups the premultiplier as `(1 / Range) * 1024`, which is not the
+/// land overload's `1024 / Range`; each keeps its own.
+pub(crate) fn wind_layer_data(speeds: &[[f32; 2]; 256]) -> Vec<u8> {
+    let quant = quantize_table();
+    let copy = copy_matrix();
+    let mut xs = [0.0_f32; 256];
+    let mut ys = [0.0_f32; 256];
+    for (index, pair) in speeds.iter().enumerate() {
+        xs[index] = pair[0];
+        ys[index] = pair[1];
+    }
+    let mut bits = BitPack::new();
+    bits.pack_bits(STRIDE, 16);
+    bits.pack_byte(16);
+    bits.pack_byte(WIND_LAYER);
+    write_standard_patch(&mut bits, &xs, &quant, &copy);
+    write_standard_patch(&mut bits, &ys, &quant, &copy);
+    bits.pack_byte(END_OF_PATCHES);
+    bits.bytes().to_vec()
+}
+
+/// `CreatePatchtStandardSize`: `PrescanPatch` over the raw values, then the
+/// `float[]` `CompressPatch` overload, then the header and the patch.
+fn write_standard_patch(
+    output: &mut BitPack,
+    data: &[f32; 256],
+    quant: &[f32; 256],
+    copy: &[usize; 256],
+) {
+    let mut zmax = -99_999_999.0_f32;
+    let mut zmin = 99_999_999.0_f32;
+    for &value in data {
+        if value > zmax {
+            zmax = value;
+        }
+        if value < zmin {
+            zmin = value;
+        }
+    }
+    let dc = zmin;
+    // (int)((zmax - zmin) + 1.0f): the C# cast truncates toward zero.
+    let range = ((zmax - zmin) + 1.0) as i32;
+    let range_f = range as f32;
+    let premult = (1.0_f32 / range_f) * 1024.0_f32;
+    let sub = 0.5 * range_f + dc;
+    let mut block = [0.0_f32; 256];
+    for (slot, value) in block.iter_mut().zip(data.iter()) {
+        *slot = (*value - sub) * premult;
+    }
+    // CompressPatch starts wbits at prequant >> 1 = 5; dct16 notes it from
+    // there, as the land path does.
+    let (coeffs, wbits) = dct16(&block, quant, copy);
+    encode_header(output, dc, range, 0, false, wbits);
+    encode_patch(output, &coeffs, wbits);
 }
 
 fn write_patch(
